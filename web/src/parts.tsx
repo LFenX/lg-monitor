@@ -13,6 +13,11 @@ const DialogDepthContext = createContext(0)
 type DialogEntry = { token: symbol; depth: number; seq: number }
 const dialogStack: DialogEntry[] = []
 let dialogSeq = 0
+let scrollLockCount = 0
+let prevBodyOverflow = ''
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 function isTopDialog(token: symbol) {
   let top: DialogEntry | undefined
@@ -57,25 +62,56 @@ export function Dialog({
   useEffect(() => {
     const token = Symbol('dialog')
     dialogStack.push({ token, depth, seq: ++dialogSeq })
+    if (scrollLockCount === 0) {
+      prevBodyOverflow = document.body.style.overflow
+      document.body.style.overflow = 'hidden'
+    }
+    scrollLockCount++
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
       if (!isTopDialog(token)) return
-      event.stopPropagation()
-      closing.current()
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        closing.current()
+        return
+      }
+      if (event.key === 'Tab' && box.current) {
+        const nodes = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
+          (el) => el.offsetParent !== null || el === document.activeElement,
+        )
+        if (!nodes.length) return
+        const first = nodes[0]
+        const last = nodes[nodes.length - 1]
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault()
+          last.focus()
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault()
+          first.focus()
+        }
+      }
     }
     window.addEventListener('keydown', key)
     return () => {
       const index = dialogStack.findIndex((entry) => entry.token === token)
       if (index >= 0) dialogStack.splice(index, 1)
+      scrollLockCount = Math.max(0, scrollLockCount - 1)
+      if (scrollLockCount === 0) document.body.style.overflow = prevBodyOverflow
       window.removeEventListener('keydown', key)
     }
   }, [depth])
   useEffect(() => {
-    if (box.current?.contains(document.activeElement)) return
-    const first = box.current?.querySelector<HTMLElement>(
-      'input, select, textarea, button.lm-kind, button.primary',
-    )
-    first?.focus({ preventScroll: true })
+    const opener = document.activeElement as HTMLElement | null
+    if (!box.current?.contains(opener)) {
+      const first = box.current?.querySelector<HTMLElement>(
+        'input, select, textarea, button.lm-kind, button.primary',
+      )
+      first?.focus({ preventScroll: true })
+    }
+    return () => {
+      if (opener && opener.isConnected && opener.focus) {
+        opener.focus({ preventScroll: true })
+      }
+    }
   }, [])
   const overlay = (
     <div className="lm-overlay" onMouseDown={(event) => event.target === event.currentTarget && close()}>
@@ -132,7 +168,29 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
         <Glyph name="more" />
       </button>
       {open && (
-        <div className="lm-menu-list" role="menu" onClick={() => setOpen(false)}>
+        <div
+          className="lm-menu-list"
+          role="menu"
+          onClick={() => setOpen(false)}
+          onKeyDown={(event) => {
+            const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')]
+            if (!items.length) return
+            const cur = items.indexOf(document.activeElement as HTMLElement)
+            if (event.key === 'ArrowDown') {
+              event.preventDefault()
+              items[(cur + 1) % items.length].focus()
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault()
+              items[(cur - 1 + items.length) % items.length].focus()
+            } else if (event.key === 'Home') {
+              event.preventDefault()
+              items[0].focus()
+            } else if (event.key === 'End') {
+              event.preventDefault()
+              items[items.length - 1].focus()
+            }
+          }}
+        >
           {children}
         </div>
       )}

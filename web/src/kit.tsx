@@ -145,12 +145,24 @@ export function Heartbeat({ beats, size = 'md' }: { beats: string[]; size?: 'sm'
   )
 }
 
-export function stateName(state: string) {
+export function nowMs(): number {
+  return Date.now()
+}
+
+export function stateName(state: string, lang: 'zh' | 'en' = 'zh') {
+  if (lang === 'en') return state === 'up' ? 'Up' : state === 'down' ? 'Down' : 'Unknown'
   return state === 'up' ? '正常' : state === 'down' ? '异常' : '未知'
 }
-export function ago(ts: number, now: number) {
-  if (!ts) return '暂无'
+export function ago(ts: number, now: number, lang: 'zh' | 'en' = 'zh') {
+  if (!ts) return lang === 'en' ? 'Never' : '暂无'
   const seconds = Math.max(0, Math.round((now - ts) / 1000))
+  if (lang === 'en') {
+    if (seconds < 5) return 'just now'
+    if (seconds < 60) return seconds + 's ago'
+    if (seconds < 3600) return Math.floor(seconds / 60) + 'm ago'
+    if (seconds < 86400) return Math.floor(seconds / 3600) + 'h ago'
+    return Math.floor(seconds / 86400) + 'd ago'
+  }
   if (seconds < 5) return '刚刚'
   if (seconds < 60) return seconds + ' 秒前'
   if (seconds < 3600) return Math.floor(seconds / 60) + ' 分钟前'

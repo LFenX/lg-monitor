@@ -3492,3 +3492,87 @@ select.lm-input {
 .lm-banners:has(+ .lm-page.wide) {
   max-width: 1420px;
 }
+
+/* Skip-to-content accessibility link */
+.lm-skip {
+  position: fixed;
+  top: -60px;
+  left: 12px;
+  z-index: 2000;
+  padding: 8px 14px;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: var(--shadow-2);
+  transition: top 0.12s;
+}
+.lm-skip:focus {
+  top: 12px;
+}
+
+/* Shortcuts cheat sheet modal */
+.lm-shortcuts {
+  display: grid;
+  gap: 16px;
+}
+.lm-shortcuts-sec h3 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.lm-shortcuts-sec ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.lm-shortcuts-sec li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+.lm-shortcuts-sec li:hover {
+  background: var(--fill);
+}
+.lm-kbd-seq {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.lm-kbd-seq kbd {
+  padding: 2px 7px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Global reduced-motion respect across pulsing status orbs & loaders */
+@media (prefers-reduced-motion: reduce) {
+  .lm-orb[data-state='down'],
+  .lm-fresh i,
+  .lm-live-dot,
+  .lm-card,
+  .lm-mtile,
+  .lm-mcard {
+    animation: none !important;
+    transition: none !important;
+  }
+}

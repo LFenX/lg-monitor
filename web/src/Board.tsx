@@ -167,7 +167,10 @@ export const ServiceRow = memo(function ServiceRow({
       tabIndex={0}
       onClick={open}
       onKeyDown={(event: KeyboardEvent) => {
-        if (event.key === 'Enter' && event.target === event.currentTarget) open()
+        if ((event.key === 'Enter' || event.key === ' ') && event.target === event.currentTarget) {
+          event.preventDefault()
+          open()
+        }
       }}
     >
       {toggle ? (
@@ -595,9 +598,12 @@ export function BoardPage({ id }: { id: string }) {
     return (
       <div className="lm-page">
         {resource.error ? (
-          <p className="lm-note" data-tone="down">
-            {resource.error}
-          </p>
+          <div className="lm-note" data-tone="down">
+            <span>{resource.error}</span>
+            <button type="button" className="lm-btn small" onClick={resource.reload}>
+              重试
+            </button>
+          </div>
         ) : (
           <PageLoading label={t('boardLoading')} />
         )}

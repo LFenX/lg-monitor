@@ -998,6 +998,9 @@ export function StartPage() {
                 ? 'Checking services…'
                 : t('startAllUp')
       : headline(state, monitors, down)
+  const [darkMode, setDarkMode] = useState(
+    () => typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark',
+  )
   return (
     <div className="lm-start" data-mood={state}>
       <i className="lm-start-glow" aria-hidden="true" />
@@ -1040,9 +1043,9 @@ export function StartPage() {
             type="button"
             className="lm-start-lang"
             onClick={() => {
-              const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
-              const next = cur === 'dark' ? 'light' : 'dark'
+              const next = darkMode ? 'light' : 'dark'
               document.documentElement.dataset.theme = next
+              setDarkMode(next === 'dark')
               try {
                 localStorage.setItem('lgmon-theme', next)
               } catch {
@@ -1052,7 +1055,7 @@ export function StartPage() {
             title={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
             aria-label={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
           >
-            <Glyph name={document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'} size={13} />
+            <Glyph name={darkMode ? 'sun' : 'moon'} size={13} />
           </button>
           <button
             type="button"

@@ -214,7 +214,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     setHistoryError('')
     void api
       .request<NotificationLogEntry[]>('/notifications/history?limit=15')
-      .then((rows) => setHistory(rows || []))
+      .then((rows) => setHistory(Array.isArray(rows) ? rows : []))
       .catch((err: unknown) =>
         setHistoryError(err instanceof Error ? err.message : en ? 'Failed to load history' : '读取发送记录失败'),
       )

@@ -22,6 +22,7 @@ import { HostWarnings } from './Computers'
 import { BohemiaMark } from './bohemia'
 import { BrandMark, Wordmark } from './brand'
 import { AlertWatcher, NotificationBell } from './NotificationBell'
+import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
@@ -261,29 +262,31 @@ export function App() {
   }
   if (!token)
     return (
-      <main className="login-screen">
-        <div className="login-card">
-          <HTTPWarning />
-          <Brand />
-          <h1>连接服务监控</h1>
-          <p className="muted">
-            你是从别的设备打开的 lgmon 网页，需要一个令牌证明是你。在这台监控电脑上直接打开时不需要。
-          </p>
-          <ErrorNotice message={authError} />
-          <TokenForm complete={login} submit="连接监控器" />
-          <details className="access-help">
-            <summary>令牌从哪里来？</summary>
-            <p>在运行 lgmon 的那台电脑上打开 PowerShell，运行：</p>
-            <pre>
-              <code>lgmon token create --scope read --name 手机</code>
-            </pre>
-            <p>
-              只想看状态用 read；要在网页里添加服务、确认告警，把 read 换成 config。lgmon 用了自定义目录时加上
-              --home 参数。令牌只显示一次。
+      <I18nProvider>
+        <main className="login-screen">
+          <div className="login-card">
+            <HTTPWarning />
+            <Brand />
+            <h1>连接服务监控</h1>
+            <p className="muted">
+              你是从别的设备打开的 lgmon 网页，需要一个令牌证明是你。在这台监控电脑上直接打开时不需要。
             </p>
-          </details>
-        </div>
-      </main>
+            <ErrorNotice message={authError} />
+            <TokenForm complete={login} submit="连接监控器" />
+            <details className="access-help">
+              <summary>令牌从哪里来？</summary>
+              <p>在运行 lgmon 的那台电脑上打开 PowerShell，运行：</p>
+              <pre>
+                <code>lgmon token create --scope read --name 手机</code>
+              </pre>
+              <p>
+                只想看状态用 read；要在网页里添加服务、确认告警，把 read 换成 config。lgmon 用了自定义目录时加上
+                --home 参数。令牌只显示一次。
+              </p>
+            </details>
+          </div>
+        </main>
+      </I18nProvider>
     )
   return (
     <ErrorBoundary>
@@ -393,6 +396,8 @@ function Shell({
       data,
       error,
       status,
+      updated,
+      now,
       boardList,
       refresh,
       lan,
@@ -405,8 +410,10 @@ function Shell({
     [hash, setHash] = useState(() => window.location.hash || '#/')
   const [assistant, setAssistant] = useState(() => stored('lgmon-assistant') === 'open'),
     [palette, setPalette] = useState(false),
+    [shortcutsOpen, setShortcutsOpen] = useState(false),
     [drawer, setDrawer] = useState(false),
     [creating, setCreating] = useState(false)
+  const chordRef = useRef<{ key: string; at: number } | null>(null)
   useEffect(() => {
     window.scrollTo(0, 0)
     setDrawer(false)
@@ -424,22 +431,73 @@ function Shell({
       }),
     [],
   )
+  const folds = useSideFolds()
+  const { rail, toggle: toggleRail } = useSideRail()
   useEffect(() => {
+    const isTyping = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null
+      if (!el) return false
+      return (
+        el.tagName === 'INPUT' ||
+        el.tagName === 'TEXTAREA' ||
+        el.tagName === 'SELECT' ||
+        el.isContentEditable
+      )
+    }
     const key = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPalette((value) => !value)
+        return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'j') {
         event.preventDefault()
         toggleAssistant()
+        return
+      }
+      if (event.key === 'Escape' && drawer) {
+        setDrawer(false)
+        return
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
+      if (document.querySelector('[role="dialog"]')) return
+      const low = event.key.toLowerCase()
+      const chord = chordRef.current
+      if (chord && Date.now() - chord.at < 900 && chord.key === 'g') {
+        chordRef.current = null
+        const routes: Record<string, string> = {
+          b: '#/',
+          a: '#/alerts',
+          d: '#/devices',
+          n: '#/notifications',
+          v: '#/views',
+          e: '#/explore',
+          s: '#/settings',
+        }
+        const dest = routes[low]
+        if (dest && (!guest || dest === '#/' || dest === '#/alerts')) {
+          event.preventDefault()
+          window.location.hash = dest
+        }
+        return
+      }
+      if (low === 'g') {
+        chordRef.current = { key: 'g', at: Date.now() }
+        return
+      }
+      chordRef.current = null
+      if (event.key === '?') {
+        event.preventDefault()
+        setShortcutsOpen(true)
+      } else if (low === 'r') {
+        refresh()
+      } else if (event.key === '[') {
+        toggleRail()
       }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [toggleAssistant])
-  const folds = useSideFolds()
-  const { rail, toggle: toggleRail } = useSideRail()
+  }, [toggleAssistant, toggleRail, refresh, drawer, guest])
   const gate = useGate()
   usePrefetchRemote(remoteBoards)
   const departments = useDepartments(remoteBoards.length > 0)
@@ -629,7 +687,10 @@ function Shell({
   )
   const liveState =
     status === 'connected' ? t('live') : status === 'connecting' ? t('connecting') : t('reconnecting')
-  const liveTitle = (status === 'connected' ? '实时连接' : '正在重新连接') + '，点击刷新'
+  const liveTitle =
+    (status === 'connected' ? '实时连接' : '正在重新连接') +
+    (updated ? ' · 上次更新 ' + Math.max(0, Math.round((now() - updated) / 1000)) + ' 秒前' : '') +
+    ' · 点击刷新 (R)'
 
   const railNodes = (
     <SideRail
@@ -684,6 +745,9 @@ function Shell({
       data-guest={guest || undefined}
       data-side={folded ? 'rail' : undefined}
     >
+      <a className="lm-skip" href="#main-content">
+        {lang === 'en' ? 'Skip to content' : '跳到正文'}
+      </a>
       <aside className="lm-side" aria-label="导航">
         {folded ? (
           railNodes
@@ -833,6 +897,15 @@ function Shell({
           <BrandMark size={22} />
           <strong>{title}</strong>
           <div className="lm-top-actions">
+            <button
+              type="button"
+              className="lm-btn ghost small icon"
+              onClick={() => setPalette(true)}
+              title={t('searchTitle')}
+              aria-label={t('search')}
+            >
+              <Glyph name="search" size={16} />
+            </button>
             <NotificationBell placement="top" />
             <button
               className="lm-btn ghost small icon"
@@ -902,7 +975,12 @@ function Shell({
           ) : (
             <div className="lm-page">
               {error ? (
-                <p className="lm-muted">暂时无法读取监控数据，请检查监控器是否在运行。</p>
+                <div className="lm-note" data-tone="down">
+                  <span>暂时无法读取监控数据，请检查监控器是否在运行。</span>
+                  <button type="button" className="lm-btn small" onClick={refresh}>
+                    重试
+                  </button>
+                </div>
               ) : (
                 <PageLoading label="正在读取监控数据…" />
               )}
@@ -921,9 +999,14 @@ function Shell({
           <CommandPalette
             close={() => setPalette(false)}
             askAssistant={() => !assistant && toggleAssistant()}
+            setTheme={setTheme}
+            toggleRail={toggleRail}
+            openShortcuts={() => setShortcutsOpen(true)}
+            openNewBoard={guest ? undefined : () => setCreating(true)}
           />
         </Suspense>
       )}
+      {shortcutsOpen && <ShortcutsDialog close={() => setShortcutsOpen(false)} />}
       {creating && <NewBoard close={() => setCreating(false)} />}
     </div>
   )

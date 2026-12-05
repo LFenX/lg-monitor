@@ -629,7 +629,7 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
     [api, guest, tick],
     'silences',
   )
-  const items = resource.value || []
+  const items = Array.isArray(resource.value) ? resource.value : []
 
   if (guest) return null
   if (hideWhenEmpty && !resource.loading && items.length === 0 && !resource.error) return null
@@ -738,7 +738,7 @@ export function NotificationHistoryPanel() {
     [api, guest],
   )
   const resource = useResource(load, [load, tick], 'notif-history')
-  const rows = resource.value || []
+  const rows = Array.isArray(resource.value) ? resource.value : []
   const visible = useMemo(() => {
     if (filter === 'all') return rows
     if (filter === 'skip') return rows.filter((r) => r.skipped)
