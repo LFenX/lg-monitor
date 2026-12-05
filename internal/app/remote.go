@@ -28,7 +28,13 @@ import (
 	"google.golang.org/grpc"
 )
 
-func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname string, manager *config.Manager, watcher config.ChangeSource, db *store.Store, vault secrets.Store) error {
+func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname string, manager *config.Manager, watcher config.ChangeSource, db *store.Store, vault secrets.Store) (retErr error) {
+	// Close db last (after HTTP, OTLP, background tasks, and read-only Views) so the final WAL TRUNCATE succeeds cleanly.
+	defer func() {
+		if err := db.Close(); err != nil {
+			retErr = errors.Join(retErr, err)
+		}
+	}()
 	address := opts.Listen
 	if address == "" {
 		address = ":7443"
@@ -206,11 +212,18 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 	if err != nil {
 		return err
 	}
+	var bgWG sync.WaitGroup
 	gate.SetUsage(backend.UsageSnapshot)
-	go gate.Run(ctx)
-	go backend.runStorageHousekeeping(ctx)
+	bgWG.Add(3)
+	go func() { defer bgWG.Done(); gate.Run(ctx) }()
+	go func() { defer bgWG.Done(); backend.runStorageHousekeeping(ctx) }()
 	cloudMgr.SetProvider(backend)
-	go cloudMgr.Run(ctx)
+	go func() { defer bgWG.Done(); cloudMgr.Run(ctx) }()
+	defer func() {
+		cancel()
+		bgWG.Wait()
+		backend.background.Wait()
+	}()
 	teams.SetLANBoards(backend)
 	teams.SetLANAssistant(backend)
 	watchRuleErrorEvents(ctx, backend, manager, db.RuleErrorChanges(), broker, opts.Logger)
@@ -261,7 +274,7 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 	runtime, err := NewRuntime(RuntimeOptions{ID: id, Hostname: hostname, Version: opts.Version, Config: manager, Watcher: watcher, Store: db, Queries: queries,
 		Source: receiver, Secrets: vault, NewClient: opts.NewClient, NewWebhook: opts.NewWebhook, NewJSONWebhook: opts.NewJSONWebhook, Toast: opts.Toast, Now: opts.Now, Logger: opts.Logger,
 		Collectors: presence, Ready: opts.Ready, Observer: events, CardActions: cardActions,
-		MinimumAlertDuration: opts.minimumAlertDuration})
+		MinimumAlertDuration: opts.minimumAlertDuration, KeepStoreOpen: true})
 	if err != nil {
 		return err
 	}

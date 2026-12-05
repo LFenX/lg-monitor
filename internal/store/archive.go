@@ -1017,7 +1017,7 @@ func (v *View) DBStorageStats(ctx context.Context) (DBStorageStats, error) {
 		{"collector_events", "48 + COALESCE(LENGTH(message), 0)"},
 		{"script_metrics", "48"},
 		{"alerts", "64 + COALESCE(LENGTH(summary), 0)"},
-		{"job_events", "64 + COALESCE(LENGTH(event), 0)"},
+		{"job_events", "64 + COALESCE(LENGTH(CAST(body AS BLOB)), 0)"},
 	}
 	for _, spec := range tableSpecs {
 		if ctx.Err() != nil {

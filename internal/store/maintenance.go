@@ -145,18 +145,26 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 	}
 }
 
-func (s *Store) truncateWALWithRetry(ctx context.Context) {
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := s.Checkpoint(ctx, "TRUNCATE"); err == nil {
-			return
+func (s *Store) truncateWALWithRetry(ctx context.Context) error {
+	delay := 100 * time.Millisecond
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		busy, logPages, copied, err := s.checkpointStats(ctx, "TRUNCATE")
+		if err == nil && busy == 0 && (logPages == 0 || copied == logPages) {
+			return nil
 		}
+		lastErr = err
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(200 * time.Millisecond):
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
 		}
+		delay = min(delay*2, 800*time.Millisecond)
 	}
-	_ = s.Checkpoint(ctx, "PASSIVE")
+	_, _, _, _ = s.checkpointStats(ctx, "PASSIVE")
+	return lastErr
 }
 
 // Compact prunes expired samples, trims bulky historical full-table inventory snapshots beyond 6 hours,
@@ -175,9 +183,7 @@ func (s *Store) Compact(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("压缩监控数据库失败：%w", err)
 	}
-	if err := s.Checkpoint(ctx, "TRUNCATE"); err != nil {
-		s.truncateWALWithRetry(ctx)
-	}
+	_ = s.truncateWALWithRetry(ctx)
 	s.rollupMu.Lock()
 	s.lastVacuum = now
 	s.rollupMu.Unlock()

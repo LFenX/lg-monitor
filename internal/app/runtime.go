@@ -78,6 +78,7 @@ type RuntimeOptions struct {
 	Observer              RuntimeObserver
 	CardActions           *CardActions
 	MinimumAlertDuration  *time.Duration
+	KeepStoreOpen         bool
 }
 
 type RuntimeObserver interface {
@@ -149,6 +150,9 @@ func NewRuntime(options RuntimeOptions) (*Runtime, error) {
 func (r *Runtime) Run(parent context.Context) (runErr error) {
 	opts := r.options
 	defer func() {
+		if opts.KeepStoreOpen {
+			return
+		}
 		if err := opts.Store.Close(); err != nil {
 			runErr = errors.Join(runErr, err)
 		}

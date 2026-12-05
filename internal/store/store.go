@@ -269,9 +269,10 @@ func (s *Store) Close() error {
 		<-s.done
 		close(s.checkpointStop)
 		<-s.checkpointDone
-		// Leave an empty log behind, as SQLite's own checkpoint at close would.
-		final := s.Checkpoint(context.Background(), "TRUNCATE")
-		s.closeErr = errors.Join(s.Err(), final, s.checkpointer.Close(), s.maintenanceView.Close(), s.db.Close())
+		// Close our own maintenance reader before truncating so it cannot hold a read mark against WAL truncation.
+		maintClose := s.maintenanceView.Close()
+		final := s.truncateWALWithRetry(context.Background())
+		s.closeErr = errors.Join(s.Err(), maintClose, final, s.checkpointer.Close(), s.db.Close())
 	})
 	if s.closeErr != nil {
 		return fmt.Errorf("关闭监控存储失败：%w", s.closeErr)

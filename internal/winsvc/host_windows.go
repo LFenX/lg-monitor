@@ -173,6 +173,7 @@ type rotatingLogFile struct {
 	path    string
 	file    *os.File
 	written int64
+	closed  bool
 }
 
 func openRotatingLogFile(logPath string) (*rotatingLogFile, error) {
@@ -191,8 +192,20 @@ func openRotatingLogFile(logPath string) (*rotatingLogFile, error) {
 func (l *rotatingLogFile) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.file == nil {
+	if l.closed {
 		return 0, os.ErrClosed
+	}
+	if l.file == nil {
+		reopened, openErr := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if openErr != nil {
+			return 0, openErr
+		}
+		l.file = reopened
+		if info, statErr := reopened.Stat(); statErr == nil {
+			l.written = info.Size()
+		} else {
+			l.written = 0
+		}
 	}
 	n, err := l.file.Write(p)
 	l.written += int64(n)
@@ -216,6 +229,7 @@ func (l *rotatingLogFile) Write(p []byte) (int, error) {
 func (l *rotatingLogFile) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.closed = true
 	if l.file == nil {
 		return nil
 	}

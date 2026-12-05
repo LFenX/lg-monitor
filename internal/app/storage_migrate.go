@@ -5,9 +5,11 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -186,6 +188,10 @@ func (b *APIBackend) extractArchive(ctx context.Context, r api.Request) (store.A
 
 func (b *APIBackend) storageStatus() api.StorageStatus {
 	home := filepath.Clean(strings.TrimSpace(b.options.Home))
+	return b.storageStatusWithUsage(home, measureHomeUsage(home))
+}
+
+func (b *APIBackend) storageStatusWithUsage(home string, usage homeUsageSummary) api.StorageStatus {
 	defaultHome := config.DefaultBaseHome()
 	redirected := false
 	if resolved, ok := config.ResolveHome(defaultHome); ok && config.SamePath(resolved, home) {
@@ -195,7 +201,6 @@ func (b *APIBackend) storageStatus() api.StorageStatus {
 			redirected = true
 		}
 	}
-	usage := measureHomeUsage(home)
 	status := api.StorageStatus{
 		Home:         home,
 		DefaultHome:  defaultHome,
@@ -454,7 +459,7 @@ func (b *APIBackend) compactStorage(ctx context.Context) (api.StorageCompactResu
 		FreedBytes:      freed,
 		ArchivedRecords: archivedDelta,
 		ArchiveBytes:    afterUsage.archive,
-		Storage:         b.storageStatus(),
+		Storage:         b.storageStatusWithUsage(home, afterUsage),
 	}, nil
 }
 
@@ -963,7 +968,7 @@ func alignLocalOutboxWithMonitor(ctx context.Context, home, collectorID string, 
 		}
 		return true, writeAlignedOutboxDB(ctx, outboxPath, collectorID, appliedSeq)
 	}
-	db, err := sql.Open("sqlite", outboxPath)
+	db, err := sql.Open("sqlite", sqliteFileURI(outboxPath, false))
 	if err != nil {
 		return false, err
 	}
@@ -974,6 +979,10 @@ func alignLocalOutboxWithMonitor(ctx context.Context, home, collectorID string, 
 		Scan(&owner, &allocated, &acked, &gapFrom, &gapTo, &bytesCount)
 	_ = db.Close()
 	if scanErr != nil {
+		// Never discard buffered telemetry on transient busy/lock or cancellation errors.
+		if ctx.Err() != nil || !isOutboxSchemaOrCorruptionError(scanErr) {
+			return false, scanErr
+		}
 		return true, writeAlignedOutboxDB(ctx, outboxPath, collectorID, appliedSeq)
 	}
 	invalidMeta := owner != collectorID ||
@@ -1022,22 +1031,49 @@ func copyLogFileTail(src, dst string, keepBytes int64) (int64, error) {
 	return int64(len(buf)), nil
 }
 
+func sqliteFileURI(path string, readOnly bool) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		abs = path
+	}
+	slashed := filepath.ToSlash(abs)
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	q := url.Values{}
+	q.Add("_pragma", "busy_timeout(5000)")
+	if readOnly {
+		q.Set("mode", "ro")
+	}
+	return (&url.URL{Scheme: "file", Path: slashed, RawQuery: q.Encode()}).String()
+}
+
+func isOutboxSchemaOrCorruptionError(err error) bool {
+	if errors.Is(err, sql.ErrNoRows) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "no such table") ||
+		strings.Contains(lower, "no such column") ||
+		strings.Contains(lower, "malformed") ||
+		strings.Contains(lower, "not a database") ||
+		strings.Contains(lower, "corrupt")
+}
+
 func copySQLiteSafely(ctx context.Context, src, dst string) error {
 	_ = os.Remove(dst)
-	db, err := sql.Open("sqlite", src)
+	db, err := sql.Open("sqlite", sqliteFileURI(src, false))
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, "PRAGMA busy_timeout = 5000"); err != nil {
-		_, copyErr := copyFileChunked(ctx, src, dst, nil)
-		return copyErr
+		return fmt.Errorf("设置数据库忙等待超时失败（%s）：%w", filepath.Base(src), err)
 	}
 	if _, err := db.ExecContext(ctx, "VACUUM INTO ?", dst); err != nil {
 		_ = os.Remove(dst)
-		_, copyErr := copyFileChunked(ctx, src, dst, nil)
-		return copyErr
+		return fmt.Errorf("在线快照数据库失败（%s），为避免丢失 WAL 未提交数据已中止复制：%w", filepath.Base(src), err)
 	}
 	return nil
 }
