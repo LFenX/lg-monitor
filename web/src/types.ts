@@ -69,20 +69,58 @@ export type AlertEvents = {
   }[]
   nextCursor: string | null
 }
+export type QuietHours = {
+  start: string
+  end: string
+  allowCritical?: boolean
+  mode?: 'silent' | 'suppress'
+}
 export type Notifier = {
   id: string
   type: string
+  enabled?: boolean
+  notifyResolved?: boolean
+  sound?: 'auto' | 'always' | 'silent'
+  batchWindow?: string
+  soundCooldown?: string
+  quietHours?: QuietHours | null
   app?: string
   chatId?: string
   openId?: string
   chatName?: string
   template?: string
   cardActions?: boolean
+  urlRef?: string
+  secretRef?: string
   filter?: { severity?: string[]; tags?: string[]; collectors?: string[] }
 }
 export type Notifiers = {
   feishuApps?: { id: string; appId: string; domain: string }[]
   notifiers?: Notifier[]
+}
+export type Silence = {
+  id: string
+  ruleId?: string
+  targetId?: string
+  startsAt: number
+  endsAt: number
+  reason: string
+}
+export type NotificationLogEntry = {
+  id: string
+  alertId: string
+  ruleId?: string
+  targetId?: string
+  summary?: string
+  state: string
+  notifierId: string
+  template?: string
+  ts: number
+  ok: boolean
+  skipped: boolean
+  statusCode?: number
+  error?: string
+  messageId?: string
 }
 export type Metric = {
   collectorId: string

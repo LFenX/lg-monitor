@@ -20,6 +20,8 @@ import { BoardPage } from './Board'
 import { HostWarnings } from './Computers'
 import { BohemiaMark } from './bohemia'
 import { BrandMark, Wordmark } from './brand'
+import { AlertWatcher, NotificationBell } from './NotificationBell'
+import { ToastProvider } from './toast'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { HTTPWarning } from './HTTPWarning'
@@ -293,12 +295,15 @@ export function App() {
             guest={guest}
             theme={theme}
           >
-            <Shell
-              theme={theme}
-              themeChoice={themeChoice}
-              setTheme={setTheme}
-              leaveLAN={lanSession ? leaveLAN : undefined}
-            />
+            <ToastProvider>
+              <AlertWatcher />
+              <Shell
+                theme={theme}
+                themeChoice={themeChoice}
+                setTheme={setTheme}
+                leaveLAN={lanSession ? leaveLAN : undefined}
+              />
+            </ToastProvider>
             {request?.lanKey && guest ? (
               <LANUnlockDialog close={() => setRequest(null)} unlock={unlockLAN} />
             ) : (
@@ -588,6 +593,7 @@ function Shell({
       >
         <Glyph name="search" size={16} />
       </button>
+      <NotificationBell placement="side" />
       <button
         className="lm-btn ghost small icon"
         onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
@@ -825,6 +831,7 @@ function Shell({
           <BrandMark size={22} />
           <strong>{title}</strong>
           <div className="lm-top-actions">
+            <NotificationBell placement="top" />
             <button
               className="lm-btn ghost small icon"
               onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
