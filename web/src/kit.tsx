@@ -93,13 +93,17 @@ export const panelTypeNames: Record<string, string> = {
   table: '表格',
   alerts: '告警',
   log: '日志',
+  heatmap: '热力图',
+  uptime_bar: '可用率条',
+  sla: 'SLA 预算',
+  markdown: '说明文档',
 }
 
 /* A thumbnail of a board drawn from its real cards, so a page is recognisable before it is opened. */
 export function LayoutPreview({ layout }: { layout?: { type: string; width: number }[] }) {
   const cells = (layout || []).slice(0, 18)
   const tall = (type: string) =>
-    ['line', 'area', 'bar', 'timeline', 'table', 'log', 'alerts', 'status_grid'].includes(type) ? 2 : 1
+    ['line', 'area', 'bar', 'timeline', 'table', 'log', 'alerts', 'status_grid', 'heatmap', 'uptime_bar', 'markdown'].includes(type) ? 2 : 1
   return (
     <div className="layout-preview" aria-hidden="true">
       {cells.length ? (

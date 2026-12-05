@@ -167,7 +167,7 @@ func (c *Config) preserveDashboards(previous *Config) {
 
 type DashboardPanel struct {
 	ID       string   `yaml:"id" json:"id" jsonschema:"minLength=1,pattern=^[a-z0-9-]+$"`
-	Type     string   `yaml:"type" json:"type" jsonschema:"enum=stat,enum=gauge,enum=trend,enum=line,enum=area,enum=bar,enum=toplist,enum=pie,enum=status_grid,enum=timeline,enum=table,enum=alerts,enum=log" jsonschema_description:"stat/gauge 一行 value；trend/line/area 列 ts,value（line/area 可加 series）；bar/toplist/pie 列 label,value；status_grid 列 label,state；timeline 列 ts,label,state；alerts 列 summary,severity,state；log 列 ts,message；table 任意列。"`
+	Type     string   `yaml:"type" json:"type" jsonschema:"enum=stat,enum=gauge,enum=trend,enum=line,enum=area,enum=bar,enum=toplist,enum=pie,enum=status_grid,enum=timeline,enum=table,enum=alerts,enum=log,enum=heatmap,enum=uptime_bar,enum=sla,enum=markdown" jsonschema_description:"stat/gauge/sla 一行 value；trend/line/area/heatmap 列 ts,value（line/area 可加 series）；bar/toplist/pie 列 label,value；status_grid 列 label,state；timeline/uptime_bar 列 ts,label,state；alerts 列 summary,severity,state；log 列 ts,message；markdown/table 任意列。"`
 	Title    string   `yaml:"title" json:"title" jsonschema:"minLength=1"`
 	Query    string   `yaml:"query" json:"query" jsonschema:"minLength=1,maxLength=262144"`
 	Width    int      `yaml:"width" json:"width" jsonschema:"minimum=1,maximum=12"`
@@ -185,7 +185,7 @@ type PanelShape struct {
 }
 
 // PanelTypes lists every card type in the order shown to agents.
-var PanelTypes = []string{"stat", "gauge", "trend", "line", "area", "bar", "toplist", "pie", "status_grid", "timeline", "table", "alerts", "log"}
+var PanelTypes = []string{"stat", "gauge", "trend", "line", "area", "bar", "toplist", "pie", "status_grid", "timeline", "table", "alerts", "log", "heatmap", "uptime_bar", "sla", "markdown"}
 
 // DashboardThemes and DashboardIcons are the presentation choices a page may name.
 var (

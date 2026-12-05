@@ -12,15 +12,19 @@ import (
 )
 
 func ValidatePanelResult(kind string, result rules.QueryResult) error {
-	shown, numeric := kind, kind == "gauge"
+	shown, numeric := kind, kind == "gauge" || kind == "sla"
 	// Newer card types share the result contract of an existing one.
 	switch kind {
-	case "area", "trend":
+	case "area", "trend", "heatmap":
 		kind = "line"
 	case "pie", "toplist":
 		kind = "bar"
-	case "gauge":
+	case "gauge", "sla":
 		kind = "stat"
+	case "uptime_bar":
+		kind = "timeline"
+	case "markdown":
+		kind = "table"
 	}
 	required := map[string][]string{"timeline": {"ts", "label", "state"}, "stat": {"value"}, "line": {"ts", "value"}, "bar": {"label", "value"}, "status_grid": {"label", "state"}, "table": {}, "alerts": {"summary", "severity", "state"}, "log": {"ts", "message"}}
 	columns, known := required[kind]

@@ -14,6 +14,10 @@ export type DashboardPanelType =
   | 'table'
   | 'alerts'
   | 'log'
+  | 'heatmap'
+  | 'uptime_bar'
+  | 'sla'
+  | 'markdown'
 export type DashboardPanelDefinition = {
   id: string
   type: DashboardPanelType

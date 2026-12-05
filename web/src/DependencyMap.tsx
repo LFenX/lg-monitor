@@ -1,8 +1,10 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useMonitorHref } from './shared'
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { downloadText, safeFilename } from './export'
 import { RelationLine, RoleIcon, headPath, relations, roleOf, roles } from './roles'
+import { latencyText, percentText } from './status'
 import { Glyph } from './glyphs'
 import { useCopy } from './kit'
 import { useI18n } from './i18n'
@@ -625,11 +627,24 @@ export function DependencyMap({
   const used = [...new Set(edges.map((edge) => edge.relation))]
   const anyOptional = edges.some((edge) => edge.optional)
   const anyExternal = map.nodes.some((node) => byID.get(node.id)?.externalOf)
+  const markerPrefix = 'dm-head-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_') + '-'
   const scroller = useRef<HTMLDivElement>(null)
+  const dragState = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
+  const [dragging, setDragging] = useState(false)
   const [room, setRoom] = useState(0)
   const [whole, setWhole] = useState(false)
+  const [zoom, setZoom] = useState<number | null>(null)
+  const [search, setSearch] = useState('')
   const { copied, copy } = useCopy()
   const [copiedAs, setCopiedAs] = useState('')
+  const query = search.trim().toLowerCase()
+  const nodeMatches = (id: string) => {
+    if (!query) return true
+    const m = byID.get(id)
+    if (!m) return false
+    const r = roleOf(m)
+    return (m.name + ' ' + m.id + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)
+  }
   // The map shrinks to the width it is given rather than scrolling sideways; only past about half size does it
   // scroll. Small width changes (a scrollbar coming and going) are ignored, so the map never shivers.
   useEffect(() => {
@@ -642,12 +657,15 @@ export function DependencyMap({
     observer.observe(box)
     return () => observer.disconnect()
   }, [])
-  const scale = !whole && room > 0 && map.width > room ? Math.max(0.55, room / map.width) : 1
+  const fitScale = !whole && room > 0 && map.width > room ? Math.max(0.55, room / map.width) : 1
+  const scale = zoom ?? fitScale
+  const zoomBy = (delta: number) =>
+    setZoom((prev) => Math.max(0.35, Math.min(2.2, Math.round(((prev ?? fitScale) + delta) * 20) / 20)))
   // A map still wider than its box opens centred, so the top service is in view on a phone.
   useEffect(() => {
     const box = scroller.current
-    if (box) box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2)
-  }, [map.width, scale])
+    if (box && zoom === null) box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2)
+  }, [map.width, scale, zoom])
   useEffect(() => {
     if (!whole) return
     const key = (event: KeyboardEvent) => event.key === 'Escape' && setWhole(false)
@@ -658,9 +676,71 @@ export function DependencyMap({
     copy(relationsText(monitors, ids, label, format))
     setCopiedAs(format)
   }
+  const exportSVG = () => {
+    const esc = (s: string) =>
+      s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+    const stateColor = (st: string) => (st === 'down' ? '#dc3545' : st === 'up' ? '#248f54' : '#d4891a')
+    const edgeLines = map.edges
+      .map((edge) => {
+        const down =
+          byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
+        const dash = edge.relation === 'part' ? '4 4' : edge.optional ? '5 4' : ''
+        return `<path d="${esc(edge.path)}" fill="none" stroke="${down ? '#dc3545' : '#8a8880'}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''} />`
+      })
+      .join('\n  ')
+    const nodeBoxes = map.nodes
+      .map((node) => {
+        const m = byID.get(node.id)
+        if (!m) return ''
+        const st = stateColor(m.state)
+        const sub = [
+          roles[roleOf(m)]?.name || m.kind,
+          m.uptime != null ? percentText(m.uptime) : '',
+          m.latencyMs != null ? latencyText(m.latencyMs) : '',
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        return `<g transform="translate(${node.x},${node.y})"><rect width="${nodeWidth}" height="${nodeHeight}" rx="12" fill="#ffffff" stroke="${st}" stroke-width="1.5" /><circle cx="16" cy="${nodeHeight / 2}" r="4.5" fill="${st}" /><text x="30" y="24" font-family="system-ui,sans-serif" font-size="13" font-weight="600" fill="#141413">${esc(m.name)}</text><text x="30" y="42" font-family="system-ui,sans-serif" font-size="11" fill="#73726c">${esc(sub)}</text></g>`
+      })
+      .join('\n  ')
+    const labelNodes = labels
+      .map(
+        (item) =>
+          `<text x="${item.at[0].toFixed(1)}" y="${item.at[1].toFixed(1)}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#5c5a54">${esc(item.text)}</text>`,
+      )
+      .join('\n  ')
+    const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${map.width}" height="${map.height}" viewBox="0 0 ${map.width} ${map.height}">\n  <rect width="100%" height="100%" fill="#faf9f5" />\n  ${edgeLines}\n  ${labelNodes}\n  ${nodeBoxes}\n</svg>\n`
+    downloadText(safeFilename(label || 'dependency-map', 'svg'), svg, 'image/svg+xml;charset=utf-8')
+  }
   return (
     <figure className="dm" aria-label={label} data-whole={whole || undefined}>
       <div className="dm-tools" role="toolbar" aria-label="关系图操作">
+        {map.nodes.length >= 4 && (
+          <input
+            type="search"
+            className="dm-search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="高亮节点…"
+            aria-label="高亮关系图节点"
+          />
+        )}
+        <span className="dm-zoom" role="group" aria-label="缩放">
+          <button type="button" onClick={() => zoomBy(-0.15)} title="缩小" aria-label="缩小关系图">
+            −
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(null)}
+            title="适配宽度（Ctrl + 滚轮缩放）"
+            aria-label="重置缩放"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <button type="button" onClick={() => zoomBy(0.15)} title="放大" aria-label="放大关系图">
+            +
+          </button>
+        </span>
         <button
           onClick={() => copyAs('markdown')}
           title="复制成 Markdown：服务表、关系表和 mermaid 图，可直接交给 Agent"
@@ -672,24 +752,58 @@ export function DependencyMap({
           <Glyph name={copied && copiedAs === 'text' ? 'check' : 'copy'} size={13} />
           {copied && copiedAs === 'text' ? '已复制' : '文本'}
         </button>
-        {(scale < 1 || whole) && (
-          <button onClick={() => setWhole((value) => !value)} aria-pressed={whole}>
-            <Glyph name={whole ? 'close' : 'eye'} size={13} />
-            {whole ? '退出全屏' : '全屏查看'}
-          </button>
-        )}
+        <button type="button" onClick={exportSVG} title="导出为矢量 SVG 图片">
+          <Glyph name="download" size={13} />
+          SVG
+        </button>
+        <button type="button" onClick={() => setWhole((value) => !value)} aria-pressed={whole}>
+          <Glyph name={whole ? 'minimize' : 'expand'} size={13} />
+          {whole ? '退出全屏' : '全屏查看'}
+        </button>
       </div>
-      <div className="dm-scroll" ref={scroller}>
+      <div
+        className="dm-scroll"
+        data-dragging={dragging || undefined}
+        ref={scroller}
+        onWheel={(event) => {
+          if (!event.ctrlKey && !event.metaKey) return
+          event.preventDefault()
+          zoomBy(event.deltaY < 0 ? 0.1 : -0.1)
+        }}
+        onMouseDown={(event) => {
+          if (event.button !== 0) return
+          if ((event.target as HTMLElement | null)?.closest('a, button, input')) return
+          const box = scroller.current
+          if (!box) return
+          dragState.current = { x: event.clientX, y: event.clientY, left: box.scrollLeft, top: box.scrollTop }
+          setDragging(true)
+        }}
+        onMouseMove={(event) => {
+          const state = dragState.current
+          const box = scroller.current
+          if (!state || !box) return
+          box.scrollLeft = state.left - (event.clientX - state.x)
+          box.scrollTop = state.top - (event.clientY - state.y)
+        }}
+        onMouseUp={() => {
+          dragState.current = null
+          setDragging(false)
+        }}
+        onMouseLeave={() => {
+          dragState.current = null
+          setDragging(false)
+        }}
+      >
         <div
           className="dm-fit"
-          style={scale < 1 ? { width: map.width * scale, height: map.height * scale } : undefined}
+          style={scale !== 1 ? { width: map.width * scale, height: map.height * scale } : undefined}
         >
           <div
             className="dm-canvas"
             style={{
               width: map.width,
               height: map.height,
-              transform: scale < 1 ? 'scale(' + scale + ')' : undefined,
+              transform: scale !== 1 ? 'scale(' + scale + ')' : undefined,
             }}
           >
             <svg className="dm-edges" width={map.width} height={map.height} aria-hidden="true">
@@ -697,7 +811,7 @@ export function DependencyMap({
                 {(Object.keys(relations) as Relation[]).map((relation) => (
                   <marker
                     key={relation}
-                    id={'dm-head-' + relation}
+                    id={markerPrefix + relation}
                     className="dm-head"
                     data-relation={relation}
                     data-head={relations[relation].head}
@@ -714,13 +828,17 @@ export function DependencyMap({
               </defs>
               {map.edges.map((edge, index) => {
                 const meta = edge.relation === 'part' ? undefined : relations[edge.relation]
-                const head = meta ? `url(#dm-head-${edge.relation})` : undefined
+                const head = meta ? `url(#${markerPrefix}${edge.relation})` : undefined
+                const failing =
+                  byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
+                const searchDim = !!query && !nodeMatches(edge.from) && !nodeMatches(edge.to)
                 return (
                   <g
-                    key={edge.from + '>' + edge.to + ':' + edge.relation}
+                    key={edge.from + '>' + edge.to + ':' + edge.relation + ':' + index}
                     className="dm-link"
                     data-relation={edge.relation}
-                    data-dim={lit(edge, index) ? undefined : ''}
+                    data-failing={failing || undefined}
+                    data-dim={!lit(edge, index) || searchDim ? '' : undefined}
                     onMouseEnter={() => setLine(index)}
                     onMouseLeave={() => setLine(undefined)}
                   >
@@ -737,6 +855,7 @@ export function DependencyMap({
                       data-relation={edge.relation}
                       data-dash={meta?.dash}
                       data-optional={edge.optional || undefined}
+                      data-failing={failing || undefined}
                       d={edge.path}
                       markerEnd={head}
                       markerStart={meta?.both ? head : undefined}
@@ -745,15 +864,16 @@ export function DependencyMap({
                 )
               })}
             </svg>
-            {labels.map((item) => {
+            {labels.map((item, idx) => {
               const edge = map.edges[item.edge]
+              const searchDim = !!query && !nodeMatches(edge.from) && !nodeMatches(edge.to)
               return (
                 <span
-                  key={'label' + edge.from + '>' + edge.to + ':' + edge.relation}
+                  key={'label' + edge.from + '>' + edge.to + ':' + edge.relation + ':' + idx}
                   className="dm-label"
                   data-relation={edge.relation}
                   data-optional={edge.optional || undefined}
-                  data-dim={lit(edge, item.edge) ? undefined : ''}
+                  data-dim={!lit(edge, item.edge) || searchDim ? '' : undefined}
                   style={{ left: item.at[0], top: item.at[1], maxWidth: labelMax }}
                   title={item.text}
                 >
@@ -787,7 +907,8 @@ export function DependencyMap({
                     data-state={state}
                     data-focus={node.id === focus || undefined}
                     data-outside={outside || undefined}
-                    data-dim={near(node.id) ? undefined : ''}
+                    data-dim={!near(node.id) || (!!query && !nodeMatches(node.id)) ? '' : undefined}
+                    data-hit={query && nodeMatches(node.id) ? '' : undefined}
                     data-alone={touching(node.id) ? undefined : ''}
                     onMouseEnter={() => setActive(node.id)}
                     onMouseLeave={() => setActive(undefined)}
@@ -804,7 +925,17 @@ export function DependencyMap({
                           : locked
                             ? t('lanRestrictedService')
                             : roles[role].name}
-                        {locked || remote ? '' : outside ? ' · 在别的面板' : monitor.parent ? ' · 子服务' : ''}
+                        {locked || remote
+                          ? ''
+                          : outside
+                            ? ' · 在别的面板'
+                            : monitor.latencyMs != null
+                              ? ' · ' + latencyText(monitor.latencyMs)
+                              : monitor.uptime != null
+                                ? ' · ' + percentText(monitor.uptime)
+                                : monitor.parent
+                                  ? ' · 子服务'
+                                  : ''}
                       </small>
                     </span>
                     <i

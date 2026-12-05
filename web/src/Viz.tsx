@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { display, level, parts } from './format'
 import type { Unit } from './format'
 
@@ -102,9 +102,11 @@ export function Trend({
   label,
 }: { points: [number, number | null][]; label: string } & Limits) {
   const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const known = points.filter((point): point is [number, number] => typeof point[1] === 'number')
   const last = known.length ? known[known.length - 1][1] : null
-  const [figure, suffix] = parts(last, unit)
+  const active = hoverIdx != null && known[hoverIdx] ? known[hoverIdx] : null
+  const [figure, suffix] = parts(active ? active[1] : last, unit)
   let low = Math.min(...known.map((point) => point[1])),
     high = Math.max(...known.map((point) => point[1]))
   if (!known.length) low = high = 0
@@ -126,7 +128,23 @@ export function Trend({
         {suffix && <small>{suffix}</small>}
       </div>
       {known.length > 1 && (
-        <svg viewBox="0 0 300 58" preserveAspectRatio="none" role="img" aria-label={label + ' 趋势'}>
+        <svg
+          viewBox="0 0 300 58"
+          preserveAspectRatio="none"
+          role="img"
+          aria-label={label + ' 趋势'}
+          onMouseMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect()
+            if (!rect.width) return
+            const ts = from + ((e.clientX - rect.left) / rect.width) * (to - from)
+            let best = 0
+            for (let i = 1; i < known.length; i++) {
+              if (Math.abs(known[i][0] - ts) < Math.abs(known[best][0] - ts)) best = i
+            }
+            setHoverIdx(best)
+          }}
+          onMouseLeave={() => setHoverIdx(null)}
+        >
           <defs>
             <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stopColor="var(--tone, var(--c1))" stopOpacity="0.38" />
@@ -141,6 +159,17 @@ export function Trend({
             strokeWidth="2"
             vectorEffect="non-scaling-stroke"
           />
+          {active && (
+            <line
+              x1={x(active[0])}
+              x2={x(active[0])}
+              y1="0"
+              y2="58"
+              stroke="var(--accent)"
+              strokeOpacity="0.55"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
         </svg>
       )}
     </div>
@@ -291,6 +320,102 @@ export function Timeline({
         <span>{clock(from)}</span>
         <span>{clock(to)}</span>
       </div>
+    </div>
+  )
+}
+
+export function Heatmap({
+  points,
+  unit,
+  label,
+}: {
+  points: [number, number | null][]
+  unit?: Unit
+  label: string
+}) {
+  const sorted = [...points].sort((a, b) => a[0] - b[0]).slice(-96)
+  const vals = sorted.map((p) => p[1]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+  const min = vals.length ? Math.min(...vals) : 0
+  const max = vals.length ? Math.max(...vals) : 1
+  const span = Math.max(0.0001, max - min)
+  return (
+    <div className="viz-heatmap" role="img" aria-label={label + ' 热力图'}>
+      <div className="viz-heatmap-grid">
+        {sorted.map(([ts, val], idx) => {
+          const valid = typeof val === 'number' && Number.isFinite(val)
+          const ratio = valid ? Math.max(0.12, Math.min(1, (val - min) / span)) : 0
+          const timeText = Number.isFinite(new Date(ts).getTime())
+            ? new Date(ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+            : String(ts)
+          return (
+            <i
+              key={`${ts}-${idx}`}
+              style={valid ? { background: 'var(--c1)', opacity: Number(ratio.toFixed(2)) } : undefined}
+              title={`${timeText} · ${valid ? display(val, unit) : '无数据'}`}
+            />
+          )
+        })}
+      </div>
+      <div className="viz-heatmap-legend">
+        <span>低 ({display(min, unit)})</span>
+        <span>高 ({display(max, unit)})</span>
+      </div>
+    </div>
+  )
+}
+
+export function SLAWidget({ value, target = 99.9 }: { value: unknown; target?: number }) {
+  const num = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null
+  const budget = 100 - target
+  const used = num == null ? 0 : Math.max(0, 100 - num)
+  const remainPct = num == null ? 100 : Math.max(0, Math.min(100, ((budget - used) / Math.max(0.0001, budget)) * 100))
+  const tone = num == null ? 'none' : num >= target ? (remainPct < 30 ? 'warn' : 'up') : 'down'
+  return (
+    <div className="viz-sla" data-tone={tone}>
+      <div className="viz-sla-top">
+        <b>{num == null ? '—' : num.toFixed(2) + '%'}</b>
+        <span className="lm-sla-pill" data-tone={tone}>
+          {num == null ? '待统计' : tone === 'down' ? '超出预算' : `余量 ${remainPct.toFixed(0)}%`}
+        </span>
+      </div>
+      <div className="lm-sla-bar" data-tone={tone}>
+        <i style={{ width: remainPct + '%' }} />
+      </div>
+      <small className="muted">目标 {target}% · 消耗 {num == null ? '—' : used.toFixed(3)}%</small>
+    </div>
+  )
+}
+
+export function UptimeBar({ rows }: { rows: [number, string, string][] }) {
+  const byLabel = new Map<string, [number, string][]>()
+  for (const [ts, label, state] of [...rows].sort((a, b) => a[0] - b[0])) {
+    const arr = byLabel.get(label) || []
+    arr.push([ts, state])
+    byLabel.set(label, arr)
+  }
+  return (
+    <div className="viz-ubar">
+      {[...byLabel.entries()].slice(0, 12).map(([name, pts]) => {
+        const up = pts.filter((p) => p[1] === 'up').length
+        const pct = pts.length ? ((up / pts.length) * 100).toFixed(1) + '%' : '—'
+        return (
+          <div key={name} className="viz-ubar-row">
+            <div className="viz-ubar-head">
+              <span title={name}>{name}</span>
+              <b>{pct}</b>
+            </div>
+            <div className="viz-ubar-pills">
+              {pts.slice(-48).map(([ts, st], idx) => (
+                <i
+                  key={`${ts}-${idx}`}
+                  data-state={st}
+                  title={`${new Date(ts).toLocaleString()} · ${stateNames[st] || st}`}
+                />
+              ))}
+            </div>
+          </div>
+        )
+      })}
     </div>
   )
 }

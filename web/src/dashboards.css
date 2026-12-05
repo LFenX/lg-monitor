@@ -76,3 +76,123 @@
     var(--s1),
     0 0 0 0.5px var(--sep-2);
 }
+
+/* New U33-20 widgets: heatmap, sla, uptime_bar, markdown, enhanced log panel */
+.viz-heatmap {
+  display: grid;
+  gap: 8px;
+}
+.viz-heatmap-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(14px, 1fr));
+  gap: 3px;
+}
+.viz-heatmap-grid i {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  background: var(--track);
+}
+.viz-heatmap-legend {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--muted);
+}
+.viz-sla {
+  display: grid;
+  gap: 8px;
+  padding: 6px 0;
+}
+.viz-sla-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.viz-sla-top b {
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+.viz-ubar {
+  display: grid;
+  gap: 10px;
+}
+.viz-ubar-row {
+  display: grid;
+  gap: 4px;
+}
+.viz-ubar-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+}
+.viz-ubar-pills {
+  display: flex;
+  gap: 2px;
+  height: 16px;
+}
+.viz-ubar-pills i {
+  flex: 1 1 0;
+  border-radius: 3px;
+  background: var(--track);
+}
+.viz-ubar-pills i[data-state='up'] {
+  background: var(--up);
+}
+.viz-ubar-pills i[data-state='down'] {
+  background: var(--down);
+}
+.viz-ubar-pills i[data-state='unknown'] {
+  background: var(--pending);
+}
+.viz-markdown {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--text-2);
+}
+.viz-markdown h1,
+.viz-markdown h2,
+.viz-markdown h3 {
+  margin: 0.6em 0 0.3em;
+  color: var(--text);
+}
+.viz-markdown p {
+  margin: 0.4em 0;
+}
+.viz-log-wrap {
+  display: grid;
+  gap: 8px;
+}
+.viz-log-search {
+  max-width: 260px;
+  height: 30px;
+  padding: 2px 10px;
+  font-size: 12px;
+}
+.viz-log-lvl[data-tone='bad'] {
+  background: var(--down-soft);
+  color: var(--down-ink);
+}
+.viz-log-lvl[data-tone='warn'] {
+  background: var(--pending-soft);
+  color: var(--pending-ink);
+}
+.viz-log-lvl[data-tone='info'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.viz-log-copy {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.viz-log-copy:hover {
+  color: var(--text);
+  background: var(--fill);
+}

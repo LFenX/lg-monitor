@@ -673,17 +673,19 @@ function Me() {
       {open && (
         <div className="lm-me-menu" role="menu" aria-label={en ? 'My account' : '我的账户'}>
           <div className="lm-me-card">
-            <span
+            <button
+              type="button"
               className="lm-me-face"
               data-busy={busy || undefined}
-              style={{ cursor: 'pointer' }}
+              aria-label={en ? 'Change avatar' : '更换头像'}
+              style={{ cursor: 'pointer', border: 0, padding: 0, background: 'transparent' }}
               onClick={() => {
                 setOpen(false)
                 gate('config', en ? 'Change avatar' : '换头像', () => setPicking(true))
               }}
             >
               <Avatar value={lan.avatar} seed={lan.fingerprint} size={40} />
-            </span>
+            </button>
             <span className="lm-me-text">
               <b>{lan.name}</b>
               {cloudStatus?.loggedIn && cloudStatus.email && (
@@ -742,9 +744,9 @@ function Me() {
               <Glyph name="refresh" size={15} />
               {busy ? (en ? 'Shuffling…' : '正在换…') : t('startRandomAvatar')}
             </button>
-            <a role="menuitem" {...boardLink('#/lan', () => setOpen(false))}>
-              <Glyph name="edit" size={15} />
-              {t('startEditProfile')}
+            <a role="menuitem" {...boardLink('#/settings/general', () => setOpen(false))}>
+              <Glyph name="settings" size={15} />
+              {t('settingsTitle')}
             </a>
             <a role="menuitem" {...boardLink('#/lan', () => setOpen(false))}>
               <Glyph name="lan" size={15} />
@@ -1001,14 +1003,57 @@ export function StartPage() {
       <i className="lm-start-glow" aria-hidden="true" />
       <header className="lm-start-head">
         <span className="lm-start-left">
-          <span className="lm-start-brand" onClick={triple}>
+          <button
+            type="button"
+            className="lm-start-brand"
+            style={{ border: 0, padding: 0, background: 'transparent', font: 'inherit', color: 'inherit', cursor: 'pointer' }}
+            onClick={triple}
+            aria-label="lgmon"
+          >
             <BrandMark size={28} />
             <Wordmark />
             <Signature />
-          </span>
+          </button>
           <Credits />
         </span>
         <span className="lm-start-tools">
+          {data?.pause?.paused && (
+            <a
+              className="lm-start-lang"
+              style={{
+                background: 'var(--pending-soft)',
+                color: 'var(--pending-ink)',
+                borderColor: 'var(--amber-border, var(--line))',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+              }}
+              {...boardLink('#/settings/notifications')}
+              title={lang === 'en' ? 'Notifications paused — click to manage' : '告警通知已暂停，点击管理'}
+            >
+              <Glyph name="bellOff" size={13} />
+              {lang === 'en' ? 'Muted' : '免打扰'}
+            </a>
+          )}
+          <button
+            type="button"
+            className="lm-start-lang"
+            onClick={() => {
+              const cur = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
+              const next = cur === 'dark' ? 'light' : 'dark'
+              document.documentElement.dataset.theme = next
+              try {
+                localStorage.setItem('lgmon-theme', next)
+              } catch {
+                /* Ignore storage refusal. */
+              }
+            }}
+            title={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
+            aria-label={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
+          >
+            <Glyph name={document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'} size={13} />
+          </button>
           <button
             type="button"
             className="lm-start-lang"

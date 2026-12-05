@@ -118,9 +118,13 @@
             "timeline",
             "table",
             "alerts",
-            "log"
+            "log",
+            "heatmap",
+            "uptime_bar",
+            "sla",
+            "markdown"
           ],
-          "description": "stat/gauge 一行 value；trend/line/area 列 ts,value（line/area 可加 series）；bar/toplist/pie 列 label,value；status_grid 列 label,state；timeline 列 ts,label,state；alerts 列 summary,severity,state；log 列 ts,message；table 任意列。"
+          "description": "stat/gauge/sla 一行 value；trend/line/area/heatmap 列 ts,value（line/area 可加 series）；bar/toplist/pie 列 label,value；status_grid 列 label,state；timeline/uptime_bar 列 ts,label,state；alerts 列 summary,severity,state；log 列 ts,message；markdown/table 任意列。"
         },
         "title": {
           "type": "string",

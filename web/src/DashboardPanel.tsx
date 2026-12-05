@@ -1,13 +1,17 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useState } from 'react'
+import ReactMarkdown from 'react-markdown'
 import { Chart } from './Chart'
 import type { ChartSeries } from './Chart'
 import { DashboardBar } from './DashboardBar'
 import type { DashboardPanelDefinition, PanelResult } from './dashboard'
+import { copyText } from './export'
 import { chartUnit } from './format'
+import { useToast } from './toast'
 import type { Query } from './types'
 import { Badge, Empty, ErrorNotice, Panel } from './ui'
-import { Donut, Gauge, Stat, TopList, Timeline, Trend } from './Viz'
+import { Donut, Gauge, Heatmap, SLAWidget, Stat, TopList, Timeline, Trend, UptimeBar } from './Viz'
 import './dashboards.css'
 
 export function DashboardPanel({
@@ -54,6 +58,76 @@ export function DashboardPanel({
   )
 }
 
+function formatSafeTime(raw: unknown): string {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return raw == null ? '—' : String(raw)
+  const d = new Date(raw)
+  return Number.isFinite(d.getTime()) ? d.toLocaleString() : String(raw)
+}
+
+function LogPanel({ data }: { data: PanelResult }) {
+  const toast = useToast()
+  const [filter, setFilter] = useState('')
+  const tsIdx = data.columns.indexOf('ts')
+  const lvlIdx = data.columns.indexOf('level')
+  const msgIdx = data.columns.indexOf('message')
+  const q = filter.trim().toLowerCase()
+  const rows = q
+    ? data.rows.filter((row) =>
+        [msgIdx >= 0 ? row[msgIdx] : '', lvlIdx >= 0 ? row[lvlIdx] : '']
+          .join(' ')
+          .toLowerCase()
+          .includes(q),
+      )
+    : data.rows
+  return (
+    <div className="viz-log-wrap">
+      {data.rows.length > 5 && (
+        <input
+          type="search"
+          className="lm-input viz-log-search"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="过滤日志关键词或级别…"
+          aria-label="过滤日志"
+        />
+      )}
+      <ol className="dashboard-log">
+        {rows.map((row, i) => {
+          const level = lvlIdx >= 0 ? cell(row[lvlIdx]) : ''
+          const tone = /err|crit|fatal/i.test(level)
+            ? 'bad'
+            : /warn/i.test(level)
+              ? 'warn'
+              : /info/i.test(level)
+                ? 'info'
+                : undefined
+          const message = String(msgIdx >= 0 ? row[msgIdx] : '')
+          return (
+            <li key={i}>
+              <time>{formatSafeTime(tsIdx >= 0 ? row[tsIdx] : null)}</time>
+              {lvlIdx >= 0 && (
+                <span className="soft-label viz-log-lvl" data-tone={tone}>
+                  {level}
+                </span>
+              )}
+              <pre>{message}</pre>
+              <button
+                type="button"
+                className="viz-log-copy"
+                title="复制此行日志"
+                aria-label="复制日志"
+                onClick={() => void copyText(message).then((ok) => ok && toast.info('已复制日志'))}
+              >
+                复制
+              </button>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
 function cell(value: unknown) {
   return value == null ? '—' : typeof value === 'object' ? JSON.stringify(value) : String(value)
 }
@@ -75,6 +149,45 @@ function Contents({
   switch (panel.type) {
     case 'stat':
       return <Stat value={get(data.rows[0], 'value')} {...limits} />
+    case 'sla':
+      return <SLAWidget value={get(data.rows[0], 'value')} target={panel.warn ?? 99.9} />
+    case 'heatmap':
+      return (
+        <Heatmap
+          label={panel.title}
+          unit={panel.unit}
+          points={data.rows.map((row): [number, number | null] => [
+            get(row, 'ts') as number,
+            number(get(row, 'value')),
+          ])}
+        />
+      )
+    case 'uptime_bar':
+      return (
+        <UptimeBar
+          rows={data.rows.map((row): [number, string, string] => [
+            get(row, 'ts') as number,
+            String(get(row, 'label')),
+            String(get(row, 'state')),
+          ])}
+        />
+      )
+    case 'markdown': {
+      const col =
+        index('markdown') >= 0
+          ? index('markdown')
+          : index('content') >= 0
+            ? index('content')
+            : index('text') >= 0
+              ? index('text')
+              : 0
+      const md = data.rows.map((row) => cell(row[col])).join('\n\n')
+      return (
+        <div className="viz-markdown">
+          <ReactMarkdown>{md}</ReactMarkdown>
+        </div>
+      )
+    }
     case 'gauge':
       return <Gauge value={get(data.rows[0], 'value')} max={panel.max} label={panel.title} {...limits} />
     case 'trend':
@@ -164,17 +277,7 @@ function Contents({
         </ul>
       )
     case 'log':
-      return (
-        <ol className="dashboard-log">
-          {data.rows.map((row, i) => (
-            <li key={i}>
-              <time>{new Date(get(row, 'ts') as number).toLocaleString()}</time>
-              {index('level') >= 0 && <span className="soft-label">{cell(get(row, 'level'))}</span>}
-              <pre>{String(get(row, 'message'))}</pre>
-            </li>
-          ))}
-        </ol>
-      )
+      return <LogPanel data={data} />
   }
   return (
     <div className="table-scroll">
