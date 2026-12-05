@@ -785,17 +785,19 @@
   color: var(--muted);
   pointer-events: none;
 }
-.lm-btool-search input {
+.lm-btool-search input.lm-input {
   width: 196px;
-  padding: 5px 10px 5px 28px;
+  min-width: 0;
+  padding: 5px 10px 5px 30px;
   font-size: 12.5px;
-  height: 32px;
+  height: 30px;
+  box-sizing: border-box;
 }
 @media (max-width: 640px) {
   .lm-btool-search {
     width: 100%;
   }
-  .lm-btool-search input {
+  .lm-btool-search input.lm-input {
     width: 100%;
   }
 }
@@ -848,11 +850,15 @@
 .lm-fchip[data-tone='warn']:not([aria-pressed='true']) {
   color: var(--pending-ink);
 }
-.lm-btool-sel {
+select.lm-input.lm-btool-sel {
   width: auto;
+  min-width: 0;
+  max-width: 185px;
+  flex: 0 0 auto;
   height: 30px;
   padding: 0 26px 0 9px;
   font-size: 12px;
+  box-sizing: border-box;
 }
 
 .lm-bsections {

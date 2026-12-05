@@ -3331,6 +3331,9 @@ select.lm-input {
   appearance: none;
   -webkit-appearance: none;
   padding-right: 28px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   background-image: var(--chevron);
   background-repeat: no-repeat;
   background-position: right 9px center;

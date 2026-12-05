@@ -509,8 +509,8 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
                 disabled={guest || !draft.enabled}
                 onChange={(e) => patch({ quietMode: e.target.value as 'silent' | 'suppress' })}
               >
-                <option value="silent">静默收入通知中心（不弹窗、不响铃）</option>
-                <option value="suppress">直接跳过（仅记入发送日志）</option>
+                <option value="silent">静默收入通知中心（不响铃）</option>
+                <option value="suppress">直接跳过（仅记入日志）</option>
               </select>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, alignSelf: 'end', paddingBottom: 8, fontSize: 12.5 }}>

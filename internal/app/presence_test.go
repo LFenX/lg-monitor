@@ -59,7 +59,8 @@ func TestAutomaticOfflineNotificationRemainsPendingUntilChannelConfigured(t *tes
 		}
 	}()
 	ticker := receiveRuntime(t, f.clock.created)
-	f.clock.tick(ticker, time.Second)
+	// Advance past the monitor's startup reconnect grace window (U33-03) before expecting offline evaluation.
+	f.clock.tick(ticker, config.FailureConfirmation+time.Second)
 	for {
 		alerts, err := f.db.ActiveAlerts(ctx)
 		if err != nil {

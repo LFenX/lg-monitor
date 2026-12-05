@@ -443,28 +443,33 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
   }
   const q = search.trim().toLowerCase()
   const dir = sortAsc ? 1 : -1
+  const numVal = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
   const sortedContainers = useMemo(() => {
     const list = q ? containers.filter((c) => c.name.toLowerCase().includes(q)) : containers
-    return [...list].sort((a, b) =>
-      sortBy === 'name'
-        ? a.name.localeCompare(b.name) * dir
-        : sortBy === 'cpu'
-          ? (a.cpuPercent - b.cpuPercent) * dir
-          : (a.memoryUsed - b.memoryUsed) * dir,
-    )
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name') return a.name.localeCompare(b.name) * dir
+      if (sortBy === 'cpu') {
+        const diff = (numVal(a.cpuPercent) - numVal(b.cpuPercent)) * dir
+        return diff || numVal(b.memoryUsed) - numVal(a.memoryUsed)
+      }
+      return (numVal(a.memoryUsed) - numVal(b.memoryUsed)) * dir || a.name.localeCompare(b.name)
+    })
   }, [containers, q, sortBy, dir])
   const sortedPrograms = useMemo(() => {
     const base = usage?.top || []
     const list = q
       ? base.filter((p) => (p.displayName || p.name + ' ' + (p.detail || '')).toLowerCase().includes(q))
       : base
-    return [...list].sort((a, b) =>
-      sortBy === 'name'
-        ? (a.displayName || a.name).localeCompare(b.displayName || b.name) * dir
-        : sortBy === 'cpu'
-          ? (a.cpuPercent - b.cpuPercent) * dir
-          : (a.rss - b.rss) * dir,
-    )
+    return [...list].sort((a, b) => {
+      const na = a.displayName || a.name
+      const nb = b.displayName || b.name
+      if (sortBy === 'name') return na.localeCompare(nb) * dir
+      if (sortBy === 'cpu') {
+        const diff = (numVal(a.cpuPercent) - numVal(b.cpuPercent)) * dir
+        return diff || numVal(b.rss) - numVal(a.rss)
+      }
+      return (numVal(a.rss) - numVal(b.rss)) * dir || na.localeCompare(nb)
+    })
   }, [usage?.top, q, sortBy, dir])
   const maxMem = Math.max(
     1,
