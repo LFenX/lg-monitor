@@ -3,7 +3,14 @@
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { Avatar } from './avatar'
 import { BoardMap, ServiceCards, ServiceList, Stats, groupItems } from './Board'
-import { Glyph } from './glyphs'
+import {
+  BoardViewSwitcher,
+  ServiceMatrix,
+  ServiceMetricsWall,
+  ServiceTable,
+  parseBoardLayout,
+} from './BoardViews'
+import type { BoardLayout } from './BoardViews'
 import { useI18n } from './i18n'
 import { ago } from './kit'
 import { PageLoading } from './loading'
@@ -44,7 +51,22 @@ function cloudShared(view: CloudBoardView, t: Translate): Shared {
 export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardId: string }) {
   const { api, pulse, now } = useApp()
   const { t } = useI18n()
-  const [layout, setLayout] = useState<'list' | 'cards' | 'map'>('list')
+  const storageKey = `lgmon-cloud-layout-${deviceId}-${boardId}`
+  const [layout, setLayout] = useState<BoardLayout>(() => {
+    try {
+      return parseBoardLayout(localStorage.getItem(storageKey) || '')
+    } catch {
+      return 'list'
+    }
+  })
+  const chooseLayout = (next: BoardLayout) => {
+    setLayout(next)
+    try {
+      localStorage.setItem(storageKey, next)
+    } catch {
+      /* Ignore storage restrictions. */
+    }
+  }
 
   const resource = useResource(
     (signal) =>
@@ -102,20 +124,7 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
             </p>
           </div>
           <div className="lm-actions">
-            <div className="lm-seg" role="group" aria-label={t('boardDisplayMode')}>
-              <button aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>
-                <Glyph name="list" size={15} />
-                {t('viewList')}
-              </button>
-              <button aria-pressed={layout === 'cards'} onClick={() => setLayout('cards')}>
-                <Glyph name="cards" size={15} />
-                {t('viewCards')}
-              </button>
-              <button aria-pressed={layout === 'map'} onClick={() => setLayout('map')}>
-                <Glyph name="graph" size={15} />
-                {t('viewMap')}
-              </button>
-            </div>
+            <BoardViewSwitcher layout={layout} onChange={chooseLayout} />
           </div>
         </header>
         <Stats board={view.board} />
@@ -123,6 +132,12 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
           <BoardMap board={view.board} remote />
         ) : layout === 'cards' ? (
           <ServiceCards groups={groups} board={view.board} />
+        ) : layout === 'table' ? (
+          <ServiceTable groups={groups} />
+        ) : layout === 'matrix' ? (
+          <ServiceMatrix groups={groups} />
+        ) : layout === 'metrics' ? (
+          <ServiceMetricsWall groups={groups} />
         ) : (
           <ServiceList groups={groups} forceOpen={false} />
         )}

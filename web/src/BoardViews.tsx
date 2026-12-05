@@ -1,0 +1,523 @@
+/* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
+
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { Glyph, kindName } from './glyphs'
+import type { GlyphName } from './glyphs'
+import { useI18n } from './i18n'
+import { ago } from './kit'
+import { RoleIcon, roleOf, roles } from './roles'
+import { useMonitorHref } from './shared'
+import { useApp } from './state'
+import {
+  Beats,
+  Dot,
+  EntryLink,
+  UptimePill,
+  healthText,
+  latencyText,
+  ownIssue,
+  percentText,
+  rowSlots,
+  severity,
+} from './status'
+import type { BoardView, Monitor } from './types'
+import './board-views.css'
+
+export type BoardLayout = 'list' | 'cards' | 'table' | 'matrix' | 'metrics' | 'map'
+
+export function parseBoardLayout(saved: string): BoardLayout {
+  return saved === 'cards' ||
+    saved === 'table' ||
+    saved === 'matrix' ||
+    saved === 'metrics' ||
+    saved === 'map'
+    ? saved
+    : 'list'
+}
+
+export function BoardViewSwitcher({
+  layout,
+  onChange,
+  includeMap = true,
+}: {
+  layout: BoardLayout
+  onChange: (next: BoardLayout) => void
+  includeMap?: boolean
+}) {
+  const { t, lang } = useI18n()
+  const en = lang === 'en'
+  const items: { id: BoardLayout; glyph: GlyphName; label: string }[] = [
+    { id: 'list', glyph: 'list', label: t('viewList') },
+    { id: 'cards', glyph: 'cards', label: t('viewCards') },
+    { id: 'table', glyph: 'table', label: en ? 'Table' : '表格' },
+    { id: 'matrix', glyph: 'grid', label: en ? 'Matrix' : '矩阵' },
+    { id: 'metrics', glyph: 'activity', label: en ? 'Wall' : '指标墙' },
+    ...(includeMap ? [{ id: 'map' as const, glyph: 'graph' as const, label: t('viewMap') }] : []),
+  ]
+  return (
+    <div className="lm-seg lm-view-seg" role="group" aria-label={t('boardDisplayMode')}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-pressed={layout === item.id}
+          aria-label={item.label}
+          title={item.label}
+          onClick={() => onChange(item.id)}
+        >
+          <Glyph name={item.glyph} size={15} />
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
+
+type GroupItem = { item: Monitor; below: Monitor[] }
+
+type FlatRow = { item: Monitor; depth: number }
+
+function flattenGroups(groups: GroupItem[]): FlatRow[] {
+  const out: FlatRow[] = []
+  for (const group of groups) {
+    out.push({ item: group.item, depth: 0 })
+    for (const child of group.below) {
+      out.push({ item: child, depth: child.depth || 1 })
+    }
+  }
+  return out
+}
+
+type TableSortKey = 'severity' | 'name' | 'uptime' | 'uptime7d' | 'latency' | 'checked'
+
+export function ServiceTable({ groups }: { groups: GroupItem[] }) {
+  const { now } = useApp()
+  const { lang } = useI18n()
+  const en = lang === 'en'
+  const href = useMonitorHref()
+  const [sortKey, setSortKey] = useState<TableSortKey>('severity')
+  const [asc, setAsc] = useState(true)
+
+  const toggleSort = (key: TableSortKey) => {
+    if (sortKey === key) setAsc((v) => !v)
+    else {
+      setSortKey(key)
+      setAsc(key === 'name' || key === 'severity' || key === 'uptime' || key === 'uptime7d')
+    }
+  }
+
+  const rows = useMemo(() => {
+    const flat = flattenGroups(groups)
+    if (sortKey === 'severity' && asc) return flat
+    const dir = asc ? 1 : -1
+    return [...flat].sort((a, b) => {
+      switch (sortKey) {
+        case 'severity':
+          return (severity(a.item.state) - severity(b.item.state)) * dir
+        case 'name':
+          return a.item.name.localeCompare(b.item.name) * dir
+        case 'uptime':
+          return ((a.item.uptime ?? -1) - (b.item.uptime ?? -1)) * dir
+        case 'uptime7d':
+          return ((a.item.uptime7d ?? -1) - (b.item.uptime7d ?? -1)) * dir
+        case 'latency':
+          return ((a.item.latencyMs ?? -1) - (b.item.latencyMs ?? -1)) * dir
+        case 'checked':
+          return ((a.item.hosts[0]?.ts ?? 0) - (b.item.hosts[0]?.ts ?? 0)) * dir
+      }
+    })
+  }, [groups, sortKey, asc])
+
+  const indicator = (key: TableSortKey) => (sortKey === key ? (asc ? '↑' : '↓') : '')
+  const tsNow = now()
+
+  return (
+    <div className="lm-btable-wrap">
+      <table className="lm-btable" aria-label={en ? 'Services table' : '服务表格视图'}>
+        <thead>
+          <tr>
+            <th>
+              <button type="button" data-active={sortKey === 'severity'} onClick={() => toggleSort('severity')}>
+                {en ? 'State' : '状态'} {indicator('severity')}
+              </button>
+            </th>
+            <th>
+              <button type="button" data-active={sortKey === 'name'} onClick={() => toggleSort('name')}>
+                {en ? 'Service' : '服务名称'} {indicator('name')}
+              </button>
+            </th>
+            <th>{en ? 'Kind / Host' : '类型 / 主机'}</th>
+            <th className="num">
+              <button type="button" data-active={sortKey === 'uptime'} onClick={() => toggleSort('uptime')}>
+                {en ? '24h Uptime' : '24h 可用率'} {indicator('uptime')}
+              </button>
+            </th>
+            <th className="num">
+              <button type="button" data-active={sortKey === 'uptime7d'} onClick={() => toggleSort('uptime7d')}>
+                7d {indicator('uptime7d')}
+              </button>
+            </th>
+            <th className="num">
+              <button type="button" data-active={sortKey === 'latency'} onClick={() => toggleSort('latency')}>
+                {en ? 'Latency' : '响应'} {indicator('latency')}
+              </button>
+            </th>
+            <th className="num">
+              <button type="button" data-active={sortKey === 'checked'} onClick={() => toggleSort('checked')}>
+                {en ? 'Last check' : '最近检查'} {indicator('checked')}
+              </button>
+            </th>
+            <th className="num">{en ? 'Actions' : '操作'}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ item, depth }) => {
+            const role = roleOf(item)
+            const host = item.hosts[0]
+            const issue = ownIssue(item) || (item.state === 'down' ? host?.reason : '')
+            const pct = item.uptime == null ? null : Math.max(0, Math.min(100, item.uptime))
+            const showIndent = sortKey === 'severity' && asc && depth > 0
+            return (
+              <tr
+                key={item.id}
+                data-state={item.state}
+                onClick={() => {
+                  window.location.hash = href(item.id)
+                }}
+              >
+                <td style={{ whiteSpace: 'nowrap' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Dot state={item.state} />
+                    <span className="small">{healthText[item.state]}</span>
+                  </span>
+                </td>
+                <td>
+                  <div
+                    className="lm-btable-name"
+                    style={showIndent ? { paddingLeft: Math.min(depth, 4) * 16 } : undefined}
+                  >
+                    {showIndent && <span className="lm-btable-branch" aria-hidden="true" />}
+                    <RoleIcon role={role} size={22} title={roles[role].name} />
+                    <div>
+                      <a href={href(item.id)} onClick={(e) => e.stopPropagation()}>
+                        {item.name}
+                      </a>
+                      <span className="lm-btable-sub" data-bad={!!issue || undefined}>
+                        {issue || item.description || item.watching.join(' · ') || '—'}
+                      </span>
+                    </div>
+                  </div>
+                </td>
+                <td className="small muted" style={{ whiteSpace: 'nowrap' }}>
+                  {kindName[item.kind] || item.kind}
+                  {host?.hostname ? ` · ${host.hostname}` : ''}
+                </td>
+                <td className="num">
+                  <span className="lm-btable-bar" data-state={item.state}>
+                    <i>
+                      <b style={{ width: (pct ?? 0) + '%' }} />
+                    </i>
+                    <UptimePill value={item.uptime} state={item.state} />
+                  </span>
+                </td>
+                <td className="num small muted">{percentText(item.uptime7d)}</td>
+                <td className="num small">{item.latencyMs != null ? latencyText(item.latencyMs) : '—'}</td>
+                <td className="num small muted">{host?.ts ? ago(host.ts, tsNow) : '—'}</td>
+                <td className="num" onClick={(e) => e.stopPropagation()}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <EntryLink href={item.entry} name={item.name} />
+                    <a className="lm-btn ghost small" href={href(item.id)}>
+                      {en ? 'Detail' : '详情'}
+                    </a>
+                  </span>
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
+  const { now } = useApp()
+  const { lang } = useI18n()
+  const href = useMonitorHref()
+  const rows = useMemo(() => flattenGroups(groups), [groups])
+  const tsNow = now()
+
+  return (
+    <div className="lm-matrix" role="list" aria-label={lang === 'en' ? 'Status matrix' : '状态矩阵视图'}>
+      {rows.map(({ item }) => {
+        const host = item.hosts[0]
+        const issue = ownIssue(item) || (item.state === 'down' ? host?.reason : '')
+        return (
+          <a key={item.id} href={href(item.id)} className="lm-mtile" data-state={item.state} role="listitem">
+            <div className="lm-mtile-top">
+              <Dot state={item.state} />
+              <strong>{item.name}</strong>
+            </div>
+            <div className="lm-mtile-foot">
+              <b>{item.uptime != null ? percentText(item.uptime) : healthText[item.state]}</b>
+              <span>{item.latencyMs != null ? latencyText(item.latencyMs) : kindName[item.kind]}</span>
+            </div>
+            <span className="lm-mtile-tip" role="tooltip">
+              <strong>{item.name}</strong>
+              <span>
+                {healthText[item.state]} · {kindName[item.kind]}
+                {host?.hostname ? ` · ${host.hostname}` : ''}
+              </span>
+              {issue ? (
+                <span style={{ color: 'var(--down-ink)' }}>{issue}</span>
+              ) : (
+                <span style={{ color: 'var(--muted)' }}>{item.watching.join(' · ')}</span>
+              )}
+              <span style={{ color: 'var(--muted)' }}>
+                {host?.ts ? `${ago(host.ts, tsNow)}检查` : '等待首次检查'}
+              </span>
+            </span>
+          </a>
+        )
+      })}
+    </div>
+  )
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (!sorted.length) return 0
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))
+  return sorted[idx]
+}
+
+function MetricSpark({
+  points,
+  nowMs,
+  state,
+}: {
+  points: { ts: number; ms: number }[]
+  nowMs: number
+  state: Monitor['state']
+}) {
+  const gradId = 'mwall-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
+  const width = 240
+  const height = 54
+  const from = nowMs - 24 * 3600 * 1000
+  const maxMs = Math.max(1, ...points.map((p) => p.ms)) * 1.18
+  const avg = points.reduce((sum, p) => sum + p.ms, 0) / points.length
+  const x = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / Math.max(1, nowMs - from)) * width))
+  const y = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / maxMs) * (height - 8) - 2))
+  const stroke = state === 'down' ? 'var(--down)' : state === 'unknown' ? 'var(--pending)' : 'var(--up-ink)'
+
+  if (points.length === 1) {
+    const px = x(points[0].ts)
+    const py = y(points[0].ms)
+    return (
+      <svg className="lm-mcard-svg" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+        <line x1={0} x2={width} y1={py} y2={py} stroke={stroke} strokeDasharray="3 3" strokeOpacity="0.45" />
+        <circle cx={px} cy={py} r={3.5} fill={stroke} />
+      </svg>
+    )
+  }
+
+  const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.ts).toFixed(1)} ${y(p.ms).toFixed(1)}`).join(' ')
+  const area = `${line} L${x(points[points.length - 1].ts).toFixed(1)} ${height} L${x(points[0].ts).toFixed(1)} ${height} Z`
+  const avgY = y(avg)
+
+  return (
+    <svg className="lm-mcard-svg" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={stroke} stopOpacity="0.24" />
+          <stop offset="100%" stopColor={stroke} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <line x1={0} x2={width} y1={avgY} y2={avgY} stroke="var(--muted)" strokeOpacity="0.35" strokeDasharray="3 3" />
+      <path d={area} fill={`url(#${gradId})`} />
+      <path d={line} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
+  const { now } = useApp()
+  const { lang } = useI18n()
+  const href = useMonitorHref()
+  const rows = useMemo(() => flattenGroups(groups), [groups])
+  const tsNow = now()
+
+  return (
+    <div className="lm-mwall" role="list" aria-label={lang === 'en' ? 'Metrics wall' : '指标墙视图'}>
+      {rows.map(({ item }) => {
+        const pts = item.latency || []
+        const sorted = pts.map((p) => p.ms).sort((a, b) => a - b)
+        const avg = sorted.length ? sorted.reduce((s, v) => s + v, 0) / sorted.length : null
+        const p95 = sorted.length ? percentile(sorted, 95) : null
+        const role = roleOf(item)
+        return (
+          <a key={item.id} href={href(item.id)} className="lm-mcard" data-state={item.state} role="listitem">
+            <div className="lm-mcard-head">
+              <Dot state={item.state} />
+              <RoleIcon role={role} size={18} />
+              <strong>{item.name}</strong>
+              <UptimePill value={item.uptime} state={item.state} />
+            </div>
+            <div className="lm-mcard-kpi">
+              <span>{item.latencyMs != null ? latencyText(item.latencyMs) : percentText(item.uptime)}</span>
+              <small>
+                {avg != null && p95 != null
+                  ? `均值 ${latencyText(avg)} · P95 ${latencyText(p95)}`
+                  : kindName[item.kind]}
+              </small>
+            </div>
+            {pts.length > 0 ? (
+              <MetricSpark points={pts} nowMs={tsNow} state={item.state} />
+            ) : (
+              <div style={{ padding: '14px 0 8px' }}>
+                <Beats slots={rowSlots(item.beats, tsNow, item.beatSlots)} liveState={item.state} />
+              </div>
+            )}
+            <div className="lm-mcard-meta">
+              <span>{item.hosts[0]?.hostname || kindName[item.kind]}</span>
+              <span>{item.hosts[0]?.ts ? ago(item.hosts[0].ts, tsNow) + '检查' : '等待检查'}</span>
+            </div>
+          </a>
+        )
+      })}
+    </div>
+  )
+}
+
+export function WallboardOverlay({
+  board,
+  layout,
+  onLayout,
+  onExit,
+  children,
+}: {
+  board: BoardView
+  layout: BoardLayout
+  onLayout: (next: BoardLayout) => void
+  onExit: () => void
+  children: ReactNode
+}) {
+  const { boardList } = useApp()
+  const { lang } = useI18n()
+  const en = lang === 'en'
+  const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour12: false }))
+  const [rotateSec, setRotateSec] = useState<number>(0)
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setClock(new Date().toLocaleTimeString([], { hour12: false }))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const exitRef = useRef(onExit)
+  exitRef.current = onExit
+
+  useEffect(() => {
+    const enter = document.documentElement.requestFullscreen
+    let enteredNative = false
+    if (enter && !document.fullscreenElement) {
+      void Promise.resolve(enter.call(document.documentElement))
+        .then(() => {
+          enteredNative = true
+        })
+        .catch(() => undefined)
+    }
+    const onFsChange = () => {
+      if (enteredNative && !document.fullscreenElement) exitRef.current()
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        exitRef.current()
+      }
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      window.removeEventListener('keydown', onKey)
+      if (document.fullscreenElement && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => undefined)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!rotateSec || boardList.length < 2) return
+    const timer = setInterval(() => {
+      const idx = boardList.findIndex((b) => b.id === board.id)
+      const next = boardList[(idx + 1) % boardList.length]
+      if (next) window.location.hash = '#/boards/' + encodeURIComponent(next.id)
+    }, rotateSec * 1000)
+    return () => clearInterval(timer)
+  }, [rotateSec, boardList, board.id])
+
+  const stats = board.summary
+  const avgUptime = useMemo(() => {
+    const vals = board.items.map((i) => i.uptime).filter((v): v is number => typeof v === 'number')
+    if (!vals.length) return null
+    return vals.reduce((s, v) => s + v, 0) / vals.length
+  }, [board.items])
+
+  return createPortal(
+    <div className="lm-wallboard" role="region" aria-label={board.name + ' 大屏模式'}>
+      <header className="lm-wb-head">
+        <div className="lm-wb-title">
+          <Dot state={stats.down > 0 ? 'down' : stats.up > 0 ? 'up' : 'unknown'} />
+          <h1>{board.name}</h1>
+          <span className="lm-wb-clock">{clock}</span>
+        </div>
+
+        <div className="lm-wb-kpis">
+          <span className="lm-wb-kpi" data-tone="up">
+            {en ? 'Up' : '正常'} <b>{stats.up}</b>
+          </span>
+          <span className="lm-wb-kpi" data-tone={stats.down > 0 ? 'down' : undefined}>
+            {en ? 'Down' : '异常'} <b>{stats.down}</b>
+          </span>
+          {stats.unknown > 0 && (
+            <span className="lm-wb-kpi" data-tone="warn">
+              {en ? 'Waiting' : '等待'} <b>{stats.unknown}</b>
+            </span>
+          )}
+          {avgUptime != null && (
+            <span className="lm-wb-kpi">
+              24h <b>{percentText(avgUptime)}</b>
+            </span>
+          )}
+        </div>
+
+        <div className="lm-wb-controls">
+          <BoardViewSwitcher layout={layout} onChange={onLayout} />
+          {boardList.length > 1 && (
+            <select
+              className="lm-input"
+              style={{ width: 'auto', padding: '5px 28px 5px 10px', fontSize: 12.5 }}
+              aria-label={en ? 'Auto-rotate boards' : '自动轮播面板'}
+              value={rotateSec}
+              onChange={(e) => setRotateSec(Number(e.target.value))}
+            >
+              <option value={0}>{en ? 'Rotate: Off' : '轮播：关'}</option>
+              <option value={15}>{en ? 'Rotate: 15s' : '每 15 秒轮播'}</option>
+              <option value={30}>{en ? 'Rotate: 30s' : '每 30 秒轮播'}</option>
+              <option value={60}>{en ? 'Rotate: 60s' : '每 60 秒轮播'}</option>
+            </select>
+          )}
+          <button type="button" className="lm-btn small" onClick={onExit}>
+            <Glyph name="minimize" size={15} />
+            {en ? 'Exit' : '退出大屏'}
+          </button>
+        </div>
+      </header>
+      <div className="lm-wb-body">{children}</div>
+    </div>,
+    document.body,
+  )
+}

@@ -65,6 +65,13 @@ const paths = {
   cloud: 'M6 15.5h8.5a3 3 0 0 0 .5-5.95A4.5 4.5 0 0 0 6.4 8.4a3.3 3.3 0 0 0-.4 7.1z',
   mail: 'M3.5 5.5h13v9h-13zM4 6l6 4.8L16 6',
   user: 'M10 10a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM4.5 16.5a5.5 5.5 0 0 1 11 0',
+  table: 'M3.5 5h13v10h-13zM3.5 8.5h13M3.5 12h13M8 8.5v6.5',
+  grid: 'M3.5 3.5h3.5v3.5H3.5zM8.25 3.5h3.5v3.5h-3.5zM13 3.5h3.5v3.5H13zM3.5 8.25h3.5v3.5H3.5zM8.25 8.25h3.5v3.5h-3.5zM13 8.25h3.5v3.5H13zM3.5 13h3.5v3.5H3.5zM8.25 13h3.5v3.5h-3.5zM13 13h3.5v3.5H13z',
+  activity: 'M2.5 10h3l2-5.5 3 11 2.2-5.5h4.8',
+  expand: 'M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4',
+  minimize: 'M8 4v4H4M12 4v4h4M8 16v-4H4M12 16v-4h4',
+  pin: 'M7 4.5h6l-1 4.5 2 2v1H6v-1l2-2zM10 12v4.5',
+  keyboard: 'M3 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM5.5 9h.01M8.5 9h.01M11.5 9h.01M14.5 9h.01M7 11.5h6',
 } as const
 
 export type GlyphName = keyof typeof paths

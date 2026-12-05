@@ -4,6 +4,15 @@ import { lazy, memo, Suspense, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { AddService, AgentAdd } from './AddService'
 import { AgentCard, AgentCompactPrompt } from './AgentCard'
+import {
+  BoardViewSwitcher,
+  ServiceMatrix,
+  ServiceMetricsWall,
+  ServiceTable,
+  WallboardOverlay,
+  parseBoardLayout,
+} from './BoardViews'
+import type { BoardLayout } from './BoardViews'
 import { CardGallery, ServiceCard, styleOf } from './cards'
 
 const BoardDependencyMap = lazy(() =>
@@ -36,7 +45,7 @@ import type { BoardView, CardStyle, Monitor } from './types'
 import { ExternalNote, ExternalSection, externalGraph } from './External'
 
 type Group = { item: Monitor; below: Monitor[] }
-type Layout = 'list' | 'cards' | 'map'
+type Layout = BoardLayout
 
 function remembered(key: string) {
   try {
@@ -501,10 +510,8 @@ export function BoardPage({ id }: { id: string }) {
     }
   }
   const gate = useGate()
-  const [layout, setLayout] = useState<Layout>(() => {
-    const saved = remembered('lgmon-layout-' + id)
-    return saved === 'cards' || saved === 'map' ? saved : 'list'
-  })
+  const [layout, setLayout] = useState<Layout>(() => parseBoardLayout(remembered('lgmon-layout-' + id)))
+  const [wallboard, setWallboard] = useState(false)
   const [dialog, setDialog] = useState<'' | 'add' | 'manual' | 'edit' | 'remove' | 'cards'>('')
   const [filter, setFilter] = useState('')
   const [adopting, setAdopting] = useState(false)
@@ -541,20 +548,18 @@ export function BoardPage({ id }: { id: string }) {
         </div>
         <div className="lm-actions">
           {(!empty || !!board.graph?.length) && (
-            <div className="lm-seg" role="group" aria-label={t('boardDisplayMode')}>
-              <button aria-pressed={layout === 'list'} onClick={() => choose('list')}>
-                <Glyph name="list" size={15} />
-                {t('viewList')}
+            <>
+              <BoardViewSwitcher layout={layout} onChange={choose} />
+              <button
+                type="button"
+                className="lm-btn ghost icon"
+                title="大屏 / TV 全屏模式"
+                aria-label="大屏模式"
+                onClick={() => setWallboard(true)}
+              >
+                <Glyph name="expand" size={16} />
               </button>
-              <button aria-pressed={layout === 'cards'} onClick={() => choose('cards')}>
-                <Glyph name="cards" size={15} />
-                {t('viewCards')}
-              </button>
-              <button aria-pressed={layout === 'map'} onClick={() => choose('map')}>
-                <Glyph name="graph" size={15} />
-                {t('viewMap')}
-              </button>
-            </div>
+            </>
           )}
           {!guest && (
             <button className="lm-btn primary" onClick={() => setDialog('add')}>
@@ -666,8 +671,36 @@ export function BoardPage({ id }: { id: string }) {
               }
               more={() => setDialog('cards')}
             />
+          ) : layout === 'table' ? (
+            <ServiceTable groups={shown} />
+          ) : layout === 'matrix' ? (
+            <ServiceMatrix groups={shown} />
+          ) : layout === 'metrics' ? (
+            <ServiceMetricsWall groups={shown} />
           ) : (
             <ServiceList groups={shown} forceOpen={!!filter.trim()} />
+          )}
+          {wallboard && (
+            <WallboardOverlay
+              board={board}
+              layout={layout}
+              onLayout={choose}
+              onExit={() => setWallboard(false)}
+            >
+              {layout === 'map' ? (
+                <BoardMap board={board} />
+              ) : layout === 'cards' ? (
+                <ServiceCards groups={shown} board={board} />
+              ) : layout === 'table' ? (
+                <ServiceTable groups={shown} />
+              ) : layout === 'matrix' ? (
+                <ServiceMatrix groups={shown} />
+              ) : layout === 'metrics' ? (
+                <ServiceMetricsWall groups={shown} />
+              ) : (
+                <ServiceList groups={shown} forceOpen={!!filter.trim()} />
+              )}
+            </WallboardOverlay>
           )}
           {layout !== 'map' && <ExternalSection board={board} />}
         </>
