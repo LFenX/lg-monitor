@@ -711,10 +711,9 @@
   filter: brightness(1.06);
 }
 .lm-beat-tip {
-  position: absolute;
-  bottom: calc(100% + 7px);
-  transform: translateX(-50%);
-  z-index: 60;
+  position: fixed;
+  transform: translate(-50%, -100%);
+  z-index: 1300;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -757,4 +756,168 @@
 .lm-beat-tip-body span {
   color: var(--muted);
   font-size: 10.8px;
+}
+
+/* Board filter / sort / group / pin / export toolbar */
+.lm-btool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0 0 14px;
+}
+.lm-btool-left,
+.lm-btool-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.lm-btool-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.lm-btool-search > svg {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.lm-btool-search input {
+  width: 196px;
+  padding: 5px 10px 5px 28px;
+  font-size: 12.5px;
+  height: 32px;
+}
+@media (max-width: 640px) {
+  .lm-btool-search {
+    width: 100%;
+  }
+  .lm-btool-search input {
+    width: 100%;
+  }
+}
+.lm-btool-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.lm-fchip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+.lm-fchip span {
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.lm-fchip:hover {
+  border-color: var(--line-2);
+  background: var(--fill);
+}
+.lm-fchip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+.lm-fchip[aria-pressed='true'] span {
+  color: var(--accent);
+}
+.lm-fchip[data-tone='down']:not([aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--down) 35%, var(--line));
+  color: var(--down-ink);
+}
+.lm-fchip[data-tone='down']:not([aria-pressed='true']) span {
+  color: var(--down-ink);
+}
+.lm-fchip[data-tone='warn']:not([aria-pressed='true']) {
+  color: var(--pending-ink);
+}
+.lm-btool-sel {
+  width: auto;
+  height: 30px;
+  padding: 0 26px 0 9px;
+  font-size: 12px;
+}
+
+.lm-bsections {
+  display: grid;
+  gap: 18px;
+}
+.lm-bsection-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-2);
+}
+.lm-bsection-head small {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lm-filter-empty {
+  padding: 36px 18px;
+  border: 1px dashed var(--line-2);
+  border-radius: 14px;
+  text-align: center;
+  color: var(--muted);
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+}
+.lm-filter-empty p {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+/* Subtle pin button in ServiceRow */
+.lm-pin-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.lm-row:hover .lm-pin-btn,
+.lm-row:focus-within .lm-pin-btn,
+.lm-pin-btn[data-pinned='true'] {
+  opacity: 1;
+}
+.lm-pin-btn:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+.lm-pin-btn[data-pinned='true'] {
+  color: var(--accent);
 }

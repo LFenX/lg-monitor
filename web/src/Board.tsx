@@ -5,6 +5,16 @@ import type { KeyboardEvent, MouseEvent } from 'react'
 import { AddService, AgentAdd } from './AddService'
 import { AgentCard, AgentCompactPrompt } from './AgentCard'
 import {
+  BoardToolbar,
+  defaultBoardFilter,
+  filterAndSortGroups,
+  hasActiveBoardFilter,
+  readPinnedMonitors,
+  sectionizeGroups,
+  writePinnedMonitors,
+} from './BoardToolbar'
+import type { BoardFilterState } from './BoardToolbar'
+import {
   BoardViewSwitcher,
   ServiceMatrix,
   ServiceMetricsWall,
@@ -117,6 +127,8 @@ export const ServiceRow = memo(function ServiceRow({
   toggle,
   guides = [],
   last = false,
+  pinned = false,
+  onTogglePin,
 }: {
   item: Monitor
   depth?: number
@@ -126,6 +138,8 @@ export const ServiceRow = memo(function ServiceRow({
   /* For each level above this row, whether that level's line still runs on below it. */
   guides?: boolean[]
   last?: boolean
+  pinned?: boolean
+  onTogglePin?: () => void
 }) {
   const { now } = useApp()
   const { t } = useI18n()
@@ -190,6 +204,22 @@ export const ServiceRow = memo(function ServiceRow({
             {label}
           </a>
           <EntryLink href={item.entry} name={item.name} />
+          {onTogglePin && (
+            <button
+              type="button"
+              className="lm-pin-btn"
+              data-pinned={pinned || undefined}
+              aria-pressed={pinned}
+              aria-label={(pinned ? '取消置顶 ' : '置顶 ') + item.name}
+              title={pinned ? '取消置顶' : '置顶到前面'}
+              onClick={(event) => {
+                event.stopPropagation()
+                onTogglePin()
+              }}
+            >
+              <Glyph name="pin" size={12} />
+            </button>
+          )}
         </span>
         <span className="lm-row-sub">{subtitle(item, childCount, t)}</span>
       </div>
@@ -213,8 +243,29 @@ export const ServiceRow = memo(function ServiceRow({
   )
 })
 
-export function ServiceList({ groups, forceOpen }: { groups: Group[]; forceOpen: boolean }) {
+export function ServiceList({
+  groups,
+  forceOpen,
+  expandOverride,
+  pins,
+  onTogglePin,
+}: {
+  groups: Group[]
+  forceOpen: boolean
+  expandOverride?: { mode: 'all' | 'none'; seq: number }
+  pins?: Set<string>
+  onTogglePin?: (id: string) => void
+}) {
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
+  const [lastSeq, setLastSeq] = useState(0)
+  if (expandOverride && expandOverride.seq !== lastSeq) {
+    setLastSeq(expandOverride.seq)
+    const next: Record<string, boolean> = {}
+    for (const g of groups) {
+      if (g.below.length) next[g.item.id] = expandOverride.mode === 'all'
+    }
+    setToggled(next)
+  }
   return (
     <div className="lm-list" role="list" aria-label="服务列表">
       {groups.map(({ item, below }) => {
@@ -227,6 +278,8 @@ export function ServiceList({ groups, forceOpen }: { groups: Group[]; forceOpen:
             item={item}
             childCount={below.length}
             expanded={expanded}
+            pinned={!!pins?.has(item.id)}
+            onTogglePin={onTogglePin ? () => onTogglePin(item.id) : undefined}
             toggle={
               below.length ? () => setToggled((value) => ({ ...value, [item.id]: !expanded })) : undefined
             }
@@ -513,15 +566,31 @@ export function BoardPage({ id }: { id: string }) {
   const [layout, setLayout] = useState<Layout>(() => parseBoardLayout(remembered('lgmon-layout-' + id)))
   const [wallboard, setWallboard] = useState(false)
   const [dialog, setDialog] = useState<'' | 'add' | 'manual' | 'edit' | 'remove' | 'cards'>('')
-  const [filter, setFilter] = useState('')
+  const [filterState, setFilterState] = useState<BoardFilterState>(defaultBoardFilter)
+  const [pinList, setPinList] = useState<string[]>(readPinnedMonitors)
+  const [expandOverride, setExpandOverride] = useState<{ mode: 'all' | 'none'; seq: number }>()
   const [adopting, setAdopting] = useState(false)
+  const pins = useMemo(() => new Set(pinList), [pinList])
+  const togglePin = (serviceId: string) => {
+    setPinList((prev) => {
+      const next = prev.includes(serviceId) ? prev.filter((x) => x !== serviceId) : [serviceId, ...prev]
+      writePinnedMonitors(next)
+      return next
+    })
+  }
+  const updateFilter = (patch: Partial<BoardFilterState>) =>
+    setFilterState((prev) => ({ ...prev, ...patch }))
   const groups = useMemo(() => groupItems(board?.items || []), [board])
-  const shown = useMemo(() => {
-    const words = filter.trim().toLowerCase()
-    if (!words) return groups
-    const hit = (item: Monitor) => (item.name + ' ' + item.watching.join(' ')).toLowerCase().includes(words)
-    return groups.filter((group) => hit(group.item) || group.below.some(hit))
-  }, [groups, filter])
+  const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
+  const shown = useMemo(
+    () => filterAndSortGroups(groups, filterState, pins),
+    [groups, filterState, pins],
+  )
+  const sections = useMemo(
+    () => sectionizeGroups(shown, filterState.groupBy),
+    [shown, filterState.groupBy],
+  )
+  const filteredActive = hasActiveBoardFilter(filterState)
   if (!board)
     return (
       <div className="lm-page">
@@ -635,50 +704,83 @@ export function BoardPage({ id }: { id: string }) {
         <>
           <ExternalNote board={board} />
           <Stats board={board} />
-          {groups.length > 8 && layout !== 'map' && (
-            <div className="lm-toolbar">
-              <input
-                className="lm-input"
-                type="search"
-                placeholder={t('boardFilterPlaceholder')}
-                value={filter}
-                onChange={(event) => setFilter(event.target.value)}
-                aria-label={t('boardFilterPlaceholder')}
-              />
-            </div>
+          {layout !== 'map' && (
+            <BoardToolbar
+              board={board}
+              groups={groups}
+              state={filterState}
+              onChange={updateFilter}
+              pins={pins}
+              showExpand={layout === 'list' && hasChildren}
+              onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
+              onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
+            />
           )}
           {layout === 'map' ? (
             <BoardMap board={board} />
-          ) : layout === 'cards' ? (
-            <ServiceCards
-              groups={shown}
-              board={board}
-              pick={(service, style) =>
-                gate('config', '修改卡片样式', () => {
-                  setActionError('')
-                  const undo = applyStyle({ cards: { [service]: style } })
-                  api
-                    .request('/boards/' + encodeURIComponent(board.id), {
-                      method: 'PUT',
-                      body: JSON.stringify({ cards: { [service]: style } }),
-                    })
-                    .then(refresh)
-                    .catch((err: unknown) => {
-                      undo()
-                      setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
-                    })
-                })
-              }
-              more={() => setDialog('cards')}
-            />
-          ) : layout === 'table' ? (
-            <ServiceTable groups={shown} />
-          ) : layout === 'matrix' ? (
-            <ServiceMatrix groups={shown} />
-          ) : layout === 'metrics' ? (
-            <ServiceMetricsWall groups={shown} />
+          ) : shown.length === 0 ? (
+            <div className="lm-filter-empty">
+              <p>没有符合当前筛选条件的服务</p>
+              {filteredActive && (
+                <button
+                  type="button"
+                  className="lm-btn small"
+                  onClick={() => setFilterState(defaultBoardFilter)}
+                >
+                  清除筛选
+                </button>
+              )}
+            </div>
           ) : (
-            <ServiceList groups={shown} forceOpen={!!filter.trim()} />
+            <div className={filterState.groupBy === 'none' ? undefined : 'lm-bsections'}>
+              {sections.map((section) => (
+                <section key={section.key} className={section.label ? 'lm-bsection' : undefined}>
+                  {section.label && (
+                    <h2 className="lm-bsection-head">
+                      <span>{section.label}</span>
+                      <small>{section.groups.length}</small>
+                    </h2>
+                  )}
+                  {layout === 'cards' ? (
+                    <ServiceCards
+                      groups={section.groups}
+                      board={board}
+                      pick={(service, style) =>
+                        gate('config', '修改卡片样式', () => {
+                          setActionError('')
+                          const undo = applyStyle({ cards: { [service]: style } })
+                          api
+                            .request('/boards/' + encodeURIComponent(board.id), {
+                              method: 'PUT',
+                              body: JSON.stringify({ cards: { [service]: style } }),
+                            })
+                            .then(refresh)
+                            .catch((err: unknown) => {
+                              undo()
+                              setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
+                            })
+                        })
+                      }
+                      more={() => setDialog('cards')}
+                    />
+                  ) : layout === 'table' ? (
+                    <ServiceTable groups={section.groups} />
+                  ) : layout === 'matrix' ? (
+                    <ServiceMatrix groups={section.groups} />
+                  ) : layout === 'metrics' ? (
+                    <ServiceMetricsWall groups={section.groups} />
+                  ) : (
+                    <ServiceList
+                      groups={section.groups}
+                      forceOpen={!!filterState.query.trim() || filterState.status === 'down'}
+                      expandOverride={expandOverride}
+                      pins={pins}
+                      onTogglePin={guest ? undefined : togglePin}
+                    />
+                  )}
+                </section>
+              ))}
+            </div>
           )}
           {wallboard && (
             <WallboardOverlay
@@ -698,7 +800,7 @@ export function BoardPage({ id }: { id: string }) {
               ) : layout === 'metrics' ? (
                 <ServiceMetricsWall groups={shown} />
               ) : (
-                <ServiceList groups={shown} forceOpen={!!filter.trim()} />
+                <ServiceList groups={shown} forceOpen={!!filterState.query.trim()} />
               )}
             </WallboardOverlay>
           )}

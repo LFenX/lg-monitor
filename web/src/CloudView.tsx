@@ -1,8 +1,16 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { Avatar } from './avatar'
 import { BoardMap, ServiceCards, ServiceList, Stats, groupItems } from './Board'
+import {
+  BoardToolbar,
+  defaultBoardFilter,
+  filterAndSortGroups,
+  hasActiveBoardFilter,
+  sectionizeGroups,
+} from './BoardToolbar'
+import type { BoardFilterState } from './BoardToolbar'
 import {
   BoardViewSwitcher,
   ServiceMatrix,
@@ -23,6 +31,8 @@ import type { CloudBoardView } from './types'
 type Translate = ReturnType<typeof useI18n>['t']
 
 const ServicePage = lazy(() => import('./Service').then((v) => ({ default: v.ServicePage })))
+const EMPTY_PINS = new Set<string>()
+const LAST_CLOUD_BOARD_PREFIX = 'lgmon-cloud-last-board:'
 
 export function cloudBoardHref(deviceId: string, boardId: string) {
   return '#/cloud/' + encodeURIComponent(deviceId) + '/boards/' + encodeURIComponent(boardId)
@@ -30,6 +40,27 @@ export function cloudBoardHref(deviceId: string, boardId: string) {
 
 export function cloudMonitorHref(deviceId: string, monitorId: string) {
   return '#/cloud/' + encodeURIComponent(deviceId) + '/monitors/' + encodeURIComponent(monitorId)
+}
+
+function rememberCloudBoard(deviceId: string, boardId: string, boardName: string) {
+  try {
+    sessionStorage.setItem(LAST_CLOUD_BOARD_PREFIX + deviceId, JSON.stringify({ id: boardId, name: boardName }))
+  } catch {
+    /* Ignore private storage refusal. */
+  }
+}
+
+function readRememberedCloudBoard(deviceId: string): { id: string; name: string } | null {
+  try {
+    const raw = sessionStorage.getItem(LAST_CLOUD_BOARD_PREFIX + deviceId)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { id?: unknown; name?: unknown }
+    return typeof parsed.id === 'string' && typeof parsed.name === 'string'
+      ? { id: parsed.id, name: parsed.name }
+      : null
+  } catch {
+    return null
+  }
 }
 
 function cloudShared(view: CloudBoardView, t: Translate): Shared {
@@ -59,6 +90,9 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
       return 'list'
     }
   })
+  const [filterState, setFilterState] = useState<BoardFilterState>(defaultBoardFilter)
+  const [expandOverride, setExpandOverride] = useState<{ mode: 'all' | 'none'; seq: number }>()
+
   const chooseLayout = (next: BoardLayout) => {
     setLayout(next)
     try {
@@ -79,7 +113,20 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
   )
 
   const view = resource.value
+  useEffect(() => {
+    if (view) rememberCloudBoard(view.deviceId, view.board.id, view.board.name)
+  }, [view])
+
   const groups = useMemo(() => groupItems(view?.board.items || []), [view])
+  const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
+  const shown = useMemo(
+    () => filterAndSortGroups(groups, filterState, EMPTY_PINS),
+    [groups, filterState],
+  )
+  const sections = useMemo(
+    () => sectionizeGroups(shown, filterState.groupBy),
+    [shown, filterState.groupBy],
+  )
   const shared = useMemo(() => (view ? cloudShared(view, t) : undefined), [view, t])
 
   if (!view || !shared) {
@@ -88,6 +135,9 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
         {resource.error ? (
           <div className="lm-note" data-tone="down">
             {resource.error}
+            <button type="button" className="lm-btn small" onClick={resource.reload}>
+              重试
+            </button>
             <a className="lm-btn small" href="#/">
               {t('cloudBackToBoards')}
             </a>
@@ -100,6 +150,7 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
   }
 
   const updatedAt = view.stateUpdated || view.lastSeen
+  const empty = view.board.items.length === 0
   return (
     <SharedScope value={shared}>
       <div className="lm-page">
@@ -124,22 +175,75 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
             </p>
           </div>
           <div className="lm-actions">
-            <BoardViewSwitcher layout={layout} onChange={chooseLayout} />
+            {(!empty || !!view.board.graph?.length) && (
+              <BoardViewSwitcher layout={layout} onChange={chooseLayout} />
+            )}
           </div>
         </header>
-        <Stats board={view.board} />
-        {layout === 'map' ? (
-          <BoardMap board={view.board} remote />
-        ) : layout === 'cards' ? (
-          <ServiceCards groups={groups} board={view.board} />
-        ) : layout === 'table' ? (
-          <ServiceTable groups={groups} />
-        ) : layout === 'matrix' ? (
-          <ServiceMatrix groups={groups} />
-        ) : layout === 'metrics' ? (
-          <ServiceMetricsWall groups={groups} />
+        {empty ? (
+          <div className="lm-filter-empty">
+            <p>这个云端同步面板里还没有服务。</p>
+          </div>
         ) : (
-          <ServiceList groups={groups} forceOpen={false} />
+          <>
+            <Stats board={view.board} />
+            {layout !== 'map' && (
+              <BoardToolbar
+                board={view.board}
+                groups={groups}
+                state={filterState}
+                onChange={(patch) => setFilterState((prev) => ({ ...prev, ...patch }))}
+                pins={EMPTY_PINS}
+                showExpand={layout === 'list' && hasChildren}
+                onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
+                onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
+              />
+            )}
+            {layout === 'map' ? (
+              <BoardMap board={view.board} remote />
+            ) : shown.length === 0 ? (
+              <div className="lm-filter-empty">
+                <p>没有符合当前筛选条件的服务</p>
+                {hasActiveBoardFilter(filterState) && (
+                  <button
+                    type="button"
+                    className="lm-btn small"
+                    onClick={() => setFilterState(defaultBoardFilter)}
+                  >
+                    清除筛选
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className={filterState.groupBy === 'none' ? undefined : 'lm-bsections'}>
+                {sections.map((section) => (
+                  <section key={section.key} className={section.label ? 'lm-bsection' : undefined}>
+                    {section.label && (
+                      <h2 className="lm-bsection-head">
+                        <span>{section.label}</span>
+                        <small>{section.groups.length}</small>
+                      </h2>
+                    )}
+                    {layout === 'cards' ? (
+                      <ServiceCards groups={section.groups} board={view.board} />
+                    ) : layout === 'table' ? (
+                      <ServiceTable groups={section.groups} />
+                    ) : layout === 'matrix' ? (
+                      <ServiceMatrix groups={section.groups} />
+                    ) : layout === 'metrics' ? (
+                      <ServiceMetricsWall groups={section.groups} />
+                    ) : (
+                      <ServiceList
+                        groups={section.groups}
+                        forceOpen={!!filterState.query.trim() || filterState.status === 'down'}
+                        expandOverride={expandOverride}
+                      />
+                    )}
+                  </section>
+                ))}
+              </div>
+            )}
+          </>
         )}
       </div>
     </SharedScope>
@@ -150,22 +254,29 @@ export function CloudServicePage({ deviceId, monitorId }: { deviceId: string; mo
   const { cloudDevices } = useApp()
   const { t } = useI18n()
   const device = cloudDevices.find((d) => d.id === deviceId)
-  const firstBoard = device?.boards[0]
+  const remembered = readRememberedCloudBoard(deviceId)
+  const matchedBoard =
+    (remembered && device?.boards.find((b) => b.id === remembered.id)) ||
+    device?.boards.find((b) =>
+      (b as { monitors?: string[] }).monitors?.includes(monitorId),
+    ) ||
+    remembered ||
+    device?.boards[0]
   const shared = useMemo<Shared>(
     () => ({
       id: 'cloud:' + deviceId,
-      boardName: firstBoard?.name || device?.name || deviceId,
+      boardName: matchedBoard?.name || device?.name || deviceId,
       ownerName: device?.name || deviceId,
       ownerAvatar: device?.avatar,
       monitors: [],
       apiPrefix: '/cloud/devices/' + encodeURIComponent(deviceId),
-      boardHref: firstBoard ? cloudBoardHref(deviceId, firstBoard.id) : '#/settings/account',
+      boardHref: matchedBoard ? cloudBoardHref(deviceId, matchedBoard.id) : '#/settings/account',
       monitorHref: (id) => cloudMonitorHref(deviceId, id),
       badgeLabel: t('cloudBadge'),
       badgeTitle: t('cloudBadgeTitle', { name: device?.name || deviceId }),
       supportsJobs: true,
     }),
-    [deviceId, device?.name, device?.avatar, firstBoard, t],
+    [deviceId, device?.name, device?.avatar, matchedBoard, t],
   )
   return (
     <SharedScope value={shared}>

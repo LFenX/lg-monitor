@@ -3,6 +3,7 @@
 import { Glyph } from './glyphs'
 import { memo, useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
+import { createPortal } from 'react-dom'
 import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
 
 export const healthText: Record<string, string> = { up: '正常', down: '异常', unknown: '等待', '': '无数据' }
@@ -133,7 +134,7 @@ export const Beats = memo(function Beats({
   label?: string
   liveState?: Health
 }) {
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const [hover, setHover] = useState<{ idx: number; left: number; top: number } | null>(null)
   const entries = slots.map((slot, slotIndex) => {
     const end = slot.from + slot.span
     const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
@@ -176,32 +177,43 @@ export const Beats = memo(function Beats({
           : '')
     return { slot, slotIndex, range, uptime, timed, text, live, note, titleText }
   })
-  const active = hoverIdx != null && hoverIdx >= 0 && hoverIdx < entries.length ? entries[hoverIdx] : null
-  const tipPct =
-    active && entries.length > 1 ? Math.max(10, Math.min(90, (active.slotIndex / (entries.length - 1)) * 100)) : 50
+  const active = hover != null && hover.idx >= 0 && hover.idx < entries.length ? entries[hover.idx] : null
+  const showTip = (slotIndex: number, el: HTMLElement) => {
+    const rect = el.getBoundingClientRect()
+    const clampedLeft = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2))
+    setHover({ idx: slotIndex, left: clampedLeft, top: Math.max(12, rect.top - 8) })
+  }
   return (
     <div
       className="lm-beats"
       data-size={size}
       role="img"
       aria-label={label || '状态历史'}
-      onMouseLeave={() => setHoverIdx(null)}
+      onMouseLeave={() => setHover(null)}
     >
-      {active && (
-        <span className="lm-beat-tip" style={{ left: tipPct + '%' }} aria-hidden="true">
-          <b className="lm-beat-tip-dot" data-state={active.live ? 'down' : active.slot.state || 'none'} />
-          <span className="lm-beat-tip-body">
-            <strong>
-              {active.range}
-              {active.live ? ' · 当前异常' : ''}
-            </strong>
-            <span>
-              {active.text}
-              {active.note ? ' · ' + active.note : ''}
+      {active &&
+        hover &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <span
+            className="lm-beat-tip"
+            style={{ left: hover.left + 'px', top: hover.top + 'px' }}
+            aria-hidden="true"
+          >
+            <b className="lm-beat-tip-dot" data-state={active.live ? 'down' : active.slot.state || 'none'} />
+            <span className="lm-beat-tip-body">
+              <strong>
+                {active.range}
+                {active.live ? ' · 当前异常' : ''}
+              </strong>
+              <span>
+                {active.text}
+                {active.note ? ' · ' + active.note : ''}
+              </span>
             </span>
-          </span>
-        </span>
-      )}
+          </span>,
+          document.body,
+        )}
       {entries.map(({ slot, slotIndex, uptime, timed, live, titleText }) => (
         <i
           key={slot.from}
@@ -210,11 +222,11 @@ export const Beats = memo(function Beats({
           data-history-state={slot.state || 'none'}
           data-uptime={uptime ?? undefined}
           data-timed={timed || undefined}
-          data-hovered={hoverIdx === slotIndex || undefined}
+          data-hovered={hover?.idx === slotIndex || undefined}
           style={uptime == null ? undefined : ({ '--beat-up': uptime + '%' } as CSSProperties)}
           title={titleText}
-          onMouseEnter={() => setHoverIdx(slotIndex)}
-          onPointerDown={() => setHoverIdx(slotIndex)}
+          onMouseEnter={(e) => showTip(slotIndex, e.currentTarget)}
+          onPointerDown={(e) => showTip(slotIndex, e.currentTarget)}
         >
           {slot.segments?.map((segment, index) => {
             const share = segmentUptime(segment)
