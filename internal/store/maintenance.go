@@ -338,36 +338,38 @@ func (s *Store) cleanExpired(ctx context.Context, now int64) error {
 	if err := s.maintenanceBatches(ctx, `DELETE FROM job_events WHERE (job_id,event_id) IN (SELECT job_id,event_id FROM job_events WHERE received_at<? LIMIT 5000)`, now-jobEventRetention.Milliseconds()); err != nil {
 		return err
 	}
-	rawArchivedMax := make(map[string]int64)
-	if archiving {
-		for _, table := range []string{"probe_results", "target_status", "collector_events", "eventlog_events", "inventory_changes"} {
-			effectiveCutoff, dirty, err := s.effectiveRawCleanupCutoff(ctx, table, rawCutoff)
-			if err != nil {
-				return fmt.Errorf("检查 %s 归档水位失败：%w", table, err)
-			}
-			if dirty {
-				continue
-			}
-			maxID, _, err := s.archiveExpiredForTable(ctx, "raw", table, "ts<?", []any{effectiveCutoff}, now)
-			if err != nil {
-				return fmt.Errorf("归档 %s 历史数据失败：%w", table, err)
-			}
-			rawArchivedMax[table] = maxID
-		}
-	}
 	for _, table := range []string{"probe_results", "process_samples", "system_metrics", "disk_metrics", "network_metrics", "script_metrics", "target_status", "collector_events", "eventlog_events", "inventory_snapshots", "inventory_changes"} {
-		maxRowID := int64(-1)
-		skipDelete := false
-		if archiving {
-			if bound, ok := rawArchivedMax[table]; ok {
-				maxRowID = bound
-				skipDelete = bound < 0
-			} else if table == "probe_results" || table == "target_status" || table == "collector_events" || table == "eventlog_events" || table == "inventory_changes" {
-				// Rollup dirty blocked archiving; cleanRawTableBounded will also observe dirty=true and skip.
-				skipDelete = true
+		needsArchive := archiving && (table == "probe_results" || table == "target_status" || table == "collector_events" || table == "eventlog_events" || table == "inventory_changes")
+		if needsArchive {
+			// Archive and immediately delete each bounded batch so timeouts never recreate overlapping chunks.
+			for {
+				effectiveCutoff, dirty, err := s.effectiveRawCleanupCutoff(ctx, table, rawCutoff)
+				if err != nil {
+					return fmt.Errorf("检查 %s 归档水位失败：%w", table, err)
+				}
+				if dirty {
+					break
+				}
+				maxID, count, err := s.archiveExpiredForTable(ctx, "raw", table, "ts<?", []any{effectiveCutoff}, now)
+				if err != nil {
+					return fmt.Errorf("归档 %s 历史数据失败：%w", table, err)
+				}
+				if maxID < 0 || count == 0 {
+					if err := s.cleanRawTableBounded(ctx, table, rawCutoff, -1, true); err != nil {
+						return fmt.Errorf("清理 %s 原始数据失败：%w", table, err)
+					}
+					break
+				}
+				if err := s.cleanRawTableBounded(ctx, table, rawCutoff, maxID, false); err != nil {
+					return fmt.Errorf("清理 %s 原始数据失败：%w", table, err)
+				}
+				if count < archiveBatchLimit {
+					break
+				}
 			}
+			continue
 		}
-		if err := s.cleanRawTableBounded(ctx, table, rawCutoff, maxRowID, skipDelete); err != nil {
+		if err := s.cleanRawTableBounded(ctx, table, rawCutoff, -1, false); err != nil {
 			return fmt.Errorf("清理 %s 原始数据失败：%w", table, err)
 		}
 	}
@@ -383,14 +385,20 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 		return err
 	}
 	if archiving {
-		maxID, _, err := s.archiveExpiredForTable(ctx, "raw", "service_status", `s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name)`, []any{rawCutoff}, now)
-		if err != nil {
-			return fmt.Errorf("归档 service_status 历史数据失败：%w", err)
-		}
-		if maxID >= 0 {
+		for {
+			maxID, count, err := s.archiveExpiredForTable(ctx, "raw", "service_status", `s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name)`, []any{rawCutoff}, now)
+			if err != nil {
+				return fmt.Errorf("归档 service_status 历史数据失败：%w", err)
+			}
+			if maxID < 0 || count == 0 {
+				break
+			}
 			if err := s.maintenanceBatches(ctx, `DELETE FROM service_status WHERE rowid IN
 (SELECT s.rowid FROM service_status s WHERE s.rowid<=? AND s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name) LIMIT 5000)`, maxID, rawCutoff); err != nil {
 				return err
+			}
+			if count < archiveBatchLimit {
+				break
 			}
 		}
 	} else {
@@ -406,15 +414,20 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 		}
 		where := `r.ts<? AND EXISTS (SELECT 1 FROM rollup_state s WHERE s.source_table=` + source + ` AND s.level='hour' AND s.ts=r.ts/3600000*3600000 AND s.finalized=1)`
 		if archiving {
-			maxID, _, err := s.archiveExpiredForTable(ctx, "minute", table, where, []any{minuteCutoff}, now)
-			if err != nil {
-				return fmt.Errorf("归档 %s 历史数据失败：%w", table, err)
-			}
-			if maxID < 0 {
-				continue
-			}
-			if err := s.maintenanceBatches(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT r.rowid FROM `+table+` r WHERE r.rowid<=? AND `+where+` LIMIT 5000)`, maxID, minuteCutoff); err != nil {
-				return err
+			for {
+				maxID, count, err := s.archiveExpiredForTable(ctx, "minute", table, where, []any{minuteCutoff}, now)
+				if err != nil {
+					return fmt.Errorf("归档 %s 历史数据失败：%w", table, err)
+				}
+				if maxID < 0 || count == 0 {
+					break
+				}
+				if err := s.maintenanceBatches(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT r.rowid FROM `+table+` r WHERE r.rowid<=? AND `+where+` LIMIT 5000)`, maxID, minuteCutoff); err != nil {
+					return err
+				}
+				if count < archiveBatchLimit {
+					break
+				}
 			}
 		} else {
 			if err := s.maintenanceBatches(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT r.rowid FROM `+table+` r WHERE `+where+` LIMIT 5000)`, minuteCutoff); err != nil {
@@ -423,13 +436,19 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 		}
 	}
 	if archiving {
-		maxID, _, err := s.archiveExpiredForTable(ctx, "raw", "task_status", `ts<?`, []any{rawCutoff}, now)
-		if err != nil {
-			return fmt.Errorf("归档 task_status 历史数据失败：%w", err)
-		}
-		if maxID >= 0 {
+		for {
+			maxID, count, err := s.archiveExpiredForTable(ctx, "raw", "task_status", `ts<?`, []any{rawCutoff}, now)
+			if err != nil {
+				return fmt.Errorf("归档 task_status 历史数据失败：%w", err)
+			}
+			if maxID < 0 || count == 0 {
+				break
+			}
 			if err := s.maintenanceBatches(ctx, `DELETE FROM task_status WHERE rowid IN (SELECT rowid FROM task_status WHERE rowid<=? AND ts<? LIMIT 5000)`, maxID, rawCutoff); err != nil {
 				return err
+			}
+			if count < archiveBatchLimit {
+				break
 			}
 		}
 	} else {

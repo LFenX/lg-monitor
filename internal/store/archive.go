@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -26,7 +27,8 @@ const (
 	archiveFormatVersion = 1
 	archiveDefaultLimit  = 500
 	archiveMaxLimit      = 5000
-	archiveMaxDayChunks  = 50000
+	archiveBatchLimit    = 10000
+	archiveOrphanMaxAge  = time.Hour
 )
 
 // ArchiveRecord preserves one expired online database row losslessly in compressed archives.
@@ -134,27 +136,53 @@ func (v *View) ArchiveDir() string {
 	return filepath.Join(filepath.Dir(v.path), "archives")
 }
 
-// archiveExpiredForTable archives rows from one table before cleanExpired deletes them,
-// returning the maximum rowid safely archived (and -1 if nothing matched).
-// It enforces Archive -> Verify -> Commit before returning so callers never delete unarchived rows.
+func safeArchivePath(archiveDir, relFile string) (string, error) {
+	if strings.TrimSpace(relFile) == "" || filepath.IsAbs(relFile) {
+		return "", fmt.Errorf("归档文件路径非法")
+	}
+	base, err := filepath.Abs(archiveDir)
+	if err != nil {
+		return "", err
+	}
+	joined, err := filepath.Abs(filepath.Join(base, filepath.FromSlash(relFile)))
+	if err != nil {
+		return "", err
+	}
+	rel, err := filepath.Rel(base, joined)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("归档文件路径超出归档目录范围")
+	}
+	return joined, nil
+}
+
+// archiveExpiredForTable archives up to archiveBatchLimit expired rows (ordered strictly by rowid ASC
+// so deleting WHERE rowid <= maxRowID can never remove an unarchived row), returning the maximum rowid
+// safely verified and committed on disk (and -1 if nothing matched).
 func (s *Store) archiveExpiredForTable(ctx context.Context, tier, table, whereClause string, args []any, nowMS int64) (maxRowID int64, archived int, err error) {
+	return s.archiveExpiredBatch(ctx, tier, table, whereClause, args, nowMS, archiveBatchLimit)
+}
+
+func (s *Store) archiveExpiredBatch(ctx context.Context, tier, table, whereClause string, args []any, nowMS int64, limit int) (maxRowID int64, archived int, err error) {
 	if s.disableArchive || s.archiveDir == "" {
 		return -1, 0, nil
+	}
+	if limit <= 0 {
+		limit = archiveBatchLimit
 	}
 	tx, err := s.maintenanceView.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return -1, 0, fmt.Errorf("打开归档只读快照失败：%w", err)
 	}
-	defer tx.Rollback()
-
-	records, maxID, err := readArchivableRows(ctx, tx, table, whereClause, args)
+	records, maxID, err := readArchivableRows(ctx, tx, table, whereClause, args, limit)
+	// Release the read snapshot before compressing/fsyncing to avoid blocking WAL checkpoints.
+	_ = tx.Rollback()
 	if err != nil {
 		return -1, 0, err
 	}
 	if len(records) == 0 {
 		return -1, 0, nil
 	}
-	chunks, err := writeVerifiedArchiveChunks(s.archiveDir, tier, records, nowMS)
+	chunks, err := writeVerifiedArchiveChunks(ctx, s.archiveDir, tier, records, nowMS)
 	if err != nil {
 		return -1, 0, err
 	}
@@ -168,13 +196,14 @@ func (s *Store) archiveExpiredForTable(ctx context.Context, tier, table, whereCl
 	return maxID, len(records), nil
 }
 
-func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause string, args []any) ([]ArchiveRecord, int64, error) {
+func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause string, args []any, limit int) ([]ArchiveRecord, int64, error) {
 	var records []ArchiveRecord
 	var maxRowID int64
+	qArgs := append(slices.Clone(args), limit)
 
 	switch table {
 	case "target_status":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM target_status WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM target_status WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 target_status 失败：%w", err)
 		}
@@ -199,7 +228,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "probe_results":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,probe,ts,ok,latency_ms,coalesce(error,''),coalesce(type,''),coalesce(message,''),tls_not_after,coalesce(tls_subject,'') FROM probe_results WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,probe,ts,ok,latency_ms,coalesce(error,''),coalesce(type,''),coalesce(message,''),tls_not_after,coalesce(tls_subject,'') FROM probe_results WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 probe_results 失败：%w", err)
 		}
@@ -231,7 +260,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "eventlog_events":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,channel,record_id,ts,provider,event_id,level,subject,message FROM eventlog_events WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,channel,record_id,ts,provider,event_id,level,subject,message FROM eventlog_events WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 eventlog_events 失败：%w", err)
 		}
@@ -239,7 +268,8 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 			collector, channel string
 			recordID, ts       int64
 		}
-		keys := make([]evKey, 0)
+		keyIndex := make(map[evKey]int)
+		var minEvTS, maxEvTS int64
 		for rows.Next() {
 			var rowid, recordID, ts, eventID, level int64
 			var collectorID, channel, provider, subject, message string
@@ -250,7 +280,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 			if rowid > maxRowID {
 				maxRowID = rowid
 			}
-			keys = append(keys, evKey{collectorID, channel, recordID, ts})
+			if len(records) == 0 || ts < minEvTS {
+				minEvTS = ts
+			}
+			if len(records) == 0 || ts > maxEvTS {
+				maxEvTS = ts
+			}
+			keyIndex[evKey{collectorID, channel, recordID, ts}] = len(records)
 			records = append(records, ArchiveRecord{
 				Table: table, TS: ts, CollectorID: collectorID,
 				Row: map[string]any{
@@ -265,33 +301,37 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 			return nil, 0, err
 		}
 		rows.Close()
-		for i, k := range keys {
-			mRows, mErr := tx.QueryContext(ctx, `SELECT kind,name FROM eventlog_matches WHERE collector_id=? AND channel=? AND record_id=? AND ts=? ORDER BY kind,name`, k.collector, k.channel, k.recordID, k.ts)
+		if len(records) > 0 {
+			// Single range query eliminates N+1 lookups across eventlog_matches.
+			mRows, mErr := tx.QueryContext(ctx, `SELECT collector_id,channel,record_id,ts,kind,name FROM eventlog_matches WHERE ts>=? AND ts<=? ORDER BY kind,name`, minEvTS, maxEvTS)
 			if mErr != nil {
 				return nil, 0, fmt.Errorf("读取待归档 eventlog_matches 失败：%w", mErr)
 			}
-			var matches []map[string]string
+			grouped := make(map[int][]map[string]string)
 			for mRows.Next() {
+				var k evKey
 				var kind, name string
-				if err := mRows.Scan(&kind, &name); err != nil {
+				if err := mRows.Scan(&k.collector, &k.channel, &k.recordID, &k.ts, &kind, &name); err != nil {
 					mRows.Close()
 					return nil, 0, err
 				}
-				matches = append(matches, map[string]string{"kind": kind, "name": name})
+				if idx, ok := keyIndex[k]; ok {
+					grouped[idx] = append(grouped[idx], map[string]string{"kind": kind, "name": name})
+				}
 			}
 			if err := mRows.Err(); err != nil {
 				mRows.Close()
 				return nil, 0, err
 			}
 			mRows.Close()
-			if len(matches) > 0 {
-				records[i].Row["matches"] = matches
+			for idx, matches := range grouped {
+				records[idx].Row["matches"] = matches
 			}
 		}
 		return records, maxRowID, nil
 
 	case "service_status":
-		rows, err := tx.QueryContext(ctx, `SELECT s.rowid,s.collector_id,s.name,s.ts,s.state,s.start_type,s.pid,s.detail FROM service_status s WHERE `+whereClause+` ORDER BY s.ts,s.rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT s.rowid,s.collector_id,s.name,s.ts,s.state,s.start_type,s.pid,s.detail FROM service_status s WHERE `+whereClause+` ORDER BY s.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 service_status 失败：%w", err)
 		}
@@ -316,7 +356,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "task_status":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM task_status WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM task_status WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 task_status 失败：%w", err)
 		}
@@ -341,7 +381,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "inventory_changes":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint FROM inventory_changes WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint FROM inventory_changes WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 inventory_changes 失败：%w", err)
 		}
@@ -367,7 +407,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "collector_events":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,seq,ts,kind,message,gap_from,gap_to,dropped,source_table,first_ts,last_ts FROM collector_events WHERE `+whereClause+` ORDER BY ts,rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,seq,ts,kind,message,gap_from,gap_to,dropped,source_table,first_ts,last_ts FROM collector_events WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 collector_events 失败：%w", err)
 		}
@@ -394,7 +434,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "metric_minute":
-		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.source_table,r.collector_id,r.target_id,r.name,r.resource,r.probe,r.ts,r.samples,r.sum_value,r.max_value FROM metric_minute r WHERE `+whereClause+` ORDER BY r.ts,r.rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.source_table,r.collector_id,r.target_id,r.name,r.resource,r.probe,r.ts,r.samples,r.sum_value,r.max_value FROM metric_minute r WHERE `+whereClause+` ORDER BY r.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 metric_minute 失败：%w", err)
 		}
@@ -421,7 +461,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "probe_minute":
-		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.collector_id,r.target_id,r.probe,r.ts,r.samples,r.successes,r.latency_sum FROM probe_minute r WHERE `+whereClause+` ORDER BY r.ts,r.rowid`, args...)
+		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.collector_id,r.target_id,r.probe,r.ts,r.samples,r.successes,r.latency_sum FROM probe_minute r WHERE `+whereClause+` ORDER BY r.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 probe_minute 失败：%w", err)
 		}
@@ -455,7 +495,7 @@ func archiveDayKey(ts int64) string {
 	return time.UnixMilli(ts).UTC().Format("2006-01-02")
 }
 
-func writeVerifiedArchiveChunks(archiveDir, tier string, records []ArchiveRecord, nowMS int64) ([]ArchiveChunkMeta, error) {
+func writeVerifiedArchiveChunks(ctx context.Context, archiveDir, tier string, records []ArchiveRecord, nowMS int64) ([]ArchiveChunkMeta, error) {
 	byDay := make(map[string][]ArchiveRecord)
 	for _, rec := range records {
 		day := archiveDayKey(rec.TS)
@@ -469,8 +509,11 @@ func writeVerifiedArchiveChunks(archiveDir, tier string, records []ArchiveRecord
 
 	committed := make([]ArchiveChunkMeta, 0, len(days))
 	for _, day := range days {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		dayRecords := byDay[day]
-		meta, err := writeVerifiedDayChunk(archiveDir, tier, day, dayRecords, nowMS)
+		meta, err := writeVerifiedDayChunk(ctx, archiveDir, tier, day, dayRecords, nowMS)
 		if err != nil {
 			return nil, err
 		}
@@ -479,15 +522,38 @@ func writeVerifiedArchiveChunks(archiveDir, tier string, records []ArchiveRecord
 	return committed, nil
 }
 
-func writeVerifiedDayChunk(archiveDir, tier, day string, records []ArchiveRecord, nowMS int64) (ArchiveChunkMeta, error) {
+func writeVerifiedDayChunk(ctx context.Context, archiveDir, tier, day string, records []ArchiveRecord, nowMS int64) (ArchiveChunkMeta, error) {
 	dayDir := filepath.Join(archiveDir, day)
 	if err := os.MkdirAll(dayDir, 0o700); err != nil {
 		return ArchiveChunkMeta{}, fmt.Errorf("创建归档目录失败：%w", err)
 	}
+	tmpGZ := filepath.Join(dayDir, ".chunk-"+rand.Text()+".jsonl.gz.tmp")
+	f, err := os.OpenFile(tmpGZ, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return ArchiveChunkMeta{}, fmt.Errorf("创建归档临时文件失败：%w", err)
+	}
+	gzHash := sha256.New()
+	cw := &countingWriter{w: io.MultiWriter(f, gzHash)}
+	zw, err := gzip.NewWriterLevel(cw, gzip.DefaultCompression)
+	if err != nil {
+		f.Close()
+		_ = os.Remove(tmpGZ)
+		return ArchiveChunkMeta{}, err
+	}
+	rawHash := sha256.New()
+	rawCounter := &countingWriter{w: io.MultiWriter(zw, rawHash)}
+
 	var minTS, maxTS int64
 	tables := make(map[string]int)
-	var rawBuf bytes.Buffer
 	for i, rec := range records {
+		if i&255 == 0 {
+			if err := ctx.Err(); err != nil {
+				zw.Close()
+				f.Close()
+				_ = os.Remove(tmpGZ)
+				return ArchiveChunkMeta{}, err
+			}
+		}
 		if i == 0 || rec.TS < minTS {
 			minTS = rec.TS
 		}
@@ -497,46 +563,23 @@ func writeVerifiedDayChunk(archiveDir, tier, day string, records []ArchiveRecord
 		tables[rec.Table]++
 		line, err := json.Marshal(rec)
 		if err != nil {
+			zw.Close()
+			f.Close()
+			_ = os.Remove(tmpGZ)
 			return ArchiveChunkMeta{}, fmt.Errorf("编码归档记录失败：%w", err)
 		}
-		rawBuf.Write(line)
-		rawBuf.WriteByte('\n')
-	}
-	rawBytes := rawBuf.Bytes()
-	rawSum := sha256.Sum256(rawBytes)
-	rawHex := hex.EncodeToString(rawSum[:])
-	shortHash := rawHex[:12]
-	chunkID := fmt.Sprintf("%s-%d-%d-%s", tier, minTS, maxTS, shortHash)
-	fileName := chunkID + ".jsonl.gz"
-	gzPath := filepath.Join(dayDir, fileName)
-	metaPath := filepath.Join(dayDir, chunkID+".meta.json")
-
-	// Idempotency: reuse an existing verified chunk with identical raw content digest.
-	if existing, err := readChunkMeta(metaPath); err == nil && existing.RawSHA256 == rawHex && existing.RecordCount == len(records) {
-		if verifyErr := verifyArchiveFile(gzPath, existing); verifyErr == nil {
-			return existing, nil
+		if _, err := rawCounter.Write(line); err != nil {
+			zw.Close()
+			f.Close()
+			_ = os.Remove(tmpGZ)
+			return ArchiveChunkMeta{}, fmt.Errorf("压缩归档数据失败：%w", err)
 		}
-	}
-
-	tmpGZ := gzPath + ".tmp"
-	_ = os.Remove(tmpGZ)
-	f, err := os.OpenFile(tmpGZ, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-	if err != nil {
-		return ArchiveChunkMeta{}, fmt.Errorf("创建归档临时文件失败：%w", err)
-	}
-	gzHash := sha256.New()
-	cw := &countingWriter{w: io.MultiWriter(f, gzHash)}
-	zw, err := gzip.NewWriterLevel(cw, gzip.BestCompression)
-	if err != nil {
-		f.Close()
-		_ = os.Remove(tmpGZ)
-		return ArchiveChunkMeta{}, err
-	}
-	if _, err := zw.Write(rawBytes); err != nil {
-		zw.Close()
-		f.Close()
-		_ = os.Remove(tmpGZ)
-		return ArchiveChunkMeta{}, fmt.Errorf("压缩归档数据失败：%w", err)
+		if _, err := rawCounter.Write([]byte{'\n'}); err != nil {
+			zw.Close()
+			f.Close()
+			_ = os.Remove(tmpGZ)
+			return ArchiveChunkMeta{}, fmt.Errorf("压缩归档数据失败：%w", err)
+		}
 	}
 	if err := zw.Close(); err != nil {
 		f.Close()
@@ -553,6 +596,21 @@ func writeVerifiedDayChunk(archiveDir, tier, day string, records []ArchiveRecord
 		return ArchiveChunkMeta{}, fmt.Errorf("关闭归档文件失败：%w", err)
 	}
 
+	rawHex := hex.EncodeToString(rawHash.Sum(nil))
+	shortHash := rawHex[:12]
+	chunkID := fmt.Sprintf("%s-%d-%d-%s", tier, minTS, maxTS, shortHash)
+	fileName := chunkID + ".jsonl.gz"
+	gzPath := filepath.Join(dayDir, fileName)
+	metaPath := filepath.Join(dayDir, chunkID+".meta.json")
+
+	// Idempotency: reuse an existing verified chunk with identical raw content digest.
+	if existing, err := readChunkMeta(metaPath); err == nil && existing.RawSHA256 == rawHex && existing.RecordCount == len(records) {
+		if verifyErr := verifyArchiveFileCtx(ctx, gzPath, existing); verifyErr == nil {
+			_ = os.Remove(tmpGZ)
+			return existing, nil
+		}
+	}
+
 	meta := ArchiveChunkMeta{
 		ID:                chunkID,
 		Version:           archiveFormatVersion,
@@ -564,7 +622,7 @@ func writeVerifiedDayChunk(archiveDir, tier, day string, records []ArchiveRecord
 		MaxTS:             maxTS,
 		RecordCount:       len(records),
 		Tables:            tables,
-		UncompressedBytes: int64(len(rawBytes)),
+		UncompressedBytes: rawCounter.n,
 		CompressedBytes:   cw.n,
 		SHA256:            hex.EncodeToString(gzHash.Sum(nil)),
 		RawSHA256:         rawHex,
@@ -572,7 +630,7 @@ func writeVerifiedDayChunk(archiveDir, tier, day string, records []ArchiveRecord
 	}
 
 	// Mandatory integrity & round-trip verification before atomic commit and online row deletion.
-	if err := verifyArchiveFile(tmpGZ, meta); err != nil {
+	if err := verifyArchiveFileCtx(ctx, tmpGZ, meta); err != nil {
 		_ = os.Remove(tmpGZ)
 		return ArchiveChunkMeta{}, fmt.Errorf("归档写入校验失败（已保留在线数据）：%w", err)
 	}
@@ -631,6 +689,10 @@ func writeMetaAtomically(metaPath string, meta ArchiveChunkMeta) error {
 }
 
 func verifyArchiveFile(gzPath string, meta ArchiveChunkMeta) error {
+	return verifyArchiveFileCtx(context.Background(), gzPath, meta)
+}
+
+func verifyArchiveFileCtx(ctx context.Context, gzPath string, meta ArchiveChunkMeta) error {
 	f, err := os.Open(gzPath)
 	if err != nil {
 		return err
@@ -650,19 +712,27 @@ func verifyArchiveFile(gzPath string, meta ArchiveChunkMeta) error {
 
 	count := 0
 	tables := make(map[string]int)
+	var header struct {
+		Table string `json:"table"`
+	}
 	for scanner.Scan() {
+		if count&511 == 0 {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
-		var rec ArchiveRecord
-		if err := json.Unmarshal(line, &rec); err != nil {
-			return fmt.Errorf("解析第 %d 条归档记录失败：%w", count+1, err)
+		header.Table = ""
+		if !json.Valid(line) || json.Unmarshal(line, &header) != nil {
+			return fmt.Errorf("解析第 %d 条归档记录失败", count+1)
 		}
-		if rec.Table == "" {
+		if header.Table == "" {
 			return fmt.Errorf("第 %d 条归档记录缺少表名", count+1)
 		}
-		tables[rec.Table]++
+		tables[header.Table]++
 		count++
 	}
 	if err := scanner.Err(); err != nil {
@@ -719,7 +789,11 @@ func verifyArchiveChunkInDir(ctx context.Context, archiveDir, chunkID string) er
 	}
 	for _, chunk := range chunks {
 		if chunk.ID == chunkID {
-			return verifyArchiveFile(filepath.Join(archiveDir, filepath.FromSlash(chunk.File)), chunk)
+			gzPath, err := safeArchivePath(archiveDir, chunk.File)
+			if err != nil {
+				return err
+			}
+			return verifyArchiveFileCtx(ctx, gzPath, chunk)
 		}
 	}
 	return fmt.Errorf("未找到归档块 %s", chunkID)
@@ -749,6 +823,7 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 		if err != nil {
 			continue
 		}
+		referenced := make(map[string]bool)
 		for _, f := range files {
 			if f.IsDir() || !strings.HasSuffix(f.Name(), ".meta.json") {
 				continue
@@ -758,10 +833,28 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 			if err != nil {
 				continue
 			}
+			gzPath, pathErr := safeArchivePath(s.archiveDir, meta.File)
 			if meta.MaxTS < cutoff {
-				gzPath := filepath.Join(s.archiveDir, filepath.FromSlash(meta.File))
-				_ = os.Remove(gzPath)
+				if pathErr == nil {
+					_ = os.Remove(gzPath)
+				}
 				_ = os.Remove(metaPath)
+			} else if pathErr == nil {
+				referenced[filepath.Clean(gzPath)] = true
+			}
+		}
+		// Clean orphan .jsonl.gz files left behind by interrupted commits (only after 1 hour).
+		orphanBefore := time.UnixMilli(nowMS).Add(-archiveOrphanMaxAge)
+		for _, f := range files {
+			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl.gz") {
+				continue
+			}
+			full, err := filepath.Abs(filepath.Join(dayDir, f.Name()))
+			if err != nil || referenced[filepath.Clean(full)] {
+				continue
+			}
+			if info, statErr := f.Info(); statErr == nil && info.ModTime().Before(orphanBefore) {
+				_ = os.Remove(full)
 			}
 		}
 		if remaining, err := os.ReadDir(dayDir); err == nil && len(remaining) == 0 {
@@ -875,7 +968,7 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 	}
 
 	matched := make([]ArchiveRecord, 0)
-	seenKeys := make(map[string]struct{})
+	seenKeys := make(map[[32]byte]struct{})
 	scanned := 0
 
 	for _, chunk := range chunks {
@@ -895,7 +988,10 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 			}
 		}
 		scanned++
-		gzPath := filepath.Join(archiveDir, filepath.FromSlash(chunk.File))
+		gzPath, pathErr := safeArchivePath(archiveDir, chunk.File)
+		if pathErr != nil {
+			return ArchiveExtractResult{}, pathErr
+		}
 		if err := readArchiveChunkRecords(ctx, gzPath, func(rec ArchiveRecord) error {
 			if q.From > 0 && rec.TS < q.From {
 				return nil
@@ -912,8 +1008,8 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 			if q.TargetID != "" && rec.TargetID != q.TargetID {
 				return nil
 			}
-			rowJSON, _ := json.Marshal(rec.Row)
-			dedupKey := fmt.Sprintf("%s|%d|%s|%s|%s", rec.Table, rec.TS, rec.CollectorID, rec.TargetID, string(rowJSON))
+			rowJSON, _ := json.Marshal(rec)
+			dedupKey := sha256.Sum256(rowJSON)
 			if _, exists := seenKeys[dedupKey]; exists {
 				return nil
 			}
