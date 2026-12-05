@@ -7,6 +7,7 @@ import { AgentIcon, Signal, agentName, useAgents } from './agents'
 import { AssistantSettings } from './AssistantSettings'
 import { BohemiaMark } from './bohemia'
 import { CloudSettings } from './CloudSettings'
+import { DesktopToastSettings, GlobalPauseBar } from './NotificationControls'
 import { Computers } from './Computers'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
@@ -217,34 +218,54 @@ function Notifications() {
   const feishu = channels.some((channel) => channel.type.startsWith('feishu'))
   return (
     <>
+      <Group title="免打扰与暂停">
+        <div style={{ padding: 12 }}>
+          <GlobalPauseBar />
+        </div>
+      </Group>
+      <Group
+        title="Windows 桌面弹窗"
+        note="突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，全屏模式自动静默。"
+      >
+        <div style={{ padding: 14 }}>
+          <DesktopToastSettings compact />
+        </div>
+      </Group>
       <Group title="通知渠道">
         {channels.length ? (
-          channels.map((channel) => (
-            <Row
-              key={channel.id}
-              title={channelText[channel.type] || channel.type}
-              hint={
-                channel.chatName || (channel.type === 'toast' ? '服务异常时在这台电脑右下角弹出' : channel.id)
-              }
-            >
-              <span className="set-chip" data-tone="up">
-                已启用
-              </span>
-            </Row>
-          ))
+          channels.map((channel) => {
+            const on = channel.enabled !== false
+            return (
+              <Row
+                key={channel.id}
+                title={channelText[channel.type] || channel.type}
+                hint={
+                  channel.chatName ||
+                  (channel.type === 'toast'
+                    ? `合并 ${channel.batchWindow || '4s'} · 声音 ${channel.sound === 'silent' ? '静音' : channel.sound === 'always' ? '每次' : '智能'}（冷却 ${channel.soundCooldown || '1m'}）`
+                    : channel.id)
+                }
+              >
+                <span className="set-chip" data-tone={on ? 'up' : undefined}>
+                  {on ? '已启用' : '已停用'}
+                </span>
+              </Row>
+            )
+          })
         ) : (
           <Row
             title={<a href="#/notifications/setup">还没有设置告警通知</a>}
-            hint="加第一个服务时会自动启用本机 Windows 通知。"
+            hint="保存上方桌面弹窗设置，或加第一个服务时会自动启用本机 Windows 通知。"
           />
         )}
       </Group>
       <Group>
-        {feishu ? (
-          <Row title="管理通知" hint="渠道、发给哪些规则、暂停通知" href="#/notifications" />
-        ) : (
-          <Row title="接入飞书" hint="把告警发到手机上的飞书群" href="#/notifications/setup" />
-        )}
+        <Row
+          title="管理全部通知与弹窗预览"
+          hint="桌面弹窗预览、静音规则、最近发送记录与渠道测试"
+          href="#/notifications"
+        />
+        {!feishu && <Row title="接入飞书" hint="把告警发到手机上的飞书群" href="#/notifications/setup" />}
         <Row title="告警卡片模板" hint="飞书卡片的样式和字段" href="#/notifications" />
       </Group>
     </>

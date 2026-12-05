@@ -8,6 +8,7 @@ import { Badge, Empty, ErrorNotice, Icon, Modal, Panel, Range } from './ui'
 import type { Alert, AlertEvents } from './types'
 import { ReadOnlyNote } from './access'
 import { durationText } from './Incidents'
+import { ActiveSilencesPanel } from './NotificationControls'
 
 export function Alerts() {
   const { api, data, scope, version, now, refresh } = useApp()
@@ -211,6 +212,9 @@ export function Alerts() {
           </Empty>
         )}
       </Panel>
+      <div style={{ margin: '14px 0' }}>
+        <ActiveSilencesPanel hideWhenEmpty />
+      </div>
       {state === 'firing' && <AlertHistory open={setDetail} />}
       {detail && <AlertEventDetails key={detail.id} alert={detail} close={() => setDetail(undefined)} />}
       {silence && (
@@ -419,20 +423,30 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
 function Silence({ alert, close, complete }: { alert: Alert; close: () => void; complete: () => void }) {
   const { api } = useApp(),
     [duration, setDuration] = useState('1h'),
+    [custom, setCustom] = useState('2h'),
     [reason, setReason] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
+  const effectiveDuration = duration === 'custom' ? custom.trim() : duration
   return (
     <Modal title="静音告警规则" close={close}>
       <form
         onSubmit={(event) => {
           event.preventDefault()
+          if (!effectiveDuration) {
+            setError('请输入有效的静音时长，例如 2h 或 45m')
+            return
+          }
           setBusy(true)
           setError('')
           void api
             .request('/silences', {
               method: 'POST',
-              body: JSON.stringify({ rule: alert.ruleId, for: duration, reason }),
+              body: JSON.stringify({
+                rule: alert.ruleId,
+                for: effectiveDuration,
+                reason: reason.trim() || undefined,
+              }),
             })
             .then(complete)
             .catch((err: unknown) => setError(err instanceof Error ? err.message : '设置静音失败'))
@@ -447,13 +461,27 @@ function Silence({ alert, close, complete }: { alert: Alert; close: () => void; 
           静音时长
           <select value={duration} onChange={(event) => setDuration(event.target.value)}>
             <option value="15m">15 分钟</option>
+            <option value="30m">30 分钟</option>
             <option value="1h">1 小时</option>
             <option value="4h">4 小时</option>
+            <option value="12h">12 小时</option>
             <option value="24h">24 小时</option>
+            <option value="custom">自定义时长…</option>
           </select>
         </label>
+        {duration === 'custom' && (
+          <label className="field">
+            自定义时长（如 45m、2h、3d）
+            <input
+              value={custom}
+              maxLength={32}
+              onChange={(event) => setCustom(event.target.value)}
+              placeholder="例如：2h"
+            />
+          </label>
+        )}
         <label className="field">
-          原因（选填）
+          原因（选填，留空默认「手动静音」）
           <input
             value={reason}
             maxLength={500}
