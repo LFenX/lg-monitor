@@ -364,11 +364,17 @@ function EditBoard({ board, close }: { board: BoardView; close: () => void }) {
         style={{ display: 'grid', gap: 14 }}
         onSubmit={(event) => {
           event.preventDefault()
+          const trimmed = name.trim()
+          if (!trimmed) {
+            setError('面板名称不能为空')
+            return
+          }
+          setError('')
           setBusy(true)
           api
             .request('/boards/' + encodeURIComponent(board.id), {
               method: 'PUT',
-              body: JSON.stringify({ name, description }),
+              body: JSON.stringify({ name: trimmed, description: description.trim() }),
             })
             .then(() => {
               refresh()
@@ -422,6 +428,7 @@ function RemoveBoard({ board, close }: { board: BoardView; close: () => void }) 
             className="lm-btn danger solid"
             disabled={busy}
             onClick={() => {
+              setError('')
               setBusy(true)
               api
                 .request('/boards/' + encodeURIComponent(board.id), { method: 'DELETE' })
@@ -463,13 +470,35 @@ export function BoardPage({ id }: { id: string }) {
     }
     return { ...loaded, cardStyle: styles.cardStyle || loaded.cardStyle, cards }
   }, [loaded, styles])
+  const [actionError, setActionError] = useState('')
   const applyStyle = (choice: StyleChoice) => {
-    const before = styles
-    setStyles((value) => ({
-      cardStyle: choice.cardStyle || value.cardStyle,
-      cards: { ...value.cards, ...choice.cards },
-    }))
-    return () => setStyles(before)
+    let previousCardStyle: CardStyle | undefined
+    const previousCards: Record<string, CardStyle | '' | undefined> = {}
+    setStyles((value) => {
+      previousCardStyle = value.cardStyle
+      const nextCards = { ...value.cards }
+      for (const [key, style] of Object.entries(choice.cards || {})) {
+        previousCards[key] = value.cards?.[key]
+        nextCards[key] = style
+      }
+      return {
+        cardStyle: choice.cardStyle ?? value.cardStyle,
+        cards: nextCards,
+      }
+    })
+    return () => {
+      setStyles((value) => {
+        const nextCards = { ...value.cards }
+        for (const [key, prev] of Object.entries(previousCards)) {
+          if (prev === undefined) delete nextCards[key]
+          else nextCards[key] = prev
+        }
+        return {
+          cardStyle: choice.cardStyle !== undefined ? previousCardStyle : value.cardStyle,
+          cards: nextCards,
+        }
+      })
+    }
   }
   const gate = useGate()
   const [layout, setLayout] = useState<Layout>(() => {
@@ -554,6 +583,14 @@ export function BoardPage({ id }: { id: string }) {
           )}
         </div>
       </header>
+      {actionError && (
+        <div className="lm-note" data-tone="down" role="alert">
+          {actionError}
+          <button className="lm-btn small ghost" onClick={() => setActionError('')}>
+            {t('close')}
+          </button>
+        </div>
+      )}
       {!guest && (board.unassigned?.length ?? 0) > 0 && (
         <div className="lm-note" data-tone="accent">
           {t('boardUnassigned', { count: board.unassigned.length })}
@@ -562,6 +599,7 @@ export function BoardPage({ id }: { id: string }) {
             disabled={adopting}
             onClick={() =>
               gate('config', t('boardAdopt'), () => {
+                setActionError('')
                 setAdopting(true)
                 api
                   .request('/boards/' + encodeURIComponent(board.id), {
@@ -569,6 +607,9 @@ export function BoardPage({ id }: { id: string }) {
                     body: JSON.stringify({ add: board.unassigned }),
                   })
                   .then(refresh)
+                  .catch((err: unknown) =>
+                    setActionError(err instanceof Error ? err.message : '收编服务失败'),
+                  )
                   .finally(() => setAdopting(false))
               })
             }
@@ -609,6 +650,7 @@ export function BoardPage({ id }: { id: string }) {
               board={board}
               pick={(service, style) =>
                 gate('config', '修改卡片样式', () => {
+                  setActionError('')
                   const undo = applyStyle({ cards: { [service]: style } })
                   api
                     .request('/boards/' + encodeURIComponent(board.id), {
@@ -616,7 +658,10 @@ export function BoardPage({ id }: { id: string }) {
                       body: JSON.stringify({ cards: { [service]: style } }),
                     })
                     .then(refresh)
-                    .catch(undo)
+                    .catch((err: unknown) => {
+                      undo()
+                      setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
+                    })
                 })
               }
               more={() => setDialog('cards')}

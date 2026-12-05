@@ -22,6 +22,8 @@ export function Alerts() {
     [success, setSuccess] = useState(''),
     [silence, setSilence] = useState<Alert>()
   const [detail, setDetail] = useState<Alert>()
+  const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
+  const liveTick = state === 'firing' || state === 'pending' ? version : Math.floor(version / 12)
   const resource = useResource(
     (signal) =>
       api.request<Alert[]>(
@@ -30,7 +32,7 @@ export function Alerts() {
           (state === 'firing' || state === 'pending' ? '' : '&since=' + (now() - hours * 3600000)),
         { signal },
       ),
-    [api, state, hours, version],
+    [api, state, hours, liveTick, firingKey],
     state + ':' + hours,
   )
   const editable = scope === 'config' || scope === 'admin'
@@ -254,9 +256,11 @@ function clock(ts: number) {
 export function AlertHistory({ open }: { open: (alert: Alert) => void }) {
   const { api, data, version, now } = useApp()
   const [days, setDays] = useState(7)
+  const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
+  const historyTick = Math.floor(version / 12)
   const resource = useResource(
     (signal) => api.request<Alert[]>('/alerts?state=resolved&since=' + (now() - days * 86400000), { signal }),
-    [api, days, version],
+    [api, days, historyTick, firingKey],
     String(days),
   )
   const items = [...(resource.value || [])].sort((a, b) => b.startedAt - a.startedAt)

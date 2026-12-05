@@ -149,7 +149,7 @@ export function CommandPalette({ close, askAssistant }: { close: () => void; ask
         },
       })
     return result.slice(0, 40)
-  }, [keyword, query, monitors, boards, data?.collectors, remote, askAssistant])
+  }, [keyword, query, boardList, monitors, boards, data?.collectors, remote, askAssistant])
   useEffect(() => setSelected(0), [keyword])
   const choose = (entry?: Entry) => {
     if (!entry) return

@@ -1,8 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { API } from './api'
+import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
 import { AgentStack, Signal, agentName, groupAgents, useAgents } from './agents'
@@ -137,11 +138,15 @@ function systemTheme(): Theme {
     return 'light'
   }
 }
-// An explicit choice wins; otherwise follow the system.
-function initialTheme(): Theme {
+function initialThemeChoice(): ThemeChoice {
   const saved = stored('lgmon-theme')
-  if (saved === 'light' || saved === 'dark') return saved
-  return systemTheme()
+  return saved === 'light' || saved === 'dark' ? saved : 'system'
+}
+function applyDocumentTheme(theme: Theme) {
+  document.documentElement.dataset.theme = theme
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', theme === 'dark' ? '#1f1e1d' : '#faf9f5')
 }
 
 export function App() {
@@ -156,7 +161,11 @@ export function App() {
     [guest, setGuest] = useState<boolean>(() =>
       lanSession || stored('lgmon-token', true) || stored(keptKey) ? false : initial.guest,
     ),
-    [theme, setThemeState] = useState<Theme>(initialTheme)
+    [themeChoice, setThemeChoice] = useState<ThemeChoice>(initialThemeChoice),
+    [theme, setThemeState] = useState<Theme>(() => {
+      const choice = initialThemeChoice()
+      return choice === 'system' ? systemTheme() : choice
+    })
   const [request, setRequest] = useState<AccessRequest | null>(null),
     [authError, setAuthError] = useState('')
   const api = useMemo(() => new API(token), [token])
@@ -213,25 +222,29 @@ export function App() {
     }
   }, [api, token, lanSession, leaveLAN])
   useEffect(() => onAccessRequest(setRequest), [])
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme
-    document
-      .querySelector('meta[name="theme-color"]')
-      ?.setAttribute('content', theme === 'dark' ? '#1f1e1d' : '#faf9f5')
+  useLayoutEffect(() => {
+    applyDocumentTheme(theme)
   }, [theme])
   // Following the system keeps following it when Windows switches between light and dark.
   useEffect(() => {
     const query = window.matchMedia?.('(prefers-color-scheme: dark)')
     if (!query?.addEventListener) return
     const follow = () => {
-      if (!stored('lgmon-theme')) setThemeState(systemTheme())
+      if (themeChoice === 'system') {
+        const next = systemTheme()
+        applyDocumentTheme(next)
+        setThemeState(next)
+      }
     }
     query.addEventListener('change', follow)
     return () => query.removeEventListener('change', follow)
-  }, [])
+  }, [themeChoice])
   const setTheme = (next: ThemeChoice) => {
     store('lgmon-theme', next === 'system' ? '' : next)
-    setThemeState(next === 'system' ? systemTheme() : next)
+    setThemeChoice(next)
+    const resolved = next === 'system' ? systemTheme() : next
+    applyDocumentTheme(resolved)
+    setThemeState(resolved)
   }
   const login = (value: string, role: Scope, keep = false) => {
     store('lgmon-token', value, true)
@@ -269,32 +282,39 @@ export function App() {
       </main>
     )
   return (
-    <I18nProvider>
-      <LicenseGate api={api}>
-        <State
-          key={token}
-          keep={initial.guest ? false : undefined}
-          api={api}
-          scope={scope}
-          guest={guest}
-          theme={theme}
-        >
-          <Shell theme={theme} setTheme={setTheme} leaveLAN={lanSession ? leaveLAN : undefined} />
-          {request?.lanKey && guest ? (
-            <LANUnlockDialog close={() => setRequest(null)} unlock={unlockLAN} />
-          ) : (
-            request && (
-              <AccessDialog
-                request={request}
-                local={!!initial.token && token === initial.token && !guest}
-                close={() => setRequest(null)}
-                login={login}
-              />
-            )
-          )}
-        </State>
-      </LicenseGate>
-    </I18nProvider>
+    <ErrorBoundary>
+      <I18nProvider>
+        <LicenseGate api={api}>
+          <State
+            key={token}
+            keep={initial.guest ? false : undefined}
+            api={api}
+            scope={scope}
+            guest={guest}
+            theme={theme}
+          >
+            <Shell
+              theme={theme}
+              themeChoice={themeChoice}
+              setTheme={setTheme}
+              leaveLAN={lanSession ? leaveLAN : undefined}
+            />
+            {request?.lanKey && guest ? (
+              <LANUnlockDialog close={() => setRequest(null)} unlock={unlockLAN} />
+            ) : (
+              request && (
+                <AccessDialog
+                  request={request}
+                  local={!!initial.token && token === initial.token && !guest}
+                  close={() => setRequest(null)}
+                  login={login}
+                />
+              )
+            )}
+          </State>
+        </LicenseGate>
+      </I18nProvider>
+    </ErrorBoundary>
   )
 }
 
@@ -351,10 +371,12 @@ function parse(hash: string): string[] | null {
 
 function Shell({
   theme,
+  themeChoice,
   setTheme,
   leaveLAN,
 }: {
   theme: Theme
+  themeChoice: ThemeChoice
   setTheme: (theme: ThemeChoice) => void
   leaveLAN?: () => void
 }) {
@@ -852,19 +874,22 @@ function Shell({
           </div>
           {data && <BackBar />}
           {data ? (
-            <Suspense
-              fallback={
-                <div className="lm-page">
-                  <PageLoading label="正在打开页面…" />
-                </div>
-              }
-            >
-              <Route
-                parts={parse(hash)}
-                setTheme={setTheme}
-                openAssistant={() => !assistant && toggleAssistant()}
-              />
-            </Suspense>
+            <ErrorBoundary resetKey={hash}>
+              <Suspense
+                fallback={
+                  <div className="lm-page">
+                    <PageLoading label="正在打开页面…" />
+                  </div>
+                }
+              >
+                <Route
+                  parts={parse(hash)}
+                  themeChoice={themeChoice}
+                  setTheme={setTheme}
+                  openAssistant={() => !assistant && toggleAssistant()}
+                />
+              </Suspense>
+            </ErrorBoundary>
           ) : (
             <div className="lm-page">
               {error ? (
@@ -915,10 +940,12 @@ function Missing({ title }: { title: string }) {
 
 function Route({
   parts,
+  themeChoice,
   setTheme,
   openAssistant,
 }: {
   parts: string[] | null
+  themeChoice: ThemeChoice
   setTheme: (theme: ThemeChoice) => void
   openAssistant: () => void
 }) {
@@ -952,7 +979,7 @@ function Route({
     case 'lan':
       if (!first) return <LanPage />
       if (first === 'remote' && second && third === 'monitors' && parts[4])
-        return <RemoteServicePage key={second} id={second} monitor={parts[4]} />
+        return <RemoteServicePage key={second + ':' + parts[4]} id={second} monitor={parts[4]} />
       if (first === 'remote' && second) return <RemoteBoardPage key={second} id={second} />
       break
     case 'cloud':
@@ -963,7 +990,14 @@ function Route({
       if (first && second === 'devices') return <DevicesPage cloudDevice={first} />
       break
     case 'settings':
-      return <Settings section={first} setTheme={setTheme} openAssistant={openAssistant} />
+      return (
+        <Settings
+          section={first}
+          themeChoice={themeChoice}
+          setTheme={setTheme}
+          openAssistant={openAssistant}
+        />
+      )
     case 'admin':
       if (first === 'growth') return <GrowthPage />
       break
@@ -978,7 +1012,7 @@ function Route({
             <Alerts />
           </Legacy>
         )
-      if (second === 'diagnostics')
+      if (!second || second === 'diagnostics')
         return (
           <Legacy>
             <Diagnostic id={first} />

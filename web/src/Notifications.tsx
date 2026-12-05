@@ -59,6 +59,7 @@ export function Notifications() {
                     <td className="small muted">
                       {channel.filter && Object.values(channel.filter).some((values) => values?.length)
                         ? Object.entries(channel.filter)
+                            .filter(([, values]) => Array.isArray(values) && values.length > 0)
                             .map(
                               ([key, values]) =>
                                 ((
@@ -68,7 +69,7 @@ export function Notifications() {
                                   >
                                 )[key] || key) +
                                 '：' +
-                                values?.join('、'),
+                                values!.join('、'),
                             )
                             .join('；')
                         : '全部接收'}

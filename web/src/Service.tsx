@@ -58,6 +58,7 @@ function RemoveService({ detail, close }: { detail: MonitorDetail; close: () => 
             className="lm-btn danger solid"
             disabled={busy}
             onClick={() => {
+              setError('')
               setBusy(true)
               const suffix = children ? '?children=true' : ''
               api
@@ -128,13 +129,18 @@ function EditService({ detail, close }: { detail: MonitorDetail; close: () => vo
         style={{ display: 'grid', gap: 14 }}
         onSubmit={(event) => {
           event.preventDefault()
+          const trimmed = name.trim()
+          if (!trimmed) {
+            setError('服务名称不能为空')
+            return
+          }
           setBusy(true)
           setError('')
           api
             .request('/monitors/' + encodeURIComponent(monitor.id), {
               method: 'PUT',
               body: JSON.stringify({
-                name: name.trim(),
+                name: trimmed,
                 parent,
                 description: description.trim(),
                 role,
@@ -250,8 +256,25 @@ export function ServicePage({ id }: { id: string }) {
   const [tick, setTick] = useState(0)
   useEffect(() => {
     if (!shared) return
-    const timer = setInterval(() => setTick((value) => value + 1), 10_000)
-    return () => clearInterval(timer)
+    let stale = false
+    const timer = setInterval(() => {
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      setTick((value) => value + 1)
+    }, 10_000)
+    const onVisibility = () => {
+      if (!document.hidden && stale) {
+        stale = false
+        setTick((value) => value + 1)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [shared])
   const resource = useResource(
     (signal) =>

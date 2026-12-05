@@ -198,6 +198,7 @@ export async function stream(
         !response.headers.get('Content-Type')?.startsWith('text/event-stream')
       )
         throw new APIError('实时连接暂时不可用')
+      delay = 1000
       status('connected')
       invalidate()
       await readEvents(response.body, signal, (event, data) => {
@@ -230,7 +231,7 @@ export async function stream(
         }
         receive?.(event, data)
         // These change nothing in the local monitoring data, so the core reload is skipped.
-        if (event === 'lang' || event === 'cloudSync') return
+        if (event === 'lang' || event === 'cloudSync' || event === 'heartbeat') return
         invalidate()
       })
     } catch {

@@ -264,11 +264,26 @@ function useRemoteHealth(items: LANOutgoing[]) {
       ).then((entries) => {
         if (!controller.signal.aborted) setHealth(Object.fromEntries(entries))
       })
+    let stale = false
     void load()
-    const timer = setInterval(() => void load(), 20_000)
+    const timer = setInterval(() => {
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      void load()
+    }, 20_000)
+    const onVisibility = () => {
+      if (!document.hidden && stale) {
+        stale = false
+        void load()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     return () => {
       controller.abort()
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [api, key])
   return health

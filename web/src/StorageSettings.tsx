@@ -116,23 +116,27 @@ export function StorageSettings() {
     }
   }, [api])
 
-  const loadStatus = useCallback(async () => {
-    try {
-      const next = await api.request<StorageStatus>('/storage')
-      setStatus(next)
-      setLoadError('')
-      setTarget((prev) => {
-        if (prev) return prev
-        const preferred = next.drives?.find((d) => !d.current && d.suggestedPath)
-        return preferred?.suggestedPath || ''
-      })
-      void loadArchives()
-    } catch (err: unknown) {
-      setLoadError(err instanceof Error ? err.message : '读取存储信息失败')
-    } finally {
-      setLoading(false)
-    }
-  }, [api, loadArchives])
+  const loadStatus = useCallback(
+    async (includeArchives = true) => {
+      try {
+        const next = await api.request<StorageStatus>('/storage')
+        setStatus(next)
+        setLoadError('')
+        setTarget((prev) => {
+          if (prev) return prev
+          const preferred = next.drives?.find((d) => !d.current && d.suggestedPath)
+          return preferred?.suggestedPath || ''
+        })
+        const migratingNow = !!next.migration && ACTIVE_STATES.has(next.migration.state)
+        if (includeArchives && !migratingNow) void loadArchives()
+      } catch (err: unknown) {
+        setLoadError(err instanceof Error ? err.message : '读取存储信息失败')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [api, loadArchives],
+  )
 
   useEffect(() => {
     void loadStatus()
@@ -144,10 +148,19 @@ export function StorageSettings() {
   // Poll live byte/file progress while migration runs in the background.
   useEffect(() => {
     if (!isMigrating) return
+    let active = true
+    let inFlight = false
     const timer = setInterval(() => {
-      void loadStatus()
-    }, 350)
-    return () => clearInterval(timer)
+      if (inFlight || document.hidden) return
+      inFlight = true
+      void loadStatus(false).finally(() => {
+        if (active) inFlight = false
+      })
+    }, 1000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
   }, [isMigrating, loadStatus])
 
   const canEdit = !guest && allows(scope, 'config')

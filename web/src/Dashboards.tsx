@@ -46,10 +46,8 @@ export function durationMillis(value: string) {
     d: 86400000,
   }
   const parts = [...value.replace(/^\+/, '').matchAll(/(\d+(?:\.\d*)?|\.\d+)(ns|us|µs|μs|ms|s|m|h|d)/g)]
-  return Math.max(
-    1,
-    parts.reduce((total, part) => total + Number(part[1]) * units[part[2]], 0),
-  )
+  const total = parts.reduce((sum, part) => sum + Number(part[1]) * units[part[2]], 0)
+  return total > 0 ? Math.max(1000, Math.round(total)) : 30000
 }
 
 export function Dashboards({ id }: { id?: string }) {
@@ -382,6 +380,7 @@ function DashboardView({ id }: { id: string }) {
     [editing, setEditing] = useState(false),
     [sharing, setSharing] = useState(false),
     [removing, setRemoving] = useState(false),
+    [deleting, setDeleting] = useState(false),
     [error, setError] = useState('')
   const effectiveRange = range || definition?.defaultRange || '1h'
   const usesCollector =
@@ -551,6 +550,7 @@ function DashboardView({ id }: { id: string }) {
               invalid={request.error}
               reload={reload}
               refreshKey={revision}
+              paused={mode === 'fixed'}
             />
           ))}
         </div>
@@ -599,12 +599,14 @@ function DashboardView({ id }: { id: string }) {
             删除面板 <strong>{definition.title}</strong>？监控和数据不受影响，之后可以从模板重新生成。
           </p>
           <div className="modal-actions">
-            <button className="button" onClick={() => setRemoving(false)}>
+            <button className="button" disabled={deleting} onClick={() => setRemoving(false)}>
               取消
             </button>
             <button
               className="button danger"
+              disabled={deleting}
               onClick={() => {
+                setDeleting(true)
                 setError('')
                 void api
                   .request('/dashboards/' + encodeURIComponent(id), { method: 'DELETE' })
@@ -613,10 +615,13 @@ function DashboardView({ id }: { id: string }) {
                     window.location.hash = '#/views'
                   })
                   .catch((err: unknown) => setError(err instanceof Error ? err.message : '删除面板失败'))
-                  .finally(() => setRemoving(false))
+                  .finally(() => {
+                    setDeleting(false)
+                    setRemoving(false)
+                  })
               }}
             >
-              删除
+              {deleting ? '删除中…' : '删除'}
             </button>
           </div>
         </Modal>
@@ -634,6 +639,7 @@ function LivePanel({
   invalid,
   reload,
   refreshKey,
+  paused = false,
 }: {
   page: string
   panel: Definition['panels'][number]
@@ -643,6 +649,7 @@ function LivePanel({
   invalid: string
   reload: () => void
   refreshKey: number
+  paused?: boolean
 }) {
   const { api } = useApp()
   const [data, setData] = useState<Data>(),
@@ -653,8 +660,19 @@ function LivePanel({
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let staleWhileHidden = false
     setError('')
     if (panel.error || invalid) return
+    const schedule = () => {
+      if (paused || controller.signal.aborted) return
+      timer = setTimeout(() => {
+        if (document.hidden) {
+          staleWhileHidden = true
+          return
+        }
+        void load()
+      }, Math.min(2147483647, durationMillis(refresh)))
+    }
     const load = async () => {
       setLoading(true)
       try {
@@ -679,16 +697,25 @@ function LivePanel({
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)
-          timer = setTimeout(() => void load(), Math.min(2147483647, durationMillis(refresh)))
+          schedule()
         }
       }
     }
+    const onVisibility = () => {
+      if (!document.hidden && staleWhileHidden && !paused) {
+        staleWhileHidden = false
+        clearTimeout(timer)
+        void load()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     void load()
     return () => {
       controller.abort()
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [api, page, panel.id, panel.error, panel.query, version, query, invalid, refresh, refreshKey])
+  }, [api, page, panel.id, panel.error, panel.query, version, query, invalid, refresh, refreshKey, paused])
   return (
     <DashboardPanel
       panel={panel}

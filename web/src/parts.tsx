@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph } from './glyphs'
@@ -8,6 +8,21 @@ import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
 import { agentSetup, quote } from './prompts'
+
+const DialogDepthContext = createContext(0)
+type DialogEntry = { token: symbol; depth: number; seq: number }
+const dialogStack: DialogEntry[] = []
+let dialogSeq = 0
+
+function isTopDialog(token: symbol) {
+  let top: DialogEntry | undefined
+  for (const entry of dialogStack) {
+    if (!top || entry.depth > top.depth || (entry.depth === top.depth && entry.seq > top.seq)) {
+      top = entry
+    }
+  }
+  return top?.token === token
+}
 
 export function Dialog({
   title,
@@ -31,6 +46,7 @@ export function Dialog({
   inPlace?: boolean
 }) {
   const { t } = useI18n()
+  const depth = useContext(DialogDepthContext) + 1
   const box = useRef<HTMLDivElement>(null)
   // Callers pass a fresh close on every render; keyed on it, the focus below ran on each keystroke and live
   // refresh and pulled the caret back to the first field. The latest close lives in a ref instead.
@@ -39,10 +55,21 @@ export function Dialog({
     closing.current = close
   })
   useEffect(() => {
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && closing.current()
+    const token = Symbol('dialog')
+    dialogStack.push({ token, depth, seq: ++dialogSeq })
+    const key = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (!isTopDialog(token)) return
+      event.stopPropagation()
+      closing.current()
+    }
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
-  }, [])
+    return () => {
+      const index = dialogStack.findIndex((entry) => entry.token === token)
+      if (index >= 0) dialogStack.splice(index, 1)
+      window.removeEventListener('keydown', key)
+    }
+  }, [depth])
   useEffect(() => {
     if (box.current?.contains(document.activeElement)) return
     const first = box.current?.querySelector<HTMLElement>(
@@ -71,7 +98,8 @@ export function Dialog({
       </div>
     </div>
   )
-  return inPlace ? overlay : createPortal(overlay, document.body)
+  const wrapped = <DialogDepthContext.Provider value={depth}>{overlay}</DialogDepthContext.Provider>
+  return inPlace ? wrapped : createPortal(wrapped, document.body)
 }
 
 export function Menu({ children, label }: { children: ReactNode; label?: string }) {

@@ -76,13 +76,24 @@ function readThemeChoice(): ThemeChoice {
   }
 }
 
-function General({ setTheme }: { setTheme: (theme: ThemeChoice) => void }) {
+function General({
+  themeChoice,
+  setTheme,
+}: {
+  themeChoice?: ThemeChoice
+  setTheme: (theme: ThemeChoice) => void
+}) {
   const { api, guide, boards, scope } = useApp()
   const { lang, setLang, t } = useI18n()
   const gate = useGate()
   const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
   const [confirmRestart, setConfirmRestart] = useState(false)
-  const choice = readThemeChoice()
+  const [localChoice, setLocalChoice] = useState<ThemeChoice>(readThemeChoice)
+  const choice = themeChoice ?? localChoice
+  const pickTheme = (next: ThemeChoice) => {
+    setLocalChoice(next)
+    setTheme(next)
+  }
   return (
     <>
       <Group title={t('appearance')}>
@@ -95,7 +106,7 @@ function General({ setTheme }: { setTheme: (theme: ThemeChoice) => void }) {
                 ['dark', t('themeDark'), 'moon'],
               ] as [ThemeChoice, string, GlyphName][]
             ).map(([value, label, glyph]) => (
-              <button key={value} aria-pressed={choice === value} onClick={() => setTheme(value)}>
+              <button key={value} aria-pressed={choice === value} onClick={() => pickTheme(value)}>
                 <Glyph name={glyph} size={15} />
                 {label}
               </button>
@@ -345,10 +356,12 @@ function Access() {
 
 export function Settings({
   section,
+  themeChoice,
   setTheme,
   openAssistant,
 }: {
   section?: string
+  themeChoice?: ThemeChoice
   setTheme: (theme: ThemeChoice) => void
   openAssistant: () => void
 }) {
@@ -393,7 +406,7 @@ export function Settings({
             <h2>{paneLabels[pane.id].label}</h2>
             <p>{paneLabels[pane.id].lead}</p>
           </header>
-          {pane.id === 'general' && <General setTheme={setTheme} />}
+          {pane.id === 'general' && <General themeChoice={themeChoice} setTheme={setTheme} />}
           {pane.id === 'account' && <CloudSettings />}
           {pane.id === 'storage' && <StorageSettings />}
           {pane.id === 'notifications' && <Notifications />}

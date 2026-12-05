@@ -237,6 +237,7 @@ export function State({
     let active = true,
       busy = false,
       queued = false,
+      retryTimer: ReturnType<typeof setTimeout> | undefined,
       // Live samples arrive every second or two; boards and monitors are heavier and change slower.
       wantExtras = true,
       extrasAt = 0
@@ -370,7 +371,8 @@ export function State({
             if (!loaded.current && (status === 0 || status === 408 || status >= 500)) {
               starting.current ||= now()
               if (now() - starting.current < 15000) {
-                setTimeout(() => active && void load(), 2000)
+                clearTimeout(retryTimer)
+                retryTimer = setTimeout(() => active && void load(), 2000)
                 return
               }
             }
@@ -386,6 +388,7 @@ export function State({
     void load()
     return () => {
       active = false
+      clearTimeout(retryTimer)
       reload.current = () => {}
       controller.abort()
     }
@@ -443,8 +446,25 @@ export function State({
   }, [api, guest, refresh, publishLive, boardPage])
   useEffect(() => {
     // An idle collector's configuration acknowledgement does not produce a sample SSE event.
-    const timer = setInterval(refresh, 15000)
-    return () => clearInterval(timer)
+    let stale = false
+    const timer = setInterval(() => {
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      refresh()
+    }, 15000)
+    const onVisibility = () => {
+      if (!document.hidden && stale) {
+        stale = false
+        refresh()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }, [refresh])
   const value = useMemo<AppState>(
     () => ({
@@ -556,5 +576,33 @@ export function useResource<T>(
     }
   }, [identity])
   useEffect(() => reload.current(), dependencies)
-  return { value, error, loading, reload: () => reload.current() }
+  const trigger = useCallback(() => reload.current(), [])
+  return { value, error, loading, reload: trigger }
+}
+
+export function useVisibleInterval(callback: () => void, ms: number, enabled = true) {
+  const latest = useRef(callback)
+  latest.current = callback
+  useEffect(() => {
+    if (!enabled || ms <= 0) return
+    let stale = false
+    const timer = setInterval(() => {
+      if (document.hidden) {
+        stale = true
+        return
+      }
+      latest.current()
+    }, ms)
+    const onVisibility = () => {
+      if (!document.hidden && stale) {
+        stale = false
+        latest.current()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
+  }, [ms, enabled])
 }

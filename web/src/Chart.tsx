@@ -46,8 +46,20 @@ export function tokens(element: Element | null): Tokens {
   }
 }
 
-function fade(color: string, alpha: string) {
-  return /^#[0-9a-f]{6}$/i.test(color) ? color + alpha : color
+function fade(color: string, alphaHex: string) {
+  const value = color.trim()
+  const alpha = Math.max(0, Math.min(1, parseInt(alphaHex, 16) / 255))
+  if (/^#[0-9a-f]{6}$/i.test(value)) return value + alphaHex
+  if (/^#[0-9a-f]{8}$/i.test(value)) return value.slice(0, 7) + alphaHex
+  if (/^#[0-9a-f]{3}$/i.test(value)) {
+    const [, r, g, b] = value
+    return `#${r}${r}${g}${g}${b}${b}${alphaHex}`
+  }
+  const rgb = value.match(/^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)/i)
+  if (rgb) return `rgba(${rgb[1]}, ${rgb[2]}, ${rgb[3]}, ${alpha.toFixed(3)})`
+  const hsl = value.match(/^hsla?\(\s*([\d.]+(?:deg|rad|turn)?)\s*[,\s]\s*([\d.]+%)\s*[,\s]\s*([\d.]+%)/i)
+  if (hsl) return `hsla(${hsl[1]}, ${hsl[2]}, ${hsl[3]}, ${alpha.toFixed(3)})`
+  return value
 }
 
 export type ChartSeries = { name: string; data: [number, number | null][] }
@@ -76,7 +88,13 @@ export function Chart({
     instance.current = chart
     const observer = new ResizeObserver(() => chart.resize())
     observer.observe(ref.current)
+    const onDblClick = () => {
+      chart.dispatchAction({ type: 'dataZoom', start: 0, end: 100 })
+    }
+    const zr = chart.getZr?.()
+    zr?.on?.('dblclick', onDblClick)
     return () => {
+      zr?.off?.('dblclick', onDblClick)
       observer.disconnect()
       chart.dispose()
       instance.current = null
@@ -105,6 +123,7 @@ export function Chart({
         aria: { enabled: true, description: title },
         tooltip: {
           trigger: 'axis',
+          confine: true,
           renderMode: 'richText',
           valueFormatter: format,
           backgroundColor: colors.surface,
@@ -140,12 +159,12 @@ export function Chart({
           axisLabel: { formatter: format, color: colors.muted },
           splitLine: { lineStyle: { color: colors.border, type: 'dashed' } },
         },
-        dataZoom: [{ type: 'inside', filterMode: 'none' }],
+        dataZoom: [{ type: 'inside', filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false }],
         series: series.map((item, index) => {
           const color = colors.series[index % colors.series.length]
           return {
             ...item,
-            id: item.name,
+            id: `${index}:${item.name}`,
             type: 'line',
             step: state ? 'end' : false,
             smooth: !state,

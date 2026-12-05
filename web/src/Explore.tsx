@@ -49,18 +49,33 @@ export function Explore() {
   const { api, data, version } = useApp()
   const [kind, setKind] = useState<ExploreKind>(initialTab),
     [input, setInput] = useState(() => hashParam('q')),
-    [query, setQuery] = useState(''),
+    [query, setQuery] = useState(() => hashParam('q').trim()),
     [state, setState] = useState(''),
     [offset, setOffset] = useState(0),
     [collector, setCollector] = useState(''),
     [adding, setAdding] = useState<MonitorPreset>()
   useEffect(() => {
+    const sync = () => {
+      if (!window.location.hash.startsWith('#/explore')) return
+      const nextKind = initialTab()
+      const nextQ = hashParam('q')
+      setKind(nextKind)
+      setInput(nextQ)
+      setQuery(nextQ.trim())
+      setOffset(0)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+  useEffect(() => {
+    const next = input.trim()
+    if (next === query) return
     const timer = setTimeout(() => {
-      setQuery(input.trim())
+      setQuery(next)
       setOffset(0)
     }, 220)
     return () => clearTimeout(timer)
-  }, [input])
+  }, [input, query])
   const hosts = data?.collectors || []
   const host = collector || hosts.find((item) => item.online)?.id || hosts[0]?.id || ''
   // Refresh on the shared snapshot clock only every few ticks: a process list is costly for the collector.
@@ -260,7 +275,11 @@ export function Explore() {
 
 function Row({ item, add }: { item: ExploreItem; add: (preset: MonitorPreset) => void }) {
   const action = item.monitoredBy ? (
-    <a className="badge badge-up" href="#/monitors" title={'已由监控 ' + item.monitoredBy + ' 覆盖'}>
+    <a
+      className="badge badge-up"
+      href={'#/monitors/' + encodeURIComponent(item.monitoredBy)}
+      title={'已由监控 ' + item.monitoredBy + ' 覆盖'}
+    >
       <span className="dot" />
       已监控
     </a>

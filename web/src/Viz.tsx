@@ -26,7 +26,7 @@ export function Gauge({
   max,
   label,
 }: { value: unknown; max?: number | null; label: string } & Limits) {
-  const id = useId()
+  const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const number = typeof value === 'number' && Number.isFinite(value) ? value : null
   const full = max ?? (unit === 'percent' ? 100 : Math.max(1, (number ?? 0) * 1.25))
   const ratio = number == null ? 0 : Math.max(0, Math.min(1, number / full))
@@ -101,7 +101,7 @@ export function Trend({
   critical,
   label,
 }: { points: [number, number | null][]; label: string } & Limits) {
-  const id = useId()
+  const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const known = points.filter((point): point is [number, number] => typeof point[1] === 'number')
   const last = known.length ? known[known.length - 1][1] : null
   const [figure, suffix] = parts(last, unit)
@@ -156,24 +156,32 @@ export function Donut({
   unit?: Unit
   label: string
 }) {
-  const items = rows.filter((row): row is [string, number] => typeof row[1] === 'number' && row[1] > 0)
-  const total = items.reduce((sum, row) => sum + row[1], 0)
+  const indexed = rows.map((row, index) => ({ row, index }))
+  const items = indexed.filter(
+    (entry): entry is { row: [string, number]; index: number } =>
+      typeof entry.row[1] === 'number' && entry.row[1] > 0,
+  )
+  const colorByRow = new Map<number, string>()
+  items.forEach((entry, sliceIndex) => {
+    colorByRow.set(entry.index, palette[Math.min(sliceIndex, palette.length - 1)])
+  })
+  const total = items.reduce((sum, entry) => sum + entry.row[1], 0)
   const length = 2 * Math.PI * 42
   let offset = 0
   return (
     <div className="viz-donut">
       <svg viewBox="0 0 120 120" role="img" aria-label={label}>
         <circle cx="60" cy="60" r="42" fill="none" stroke="var(--track)" strokeWidth="15" />
-        {items.map((row, index) => {
-          const share = total ? row[1] / total : 0
+        {items.map((entry, sliceIndex) => {
+          const share = total ? entry.row[1] / total : 0
           const segment = (
             <circle
-              key={row[0]}
+              key={entry.row[0] + '-' + entry.index}
               cx="60"
               cy="60"
               r="42"
               fill="none"
-              stroke={palette[Math.min(index, palette.length - 1)]}
+              stroke={palette[Math.min(sliceIndex, palette.length - 1)]}
               strokeWidth="15"
               strokeDasharray={Math.max(0, share * length - 1.5) + ' ' + length}
               strokeDashoffset={-offset * length}
@@ -192,8 +200,8 @@ export function Donut({
       </svg>
       <ul className="viz-legend">
         {rows.slice(0, 8).map((row, index) => (
-          <li key={row[0] + index}>
-            <i style={{ background: palette[Math.min(index, palette.length - 1)] }} />
+          <li key={row[0] + '-' + index}>
+            <i style={{ background: colorByRow.get(index) || 'var(--track)' }} />
             <span title={row[0]}>{row[0]}</span>
             <b>
               {display(row[1], unit || 'count')}

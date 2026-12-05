@@ -9,7 +9,7 @@ import { PageLoading } from './loading'
 import { bytes } from './model'
 import { OSBadge } from './os'
 import { Dialog } from './parts'
-import { useApp, useResource } from './state'
+import { useApp, useResource, useVisibleInterval } from './state'
 import { Dot } from './status'
 import type {
   Alert,
@@ -489,10 +489,7 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
   const { api } = useApp()
   const [span, setSpan] = useState<Window>('6h')
   const [tick, setTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 60_000)
-    return () => clearInterval(timer)
-  }, [])
+  useVisibleInterval(() => setTick((value) => value + 1), 60_000)
   const names = ['system.cpu_percent', 'system.memory_percent', 'system.swap_percent']
   const labels = [L('CPU', 'CPU'), L('内存', 'Memory'), L('交换区', 'Swap')]
   const history = useResource(
@@ -589,7 +586,7 @@ function DeviceSection({
             key={alert.id}
             className="dv-alert"
             data-severity={alert.severity}
-            href={'#/alerts/' + encodeURIComponent(alert.id)}
+            href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
           >
             <Glyph name="bell" size={13} />
             {alert.summary}
@@ -679,6 +676,20 @@ function AlertsDialog({ close }: { close: () => void }) {
     setDraft((value) => (value ? { ...value, [key]: { ...value[key], ...patch } } : value))
   const save = () => {
     if (!draft) return
+    for (const preset of presetOrder) {
+      const item = draft[preset.key]
+      if (!item?.enabled) continue
+      const threshold = item.threshold
+      if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 1 || threshold > 100) {
+        setError(
+          L(
+            `「${preset.zh}」的阈值需要在 1 到 100 之间`,
+            `Threshold for "${preset.en}" must be between 1 and 100`,
+          ),
+        )
+        return
+      }
+    }
     setSaving(true)
     setError('')
     api
@@ -693,7 +704,23 @@ function AlertsDialog({ close }: { close: () => void }) {
   return (
     <Dialog title={L('设备预警', 'Device warnings')} close={close}>
       {!draft ? (
-        <PageLoading rows={3} />
+        current.error ? (
+          <div className="dv-alerts">
+            <p className="lm-note" data-tone="down">
+              {current.error}
+            </p>
+            <div className="dv-alert-actions">
+              <button type="button" className="lm-btn" onClick={close}>
+                {L('关闭', 'Close')}
+              </button>
+              <button type="button" className="lm-btn primary" onClick={current.reload}>
+                {L('重试', 'Retry')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <PageLoading rows={3} />
+        )
       ) : (
         <div className="dv-alerts">
           <p className="lm-muted">
@@ -727,9 +754,19 @@ function AlertsDialog({ close }: { close: () => void }) {
                     type="number"
                     min={1}
                     max={100}
-                    value={item.threshold ?? ''}
+                    value={typeof item.threshold === 'number' && Number.isFinite(item.threshold) ? item.threshold : ''}
                     aria-label={L(preset.zh, preset.en) + L(' 阈值', ' threshold')}
-                    onChange={(event) => change(preset.key, { threshold: Number(event.target.value) })}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim()
+                      if (raw === '') {
+                        change(preset.key, { threshold: undefined })
+                        return
+                      }
+                      const parsed = Number(raw)
+                      change(preset.key, {
+                        threshold: Number.isFinite(parsed) ? Math.max(1, Math.min(100, parsed)) : undefined,
+                      })
+                    }}
                   />
                   %{L('，持续', ' for')}
                   <select
@@ -780,10 +817,7 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
   const L = useL()
   const { api } = useApp()
   const [tick, setTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 30_000)
-    return () => clearInterval(timer)
-  }, [])
+  useVisibleInterval(() => setTick((value) => value + 1), 30_000)
   const resource = useResource(
     (signal) =>
       api.request<CloudDeviceSystem>('/cloud/devices/' + encodeURIComponent(deviceId) + '/system', {
@@ -854,10 +888,7 @@ function LocalDevicesPage({
   const gate = useGate()
   const [tick, setTick] = useState(0)
   const [editing, setEditing] = useState(false)
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 5000)
-    return () => clearInterval(timer)
-  }, [])
+  useVisibleInterval(() => setTick((value) => value + 1), 5000)
   const resource = useResource((signal) => api.request<Device[]>('/devices', { signal }), [tick])
   const devices = useMemo(() => {
     const list = resource.value || []
