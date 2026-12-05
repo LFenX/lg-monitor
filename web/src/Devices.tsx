@@ -384,7 +384,8 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
         )}
       </header>
       {usage.containerError && <p className="lm-note">{usage.containerError}</p>}
-      <table className="dv-table">
+      <div className="dv-table-wrap">
+        <table className="dv-table">
         <thead>
           <tr>
             <th>{tab === 'containers' ? L('容器', 'Container') : L('程序', 'Program')}</th>
@@ -457,6 +458,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
               ))}
         </tbody>
       </table>
+      </div>
       {renaming && renamed && (
         <RenameProgram item={renaming} close={() => setRenaming(undefined)} saved={renamed} />
       )}

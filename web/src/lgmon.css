@@ -213,6 +213,7 @@ a {
   position: sticky;
   top: 0;
   height: 100vh;
+  height: 100dvh;
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
@@ -926,9 +927,12 @@ select.lm-input {
   opacity: 0.9;
 }
 .lm-os-tag[data-os='windows'] {
-  background: color-mix(in srgb, #2563eb 10%, var(--card));
-  border-color: color-mix(in srgb, #2563eb 22%, var(--line));
-  color: color-mix(in srgb, #1d4ed8 84%, var(--text));
+  background: color-mix(in srgb, #3f7cac 13%, var(--card));
+  border-color: color-mix(in srgb, #3f7cac 28%, var(--line));
+  color: color-mix(in srgb, #2c6796 80%, var(--text));
+}
+:root[data-theme='dark'] .lm-os-tag[data-os='windows'] {
+  color: #8cc4f0;
 }
 .lm-os-tag[data-os='debian'] {
   background: color-mix(in srgb, #d70a53 10%, var(--card));
@@ -1430,14 +1434,28 @@ select.lm-input {
   border-color: var(--line-2);
   box-shadow: var(--s2);
   transform: translateY(-1px);
+  z-index: 2;
+}
+.lm-card:has(.lm-menu-list),
+.lm-card:focus-within {
+  position: relative;
+  z-index: 24;
+  transform: none;
 }
 /* A failing card says so with its edge, not with a red wall. */
 .lm-card[data-overall='down'] {
   border-color: color-mix(in srgb, var(--down) 45%, var(--line));
   box-shadow: inset 3px 0 0 var(--down);
 }
+.lm-card[data-overall='down']:hover {
+  border-color: color-mix(in srgb, var(--down) 65%, var(--line));
+  box-shadow: inset 3px 0 0 var(--down), var(--s2);
+}
 .lm-card[data-overall='unknown'] {
   box-shadow: inset 3px 0 0 var(--pending);
+}
+.lm-card[data-overall='unknown']:hover {
+  box-shadow: inset 3px 0 0 var(--pending), var(--s2);
 }
 .lm-card-head {
   display: flex;
@@ -3306,4 +3324,171 @@ select.lm-input {
 .lm-nav-device a > svg {
   flex: none;
   color: var(--muted);
+}
+
+/* Native select chevron styling for uniform light/dark controls. */
+select.lm-input {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+}
+
+/* Accent color presets (terracotta is the default in :root). */
+:root[data-accent='ocean'] {
+  --accent: #2b7a9b;
+  --accent-2: #22637f;
+  --accent-soft: rgb(43 122 155 / 11%);
+  --brand: #2b7a9b;
+  --c1: #2b7a9b;
+}
+:root[data-theme='dark'][data-accent='ocean'] {
+  --accent: #55a9cc;
+  --accent-2: #6fbbe0;
+  --accent-soft: rgb(85 169 204 / 16%);
+  --brand: #55a9cc;
+  --c1: #55a9cc;
+}
+:root[data-accent='forest'] {
+  --accent: #268055;
+  --accent-2: #1d6844;
+  --accent-soft: rgb(38 128 85 / 11%);
+  --brand: #268055;
+  --c1: #268055;
+}
+:root[data-theme='dark'][data-accent='forest'] {
+  --accent: #4ec289;
+  --accent-2: #69d4a0;
+  --accent-soft: rgb(78 194 137 / 16%);
+  --brand: #4ec289;
+  --c1: #4ec289;
+}
+:root[data-accent='indigo'] {
+  --accent: #5b5fc7;
+  --accent-2: #484cb0;
+  --accent-soft: rgb(91 95 199 / 11%);
+  --brand: #5b5fc7;
+  --c1: #5b5fc7;
+}
+:root[data-theme='dark'][data-accent='indigo'] {
+  --accent: #8c90f0;
+  --accent-2: #a5a8f7;
+  --accent-soft: rgb(140 144 240 / 16%);
+  --brand: #8c90f0;
+  --c1: #8c90f0;
+}
+:root[data-accent='amber'] {
+  --accent: #b87414;
+  --accent-2: #985e0e;
+  --accent-soft: rgb(184 116 20 / 12%);
+  --brand: #b87414;
+  --c1: #b87414;
+}
+:root[data-theme='dark'][data-accent='amber'] {
+  --accent: #e6a441;
+  --accent-2: #f2b963;
+  --accent-soft: rgb(230 164 65 / 16%);
+  --brand: #e6a441;
+  --c1: #e6a441;
+}
+
+/* Accent swatch picker */
+.lm-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lm-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s;
+}
+.lm-swatch:hover {
+  border-color: var(--line-2);
+  background: var(--fill);
+}
+.lm-swatch[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-weight: 600;
+}
+.lm-swatch i {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  flex: none;
+}
+
+/* Interface density presets */
+:root[data-density='compact'] .lm-page {
+  padding-top: 22px;
+  padding-bottom: 36px;
+}
+:root[data-density='compact'] .lm-row {
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+:root[data-density='compact'] .lm-card {
+  padding: 11px 13px 12px;
+  border-radius: 12px;
+}
+:root[data-density='compact'] .lm-cards {
+  gap: 10px;
+}
+:root[data-density='compact'] .dv-card {
+  padding: 10px 12px;
+}
+:root[data-density='spacious'] .lm-row {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+:root[data-density='spacious'] .lm-card {
+  padding: 20px 22px 22px;
+}
+:root[data-density='spacious'] .lm-cards {
+  gap: 18px;
+}
+
+/* Mobile history row layout */
+@media (max-width: 640px) {
+  .lm-history-day li button {
+    grid-template-columns: 8px minmax(0, 1fr);
+    gap: 4px 10px;
+  }
+  .lm-history-time {
+    grid-column: 2;
+    display: flex;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .lm-history-day li i {
+    grid-row: 1 / 3;
+  }
+}
+
+/* Keep compact latency visible below 980px when space permits */
+@media (max-width: 980px) and (min-width: 560px) {
+  .lm-row .lm-latency {
+    display: inline-flex !important;
+    font-size: 11.5px;
+    opacity: 0.85;
+  }
+}
+
+/* Banner width parity with wide pages */
+.lm-banners:has(+ .lm-page.wide) {
+  max-width: 1420px;
 }

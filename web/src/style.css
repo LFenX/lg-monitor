@@ -193,7 +193,8 @@ code {
   color: #fff;
 }
 .button.primary:hover:not(:disabled) {
-  background: #2563eb;
+  background: var(--accent-2, #b0553a);
+  border-color: var(--accent-2, #b0553a);
   color: #fff;
 }
 .full-width {

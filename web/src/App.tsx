@@ -3,6 +3,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { API } from './api'
+import { initAppearance } from './appearance'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
@@ -225,6 +226,7 @@ export function App() {
   }, [api, token, lanSession, leaveLAN])
   useEffect(() => onAccessRequest(setRequest), [])
   useLayoutEffect(() => {
+    initAppearance()
     applyDocumentTheme(theme)
   }, [theme])
   // Following the system keeps following it when Windows switches between light and dark.

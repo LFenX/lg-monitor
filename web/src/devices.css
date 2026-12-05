@@ -2,11 +2,25 @@
 
 /* Device monitoring: four figure cards per computer, then where the memory goes and how it moved over time. */
 .dv-page {
-  --dv-cpu: #2f7d4f;
-  --dv-memory: #3a63d6;
-  --dv-swap: #8152d6;
-  --dv-disk: #b8742a;
+  --dv-cpu: #248f54;
+  --dv-memory: #3f7cac;
+  --dv-swap: #7b61b8;
+  --dv-disk: #c47a24;
   --dv-system: #5f6b7a;
+}
+:root[data-theme='dark'] .dv-page {
+  --dv-cpu: #5ad08a;
+  --dv-memory: #78b4f0;
+  --dv-swap: #b49aff;
+  --dv-disk: #f0ab55;
+  --dv-system: #a2adbc;
+}
+.dv-history {
+  --c1: var(--dv-cpu);
+  --c2: var(--dv-memory);
+  --c3: var(--dv-swap);
+  --c4: var(--dv-disk);
+  --c5: var(--dv-system);
 }
 .dv-jump {
   display: flex;
@@ -146,8 +160,8 @@
   color: #fff;
 }
 .dv-risk[data-tone='warn'] {
-  background: color-mix(in srgb, #d99a1e 22%, var(--card));
-  color: #8a5a00;
+  background: var(--pending-soft);
+  color: var(--pending-ink);
 }
 .dv-big {
   margin: 0 0 8px;
@@ -156,7 +170,7 @@
   color: var(--dv-memory);
 }
 .dv-big[data-tone='warn'] {
-  color: #b77900;
+  color: var(--pending-ink);
 }
 .dv-big[data-tone='bad'] {
   color: var(--down-ink);
@@ -228,8 +242,12 @@
 }
 .dv-ring-box b {
   position: absolute;
-  font: 600 17px/1 var(--sans);
+  max-width: 66px;
+  font: 600 14.5px/1 var(--sans);
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  text-align: center;
+  white-space: nowrap;
 }
 .dv-ring {
   width: 84px;
@@ -384,8 +402,14 @@
 .dv-history .lm-seg {
   margin-left: auto;
 }
+.dv-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
 .dv-table {
   width: 100%;
+  min-width: 520px;
   border-collapse: collapse;
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;

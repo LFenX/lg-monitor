@@ -2,6 +2,15 @@
 
 import { useEffect, useState } from 'react'
 import { askAccess, scopeName, useGate } from './access'
+import {
+  ACCENT_PRESETS,
+  DENSITY_OPTIONS,
+  applyAccent,
+  applyDensity,
+  readAccent,
+  readDensity,
+} from './appearance'
+import type { Accent, Density } from './appearance'
 import { AgentCard } from './AgentCard'
 import { AgentIcon, Signal, agentName, useAgents } from './agents'
 import { AssistantSettings } from './AssistantSettings'
@@ -90,10 +99,20 @@ function General({
   const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
   const [confirmRestart, setConfirmRestart] = useState(false)
   const [localChoice, setLocalChoice] = useState<ThemeChoice>(readThemeChoice)
+  const [density, setDensityState] = useState<Density>(readDensity)
+  const [accent, setAccentState] = useState<Accent>(readAccent)
   const choice = themeChoice ?? localChoice
   const pickTheme = (next: ThemeChoice) => {
     setLocalChoice(next)
     setTheme(next)
+  }
+  const pickDensity = (next: Density) => {
+    setDensityState(next)
+    applyDensity(next)
+  }
+  const pickAccent = (next: Accent) => {
+    setAccentState(next)
+    applyAccent(next)
   }
   return (
     <>
@@ -122,6 +141,38 @@ function General({
             <button aria-pressed={lang === 'en'} onClick={() => setLang('en')}>
               English
             </button>
+          </div>
+        </Row>
+        <Row
+          title={lang === 'en' ? 'Interface density' : '界面密度'}
+          hint={lang === 'en' ? 'Adjust row spacing across lists and cards.' : '调整服务列表、卡片与表格的留白密度。'}
+        >
+          <div className="lm-seg" role="group" aria-label={lang === 'en' ? 'Interface density' : '界面密度'}>
+            {DENSITY_OPTIONS.map((opt) => (
+              <button key={opt.id} aria-pressed={density === opt.id} onClick={() => pickDensity(opt.id)}>
+                {lang === 'en' ? opt.en : opt.zh}
+              </button>
+            ))}
+          </div>
+        </Row>
+        <Row
+          title={lang === 'en' ? 'Accent color' : '主题强调色'}
+          hint={lang === 'en' ? 'Applies to buttons, active navigation, and charts.' : '作用于主按钮、选中状态与图表主色，自动适配深浅色。'}
+        >
+          <div className="lm-swatch-row" role="group" aria-label={lang === 'en' ? 'Accent color' : '主题强调色'}>
+            {ACCENT_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="lm-swatch"
+                aria-pressed={accent === preset.id}
+                title={lang === 'en' ? preset.en : preset.zh}
+                onClick={() => pickAccent(preset.id)}
+              >
+                <i style={{ background: preset.swatch }} aria-hidden="true" />
+                <span>{lang === 'en' ? preset.en : preset.zh}</span>
+              </button>
+            ))}
           </div>
         </Row>
       </Group>
