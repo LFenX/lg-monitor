@@ -977,7 +977,28 @@ func (b *APIBackend) testNotifier(ctx context.Context, cfg *config.Config, r api
 		if err != nil {
 			return nil, err
 		}
-		result, err := sender.Send(ctx, notify.ToastRequest{NotifierID: channel.ID, AlertID: b.options.NewID(), State: rules.StateFiring, Value: notify.Toast{Title: "lg-monitor 测试通知", Message: "这是一条测试通知，请确认 Windows 通知已显示。"}})
+		testID := b.options.NewID()
+		launchURL := toastDashboardLink(cfg.Settings.PublicBaseURL, "#/notifications")
+		result, err := sender.Send(ctx, notify.ToastRequest{
+			NotifierID: channel.ID,
+			AlertID:    testID,
+			State:      rules.StateFiring,
+			EventKey:   "test:" + testID,
+			Value: notify.Toast{
+				Title:         "测试通知 · 连接正常",
+				Message:       "桌面提醒已启用，支持合并防打扰与静默恢复。",
+				Lines:         []string{"桌面提醒已启用，支持合并防打扰与静默恢复。"},
+				Attribution:   "lgmon · " + b.options.Now().Local().Format("15:04"),
+				Tone:          "brand",
+				Tag:           "lgmon-test",
+				Group:         "lgmon-test",
+				Sound:         "reminder",
+				ExpireSeconds: 60,
+				LaunchURL:     launchURL,
+				ActionLabel:   "通知设置",
+				ActionURL:     launchURL,
+			},
+		})
 		if err != nil {
 			return api.Confirmation{OK: false, Message: notify.UserMessage(err)}, nil
 		}

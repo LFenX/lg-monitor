@@ -227,7 +227,8 @@ func TestEventLogDiagnosticUnusedTemplateDoesNotQueryOrWait(t *testing.T) {
 func TestEventLogToastIncludesLatestAvailableEventOnly(t *testing.T) {
 	input := cards.Input{Alert: rules.Alert{State: rules.StateFiring, Summary: "fake down"}, Events: []collector.EventLogRecord{{TS: 1000, Provider: "older", Message: "older event"}, {TS: 2000, Provider: "latest", EventID: 1000, Subject: "fake.exe", Message: strings.Repeat("测", 201)}}}
 	toast := toastContent(input)
-	if !strings.Contains(toast.Message, "关联事件（UTC 1970-01-01 00:00:02）：latest #1000 fake.exe") || strings.Contains(toast.Message, "older event") || strings.Count(toast.Message, "测") != 200 {
+	wantTime := time.UnixMilli(2000).Local().Format("15:04:05")
+	if !strings.Contains(toast.Message, "关联事件（"+wantTime+"）：latest #1000 fake.exe") || strings.Contains(toast.Message, "older event") || strings.Count(toast.Message, "测") != 200 {
 		t.Fatalf("toast diagnostic content: %+v", toast)
 	}
 }

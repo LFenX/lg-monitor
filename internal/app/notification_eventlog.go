@@ -85,7 +85,7 @@ func initialEventNotification(job notificationJob) bool {
 
 func (q *notificationQueue) prepareEventDelivery(ctx context.Context, item notificationDelivery, queue *notificationDeliveryQueue, pending *sync.WaitGroup) {
 	alert := item.job.input.Alert
-	if alert.SourceTS <= 0 || alert.State != rules.StateFiring || item.job.rule.Type != "process_absent" && item.job.rule.Type != "service_stopped" {
+	if item.notifier.Type == "toast" || alert.SourceTS <= 0 || alert.State != rules.StateFiring || item.job.rule.Type != "process_absent" && item.job.rule.Type != "service_stopped" {
 		queue.push(item)
 		return
 	}

@@ -82,4 +82,12 @@ func TestToastScriptContainsOnlyEncodedAlertText(t *testing.T) {
 	if _, err := (windowsToast{system: system}).Deliver(ctx, nil); !errors.Is(err, context.Canceled) || system.runSession != 0 {
 		t.Fatalf("cancelled delivery started a process: %v", err)
 	}
+	busySystem := &fakeToastSystem{current: 4}
+	rich := windowsToast{system: busySystem, busy: func() bool { return true }}
+	if res, err := rich.DeliverRich(context.Background(), ToastPayload{XML: []byte("<toast/>"), Tone: "resolved", Tag: "a-123!@#", Group: "lgmon-alerts", ExpireSeconds: 300}); err != nil || res.Skipped {
+		t.Fatalf("rich deliver=%+v,%v", res, err)
+	}
+	if !strings.Contains(busySystem.script, "$toast.SuppressPopup = $true") || !strings.Contains(busySystem.script, "$toast.Tag = 'a-123'") || !strings.Contains(busySystem.script, "AddSeconds(300)") || !strings.Contains(busySystem.script, "IconUri") || strings.Contains(busySystem.script, "A33F1C35") {
+		t.Fatalf("unexpected rich toast script: %s", busySystem.script)
+	}
 }

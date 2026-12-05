@@ -71,3 +71,38 @@ func TestToastSkipIsLoggedAndFailureRemainsVisible(t *testing.T) {
 		t.Fatalf("platform error lost: %v", err)
 	}
 }
+
+func TestRichToastXMLAudioProtocolSafetyAndIcons(t *testing.T) {
+	platform := &fakeToastPlatform{}
+	client := NewToastClient(ToastOptions{Platform: platform})
+	_, err := client.Show(context.Background(), Toast{
+		Title:       "我的博客 · 严重告警",
+		Lines:       []string{"HTTP 502 · 120ms", "上游连接超时"},
+		Attribution: "OFFICE-PC · 14:32",
+		Tone:        "critical",
+		Silent:      true,
+		LaunchURL:   "http://127.0.0.1:7444/#/alerts/a1/diagnostics",
+		ActionLabel: "查看详情",
+		ActionURL:   "javascript:alert(1)",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(platform.content)
+	if !strings.Contains(raw, `activationType="protocol"`) || !strings.Contains(raw, `http://127.0.0.1:7444/#/alerts/a1/diagnostics`) {
+		t.Fatalf("missing safe protocol launch: %s", raw)
+	}
+	if strings.Contains(raw, "javascript:") || strings.Contains(raw, "<actions>") {
+		t.Fatalf("unsafe action protocol accepted: %s", raw)
+	}
+	if !strings.Contains(raw, `<audio silent="true"></audio>`) && !strings.Contains(raw, `<audio silent="true"/>`) {
+		t.Fatalf("missing silent audio tag: %s", raw)
+	}
+	if !strings.Contains(raw, toastLogoPlaceholder) || !strings.Contains(raw, `placement="attribution"`) {
+		t.Fatalf("missing logo placeholder or attribution: %s", raw)
+	}
+	file, b64 := toastIconSpec("critical")
+	if file != "lgmon-critical-v1.png" || len(b64) < 100 {
+		t.Fatalf("invalid toast icon png: file=%s len=%d", file, len(b64))
+	}
+}

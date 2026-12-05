@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
 	"unsafe"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
@@ -24,15 +26,44 @@ type toastSystem interface {
 	Run(context.Context, uint32, string) (uint32, error)
 }
 
-type windowsToast struct{ system toastSystem }
+type windowsToast struct {
+	system toastSystem
+	busy   func() bool
+}
 type windowsToastSystem struct{}
 
 // Win32 SDK: ProcThreadAttributeValue(13, FALSE, TRUE, FALSE).
 const procThreadAttributeJobList = 0x0002000d
 
-func nativeToastPlatform() ToastPlatform { return windowsToast{system: windowsToastSystem{}} }
+var (
+	shell32DLL              = windows.NewLazySystemDLL("shell32.dll")
+	procQueryUserNotifyStat = shell32DLL.NewProc("SHQueryUserNotificationState")
+)
+
+// userSessionBusy returns true when the interactive desktop is in full-screen/game/presentation mode
+// or Windows quiet mode, so alerts quietly land in Action Center instead of interrupting with a banner.
+func userSessionBusy() bool {
+	if err := procQueryUserNotifyStat.Find(); err != nil {
+		return false
+	}
+	var state uint32
+	hr, _, _ := procQueryUserNotifyStat.Call(uintptr(unsafe.Pointer(&state)))
+	if hr != 0 {
+		return false
+	}
+	// QUNS_BUSY=2, QUNS_RUNNING_D3D_FULL_SCREEN=3, QUNS_PRESENTATION_MODE=4, QUNS_QUIET_TIME=6.
+	return state == 2 || state == 3 || state == 4 || state == 6
+}
+
+func nativeToastPlatform() ToastPlatform {
+	return windowsToast{system: windowsToastSystem{}, busy: userSessionBusy}
+}
 
 func (p windowsToast) Deliver(ctx context.Context, content []byte) (ToastResult, error) {
+	return p.DeliverRich(ctx, ToastPayload{XML: content, Tone: "brand"})
+}
+
+func (p windowsToast) DeliverRich(ctx context.Context, payload ToastPayload) (ToastResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ToastResult{}, fmt.Errorf("Windows 通知已取消：%w", err)
 	}
@@ -49,44 +80,92 @@ func (p windowsToast) Deliver(ctx context.Context, content []byte) (ToastResult,
 		if session == 0 {
 			return ToastResult{Skipped: true, Reason: "不能在 Windows 服务的会话零中显示通知"}, nil
 		}
+	} else if !payload.SuppressPopup && p.busy != nil && p.busy() {
+		payload.SuppressPopup = true
 	}
-	exit, err := p.system.Run(ctx, session, toastScript(content))
+	exit, err := p.system.Run(ctx, session, toastScriptWithPayload(payload))
 	if err != nil {
 		if ctx.Err() != nil {
 			return ToastResult{}, fmt.Errorf("Windows 通知已取消或超时：%w", errors.Join(ctx.Err(), err))
 		}
 		return ToastResult{Skipped: true, Reason: "无法以登录用户身份提交 Windows 通知，请检查会话权限和 Windows PowerShell"}, nil
 	}
-	if exit == 2 {
+	switch exit {
+	case 0:
+		return ToastResult{}, nil
+	case 2:
 		return ToastResult{Skipped: true, Reason: "Windows 通知被系统设置禁用"}, nil
-	}
-	if exit != 0 {
+	case 4:
+		return ToastResult{Skipped: true, Reason: "Windows 通知内容解析失败"}, nil
+	case 5:
+		return ToastResult{Skipped: true, Reason: "当前系统不支持 Windows 通知接口"}, nil
+	default:
 		return ToastResult{Skipped: true, Reason: "Windows 通知提交失败，请检查 Windows 通知权限"}, nil
 	}
-	return ToastResult{}, nil
 }
 
 func toastScript(content []byte) string {
-	// Only encoded XML enters the fixed script; alert text never becomes PowerShell code.
-	return `$ErrorActionPreference = 'Stop'
-try {
-    $appId = 'lg-monitor'
-    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Classes\AppUserModelId\' + $appId)
-    try {
-        $key.SetValue('DisplayName', 'lg-monitor', [Microsoft.Win32.RegistryValueKind]::String)
-        $key.SetValue('CustomActivator', '{A33F1C35-7294-49A8-A692-39E7FE5AD482}', [Microsoft.Win32.RegistryValueKind]::String)
-    } finally { $key.Dispose() }
-    [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-    [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-    [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-    $document = New-Object Windows.Data.Xml.Dom.XmlDocument
-    $document.LoadXml([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('` + base64.StdEncoding.EncodeToString(content) + `')))
-    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)
-    if ([int]$notifier.Setting -ne 0) { exit 2 }
-    $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($document))
-    exit 0
-} catch { exit 3 }
-`
+	return toastScriptWithPayload(ToastPayload{XML: content, Tone: "brand"})
+}
+
+func toastScriptWithPayload(payload ToastPayload) string {
+	brandFile, brandB64 := toastIconSpec("brand")
+	toneFile, toneB64 := toastIconSpec(payload.Tone)
+	tag := sanitizeToastKey(payload.Tag, 64)
+	group := sanitizeToastKey(payload.Group, 64)
+	if group == "" && tag != "" {
+		group = "lgmon"
+	}
+	var b strings.Builder
+	// Only base64-encoded XML and fixed PNG icon bytes enter the script; alert text never becomes PowerShell code.
+	b.WriteString("$ErrorActionPreference = 'Stop'\ntry {\n")
+	b.WriteString("    $appId = 'lg-monitor'\n")
+	b.WriteString("    $iconDir = Join-Path $env:LOCALAPPDATA 'lg-monitor\\icons'\n")
+	b.WriteString("    if (-not (Test-Path -LiteralPath $iconDir)) { [void][IO.Directory]::CreateDirectory($iconDir) }\n")
+	b.WriteString("    $brandPath = Join-Path $iconDir '" + brandFile + "'\n")
+	b.WriteString("    if (-not (Test-Path -LiteralPath $brandPath)) { [IO.File]::WriteAllBytes($brandPath, [Convert]::FromBase64String('" + brandB64 + "')) }\n")
+	if toneFile != brandFile {
+		b.WriteString("    $tonePath = Join-Path $iconDir '" + toneFile + "'\n")
+		b.WriteString("    if (-not (Test-Path -LiteralPath $tonePath)) { [IO.File]::WriteAllBytes($tonePath, [Convert]::FromBase64String('" + toneB64 + "')) }\n")
+	} else {
+		b.WriteString("    $tonePath = $brandPath\n")
+	}
+	b.WriteString("    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\\Classes\\AppUserModelId\\' + $appId)\n")
+	b.WriteString("    try {\n")
+	b.WriteString("        if ($key.GetValue('DisplayName') -ne 'lgmon') { $key.SetValue('DisplayName', 'lgmon', [Microsoft.Win32.RegistryValueKind]::String) }\n")
+	b.WriteString("        if ($key.GetValue('IconUri') -ne $brandPath) { $key.SetValue('IconUri', $brandPath, [Microsoft.Win32.RegistryValueKind]::String) }\n")
+	b.WriteString("        if ($key.GetValue('IconBackgroundColor') -ne '00000000') { $key.SetValue('IconBackgroundColor', '00000000', [Microsoft.Win32.RegistryValueKind]::String) }\n")
+	b.WriteString("        if ($null -ne $key.GetValue('CustomActivator')) { $key.DeleteValue('CustomActivator', $false) }\n")
+	b.WriteString("    } finally { $key.Dispose() }\n")
+	b.WriteString("    try {\n")
+	b.WriteString("        [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null\n")
+	b.WriteString("        [Windows.UI.Notifications.ToastNotification, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null\n")
+	b.WriteString("        [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null\n")
+	b.WriteString("    } catch { exit 5 }\n")
+	b.WriteString("    $rawXml = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + base64.StdEncoding.EncodeToString(payload.XML) + "'))\n")
+	b.WriteString("    $logoUri = [Uri]::new($tonePath).AbsoluteUri\n")
+	b.WriteString("    $rawXml = $rawXml.Replace('" + toastLogoPlaceholder + "', [Security.SecurityElement]::Escape($logoUri))\n")
+	b.WriteString("    $document = New-Object Windows.Data.Xml.Dom.XmlDocument\n")
+	b.WriteString("    try { $document.LoadXml($rawXml) } catch { exit 4 }\n")
+	b.WriteString("    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId)\n")
+	b.WriteString("    if ([int]$notifier.Setting -ne 0) { exit 2 }\n")
+	b.WriteString("    $toast = [Windows.UI.Notifications.ToastNotification]::new($document)\n")
+	if tag != "" {
+		b.WriteString("    $toast.Tag = '" + tag + "'\n")
+	}
+	if group != "" {
+		b.WriteString("    $toast.Group = '" + group + "'\n")
+	}
+	if payload.SuppressPopup {
+		b.WriteString("    $toast.SuppressPopup = $true\n")
+	}
+	if payload.ExpireSeconds > 0 {
+		b.WriteString("    $toast.ExpirationTime = [DateTimeOffset]::Now.AddSeconds(" + strconv.Itoa(payload.ExpireSeconds) + ")\n")
+	}
+	b.WriteString("    $notifier.Show($toast)\n")
+	b.WriteString("    exit 0\n")
+	b.WriteString("} catch { exit 3 }\n")
+	return b.String()
 }
 
 func (windowsToastSystem) CurrentSession() (uint32, error) {
