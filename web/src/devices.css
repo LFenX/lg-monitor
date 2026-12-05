@@ -439,6 +439,100 @@
 .dv-table tr[data-tone='bad'] td {
   color: var(--down-ink);
 }
+.dv-mem-stack {
+  display: flex;
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--fill);
+  gap: 1px;
+}
+.dv-mem-stack .is-used {
+  display: block;
+  background: var(--dv-memory);
+}
+.dv-mem-stack .is-cached {
+  display: block;
+  background: color-mix(in srgb, var(--dv-swap) 68%, transparent);
+}
+.dv-count-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.dv-more-btn {
+  margin-top: 8px;
+  width: 100%;
+  justify-content: center;
+}
+.dv-net-row {
+  display: grid !important;
+  gap: 3px;
+}
+.dv-net-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.dv-net-line b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dv-mini-bar {
+  display: block;
+  height: 3px;
+  border-radius: 999px;
+  background: var(--fill);
+  overflow: hidden;
+}
+.dv-mini-bar i {
+  display: block;
+  height: 100%;
+  background: var(--dv-cpu);
+  opacity: 0.72;
+  border-radius: inherit;
+}
+.dv-usage-search {
+  width: 170px;
+  height: 29px;
+  padding: 2px 9px;
+  font-size: 12px;
+  margin-left: auto;
+}
+.dv-usage .lm-seg {
+  margin-left: 0;
+}
+.dv-sort {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.dv-sort:hover {
+  color: var(--text);
+}
+.dv-cell-bar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.dv-cell-bar i {
+  display: inline-block;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--dv-memory) 48%, transparent);
+}
 .dv-history .lm-chart,
 .dv-history > div:not(header) {
   min-height: 220px;

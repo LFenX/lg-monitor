@@ -312,24 +312,55 @@ export function LatencyChart({
     (height - pad.bottom) +
     ' Z'
   const active = hover == null ? null : points[hover]
+  const average = points.reduce((sum, point) => sum + point.ms, 0) / points.length
+  const spanMs = Math.max(0, to - from)
+  const startLabel =
+    spanMs >= 48 * 3600_000
+      ? Math.round(spanMs / 86400_000) + ' 天前'
+      : spanMs >= 2 * 3600_000
+        ? Math.round(spanMs / 3600_000) + ' 小时前'
+        : spanMs >= 60_000
+          ? Math.round(spanMs / 60_000) + ' 分钟前'
+          : clock(from)
+  const scrubAt = (clientX: number, rect: DOMRect) => {
+    const inner = Math.max(1, width - pad.left - pad.right)
+    const ts = from + ((clientX - rect.left - pad.left) / inner) * (to - from)
+    let best = 0
+    for (let i = 1; i < points.length; i++) {
+      if (Math.abs(points[i].ts - ts) < Math.abs(points[best].ts - ts)) best = i
+    }
+    setHover(best)
+  }
   return (
     <div className="lm-chart" ref={box}>
       <svg
         width={width}
         height={height}
+        tabIndex={0}
         role="img"
-        aria-label="最近 24 小时响应时间"
-        onMouseMove={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          const ts =
-            from + ((event.clientX - rect.left - pad.left) / (width - pad.left - pad.right)) * (to - from)
-          let best = 0
-          points.forEach((point, index) => {
-            if (Math.abs(point.ts - ts) < Math.abs(points[best].ts - ts)) best = index
-          })
-          setHover(best)
-        }}
+        aria-label="响应时间曲线（支持悬停、触摸或左右方向键查看采样点）"
+        style={{ touchAction: 'pan-y', outline: 'none' }}
+        onPointerMove={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
+        onPointerDown={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
         onMouseLeave={() => setHover(null)}
+        onBlur={() => setHover(null)}
+        onKeyDown={(event) => {
+          if (event.key === 'ArrowLeft') {
+            event.preventDefault()
+            setHover((prev) => (prev == null ? points.length - 1 : Math.max(0, prev - 1)))
+          } else if (event.key === 'ArrowRight') {
+            event.preventDefault()
+            setHover((prev) => (prev == null ? 0 : Math.min(points.length - 1, prev + 1)))
+          } else if (event.key === 'Home') {
+            event.preventDefault()
+            setHover(0)
+          } else if (event.key === 'End') {
+            event.preventDefault()
+            setHover(points.length - 1)
+          } else if (event.key === 'Escape') {
+            setHover(null)
+          }
+        }}
       >
         <defs>
           <linearGradient id={'fill' + id} x1="0" y1="0" x2="0" y2="1">
@@ -348,6 +379,27 @@ export function LatencyChart({
           />
         ))}
         <path d={area} fill={'url(#fill' + id + ')'} />
+        {points.length > 1 && (
+          <g>
+            <line
+              x1={pad.left}
+              x2={width - pad.right}
+              y1={y(average)}
+              y2={y(average)}
+              stroke="var(--accent)"
+              strokeOpacity="0.45"
+              strokeDasharray="4 4"
+            />
+            <text
+              x={pad.left + 2}
+              y={Math.max(pad.top + 10, y(average) - 4)}
+              className="axis"
+              fill="var(--accent)"
+            >
+              均值 {latencyText(average)}
+            </text>
+          </g>
+        )}
         <path d={line} className="line" fill="none" />
         {/* Sparse datasets (1-3 samples) have near-zero path length; draw visible markers so the chart never reads blank. */}
         {points.length === 1 && (
@@ -378,7 +430,7 @@ export function LatencyChart({
           </g>
         )}
         <text x={pad.left} y={height - 6} className="axis">
-          24 小时前
+          {startLabel}
         </text>
         <text x={width - pad.right} y={height - 6} className="axis" textAnchor="end">
           现在

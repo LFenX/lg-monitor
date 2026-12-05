@@ -83,7 +83,7 @@ function stepIndex(state?: StorageMigrationState['state']): number {
 
 export function StorageSettings() {
   const { api, scope, guest } = useApp()
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const gate = useGate()
   const [status, setStatus] = useState<StorageStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -102,6 +102,7 @@ export function StorageSettings() {
   const [extractTarget, setExtractTarget] = useState('')
   const [extracting, setExtracting] = useState(false)
   const [extractError, setExtractError] = useState('')
+  const [showAllExtracted, setShowAllExtracted] = useState(false)
   const [extracted, setExtracted] = useState<ArchiveExtractResult | null>(null)
   const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
 
@@ -516,7 +517,7 @@ export function StorageSettings() {
                   id="st-extract-target"
                   type="text"
                   value={extractTarget}
-                  placeholder="nebula"
+                  placeholder={lang === 'en' ? 'e.g. web-api' : '例如：web-api'}
                   onChange={(e) => setExtractTarget(e.target.value)}
                 />
               </div>
@@ -556,14 +557,14 @@ export function StorageSettings() {
                     <table className="st-extract-table">
                       <thead>
                         <tr>
-                          <th>{t('storageArchiveFrom')}</th>
+                          <th>{lang === 'en' ? 'Time' : '时间'}</th>
                           <th>{t('storageArchiveTable')}</th>
                           <th>Target</th>
                           <th>Row</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {extracted.records.slice(0, 50).map((rec, idx) => (
+                        {(showAllExtracted ? extracted.records : extracted.records.slice(0, 50)).map((rec, idx) => (
                           <tr key={`${rec.table}-${rec.ts}-${idx}`}>
                             <td>{formatArchiveTime(rec.ts)}</td>
                             <td>
@@ -577,6 +578,23 @@ export function StorageSettings() {
                         ))}
                       </tbody>
                     </table>
+                    {extracted.records.length > 50 && (
+                      <div style={{ padding: '8px 0', textAlign: 'center' }}>
+                        <button
+                          type="button"
+                          className="lm-btn ghost small"
+                          onClick={() => setShowAllExtracted((v) => !v)}
+                        >
+                          {showAllExtracted
+                            ? lang === 'en'
+                              ? 'Show first 50'
+                              : '仅显示前 50 条'
+                            : lang === 'en'
+                              ? `Show all ${extracted.records.length} rows`
+                              : `展开全部 ${extracted.records.length} 条记录`}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </>

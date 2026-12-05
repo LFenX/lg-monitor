@@ -1,8 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { AddService } from './AddService'
+import { buildCSV, downloadText, safeFilename } from './export'
 import { Incidents } from './Incidents'
 import { JobSection } from './Job'
 import { ServiceRow, monitorHref, parentOptions } from './Board'
@@ -27,6 +28,7 @@ import {
   percentText,
 } from './status'
 import { useApp, useResource } from './state'
+import { useToast } from './toast'
 import { sharedApiPrefix, sharedBoardHref, useMonitorHref, useShared } from './shared'
 import { Avatar } from './avatar'
 import { PageLoading } from './loading'
@@ -293,14 +295,52 @@ export function ServicePage({ id }: { id: string }) {
     (shared?.id || '') + '/' + id,
   )
   const [dialog, setDialog] = useState<'' | 'child' | 'edit' | 'remove'>('')
+  const [silencing, setSilencing] = useState(false)
+  const [slaTarget, setSlaTarget] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('lgmon-sla-target'))
+      return saved === 99 || saved === 99.95 ? saved : 99.9
+    } catch {
+      return 99.9
+    }
+  })
+  const pickSla = (next: number) => {
+    setSlaTarget(next)
+    try {
+      localStorage.setItem('lgmon-sla-target', String(next))
+    } catch {
+      /* Ignore storage refusal. */
+    }
+  }
   const gate = useGate()
+  const toast = useToast()
   const detail = resource.value
+  const latencyStats = useMemo(() => {
+    const pts = detail?.latency || []
+    if (!pts.length) return null
+    const sorted = pts.map((p) => p.ms).sort((a, b) => a - b)
+    const pctAt = (p: number) =>
+      sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1))]
+    const avg = sorted.reduce((sum, v) => sum + v, 0) / sorted.length
+    return {
+      min: sorted[0],
+      p50: pctAt(50),
+      p95: pctAt(95),
+      p99: pctAt(99),
+      max: sorted[sorted.length - 1],
+      avg,
+      count: sorted.length,
+    }
+  }, [detail?.latency])
   if (!detail)
     return (
       <div className="lm-page">
         {resource.error ? (
           <div className="lm-note" data-tone="down">
             {resource.error}
+            <button type="button" className="lm-btn small" onClick={resource.reload}>
+              重试
+            </button>
             <a className="lm-btn small" href={shared ? sharedBoardHref(shared) : '#/'}>
               回到面板
             </a>
@@ -324,7 +364,7 @@ export function ServicePage({ id }: { id: string }) {
     tiles.push({ label: '平均响应（24 小时）', value: latencyText(detail.latencyAvg) })
   }
   tiles.push({ label: '可用率（24 小时）', value: percentText(detail.uptime24h) })
-  if (!detail.certExpiresAt) tiles.push({ label: '可用率（7 天）', value: percentText(detail.uptime7d) })
+  tiles.push({ label: '可用率（7 天）', value: percentText(detail.uptime7d) })
   tiles.push({ label: '可用率（30 天）', value: percentText(detail.uptime30d) })
   if (detail.certExpiresAt) {
     const days = certificateDays(detail.certExpiresAt, current)
@@ -425,6 +465,51 @@ export function ServicePage({ id }: { id: string }) {
                 添加子服务
               </button>
               <Menu>
+                <button
+                  disabled={silencing}
+                  onClick={() =>
+                    gate('config', '静音 1 小时', () => {
+                      setSilencing(true)
+                      void api
+                        .request('/silences', {
+                          method: 'POST',
+                          body: JSON.stringify({
+                            target: monitor.id,
+                            for: '1h',
+                            reason: `服务详情快捷静音：${monitor.name}`,
+                          }),
+                        })
+                        .then(() => {
+                          toast.success(`已静音「${monitor.name}」1 小时`, '期间状态继续记录，不发送通知')
+                        })
+                        .catch((err: unknown) =>
+                          toast.error('设置静音失败', err instanceof Error ? err.message : undefined),
+                        )
+                        .finally(() => setSilencing(false))
+                    })
+                  }
+                >
+                  <Glyph name="bellOff" size={16} />
+                  静音 1 小时
+                </button>
+                <button
+                  onClick={() => {
+                    const csv = detail.latency.length
+                      ? buildCSV(
+                          ['时间戳(ISO)', '响应耗时(ms)'],
+                          detail.latency.map((p) => [new Date(p.ts).toISOString(), p.ms]),
+                        )
+                      : buildCSV(
+                          ['日期', '状态', '可用率(%)'],
+                          detail.days.map((d) => [new Date(d.from).toISOString().slice(0, 10), d.state, d.uptime ?? '']),
+                        )
+                    downloadText(safeFilename(monitor.name, 'csv'), csv, 'text/csv;charset=utf-8')
+                    toast.success('已导出服务历史 CSV')
+                  }}
+                >
+                  <Glyph name="download" size={16} />
+                  导出 CSV
+                </button>
                 <button onClick={() => gate('config', '编辑服务', () => setDialog('edit'))}>
                   <Glyph name="edit" size={16} />
                   编辑
@@ -517,14 +602,94 @@ export function ServicePage({ id }: { id: string }) {
               <span>{days[0] ? dayText(days[0].from) : ''}</span>
               <span>今天</span>
             </div>
+            {(() => {
+              const actual = detail.uptime30d ?? detail.uptime24h
+              const use30 = detail.uptime30d != null
+              const totalMins = use30 ? 30 * 24 * 60 : 24 * 60
+              const budgetMins = totalMins * ((100 - slaTarget) / 100)
+              const usedMins = actual == null ? 0 : Math.max(0, totalMins * ((100 - actual) / 100))
+              const remainPct =
+                actual == null ? 100 : Math.max(0, Math.min(100, ((budgetMins - usedMins) / budgetMins) * 100))
+              const tone =
+                actual == null ? 'none' : actual >= slaTarget ? (remainPct < 30 ? 'warn' : 'up') : 'down'
+              const fmtM = (m: number) =>
+                m < 1 ? `${Math.round(m * 60)} 秒` : m < 60 ? `${m.toFixed(1)} 分钟` : `${(m / 60).toFixed(1)} 小时`
+              return (
+                <div className="lm-svc-sla" data-tone={tone}>
+                  <div className="lm-svc-sla-head">
+                    <span>
+                      <strong>SLA 错误预算</strong>
+                      <small>
+                        {use30 ? '30 天' : '24 小时'} · 允许停机 {fmtM(budgetMins)} · 已消耗{' '}
+                        {actual == null ? '—' : fmtM(usedMins)}
+                      </small>
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span className="lm-sla-pill" data-tone={tone}>
+                        {actual == null
+                          ? '待统计'
+                          : tone === 'down'
+                            ? '已超支'
+                            : `剩余 ${remainPct.toFixed(0)}%`}
+                      </span>
+                      <div className="lm-seg" role="group" aria-label="SLA 目标">
+                        {[99, 99.9, 99.95].map((goal) => (
+                          <button
+                            key={goal}
+                            type="button"
+                            aria-pressed={slaTarget === goal}
+                            onClick={() => pickSla(goal)}
+                          >
+                            {goal}%
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="lm-sla-bar" data-tone={tone}>
+                    <i style={{ width: remainPct + '%' }} />
+                  </div>
+                </div>
+              )
+            })()}
           </section>
 
           {probed && (
             <section className="lm-section" aria-label="响应时间">
               <header>
                 <h2 className="lm-h2">响应时间</h2>
-                <small>最近 24 小时，成功探测的平均耗时</small>
+                <small>
+                  最近 24 小时，成功探测的平均耗时{latencyStats ? `（${latencyStats.count} 个采样点）` : ''}
+                </small>
               </header>
+              {latencyStats && (
+                <dl className="lm-lat-strip" aria-label="延迟分位统计">
+                  <div>
+                    <dt>最小</dt>
+                    <dd>{latencyText(latencyStats.min)}</dd>
+                  </div>
+                  <div>
+                    <dt>P50</dt>
+                    <dd>{latencyText(latencyStats.p50)}</dd>
+                  </div>
+                  <div>
+                    <dt>平均</dt>
+                    <dd>{latencyText(latencyStats.avg)}</dd>
+                  </div>
+                  <div>
+                    <dt>P95</dt>
+                    <dd>{latencyText(latencyStats.p95)}</dd>
+                  </div>
+                  <div>
+                    <dt>P99</dt>
+                    <dd>{latencyText(latencyStats.p99)}</dd>
+                  </div>
+                  <div>
+                    <dt>最大</dt>
+                    <dd>{latencyText(latencyStats.max)}</dd>
+                  </div>
+                </dl>
+              )}
               <LatencyChart points={detail.latency} from={current - 24 * 3600 * 1000} to={current} />
             </section>
           )}
@@ -542,9 +707,26 @@ export function ServicePage({ id }: { id: string }) {
             role="list"
             style={{ border: 0, borderRadius: 0, borderTop: '1px solid var(--line)' }}
           >
-            {detail.children.map((child) => (
-              <ServiceRow key={child.id} item={child} depth={Math.max(0, (child.depth || 1) - 1)} />
-            ))}
+            {detail.children.map((child, index) => {
+              const depth = Math.max(0, (child.depth || 1) - 1)
+              const runs = (level: number) => {
+                for (const next of detail.children.slice(index + 1)) {
+                  const at = Math.max(0, (next.depth || 1) - 1)
+                  if (at < level) return false
+                  if (at === level) return true
+                }
+                return false
+              }
+              return (
+                <ServiceRow
+                  key={child.id}
+                  item={child}
+                  depth={depth}
+                  guides={depth > 0 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : []}
+                  last={depth > 0 ? !runs(depth) : false}
+                />
+              )
+            })}
           </div>
         </section>
       )}

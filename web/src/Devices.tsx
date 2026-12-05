@@ -175,6 +175,28 @@ function MemoryCard({ system }: { system: DeviceSystem }) {
         {pct(system.memoryPercent)}
       </p>
       <Bar value={system.memoryPercent} tone={level(system.memoryPercent, 85, 92)} />
+      {system.memoryTotal > 0 && system.memoryCached ? (
+        <div
+          className="dv-mem-stack"
+          role="img"
+          aria-label={L('内存分布：活跃、缓存与空闲', 'Memory breakdown: active, cached, free')}
+        >
+          <i
+            className="is-used"
+            style={{
+              width:
+                Math.max(0, Math.min(100, (Math.max(0, system.memoryUsed - system.memoryCached) / system.memoryTotal) * 100)) +
+                '%',
+            }}
+            title={L('活跃已用 ', 'Active ') + bytes(Math.max(0, system.memoryUsed - system.memoryCached))}
+          />
+          <i
+            className="is-cached"
+            style={{ width: Math.max(0, Math.min(100, (system.memoryCached / system.memoryTotal) * 100)) + '%' }}
+            title={L('缓存 ', 'Cached ') + bytes(system.memoryCached)}
+          />
+        </div>
+      ) : null}
       <dl>
         <Row
           label={L('已用 / 总量', 'Used / total')}
@@ -205,28 +227,44 @@ function MemoryCard({ system }: { system: DeviceSystem }) {
 
 function DiskCard({ system }: { system: DeviceSystem }) {
   const L = useL()
-  const disks = [...(system.disks || [])].filter((disk) => disk.total > 0).slice(0, 6)
+  const [showAll, setShowAll] = useState(false)
+  const allDisks = [...(system.disks || [])].filter((disk) => disk.total > 0)
+  const disks = showAll ? allDisks : allDisks.slice(0, 6)
   return (
     <article className="dv-card" data-kind="disk">
       <h3>
         <i className="dv-key" data-kind="disk" />
         {L('磁盘', 'Disks')}
+        {allDisks.length > 0 && <span className="dv-count-tag">{allDisks.length}</span>}
       </h3>
       {disks.length ? (
-        <ul className="dv-disks">
-          {disks.map((disk) => (
-            <li key={disk.path}>
-              <div>
-                <b title={disk.path}>{disk.path}</b>
-                <span>{pct(disk.usedPercent)}</span>
-              </div>
-              <Bar value={disk.usedPercent} tone={level(disk.usedPercent, 80, 90)} />
-              <small>
-                {L('剩余', 'Free')} {bytes(disk.free)} / {bytes(disk.total)}
-              </small>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="dv-disks">
+            {disks.map((disk) => (
+              <li key={disk.path}>
+                <div>
+                  <b title={disk.path}>{disk.path}</b>
+                  <span>{pct(disk.usedPercent)}</span>
+                </div>
+                <Bar value={disk.usedPercent} tone={level(disk.usedPercent, 80, 90)} />
+                <small>
+                  {L('剩余', 'Free')} {bytes(disk.free)} / {bytes(disk.total)}
+                </small>
+              </li>
+            ))}
+          </ul>
+          {allDisks.length > 6 && (
+            <button
+              type="button"
+              className="lm-btn ghost small dv-more-btn"
+              onClick={() => setShowAll((v) => !v)}
+            >
+              {showAll
+                ? L('收起', 'Show less')
+                : L(`展开全部 (${allDisks.length})`, `Show all (${allDisks.length})`)}
+            </button>
+          )}
+        </>
       ) : (
         <p className="lm-muted">{L('没有读到磁盘', 'No disks reported')}</p>
       )}
@@ -234,13 +272,25 @@ function DiskCard({ system }: { system: DeviceSystem }) {
   )
 }
 
+function formatUptime(seconds: number, L: ReturnType<typeof useL>): string {
+  const safe = Math.max(0, Math.floor(seconds || 0))
+  const days = Math.floor(safe / 86400)
+  const hours = Math.floor((safe % 86400) / 3600)
+  const mins = Math.floor((safe % 3600) / 60)
+  if (days > 0) return L(`${days} 天 ${hours} 小时`, `${days}d ${hours}h`)
+  if (hours > 0) return mins > 0 ? L(`${hours} 小时 ${mins} 分钟`, `${hours}h ${mins}m`) : L(`${hours} 小时`, `${hours}h`)
+  if (mins > 0) return L(`${mins} 分钟`, `${mins}m`)
+  return L('刚刚开机', '< 1m')
+}
+
 function SystemCard({ system }: { system: DeviceSystem }) {
   const L = useL()
-  const networks = [...(system.networks || [])]
-    .sort((a, b) => b.sendBytesPerSec + b.receiveBytesPerSec - (a.sendBytesPerSec + a.receiveBytesPerSec))
-    .slice(0, 4)
-  const days = Math.floor(system.uptimeSeconds / 86400)
-  const hours = Math.floor((system.uptimeSeconds % 86400) / 3600)
+  const [showAll, setShowAll] = useState(false)
+  const allNets = [...(system.networks || [])].sort(
+    (a, b) => b.sendBytesPerSec + b.receiveBytesPerSec - (a.sendBytesPerSec + a.receiveBytesPerSec),
+  )
+  const networks = showAll ? allNets : allNets.slice(0, 4)
+  const peakRate = Math.max(1, ...allNets.map((n) => n.sendBytesPerSec + n.receiveBytesPerSec))
   return (
     <article className="dv-card" data-kind="system">
       <h3>
@@ -248,20 +298,39 @@ function SystemCard({ system }: { system: DeviceSystem }) {
         {L('网络与运行', 'Network & uptime')}
       </h3>
       <dl>
-        <Row
-          label={L('已开机', 'Uptime')}
-          value={days ? L(`${days} 天 ${hours} 小时`, `${days}d ${hours}h`) : L(`${hours} 小时`, `${hours}h`)}
-        />
+        <Row label={L('已开机', 'Uptime')} value={formatUptime(system.uptimeSeconds, L)} />
       </dl>
       <ul className="dv-nets">
-        {networks.map((network) => (
-          <li key={network.name}>
-            <b title={network.name}>{network.name}</b>
-            <span>↑ {rate(network.sendBytesPerSec)}</span>
-            <span>↓ {rate(network.receiveBytesPerSec)}</span>
-          </li>
-        ))}
+        {networks.map((network) => {
+          const totalNet = network.sendBytesPerSec + network.receiveBytesPerSec
+          const width = totalNet > 0 ? Math.max(4, Math.min(100, (totalNet / peakRate) * 100)) : 0
+          return (
+            <li key={network.name} className="dv-net-row">
+              <div className="dv-net-line">
+                <b title={network.name}>{network.name}</b>
+                <span>↑ {rate(network.sendBytesPerSec)}</span>
+                <span>↓ {rate(network.receiveBytesPerSec)}</span>
+              </div>
+              {width > 0 && (
+                <span className="dv-mini-bar" aria-hidden="true">
+                  <i style={{ width: width + '%' }} />
+                </span>
+              )}
+            </li>
+          )
+        })}
       </ul>
+      {allNets.length > 4 && (
+        <button
+          type="button"
+          className="lm-btn ghost small dv-more-btn"
+          onClick={() => setShowAll((v) => !v)}
+        >
+          {showAll
+            ? L('收起', 'Show less')
+            : L(`展开全部网卡 (${allNets.length})`, `Show all (${allNets.length})`)}
+        </button>
+      )}
     </article>
   )
 }
@@ -362,8 +431,48 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
   useEffect(() => {
     if (!containers.length && tab === 'containers') setTab('programs')
   }, [containers.length, tab])
+  const [search, setSearch] = useState('')
+  const [sortBy, setSortBy] = useState<'memory' | 'cpu' | 'name'>('memory')
+  const [sortAsc, setSortAsc] = useState(false)
+  const toggleSort = (col: 'memory' | 'cpu' | 'name') => {
+    if (sortBy === col) setSortAsc((v) => !v)
+    else {
+      setSortBy(col)
+      setSortAsc(col === 'name')
+    }
+  }
+  const q = search.trim().toLowerCase()
+  const dir = sortAsc ? 1 : -1
+  const sortedContainers = useMemo(() => {
+    const list = q ? containers.filter((c) => c.name.toLowerCase().includes(q)) : containers
+    return [...list].sort((a, b) =>
+      sortBy === 'name'
+        ? a.name.localeCompare(b.name) * dir
+        : sortBy === 'cpu'
+          ? (a.cpuPercent - b.cpuPercent) * dir
+          : (a.memoryUsed - b.memoryUsed) * dir,
+    )
+  }, [containers, q, sortBy, dir])
+  const sortedPrograms = useMemo(() => {
+    const base = usage?.top || []
+    const list = q
+      ? base.filter((p) => (p.displayName || p.name + ' ' + (p.detail || '')).toLowerCase().includes(q))
+      : base
+    return [...list].sort((a, b) =>
+      sortBy === 'name'
+        ? (a.displayName || a.name).localeCompare(b.displayName || b.name) * dir
+        : sortBy === 'cpu'
+          ? (a.cpuPercent - b.cpuPercent) * dir
+          : (a.rss - b.rss) * dir,
+    )
+  }, [usage?.top, q, sortBy, dir])
+  const maxMem = Math.max(
+    1,
+    ...(tab === 'containers' ? sortedContainers.map((c) => c.memoryUsed) : sortedPrograms.map((p) => p.rss)),
+  )
   if (!usage) return null
   const share = (value: number) => (total ? ((value / total) * 100).toFixed(1) + '%' : '—')
+  const arrow = (col: 'memory' | 'cpu' | 'name') => (sortBy === col ? (sortAsc ? ' ↑' : ' ↓') : '')
   return (
     <section className="dv-usage" aria-label={L('内存去向', 'Where the memory goes')}>
       <header>
@@ -372,6 +481,14 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
           {L('约 30 秒采样 · ', 'Sampled about every 30 s · ')}
           {ago(usage.ts, Date.now())}
         </small>
+        <input
+          type="search"
+          className="lm-input dv-usage-search"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder={L('过滤程序或容器…', 'Filter…')}
+          aria-label={L('过滤程序或容器', 'Filter programs or containers')}
+        />
         {containers.length > 0 && (
           <div className="lm-seg" role="group" aria-label={L('看程序或容器', 'Programs or containers')}>
             <button aria-pressed={tab === 'programs'} onClick={() => setTab('programs')}>
@@ -388,19 +505,38 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
         <table className="dv-table">
         <thead>
           <tr>
-            <th>{tab === 'containers' ? L('容器', 'Container') : L('程序', 'Program')}</th>
-            <th>{L('内存', 'Memory')}</th>
+            <th>
+              <button type="button" className="dv-sort" onClick={() => toggleSort('name')}>
+                {tab === 'containers' ? L('容器', 'Container') : L('程序', 'Program')}
+                {arrow('name')}
+              </button>
+            </th>
+            <th>
+              <button type="button" className="dv-sort" onClick={() => toggleSort('memory')}>
+                {L('内存', 'Memory')}
+                {arrow('memory')}
+              </button>
+            </th>
             <th>{L('占整机', 'Of total')}</th>
-            <th>CPU</th>
+            <th>
+              <button type="button" className="dv-sort" onClick={() => toggleSort('cpu')}>
+                CPU{arrow('cpu')}
+              </button>
+            </th>
             <th>{L('说明', 'Notes')}</th>
           </tr>
         </thead>
         <tbody>
           {tab === 'containers'
-            ? containers.map((item) => (
+            ? sortedContainers.map((item) => (
                 <tr key={item.id || item.name} data-tone={item.memoryPercent >= 90 ? 'bad' : undefined}>
                   <td>{item.name}</td>
-                  <td>{bytes(item.memoryUsed)}</td>
+                  <td>
+                    <span className="dv-cell-bar">
+                      <i style={{ width: Math.max(2, (item.memoryUsed / maxMem) * 48) + 'px' }} />
+                      {bytes(item.memoryUsed)}
+                    </span>
+                  </td>
                   <td>{share(item.memoryUsed)}</td>
                   <td>{pct(item.cpuPercent)}</td>
                   <td>
@@ -411,7 +547,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
                   </td>
                 </tr>
               ))
-            : usage.top.map((item) => (
+            : sortedPrograms.map((item) => (
                 <tr key={item.name + '|' + (item.detail || '')}>
                   <td>
                     <span className="dv-program">
@@ -446,7 +582,12 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
                       )}
                     </span>
                   </td>
-                  <td>{bytes(item.rss)}</td>
+                  <td>
+                    <span className="dv-cell-bar">
+                      <i style={{ width: Math.max(2, (item.rss / maxMem) * 48) + 'px' }} />
+                      {bytes(item.rss)}
+                    </span>
+                  </td>
                   <td>{share(item.rss)}</td>
                   <td>{pct(item.cpuPercent)}</td>
                   <td>
@@ -490,48 +631,131 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
   const L = useL()
   const { api } = useApp()
   const [span, setSpan] = useState<Window>('6h')
+  const [metricTab, setMetricTab] = useState<'core' | 'network' | 'disk' | 'load'>('core')
   const [tick, setTick] = useState(0)
   useVisibleInterval(() => setTick((value) => value + 1), 60_000)
-  const names = ['system.cpu_percent', 'system.memory_percent', 'system.swap_percent']
-  const labels = [L('CPU', 'CPU'), L('内存', 'Memory'), L('交换区', 'Swap')]
+  const effectiveTab = synced ? 'core' : metricTab
   const history = useResource(
     async (signal) => {
+      type RawPt = { ts: number; average: number; max: number; resource?: string }
       if (synced) {
         const value = syncedSeries(synced, span)
         return {
           from: value.from,
           to: value.to,
-          lists: value.lists.map((points) => points.map(([ts, average]) => ({ ts, average, max: average }))),
+          series: [L('CPU', 'CPU'), L('内存', 'Memory'), L('交换区', 'Swap')]
+            .map((name, i) => ({
+              name,
+              data: (value.lists[i] || []).map(([ts, average]) => [ts, Math.round(average * 10) / 10] as [number, number]),
+            }))
+            .filter((s) => s.data.length > 0),
+          unit: '%',
+          title: L('CPU、内存和交换区', 'CPU, memory and swap'),
         }
       }
       const to = Date.now()
       const from = to - windows[span].ms
-      const lists = await Promise.all(
-        names.map((name) =>
-          api
-            .request<{ metrics: { ts: number; average: number; max: number }[] }>(
-              `/metrics?collector=${encodeURIComponent(device.id)}&name=${name}&from=${from}&to=${to}&step=${windows[span].step}`,
-              { signal },
-            )
-            .then((value) => value.metrics || [])
-            .catch(() => []),
-        ),
-      )
-      return { from, to, lists }
+      const fetchMetric = (name: string) =>
+        api
+          .request<{ metrics: RawPt[] }>(
+            `/metrics?collector=${encodeURIComponent(device.id)}&name=${encodeURIComponent(name)}&from=${from}&to=${to}&step=${windows[span].step}`,
+            { signal },
+          )
+          .then((v) => v.metrics || [])
+          .catch(() => [] as RawPt[])
+      if (effectiveTab === 'network') {
+        const [tx, rx] = await Promise.all([
+          fetchMetric('network.send_bytes_per_sec'),
+          fetchMetric('network.receive_bytes_per_sec'),
+        ])
+        const sumByTs = (pts: RawPt[]) => {
+          const map = new Map<number, number>()
+          for (const p of pts) map.set(p.ts, (map.get(p.ts) || 0) + p.average)
+          return [...map.entries()].sort((a, b) => a[0] - b[0]).map(([ts, v]) => [ts, Math.round(v)] as [number, number])
+        }
+        return {
+          from,
+          to,
+          series: [
+            { name: L('发送 ↑', 'Send ↑'), data: sumByTs(tx) },
+            { name: L('接收 ↓', 'Receive ↓'), data: sumByTs(rx) },
+          ].filter((s) => s.data.length > 0),
+          unit: 'bytes/s',
+          title: L('网络吞吐趋势', 'Network throughput'),
+        }
+      }
+      if (effectiveTab === 'disk') {
+        const pts = await fetchMetric('disk.used_percent')
+        const byPath = new Map<string, [number, number][]>()
+        for (const p of pts) {
+          const key = p.resource || L('磁盘', 'Disk')
+          const arr = byPath.get(key) || []
+          arr.push([p.ts, Math.round(p.average * 10) / 10])
+          byPath.set(key, arr)
+        }
+        return {
+          from,
+          to,
+          series: [...byPath.entries()].slice(0, 6).map(([name, data]) => ({
+            name,
+            data: data.sort((a, b) => a[0] - b[0]),
+          })),
+          unit: '%',
+          title: L('磁盘占用趋势', 'Disk usage'),
+        }
+      }
+      if (effectiveTab === 'load') {
+        const pts = await fetchMetric('system.load1')
+        return {
+          from,
+          to,
+          series: pts.length
+            ? [{ name: L('1 分钟负载', 'Load 1m'), data: pts.map((p) => [p.ts, Math.round(p.average * 100) / 100] as [number, number]) }]
+            : [],
+          unit: '',
+          title: L('系统负载（1 分钟）', 'System load (1m)'),
+        }
+      }
+      const names = ['system.cpu_percent', 'system.memory_percent', 'system.swap_percent']
+      const labels = [L('CPU', 'CPU'), L('内存', 'Memory'), L('交换区', 'Swap')]
+      const lists = await Promise.all(names.map(fetchMetric))
+      return {
+        from,
+        to,
+        series: lists
+          .map((pts, i) => ({
+            name: labels[i],
+            data: pts.map((p) => [p.ts, Math.round(p.average * 10) / 10] as [number, number]),
+          }))
+          .filter((s) => s.data.length > 0),
+        unit: '%',
+        title: L('CPU、内存和交换区', 'CPU, memory and swap'),
+      }
     },
-    [span, tick, synced],
-    device.id + ':' + span + (synced ? ':synced' : ''),
+    [span, effectiveTab, tick, synced],
+    device.id + ':' + effectiveTab + ':' + span + (synced ? ':synced' : ''),
   )
-  const series = (history.value?.lists || [])
-    .map((points, index) => ({
-      name: labels[index],
-      data: points.map((point) => [point.ts, Math.round(point.average * 10) / 10] as [number, number]),
-    }))
-    .filter((item) => item.data.length > 0)
+  const series = history.value?.series || []
   return (
     <section className="dv-history" aria-label={L('历史趋势', 'History')}>
       <header>
         <h3>{L('历史趋势', 'History')}</h3>
+        {!synced && (
+          <div className="lm-seg" role="group" aria-label={L('指标分类', 'Metric group')}>
+            {(
+              [
+                ['core', L('CPU 与内存', 'CPU & Mem')],
+                ['network', L('网络', 'Network')],
+                ['disk', L('磁盘', 'Disk')],
+                ['load', L('负载', 'Load')],
+              ] as const
+            ).map(([id, label]) => (
+              <button key={id} aria-pressed={metricTab === id} onClick={() => setMetricTab(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="lm-seg" role="group" aria-label={L('时间范围', 'Range')}>
           {(Object.keys(windows) as Window[]).map((key) => (
             <button key={key} aria-pressed={span === key} onClick={() => setSpan(key)}>
@@ -543,9 +767,9 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
       {series.length ? (
         <Suspense fallback={<PageLoading rows={2} />}>
           <Chart
-            title={L('CPU、内存和交换区', 'CPU, memory and swap')}
+            title={history.value?.title || L('历史趋势', 'History')}
             series={series}
-            unit="%"
+            unit={history.value?.unit ?? '%'}
             period={history.value ? { from: history.value.from, to: history.value.to } : undefined}
           />
         </Suspense>
@@ -910,6 +1134,12 @@ function LocalDevicesPage({
           </p>
         </div>
         <div className="lm-actions">
+          {focus && (
+            <a className="lm-btn ghost" href="#/devices">
+              <Glyph name="back" size={15} />
+              {L('全部设备', 'All devices')}
+            </a>
+          )}
           <button
             className="lm-btn"
             onClick={() => gate('config', L('设备预警', 'Device warnings'), () => setEditing(true))}
