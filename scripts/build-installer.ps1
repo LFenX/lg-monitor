@@ -84,7 +84,7 @@ try {
     try {
         Copy-Item -LiteralPath $installer -Destination (Join-Path $payload 'engine.exe') -Force
         $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'
-        & $goExecutable build -tags setuppayload -trimpath -ldflags ('-H windowsgui -X main.version=' + $Version) -o $front './cmd/lgmon-setup'
+        & $goExecutable build -tags setuppayload -trimpath -ldflags ('-s -w -H windowsgui -X main.version=' + $Version) -o $front './cmd/lgmon-setup'
         if ($LASTEXITCODE -ne 0) { throw 'lgmon-setup 构建失败，请修复上面的 Go 编译错误。' }
     }
     finally {

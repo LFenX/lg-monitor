@@ -5,4 +5,4 @@
 package main
 
 // engine is empty in ordinary builds and tests; --engine names the installer instead.
-var engine []byte
+var engine string

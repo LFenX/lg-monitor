@@ -30,7 +30,10 @@ func main() {
 	}
 	defer out.Close()
 
-	gz := gzip.NewWriter(out)
+	gz, err := gzip.NewWriterLevel(out, gzip.BestCompression)
+	if err != nil {
+		die(err)
+	}
 	tw := tar.NewWriter(gz)
 	now := time.Now().UTC()
 	if err := addFile(tw, binPath, "lgmon", 0o755, now); err != nil {

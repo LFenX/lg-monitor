@@ -57,7 +57,7 @@ jobs:
           $version = '${{ steps.version.outputs.version }}'
           $commit = (& git rev-parse --short HEAD).Trim()
           $buildTime = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
-          $ldflags = "-X main.version=$version -X main.commit=$commit -X main.buildTime=$buildTime -X github.com/LFenX/lg-monitor/internal/provenance.BuildCommit=$commit -X github.com/LFenX/lg-monitor/internal/provenance.BuildTime=$buildTime"
+          $ldflags = "-s -w -X main.version=$version -X main.commit=$commit -X main.buildTime=$buildTime -X github.com/LFenX/lg-monitor/internal/provenance.BuildCommit=$commit -X github.com/LFenX/lg-monitor/internal/provenance.BuildTime=$buildTime"
           if ('${{ vars.LGMON_LICENSE_MODE }}') { $ldflags += ' -X github.com/LFenX/lg-monitor/internal/license.mode=${{ vars.LGMON_LICENSE_MODE }}' }
           if ('${{ vars.LGMON_LICENSE_SERVER }}') { $ldflags += ' -X github.com/LFenX/lg-monitor/internal/license.server=${{ vars.LGMON_LICENSE_SERVER }}' }
           New-Item -ItemType Directory -Path 'dist' -Force | Out-Null

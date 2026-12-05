@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -126,7 +127,15 @@ func prepareEngine(work, named string) (string, error) {
 		return "", fmt.Errorf("这个 lgmon-setup 没有内嵌安装程序，请用 --engine 指定")
 	}
 	path := filepath.Join(work, "lgmon-engine.exe")
-	if err := os.WriteFile(path, engine, 0o700); err != nil {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return "", fmt.Errorf("准备安装程序失败：%w", err)
+	}
+	if _, err := io.WriteString(file, engine); err != nil {
+		_ = file.Close()
+		return "", fmt.Errorf("准备安装程序失败：%w", err)
+	}
+	if err := file.Close(); err != nil {
 		return "", fmt.Errorf("准备安装程序失败：%w", err)
 	}
 	return path, nil
@@ -269,12 +278,22 @@ func run(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
+	if !opts.silent {
+		// Check for an already-open installer before writing the embedded payload to disk.
+		if open := webwindow.ExistingProcess(className); open != "" && supersedes(version, open, engineRunning()) {
+			webwindow.CloseExisting(className, 3*time.Second)
+		}
+		if webwindow.FocusExisting(className) {
+			return 0
+		}
+	}
+	go sweepStaleSetupTemp(time.Now())
 	work, err := os.MkdirTemp("", "lgmon-setup-")
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	defer os.RemoveAll(work)
+	defer removeAllRetry(work)
 	enginePath, err := prepareEngine(work, opts.engine)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
@@ -298,17 +317,11 @@ func run(args []string, stderr io.Writer) int {
 		}
 		return int(code)
 	}
-	// A finished or failed installer of an older version must not stand in for this one.
-	if open := webwindow.ExistingProcess(className); open != "" && supersedes(version, open, engineRunning()) {
-		webwindow.CloseExisting(className, 3*time.Second)
-	}
-	if webwindow.FocusExisting(className) {
-		return 0
-	}
 	// Without WebView2 the engine's own wizard does the whole job.
 	if !webwindow.Available() {
 		return wizard(enginePath, stderr)
 	}
+	var installing atomic.Bool
 	state := map[string]any{
 		"version": version, "update": opts.update, "program": programDir(),
 		"defaults": map[string]string{"home": defaultHome(), "listen": "127.0.0.1:7443"},
@@ -335,6 +348,9 @@ func run(args []string, stderr io.Writer) int {
 			}
 			switch message.Type {
 			case "install":
+				if !installing.CompareAndSwap(false, true) {
+					return
+				}
 				c := message.Choice
 				if c.Upgrade {
 					c = keep(choice{Upgrade: true}, found)
@@ -343,6 +359,7 @@ func run(args []string, stderr io.Writer) int {
 					c = opts.choice
 				}
 				go func() {
+					defer installing.Store(false)
 					log := logs.next()
 					code, err := install(enginePath, c, log, func(current stage) {
 						window.Send(map[string]any{"type": "progress", "percent": current.Percent, "step": current.Step})
@@ -432,4 +449,34 @@ func wizard(enginePath string, stderr io.Writer) int {
 	_, _ = windows.WaitForSingleObject(process, windows.INFINITE)
 	windows.CloseHandle(process)
 	return 0
+}
+
+// removeAllRetry retries briefly because msedgewebview2.exe can hold files in the data dir for a few hundred ms after close.
+func removeAllRetry(dir string) {
+	for i := range 8 {
+		if err := os.RemoveAll(dir); err == nil {
+			return
+		}
+		if i < 7 {
+			time.Sleep(150 * time.Millisecond)
+		}
+	}
+}
+
+func sweepStaleSetupTemp(now time.Time) {
+	root := os.TempDir()
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "lgmon-setup-") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || now.Sub(info.ModTime()) < time.Hour {
+			continue
+		}
+		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
+	}
 }

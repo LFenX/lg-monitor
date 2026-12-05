@@ -37,7 +37,9 @@ DefaultDirName={autopf64}\lg-monitor
 OutputBaseFilename=lgmon-{#AppVersion}-windows-amd64-setup
 PrivilegesRequired=admin
 SetupMutex=Global\lg-monitor-installer-package
-Compression=lzma2/normal
+Compression=lzma2/ultra64
+SolidCompression=yes
+LZMAUseSeparateProcess=yes
 #endif
 AppName={#ProductName}
 AppVersion={#AppVersion}
@@ -726,6 +728,9 @@ procedure RemoveWindowProfiles;
 begin
 #ifndef FixtureMode
   DelTree(ExpandConstant('{localappdata}\lg-monitor\window'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\lg-monitor\updates'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\lg-monitor\setup'), True, True, True);
+  DelTree(ExpandConstant('{localappdata}\lg-monitor\icons'), True, True, True);
   RemoveDir(ExpandConstant('{localappdata}\lg-monitor'));
   DelTree(ExpandConstant('{sys}\config\systemprofile\AppData\Local\lg-monitor'), True, True, True);
 #endif
