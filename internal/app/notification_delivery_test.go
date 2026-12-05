@@ -179,23 +179,23 @@ func TestNotificationFilterCannotAddDestinationsAndTaglessNeverMatches(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := q.prepareDelivery(context.Background(), job, other); ok {
+	if _, _, ok := q.prepareDelivery(context.Background(), job, other); ok {
 		t.Fatal("filter added destination outside rule.notify")
 	}
 	q.active.Notifiers[0].Filter = &config.NotifierFilter{Tags: []string{"web"}}
 	q.active.Targets[0].Tags = []string{"web"}
 	job.input.Alert.TargetID = "missing-sql-target"
-	if _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); ok {
+	if _, _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); ok {
 		t.Fatal("unknown SQL target matched tags")
 	}
 	offline := config.OfflineRules(q.active)[0]
 	job.input.Alert.RuleID, job.input.Alert.TargetID = offline.ID, rules.CollectorTargetID
-	if _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); ok {
+	if _, _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); ok {
 		t.Fatal("offline target matched tags")
 	}
 	q.active.Notifiers[0].Filter = &config.NotifierFilter{Collectors: []string{"FAKE"}}
 	job.input.Alert = alert
-	if _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); !ok {
+	if _, _, ok := q.prepareDelivery(context.Background(), job, q.active.Notifiers[0]); !ok {
 		t.Fatal("known hostname did not match without case sensitivity")
 	}
 }

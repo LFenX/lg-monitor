@@ -188,7 +188,9 @@ func (q *notificationQueue) job(alert rules.Alert) (notificationJob, error) {
 	q.mu.Lock()
 	key := targetKey{alert.CollectorID, alert.TargetID}
 	if status, ok := q.targets[key]; ok {
-		job.input.Detail = status.Reason
+		if job.rule.Type != "probe_failed" && job.rule.Type != "metric_threshold" && strings.TrimSpace(status.Reason) != "" {
+			job.input.Detail = status.Reason
+		}
 		for _, ref := range status.Processes {
 			job.input.Processes = append(job.input.Processes, collector.Process{PID: ref.PID, ParentPID: ref.ParentPID, Name: ref.Name, Exe: ref.Exe, CreatedAt: ref.CreatedAt, CPUPercent: ref.CPUPercent, RSS: ref.RSS, Threads: ref.Threads})
 		}
@@ -268,8 +270,16 @@ func (q *notificationQueue) replay(ctx context.Context) error {
 				continue
 			}
 			job.historical = true
+			// Historical replays must keep the recorded event summary instead of overwriting with live target status.
+			if item.Alert.Summary != "" {
+				job.input.Detail = item.Alert.Summary
+			}
+			staleToast := item.Alert.State == rules.StateResolved || item.CurrentState == rules.StateResolved || strings.HasPrefix(item.Alert.NotificationKey, "renotify:")
 			job.notifiers = slices.DeleteFunc(job.notifiers, func(n config.Notifier) bool {
-				return slices.Contains(item.Successful, n.ID) || slices.Contains(item.Skipped, n.ID)
+				if slices.Contains(item.Successful, n.ID) || slices.Contains(item.Skipped, n.ID) {
+					return true
+				}
+				return n.Type == "toast" && (staleToast || !n.IsEnabled())
 			})
 			if len(job.notifiers) == 0 {
 				continue
@@ -318,6 +328,7 @@ func (q *notificationQueue) getClient(ctx context.Context, app config.FeishuApp)
 
 func (q *notificationQueue) run(ctx context.Context) error {
 	workers := map[string]*notificationDeliveryQueue{}
+	workerTypes := map[string]string{}
 	var running sync.WaitGroup
 	var delayed sync.WaitGroup
 	updateCtx, cancelUpdates := context.WithCancel(ctx)
@@ -341,17 +352,39 @@ func (q *notificationQueue) run(ctx context.Context) error {
 			if batch.left == 0 && job.finish != nil {
 				job.finish()
 			}
+			q.mu.Lock()
+			activeNotifiers := make(map[string]string, len(q.active.Notifiers))
+			for _, n := range q.active.Notifiers {
+				activeNotifiers[n.ID] = n.Type
+			}
+			q.mu.Unlock()
+			for id, worker := range workers {
+				if kind, exists := activeNotifiers[id]; !exists || workerTypes[id] != kind {
+					worker.close()
+					delete(workers, id)
+					delete(workerTypes, id)
+				}
+			}
 			for _, notifier := range job.notifiers {
 				worker := workers[notifier.ID]
 				if worker == nil {
 					worker = newNotificationDeliveryQueue()
 					workers[notifier.ID] = worker
-					for range notificationLanes {
+					workerTypes[notifier.ID] = notifier.Type
+					if notifier.Type == "toast" {
 						running.Add(1)
 						go func(worker *notificationDeliveryQueue) {
 							defer running.Done()
-							q.runDeliveryWithUpdates(ctx, worker, func(update eventLogCardUpdate) { q.scheduleEventUpdate(updateCtx, update, worker, &running) })
+							q.runToastDelivery(ctx, worker)
 						}(worker)
+					} else {
+						for range notificationLanes {
+							running.Add(1)
+							go func(worker *notificationDeliveryQueue) {
+								defer running.Done()
+								q.runDeliveryWithUpdates(ctx, worker, func(update eventLogCardUpdate) { q.scheduleEventUpdate(updateCtx, update, worker, &running) })
+							}(worker)
+						}
 					}
 				}
 				q.prepareEventDelivery(ctx, notificationDelivery{job: job, notifier: notifier, batch: batch}, worker, &delayed)

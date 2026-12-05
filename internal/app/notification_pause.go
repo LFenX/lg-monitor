@@ -85,7 +85,7 @@ func (q *notificationQueue) advancePause(ctx context.Context) error {
 				if slices.Contains(item.Successful, channel.ID) || slices.Contains(item.Skipped, channel.ID) || item.Attempted[channel.ID] > q.pauseRetryThrough || (item.Alert.State == rules.StateResolved && !slices.Contains(item.Allowed, channel.ID)) {
 					continue
 				}
-				if _, allowed := q.prepareDelivery(ctx, job, channel); allowed {
+				if _, _, allowed := q.prepareDelivery(ctx, job, channel); allowed {
 					channels = append(channels, channel)
 				}
 			}

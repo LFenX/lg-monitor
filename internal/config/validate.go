@@ -380,6 +380,28 @@ func Validate(cfg *Config) error {
 			loc.add(&issues, "只有 Webhook 渠道可以设置 urlRef 或 secretRef")
 		}
 		validateNotifierFilter(notifier.Filter, loc.at("filter"), &issues)
+		if notifier.Type != "toast" {
+			if present("sound", notifier.Sound) {
+				loc.at("sound").add(&issues, "sound 只能用于 Windows 通知（toast）渠道")
+			}
+			if present("batchWindow", string(notifier.BatchWindow)) {
+				loc.at("batchWindow").add(&issues, "batchWindow 只能用于 Windows 通知（toast）渠道")
+			}
+			if present("soundCooldown", string(notifier.SoundCooldown)) {
+				loc.at("soundCooldown").add(&issues, "soundCooldown 只能用于 Windows 通知（toast）渠道")
+			}
+		} else {
+			if notifier.Sound != "" && !oneOf(notifier.Sound, "auto", "always", "silent") {
+				loc.at("sound").add(&issues, "sound 必须为 auto、always 或 silent")
+			}
+			if present("batchWindow", string(notifier.BatchWindow)) {
+				validateToastDuration(notifier.BatchWindow, "batchWindow", MaxToastBatchWindow, loc.at("batchWindow"), &issues)
+			}
+			if present("soundCooldown", string(notifier.SoundCooldown)) {
+				validateToastDuration(notifier.SoundCooldown, "soundCooldown", MaxToastSoundCooldown, loc.at("soundCooldown"), &issues)
+			}
+		}
+		validateQuietHours(notifier.QuietHours, loc.at("quietHours"), &issues)
 	}
 	for i, rule := range cfg.Rules {
 		for _, id := range rule.Notify {

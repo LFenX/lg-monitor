@@ -145,17 +145,23 @@ type FeishuApp struct {
 }
 
 type Notifier struct {
-	ID          string          `yaml:"id" json:"id" jsonschema:"minLength=1,pattern=^[a-z0-9-]+$"`
-	Type        string          `yaml:"type" json:"type" jsonschema:"enum=feishu_app,enum=feishu_webhook,enum=webhook,enum=toast"`
-	App         string          `yaml:"app,omitempty" json:"app,omitempty" jsonschema:"minLength=1"`
-	ChatID      string          `yaml:"chatId,omitempty" json:"chatId,omitempty" jsonschema:"minLength=1"`
-	OpenID      string          `yaml:"openId,omitempty" json:"openId,omitempty" jsonschema:"minLength=4,maxLength=256,pattern=^ou_[A-Za-z0-9_-]+$" jsonschema_description:"飞书应用的个人收件人 open_id，与 chatId 二选一；须由本人确认目的地，不能启用群卡片动作。"`
-	ChatName    string          `yaml:"chatName,omitempty" json:"chatName,omitempty"`
-	Template    string          `yaml:"template,omitempty" json:"template,omitempty"`
-	URLRef      string          `yaml:"urlRef,omitempty" json:"urlRef,omitempty" jsonschema:"minLength=1" jsonschema_description:"Webhook 地址在密钥库中的引用，不能填写明文地址。"`
-	SecretRef   string          `yaml:"secretRef,omitempty" json:"secretRef,omitempty" jsonschema:"minLength=1" jsonschema_description:"可选签名密钥的引用，不是密钥内容。"`
-	Filter      *NotifierFilter `yaml:"filter,omitempty" json:"filter,omitempty"`
-	CardActions bool            `yaml:"cardActions,omitempty" json:"cardActions,omitempty" jsonschema_description:"仅飞书应用：管理员明确授权该群成员确认消息对应告警或静音该告警组一小时，默认关闭。"`
+	ID             string          `yaml:"id" json:"id" jsonschema:"minLength=1,pattern=^[a-z0-9-]+$"`
+	Type           string          `yaml:"type" json:"type" jsonschema:"enum=feishu_app,enum=feishu_webhook,enum=webhook,enum=toast"`
+	Enabled        *bool           `yaml:"enabled,omitempty" json:"enabled,omitempty" jsonschema_description:"是否启用该通知渠道，默认 true；设为 false 可在不改动规则的前提下暂停该渠道。"`
+	NotifyResolved *bool           `yaml:"notifyResolved,omitempty" json:"notifyResolved,omitempty" jsonschema_description:"告警恢复时是否发送恢复通知，默认 true。"`
+	Sound          string          `yaml:"sound,omitempty" json:"sound,omitempty" jsonschema:"enum=auto,enum=always,enum=silent" jsonschema_description:"仅 Windows 通知：提示音策略，auto（智能限频，默认）、silent（静音）或 always（每次响铃）。"`
+	BatchWindow    Duration        `yaml:"batchWindow,omitempty" json:"batchWindow,omitempty" jsonschema_description:"仅 Windows 通知：短时合并窗口，默认 4s，范围 0s～5m；0s 表示不合并。"`
+	SoundCooldown  Duration        `yaml:"soundCooldown,omitempty" json:"soundCooldown,omitempty" jsonschema_description:"仅 Windows 通知：auto 声音模式下的响铃冷却时间，默认 60s，范围 0s～1h。"`
+	QuietHours     *QuietHours     `yaml:"quietHours,omitempty" json:"quietHours,omitempty" jsonschema_description:"每日免打扰时段（本地时间）。"`
+	App            string          `yaml:"app,omitempty" json:"app,omitempty" jsonschema:"minLength=1"`
+	ChatID         string          `yaml:"chatId,omitempty" json:"chatId,omitempty" jsonschema:"minLength=1"`
+	OpenID         string          `yaml:"openId,omitempty" json:"openId,omitempty" jsonschema:"minLength=4,maxLength=256,pattern=^ou_[A-Za-z0-9_-]+$" jsonschema_description:"飞书应用的个人收件人 open_id，与 chatId 二选一；须由本人确认目的地，不能启用群卡片动作。"`
+	ChatName       string          `yaml:"chatName,omitempty" json:"chatName,omitempty"`
+	Template       string          `yaml:"template,omitempty" json:"template,omitempty"`
+	URLRef         string          `yaml:"urlRef,omitempty" json:"urlRef,omitempty" jsonschema:"minLength=1" jsonschema_description:"Webhook 地址在密钥库中的引用，不能填写明文地址。"`
+	SecretRef      string          `yaml:"secretRef,omitempty" json:"secretRef,omitempty" jsonschema:"minLength=1" jsonschema_description:"可选签名密钥的引用，不是密钥内容。"`
+	Filter         *NotifierFilter `yaml:"filter,omitempty" json:"filter,omitempty"`
+	CardActions    bool            `yaml:"cardActions,omitempty" json:"cardActions,omitempty" jsonschema_description:"仅飞书应用：管理员明确授权该群成员确认消息对应告警或静音该告警组一小时，默认关闭。"`
 }
 
 type NotifierFilter struct {

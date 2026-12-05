@@ -91,6 +91,11 @@ func (Notifier) JSONSchemaExtend(schema *jsonschema.Schema) {
 			schema.AllOf = append(schema.AllOf, &jsonschema.Schema{If: discriminator("type", kind), Then: &jsonschema.Schema{Not: &jsonschema.Schema{Required: []string{field}}}})
 		}
 	}
+	for _, kind := range []string{"feishu_app", "feishu_webhook", "webhook"} {
+		for _, field := range []string{"sound", "batchWindow", "soundCooldown"} {
+			schema.AllOf = append(schema.AllOf, &jsonschema.Schema{If: discriminator("type", kind), Then: &jsonschema.Schema{Not: &jsonschema.Schema{Required: []string{field}}}})
+		}
+	}
 }
 
 func (NotifierFilter) JSONSchemaExtend(schema *jsonschema.Schema) {

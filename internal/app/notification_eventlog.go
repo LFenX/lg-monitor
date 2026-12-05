@@ -162,7 +162,7 @@ func (q *notificationQueue) updateEventCard(ctx context.Context, sender *notific
 	if ctx.Err() != nil || q.now().Sub(update.sentAt) > 14*24*time.Hour {
 		return
 	}
-	if _, eligible := q.prepareDelivery(ctx, update.job, update.notifier); !eligible {
+	if _, _, eligible := q.prepareDelivery(ctx, update.job, update.notifier); !eligible {
 		return
 	}
 	source, known := q.store.(diagnosticEventSource)

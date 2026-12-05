@@ -118,6 +118,8 @@ type APIBackendOptions struct {
 	OpenUpdateWindow func(ctx context.Context, action string) error
 	// PortNotice says which ports Windows kept from lgmon this time, or nil.
 	PortNotice func() *api.GuidePorts
+	// Events publishes live SSE updates immediately on API mutations (such as notification pause/resume).
+	Events interface{ Publish(string, any) error }
 	// DeepSeekURL and DashScopeURL replace the official endpoints in tests.
 	DeepSeekURL, DashScopeURL string
 }
@@ -399,7 +401,13 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 			if err != nil {
 				return nil, err
 			}
-			return state, db.PreparePauseResumes(ctx)
+			if err := db.PreparePauseResumes(ctx); err != nil {
+				return state, err
+			}
+			if b.options.Events != nil {
+				_ = b.options.Events.Publish("pause", state)
+			}
+			return state, nil
 		}
 		var input api.PauseInput
 		if err := api.DecodeBody(r.Body, &input); err != nil {
@@ -416,6 +424,9 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		state, err := db.SetNotificationPause(ctx, d, input.Reason, by)
 		if err != nil && (d < time.Minute || d > 24*time.Hour || len([]rune(input.Reason)) > 200) {
 			return nil, invalidAPI("暂停时长必须为 1 分钟到 24 小时，原因最多 200 个字符")
+		}
+		if err == nil && b.options.Events != nil {
+			_ = b.options.Events.Publish("pause", state)
 		}
 		return state, err
 	case api.ListProcesses, api.TestTargetMatch:

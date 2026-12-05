@@ -31,18 +31,19 @@ func (s *Store) RecordNotification(ctx context.Context, attempt notify.Attempt) 
 }
 
 type PendingNotification struct {
-	EventID    int64
-	Alert      rules.Alert
-	ChangedAt  int64
-	Successful []string
-	Skipped    []string
+	EventID      int64
+	Alert        rules.Alert
+	CurrentState string
+	ChangedAt    int64
+	Successful   []string
+	Skipped      []string
 }
 
 func (s *Store) PendingNotifications(ctx context.Context, since, until, after int64, limit int) ([]PendingNotification, error) {
 	if limit < 1 || limit > 1000 {
 		return nil, fmt.Errorf("补发查询每页须为 1～1000 条")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,CASE WHEN e.kind='renotify' THEN 'firing' ELSE e.kind END,a.severity,a.started_at,coalesce(a.resolved_at,0),coalesce(a.last_notified_at,0),e.message,e.ts,a.instance_key,a.acknowledged_at,e.event_key,e.cert_json,a.source_ts,e.eventlog
+	rows, err := s.db.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,a.state,CASE WHEN e.kind='renotify' THEN 'firing' ELSE e.kind END,a.severity,a.started_at,coalesce(a.resolved_at,0),coalesce(a.last_notified_at,0),e.message,e.ts,a.instance_key,a.acknowledged_at,e.event_key,e.cert_json,a.source_ts,e.eventlog
 FROM alerts a JOIN alert_events e ON e.alert_id=a.id
 WHERE e.kind IN ('firing','resolved','renotify') AND e.ts>=? AND e.ts<=? AND e.rowid>?
 AND NOT EXISTS(SELECT 1 FROM notification_events n WHERE n.alert_id=a.id AND n.event_key=coalesce(nullif(e.event_key,''),e.kind||':'||e.ts) AND n.suppressed!='')
@@ -56,7 +57,7 @@ ORDER BY e.rowid LIMIT ?`, since, until, after, limit)
 		var item PendingNotification
 		alert := &item.Alert
 		var certificate, eventlog string
-		if err := rows.Scan(&item.EventID, &alert.ID, &alert.RuleID, &alert.CollectorID, &alert.TargetID, &alert.State, &alert.Severity, &alert.StartedAt, &alert.ResolvedAt, &alert.LastNotifiedAt, &alert.Summary, &item.ChangedAt, &alert.InstanceKey, &alert.AcknowledgedAt, &alert.NotificationKey, &certificate, &alert.SourceTS, &eventlog); err != nil {
+		if err := rows.Scan(&item.EventID, &alert.ID, &alert.RuleID, &alert.CollectorID, &alert.TargetID, &item.CurrentState, &alert.State, &alert.Severity, &alert.StartedAt, &alert.ResolvedAt, &alert.LastNotifiedAt, &alert.Summary, &item.ChangedAt, &alert.InstanceKey, &alert.AcknowledgedAt, &alert.NotificationKey, &certificate, &alert.SourceTS, &eventlog); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("读取待补发状态变化失败：%w", err)
 		}
@@ -82,7 +83,13 @@ ORDER BY e.rowid LIMIT ?`, since, until, after, limit)
 	// Release the first cursor before using the single read/write connection again.
 	for i := range result {
 		item := &result[i]
-		successes, err := s.db.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND ts>=? AND event_key=? GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.ChangedAt, item.Alert.NotificationKey)
+		var successes *sql.Rows
+		if item.Alert.NotificationKey != "" {
+			// Event keys are unique per transition, so avoid ts >= ChangedAt which replays after backward NTP steps.
+			successes, err = s.db.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND event_key=? GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.Alert.NotificationKey)
+		} else {
+			successes, err = s.db.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND ts>=? AND event_key='' GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.ChangedAt)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("查询告警成功通知渠道失败：%w", err)
 		}

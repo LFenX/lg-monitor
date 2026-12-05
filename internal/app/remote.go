@@ -202,7 +202,7 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 		}
 		return launchUpdateWindow(ctx, address, action)
 	}
-	backend, err := NewAPIBackend(APIBackendOptions{License: gate, Cloud: cloudMgr, Config: manager, Editor: editor, Read: view, SQL: sqlView, Write: db, Collectors: presence, Processes: receiver, ServiceSwitch: receiver, Secrets: vault, NewClient: opts.NewClient, NewWebhook: opts.NewWebhook, NewJSONWebhook: opts.NewJSONWebhook, Toast: opts.Toast, Now: opts.Now, Version: opts.Version, Logger: opts.Logger, Teams: teams, CardActions: cardActions, Operations: operations, Metrics: view, Home: absolutePath(opts.Home), Executable: executablePath(), Personal: secrets.Personal(), ServiceIdentity: opts.ServiceIdentity, Restart: restartFn, OpenUpdateWindow: openUpdateWindow, PortNotice: moves.notice})
+	backend, err := NewAPIBackend(APIBackendOptions{License: gate, Cloud: cloudMgr, Config: manager, Editor: editor, Read: view, SQL: sqlView, Write: db, Collectors: presence, Processes: receiver, ServiceSwitch: receiver, Secrets: vault, NewClient: opts.NewClient, NewWebhook: opts.NewWebhook, NewJSONWebhook: opts.NewJSONWebhook, Toast: opts.Toast, Now: opts.Now, Version: opts.Version, Logger: opts.Logger, Teams: teams, CardActions: cardActions, Operations: operations, Metrics: view, Home: absolutePath(opts.Home), Executable: executablePath(), Personal: secrets.Personal(), ServiceIdentity: opts.ServiceIdentity, Restart: restartFn, OpenUpdateWindow: openUpdateWindow, PortNotice: moves.notice, Events: broker})
 	if err != nil {
 		return err
 	}

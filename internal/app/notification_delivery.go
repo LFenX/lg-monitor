@@ -116,7 +116,7 @@ func (q *notificationDeliveryQueue) next(ctx context.Context) (notificationDeliv
 	}
 }
 
-func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificationJob, destination config.Notifier) (notificationJob, bool) {
+func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificationJob, destination config.Notifier) (notificationJob, config.Notifier, bool) {
 	q.mu.Lock()
 	cfg := q.active
 	q.mu.Unlock()
@@ -127,8 +127,8 @@ func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificatio
 			break
 		}
 	}
-	if channel == nil || channel.Type != destination.Type || channel.App != destination.App || channel.ChatID != destination.ChatID || channel.OpenID != destination.OpenID {
-		return job, false
+	if channel == nil || channel.Type != destination.Type || channel.App != destination.App || channel.ChatID != destination.ChatID || channel.OpenID != destination.OpenID || channel.URLRef != destination.URLRef || channel.SecretRef != destination.SecretRef {
+		return job, destination, false
 	}
 	eligible := false
 	for _, rule := range cfg.Rules {
@@ -146,7 +146,7 @@ func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificatio
 		}
 	}
 	if !eligible {
-		return job, false
+		return job, *channel, false
 	}
 	job.input.Target = config.Target{ID: job.input.Alert.TargetID}
 	if job.input.Alert.TargetID == rules.EventLogTargetID {
@@ -167,7 +167,7 @@ func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificatio
 	}
 	job.input.Host.Name = hostname
 	job.input.DashboardURL = cfg.Settings.PublicBaseURL
-	return job, channel.Filter.Match(job.input.Alert.Severity, job.input.Alert.CollectorID, hostname, job.input.Target.Tags)
+	return job, *channel, channel.Filter.Match(job.input.Alert.Severity, job.input.Alert.CollectorID, hostname, job.input.Target.Tags)
 }
 
 func (q *notificationQueue) runDelivery(ctx context.Context, queue *notificationDeliveryQueue) {
@@ -207,18 +207,9 @@ func (q *notificationQueue) runDeliveryWithUpdates(ctx context.Context, queue *n
 }
 
 func (q *notificationQueue) deliver(ctx context.Context, sender *notificationQueue, item notificationDelivery) {
-	job, matched := q.prepareDelivery(ctx, item.job, item.notifier)
+	job, channel, matched := q.prepareDelivery(ctx, item.job, item.notifier)
 	defer func() {
-		item.batch.mu.Lock()
-		defer item.batch.mu.Unlock()
-		item.batch.left--
-		item.batch.matched = item.batch.matched || matched
-		if item.batch.left == 0 && !item.batch.matched {
-			q.logger.Info("All notification channels filtered out", "alert", item.job.input.Alert.ID)
-		}
-		if item.batch.left == 0 && item.job.finish != nil {
-			item.job.finish()
-		}
+		q.completeDeliveryBatch(item, matched)
 	}()
 	if !matched {
 		return
@@ -239,9 +230,16 @@ func (q *notificationQueue) deliver(ctx context.Context, sender *notificationQue
 			job.input.Detail = "10 分钟内触发超过 3 次，已合并后续变化；连续稳定 10 分钟后恢复普通通知"
 		}
 	}
+	if reason, skip := channelSkipReason(channel, job.input.Alert, q.now()); skip {
+		q.recordChannelSkip(ctx, job.input.Alert, channel, reason)
+		return
+	}
 	sender.allow = func(ctx context.Context) (bool, error) {
-		_, allowed := q.prepareDelivery(ctx, item.job, item.notifier)
+		_, live, allowed := q.prepareDelivery(ctx, item.job, item.notifier)
 		if allowed {
+			if _, skip := channelSkipReason(live, job.input.Alert, q.now()); skip {
+				return false, nil
+			}
 			if policy, ok := q.store.(rules.NotificationPolicy); ok {
 				decision, err := q.readDecision(ctx, policy, job.input.Alert)
 				return decision.Suppressed == "", err
@@ -249,7 +247,7 @@ func (q *notificationQueue) deliver(ctx context.Context, sender *notificationQue
 		}
 		return allowed, nil
 	}
-	if err := sender.send(ctx, job, item.notifier); err != nil {
-		q.logger.Error("Alert notification failed", "notifier", item.notifier.ID, "alert", job.input.Alert.ID)
+	if err := sender.send(ctx, job, channel); err != nil {
+		q.logger.Error("Alert notification failed", "notifier", channel.ID, "alert", job.input.Alert.ID)
 	}
 }
