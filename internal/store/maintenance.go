@@ -461,9 +461,38 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 			return err
 		}
 	}
+	// Drop minute-level rollup_state rows once metric_minute expired and their containing hour is finalized (saves millions of rows over a year).
+	if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
+(SELECT s.rowid FROM rollup_state s WHERE s.level='minute' AND s.ts<? AND s.finalized=1
+AND EXISTS(SELECT 1 FROM rollup_state h WHERE h.source_table=s.source_table AND h.level='hour' AND h.ts=s.ts/3600000*3600000 AND h.finalized=1)
+AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table AND d.level='minute' AND d.ts=s.ts) LIMIT 5000)`, minuteCutoff); err != nil {
+		return err
+	}
 	if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
 (SELECT s.rowid FROM rollup_state s WHERE ts<? AND NOT EXISTS
 (SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table AND d.level=s.level AND d.ts=s.ts) LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	// Cap lifetime growth of resolved alerts, notification audit logs, ended pauses, and completed operation requests at hourCutoff.
+	if err := s.maintenanceBatches(ctx, `DELETE FROM notifications WHERE rowid IN (SELECT n.rowid FROM notifications n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM notification_events WHERE rowid IN (SELECT n.rowid FROM notification_events n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM alert_events WHERE rowid IN (SELECT e.rowid FROM alert_events e WHERE e.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=e.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts WHERE state='resolved' AND coalesce(resolved_at,started_at)<? LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM notification_pauses WHERE rowid IN (SELECT rowid FROM notification_pauses WHERE resumed_at IS NOT NULL AND resumed_at>0 AND resumed_at<? LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM alert_groups WHERE rowid IN (SELECT rowid FROM alert_groups WHERE flapping=0 AND changed_at<? LIMIT 5000)`, hourCutoff); err != nil {
+		return err
+	}
+	if err := s.maintenanceBatches(ctx, `DELETE FROM operation_requests WHERE rowid IN (SELECT rowid FROM operation_requests WHERE finished_at>0 AND finished_at<? LIMIT 5000)`, hourCutoff); err != nil {
 		return err
 	}
 	return s.cleanExpiredArchives(ctx, policy.Archive, now)

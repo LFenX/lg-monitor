@@ -53,7 +53,7 @@ func OpenPairDB(ctx context.Context, path string) (*PairDB, error) {
 		uriPath = "/" + uriPath
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
-	uri.RawQuery = url.Values{"_pragma": {"journal_mode(WAL)", "busy_timeout(5000)"}, "_txlock": {"immediate"}}.Encode()
+	uri.RawQuery = url.Values{"_pragma": {"journal_mode(WAL)", "synchronous(NORMAL)", "journal_size_limit(1048576)", "busy_timeout(5000)"}, "_txlock": {"immediate"}}.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("打开配对数据库失败：%w", err)
@@ -69,7 +69,10 @@ CREATE TABLE IF NOT EXISTS identities(id TEXT PRIMARY KEY,hostname TEXT NOT NULL
 	return &PairDB{db: db}, nil
 }
 
-func (p *PairDB) Close() error { return p.db.Close() }
+func (p *PairDB) Close() error {
+	_, _ = p.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return p.db.Close()
+}
 
 func (p *PairDB) AddCode(ctx context.Context, hash string, expires int64) error {
 	if len(hash) != 64 || expires <= 0 {

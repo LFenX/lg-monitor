@@ -88,7 +88,7 @@ func readOnlyDSN(path string) (string, error) {
 		uriPath = "/" + uriPath
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
-	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "busy_timeout(5000)", "cache_size(-8000)", "temp_store(MEMORY)"}}.Encode()
+	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "busy_timeout(5000)", "cache_size(-3000)", "temp_store(MEMORY)"}}.Encode()
 	return uri.String(), nil
 }
 
@@ -99,7 +99,8 @@ func (v *View) Close() error { return v.db.Close() }
 // otherwise landed on the first page someone opened.
 func (v *View) AllowReaders(ctx context.Context, n int) {
 	v.db.SetMaxOpenConns(n)
-	v.db.SetMaxIdleConns(n)
+	v.db.SetMaxIdleConns(min(n, 4))
+	v.db.SetConnMaxIdleTime(5 * time.Minute)
 	v.panels = make(chan struct{}, n)
 	held := make([]*sql.Conn, 0, n)
 	for range n {

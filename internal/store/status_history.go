@@ -133,7 +133,8 @@ CROSS JOIN json_each(?) AS wanted
 CROSS JOIN ` + source + ` AS samples
 WHERE samples.collector_id = sampled_collectors.id
   AND samples.target_id = wanted.value
-  AND samples.ts >= ? AND samples.ts <= ?`
+  AND samples.ts >= ? AND samples.ts <= ?
+ORDER BY samples.collector_id, samples.target_id, samples.ts`
 		rows, err := v.db.QueryContext(ctx, query, string(filter), from, until)
 		if err != nil {
 			return fmt.Errorf("查询监控历史采样失败：%w", err)
@@ -158,7 +159,8 @@ CROSS JOIN json_each(?) AS wanted
 CROSS JOIN probe_results AS samples
 WHERE samples.collector_id = sampled_collectors.id
   AND samples.target_id = wanted.value
-  AND samples.ts >= ? AND samples.ts <= ?`
+  AND samples.ts >= ? AND samples.ts <= ?
+ORDER BY samples.collector_id, samples.target_id, samples.ts`
 		rows, err := v.db.QueryContext(ctx, query, string(filter), from, until)
 		if err != nil {
 			return fmt.Errorf("查询监控历史采样失败：%w", err)

@@ -73,6 +73,8 @@ type Outbox struct {
 	nextResizeTry     time.Time
 	writes            cacheWrites
 	snapshotMinute    int64
+	minQueuedValid    bool
+	minQueuedAt       int64
 }
 
 func OpenOutbox(ctx context.Context, options OutboxOptions) (*Outbox, error) {
@@ -205,9 +207,11 @@ func (p *Outbox) Write(ctx context.Context, message pipeline.Message) error {
 	if message.CollectorID != p.options.CollectorID || message.Kind == pipeline.KindDataGap {
 		return fmt.Errorf("缓存消息身份不符，或调用方试图自行分配缺口")
 	}
-	// JSON validation rejects non-finite values before they can poison a durable replay.
-	if _, err := json.Marshal(message); err != nil {
-		return fmt.Errorf("采集消息不能安全持久化：%w", err)
+	// Inventory snapshots contain only strings/ints; skip throwaway 100-300 KiB JSON encoding on them.
+	if message.Kind != pipeline.KindInventory {
+		if _, err := json.Marshal(message); err != nil {
+			return fmt.Errorf("采集消息不能安全持久化：%w", err)
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -272,7 +276,8 @@ func (p *Outbox) insert(ctx context.Context, seq uint64, data []byte) error {
 		return fmt.Errorf("开始缓存事务失败：%w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_records(seq,queued_at,payload,size) VALUES(?,?,?,?)`, seq, p.options.Now().UnixMilli(), data, len(data)); err != nil {
+	queuedAt := p.options.Now().UnixMilli()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_records(seq,queued_at,payload,size) VALUES(?,?,?,?)`, seq, queuedAt, data, len(data)); err != nil {
 		return fmt.Errorf("写入未确认消息失败：%w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE outbox_meta SET allocated=?,bytes=bytes+? WHERE singleton=1`, seq, len(data)); err != nil {
@@ -280,6 +285,9 @@ func (p *Outbox) insert(ctx context.Context, seq uint64, data []byte) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交离线消息失败：%w", err)
+	}
+	if p.minQueuedValid && queuedAt < p.minQueuedAt {
+		p.minQueuedAt = queuedAt
 	}
 	return nil
 }

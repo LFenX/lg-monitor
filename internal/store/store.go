@@ -175,7 +175,8 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	checkpointer, err := openCheckpointer(ctx, uri.String())
+	cpURI := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-1000)", "journal_size_limit(33554432)"}}.Encode()}
+	checkpointer, err := openCheckpointer(ctx, cpURI.String())
 	if err != nil {
 		view.Close()
 		db.Close()

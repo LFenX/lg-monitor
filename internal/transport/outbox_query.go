@@ -28,14 +28,25 @@ func (p *Outbox) Prune(ctx context.Context) error {
 
 func (p *Outbox) pruneAge(ctx context.Context) error {
 	cutoff := p.options.Now().Add(-p.options.MaxAge).UnixMilli()
+	// Skip full table scan when our cached minimum queued_at proves no row can be expired yet.
+	if p.minQueuedValid && p.minQueuedAt >= cutoff {
+		return nil
+	}
 	for {
-		var last sql.NullInt64
-		if err := p.db.QueryRowContext(ctx, `SELECT max(seq) FROM outbox_records WHERE queued_at<?`, cutoff).Scan(&last); err != nil {
+		var last, oldest sql.NullInt64
+		if err := p.db.QueryRowContext(ctx, `SELECT max(CASE WHEN queued_at<? THEN seq END), min(queued_at) FROM outbox_records`, cutoff).Scan(&last, &oldest); err != nil {
 			return fmt.Errorf("查找过期离线数据失败：%w", err)
 		}
 		if !last.Valid {
+			if oldest.Valid {
+				p.minQueuedValid, p.minQueuedAt = true, oldest.Int64
+			} else {
+				p.minQueuedValid = true
+				p.minQueuedAt = p.options.Now().UnixMilli()
+			}
 			return nil
 		}
+		p.minQueuedValid = false
 		if _, err := p.dropPrefix(ctx, uint64(last.Int64), 128); err != nil {
 			return err
 		}

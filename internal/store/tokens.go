@@ -46,7 +46,7 @@ func OpenAuthDB(ctx context.Context, path string, now func() time.Time) (*AuthDB
 	if filepath.VolumeName(absolute) != "" {
 		uriPath = "/" + uriPath
 	}
-	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)"}}.Encode()}
+	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "journal_size_limit(1048576)"}}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("打开认证数据库失败：%w", err)
@@ -79,6 +79,7 @@ func OpenAuthDB(ctx context.Context, path string, now func() time.Time) (*AuthDB
 }
 
 func (s *AuthDB) Close() error {
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("关闭认证数据库失败：%w", err)
 	}
@@ -97,17 +98,26 @@ func (s *AuthDB) AddAPIToken(ctx context.Context, hash []byte, name, scope strin
 	return row, nil
 }
 
+const tokenLastUsedWriteIntervalMS = 60_000
+
 func (s *AuthDB) Authenticate(ctx context.Context, hash []byte) (APIToken, bool, error) {
 	if len(hash) != 32 {
 		return APIToken{}, false, fmt.Errorf("API 令牌哈希长度无效")
 	}
 	var row APIToken
-	err := s.db.QueryRowContext(ctx, `UPDATE api_tokens SET last_used_at=max(last_used_at,?) WHERE token_hash=? AND revoked_at=0 RETURNING id,name,scope,created_at,last_used_at`, s.now().UnixMilli(), hash).Scan(&row.ID, &row.Name, &row.Scope, &row.CreatedAt, &row.LastUsedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT id,name,scope,created_at,last_used_at FROM api_tokens WHERE token_hash=? AND revoked_at=0`, hash).Scan(&row.ID, &row.Name, &row.Scope, &row.CreatedAt, &row.LastUsedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, false, nil
 	}
 	if err != nil {
 		return row, false, fmt.Errorf("查询 API 令牌失败：%w", err)
+	}
+	nowMS := s.now().UnixMilli()
+	// Throttle last_used_at writes to once per minute after first use to prevent auth.db-wal bloat on SSE/polling traffic.
+	if nowMS > row.LastUsedAt && (row.LastUsedAt == 0 || nowMS-row.LastUsedAt >= tokenLastUsedWriteIntervalMS) {
+		if _, updErr := s.db.ExecContext(ctx, `UPDATE api_tokens SET last_used_at=max(last_used_at,?) WHERE id=?`, nowMS, row.ID); updErr == nil {
+			row.LastUsedAt = nowMS
+		}
 	}
 	row.Hash = append([]byte(nil), hash...)
 	return row, true, nil
