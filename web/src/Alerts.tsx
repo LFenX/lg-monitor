@@ -392,7 +392,7 @@ export function Alerts() {
           close={() => setSilence(undefined)}
           complete={() => {
             setSilence(undefined)
-            toast.success('已设置静音', '监控仍会记录状态，静音期间不发送匹配的通知。')
+            toast.success('已设置静音。监控仍会记录状态，静音期间不发送匹配的通知。')
             refresh()
           }}
         />
@@ -672,12 +672,12 @@ function Silence({ alert, close, complete }: { alert: Alert; close: () => void; 
           </label>
         )}
         <label className="field">
-          原因（选填，留空默认「手动静音」）
+          原因（选填）
           <input
             value={reason}
             maxLength={500}
             onChange={(event) => setReason(event.target.value)}
-            placeholder="例如：计划内维护"
+            placeholder="例如：计划内维护（留空默认「手动静音」）"
           />
         </label>
         <div className="modal-actions">
