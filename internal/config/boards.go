@@ -17,7 +17,7 @@ const (
 )
 
 // CardStyles are the looks a service can take in a board's card view, the first one by default.
-var CardStyles = []string{"pulse", "minimal", "ring", "latency", "days", "number"}
+var CardStyles = []string{"pulse", "minimal", "ring", "latency", "days", "number", "gauge", "sla", "percentiles", "compact", "ssl"}
 
 // StyleOf returns the style a board shows a service in.
 func (b Board) StyleOf(id string) string {

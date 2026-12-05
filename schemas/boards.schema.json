@@ -37,9 +37,14 @@
             "ring",
             "latency",
             "days",
-            "number"
+            "number",
+            "gauge",
+            "sla",
+            "percentiles",
+            "compact",
+            "ssl"
           ],
-          "description": "卡片视图里服务的默认样式：pulse 心跳（默认）、minimal 极简、ring 可用率环、latency 响应曲线、days 30 天、number 大数字。"
+          "description": "卡片视图里服务的默认样式：pulse 心跳（默认）、minimal 极简、ring 可用率环、latency 响应曲线、days 30 天、number 大数字、gauge 仪表盘、sla SLA 预算、percentiles 延迟分位、compact 紧凑徽章、ssl 端点与证书。"
         },
         "cards": {
           "additionalProperties": {

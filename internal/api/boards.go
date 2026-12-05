@@ -80,7 +80,7 @@ type BoardUpdateInput struct {
 	Monitors    []string          `json:"monitors,omitempty" jsonschema_description:"整体替换面板上的监控及顺序；省略时不变。"`
 	Add         []string          `json:"add,omitempty" jsonschema_description:"追加到末尾的监控 ID。"`
 	Remove      []string          `json:"remove,omitempty" jsonschema_description:"从这个面板移走的监控 ID；监控本身不删除。"`
-	CardStyle   *string           `json:"cardStyle,omitempty" jsonschema:"enum=pulse,enum=minimal,enum=ring,enum=latency,enum=days,enum=number" jsonschema_description:"卡片视图的默认样式：pulse 心跳、minimal 极简、ring 可用率环、latency 响应曲线、days 30 天、number 大数字。"`
+	CardStyle   *string           `json:"cardStyle,omitempty" jsonschema:"enum=pulse,enum=minimal,enum=ring,enum=latency,enum=days,enum=number,enum=gauge,enum=sla,enum=percentiles,enum=compact,enum=ssl" jsonschema_description:"卡片视图的默认样式：pulse 心跳、minimal 极简、ring 可用率环、latency 响应曲线、days 30 天、number 大数字、gauge 仪表盘、sla SLA 预算、percentiles 延迟分位、compact 紧凑徽章、ssl 端点与证书。"`
 	Cards       map[string]string `json:"cards,omitempty" jsonschema_description:"给单个服务指定样式：服务 ID → 样式；值为空字符串表示改回跟随面板默认。只改列出的服务。"`
 }
 

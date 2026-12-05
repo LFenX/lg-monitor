@@ -429,3 +429,332 @@
 :root[data-density='compact'] .lm-mtile {
   padding: 7px 9px;
 }
+
+/* Clickable cards + 5 new card styles (gauge, sla, percentiles, compact, ssl) */
+.lm-card[data-clickable='true'] {
+  cursor: pointer;
+}
+.lm-card[data-style='compact'] {
+  padding: 11px 14px;
+  gap: 8px;
+}
+
+.lm-spark-wrap {
+  position: relative;
+}
+.lm-spark-readout {
+  position: absolute;
+  top: -18px;
+  right: 0;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.lm-spark-readout b {
+  color: var(--text);
+}
+
+.lm-card-gauge {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+.lm-semi-gauge {
+  width: 170px;
+  height: auto;
+  display: block;
+}
+.lm-semi-gauge .track {
+  stroke: var(--fill-2);
+}
+.lm-semi-gauge .value {
+  stroke: var(--up);
+  transition: stroke-dashoffset 0.45s ease;
+}
+.lm-semi-gauge .value[data-state='down'] {
+  stroke: var(--down);
+}
+.lm-semi-gauge .value[data-state='unknown'],
+.lm-semi-gauge .value[data-state='none'] {
+  stroke: var(--pending);
+}
+.lm-semi-gauge .figure {
+  fill: var(--text);
+  font: 700 20px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.lm-semi-gauge .sub {
+  fill: var(--muted);
+  font-size: 10.5px;
+}
+.lm-card-gauge-meta {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.lm-card-gauge-meta small {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+}
+.lm-card-gauge-meta b {
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.lm-card-sla {
+  display: grid;
+  gap: 9px;
+}
+.lm-card-sla-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lm-card-sla-top b {
+  display: block;
+  font-size: 22px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+.lm-card-sla-top small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.lm-sla-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--up-soft);
+  color: var(--up-ink);
+  white-space: nowrap;
+}
+.lm-sla-pill[data-tone='warn'] {
+  background: var(--pending-soft);
+  color: var(--pending-ink);
+}
+.lm-sla-pill[data-tone='down'] {
+  background: var(--down-soft);
+  color: var(--down-ink);
+}
+.lm-sla-pill[data-tone='none'] {
+  background: var(--fill-2);
+  color: var(--muted);
+}
+.lm-sla-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.lm-sla-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--up);
+  transition: width 0.35s ease;
+}
+.lm-card-sla[data-tone='warn'] .lm-sla-bar i,
+.lm-sla-bar[data-tone='warn'] i {
+  background: var(--pending);
+}
+.lm-card-sla[data-tone='down'] .lm-sla-bar i,
+.lm-sla-bar[data-tone='down'] i {
+  background: var(--down);
+}
+.lm-card-sla-foot {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 11.2px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.lm-card-pct {
+  display: grid;
+  gap: 10px;
+}
+.lm-pct-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.lm-pct-grid span {
+  padding: 5px 6px;
+  border-radius: 8px;
+  background: var(--fill);
+  text-align: center;
+}
+.lm-pct-grid small {
+  display: block;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.lm-pct-grid b {
+  font-size: 12.2px;
+  color: var(--text);
+}
+
+.lm-card-compact {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.2px;
+}
+.lm-card-compact-lat {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--text-2);
+}
+.lm-card-compact-sub {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.lm-card-ssl {
+  display: grid;
+  gap: 9px;
+}
+.lm-card-ssl-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lm-ssl-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11.2px;
+  font-weight: 600;
+}
+.lm-ssl-badge[data-https='true'] {
+  background: var(--up-soft);
+  color: var(--up-ink);
+}
+.lm-ssl-days {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lm-ssl-days b {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--up-ink);
+}
+.lm-ssl-days[data-tone='warn'] b {
+  color: var(--pending-ink);
+}
+.lm-ssl-days[data-tone='down'] b {
+  color: var(--down-ink);
+}
+.lm-ssl-days small {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.lm-ssl-note {
+  display: grid;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+.lm-ssl-note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lm-ssl-note small {
+  font-size: 11.2px;
+  color: var(--muted);
+}
+
+.lm-kids-more {
+  font-style: normal;
+  font-size: 10px;
+  color: var(--muted);
+  padding-left: 3px;
+  line-height: 1;
+}
+
+/* Instant interactive heartbeat bar tooltip */
+.lm-beats {
+  position: relative;
+}
+.lm-beats > i[data-hovered='true'] {
+  transform: scaleY(1.16);
+  filter: brightness(1.06);
+}
+.lm-beat-tip {
+  position: absolute;
+  bottom: calc(100% + 7px);
+  transform: translateX(-50%);
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border: 1px solid var(--line-2);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--shadow-2);
+  white-space: nowrap;
+  pointer-events: none;
+  font-size: 11.2px;
+  line-height: 1.3;
+}
+.lm-beat-tip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--none);
+  flex: none;
+}
+.lm-beat-tip-dot[data-state='up'] {
+  background: var(--up);
+}
+.lm-beat-tip-dot[data-state='down'] {
+  background: var(--down);
+}
+.lm-beat-tip-dot[data-state='unknown'] {
+  background: var(--pending);
+}
+.lm-beat-tip-body {
+  display: grid;
+  gap: 1px;
+}
+.lm-beat-tip-body strong {
+  font-weight: 600;
+  font-size: 11.2px;
+  font-variant-numeric: tabular-nums;
+}
+.lm-beat-tip-body span {
+  color: var(--muted);
+  font-size: 10.8px;
+}

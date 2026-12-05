@@ -133,77 +133,115 @@ export const Beats = memo(function Beats({
   label?: string
   liveState?: Health
 }) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null)
+  const entries = slots.map((slot, slotIndex) => {
+    const end = slot.from + slot.span
+    const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
+    // Worst state records an incident; known availability says how much of the bucket was healthy.
+    const uptime =
+      (slot.state === 'up' || slot.state === 'down') &&
+      slot.uptime != null &&
+      Number.isFinite(slot.uptime)
+        ? Math.max(0, Math.min(100, slot.uptime))
+        : null
+    const timed = !!slot.segments?.length
+    const summarized = slot.segments?.some((segment) => segment.summary)
+    const summaryOnly =
+      timed && slot.segments!.every((segment) => segment.summary && segmentUptime(segment) == null)
+    const text =
+      uptime == null
+        ? summaryOnly && slot.state === 'down'
+          ? '该时段曾有异常'
+          : healthText[slot.state]
+        : '正常 ' + percentText(uptime) + ' · 异常 ' + percentText(100 - uptime)
+    const live = liveState === 'down' && slotIndex === slots.length - 1
+    const note =
+      uptime != null && !timed
+        ? '汇总占比'
+        : summaryOnly
+          ? '仅时段摘要'
+          : summarized
+            ? '部分为汇总占比'
+            : ''
+    const titleText =
+      (live ? '当前异常；' : '') +
+      range +
+      ' ' +
+      text +
+      (uptime != null && !timed ? ' · 汇总占比，未保留精确时点' : '') +
+      (summaryOnly
+        ? ' · 仅时段摘要，未保留精确时点'
+        : summarized
+          ? ' · 部分时段只有汇总占比，未保留精确时点'
+          : '')
+    return { slot, slotIndex, range, uptime, timed, text, live, note, titleText }
+  })
+  const active = hoverIdx != null && hoverIdx >= 0 && hoverIdx < entries.length ? entries[hoverIdx] : null
+  const tipPct =
+    active && entries.length > 1 ? Math.max(10, Math.min(90, (active.slotIndex / (entries.length - 1)) * 100)) : 50
   return (
-    <div className="lm-beats" data-size={size} role="img" aria-label={label || '状态历史'}>
-      {slots.map((slot, slotIndex) => {
-        const end = slot.from + slot.span
-        const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
-        // Worst state records an incident; known availability says how much of the bucket was healthy.
-        const uptime =
-          (slot.state === 'up' || slot.state === 'down') &&
-          slot.uptime != null &&
-          Number.isFinite(slot.uptime)
-            ? Math.max(0, Math.min(100, slot.uptime))
-            : null
-        const timed = !!slot.segments?.length
-        const summarized = slot.segments?.some((segment) => segment.summary)
-        const summaryOnly = timed && slot.segments!.every((segment) => segment.summary && segmentUptime(segment) == null)
-        const text =
-          uptime == null
-            ? summaryOnly && slot.state === 'down'
-              ? '该时段曾有异常'
-              : healthText[slot.state]
-            : '正常 ' + percentText(uptime) + ' · 异常 ' + percentText(100 - uptime)
-        const live = liveState === 'down' && slotIndex === slots.length - 1
-        return (
-          <i
-            key={slot.from}
-            data-state={live ? 'down' : slot.state || 'none'}
-            data-live={live || undefined}
-            data-history-state={slot.state || 'none'}
-            data-uptime={uptime ?? undefined}
-            data-timed={timed || undefined}
-            style={uptime == null ? undefined : ({ '--beat-up': uptime + '%' } as CSSProperties)}
-            title={
-              (live ? '当前异常；' : '') +
-              range +
-              ' ' +
-              text +
-              (uptime != null && !timed ? ' · 汇总占比，未保留精确时点' : '') +
-              (summaryOnly
-                ? ' · 仅时段摘要，未保留精确时点'
-                : summarized
-                  ? ' · 部分时段只有汇总占比，未保留精确时点'
-                  : '')
-            }
-          >
-            {slot.segments?.map((segment, index) => {
-              const share = segmentUptime(segment)
-              return (
-                <b
-                  key={index}
-                  className="lm-beat-segment"
-                  data-state={segment.state}
-                  data-from={segment.from}
-                  data-to={segment.to}
-                  data-summary={segment.summary || undefined}
-                  data-uptime={share ?? undefined}
-                  title={segmentTitle(segment, share)}
-                  style={
-                    {
-                      '--segment-left':
-                        Math.max(0, Math.min(100, ((segment.from - slot.from) * 100) / slot.span)) + '%',
-                      '--segment-width':
-                        Math.max(0, Math.min(100, ((segment.to - segment.from) * 100) / slot.span)) + '%',
-                      '--segment-up': share == null ? undefined : share + '%',
-                    } as CSSProperties
-                  }
-                />
-              )
-            })}
-          </i>
-        )
-      })}
+    <div
+      className="lm-beats"
+      data-size={size}
+      role="img"
+      aria-label={label || '状态历史'}
+      onMouseLeave={() => setHoverIdx(null)}
+    >
+      {active && (
+        <span className="lm-beat-tip" style={{ left: tipPct + '%' }} aria-hidden="true">
+          <b className="lm-beat-tip-dot" data-state={active.live ? 'down' : active.slot.state || 'none'} />
+          <span className="lm-beat-tip-body">
+            <strong>
+              {active.range}
+              {active.live ? ' · 当前异常' : ''}
+            </strong>
+            <span>
+              {active.text}
+              {active.note ? ' · ' + active.note : ''}
+            </span>
+          </span>
+        </span>
+      )}
+      {entries.map(({ slot, slotIndex, uptime, timed, live, titleText }) => (
+        <i
+          key={slot.from}
+          data-state={live ? 'down' : slot.state || 'none'}
+          data-live={live || undefined}
+          data-history-state={slot.state || 'none'}
+          data-uptime={uptime ?? undefined}
+          data-timed={timed || undefined}
+          data-hovered={hoverIdx === slotIndex || undefined}
+          style={uptime == null ? undefined : ({ '--beat-up': uptime + '%' } as CSSProperties)}
+          title={titleText}
+          onMouseEnter={() => setHoverIdx(slotIndex)}
+          onPointerDown={() => setHoverIdx(slotIndex)}
+        >
+          {slot.segments?.map((segment, index) => {
+            const share = segmentUptime(segment)
+            return (
+              <b
+                key={index}
+                className="lm-beat-segment"
+                data-state={segment.state}
+                data-from={segment.from}
+                data-to={segment.to}
+                data-summary={segment.summary || undefined}
+                data-uptime={share ?? undefined}
+                title={segmentTitle(segment, share)}
+                style={
+                  {
+                    '--segment-left':
+                      Math.max(0, Math.min(100, ((segment.from - slot.from) * 100) / slot.span)) + '%',
+                    '--segment-width':
+                      Math.max(0, Math.min(100, ((segment.to - segment.from) * 100) / slot.span)) + '%',
+                    '--segment-up': share == null ? undefined : share + '%',
+                  } as CSSProperties
+                }
+              />
+            )
+          })}
+        </i>
+      ))}
     </div>
   )
 })

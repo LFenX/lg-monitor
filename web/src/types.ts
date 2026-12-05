@@ -282,6 +282,7 @@ export type Monitor = {
   monitorUrl?: string
   uptime7d?: number | null
   uptime30d?: number | null
+  certExpiresAt?: number
   days?: StatusSlot[]
   latency?: { ts: number; ms: number }[]
   // What the service is and what it uses, for people: list subtitles, the dependency map and the docs.
@@ -458,7 +459,18 @@ export type BoardInfo = {
   cardStyle?: CardStyle
   cards?: Record<string, CardStyle>
 }
-export type CardStyle = 'pulse' | 'minimal' | 'ring' | 'latency' | 'days' | 'number'
+export type CardStyle =
+  | 'pulse'
+  | 'minimal'
+  | 'ring'
+  | 'latency'
+  | 'days'
+  | 'number'
+  | 'gauge'
+  | 'sla'
+  | 'percentiles'
+  | 'compact'
+  | 'ssl'
 export type BoardGraphNode = {
   id: string
   name: string
