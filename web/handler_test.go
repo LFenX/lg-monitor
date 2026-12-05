@@ -89,3 +89,34 @@ func TestStaticAssetsServeCachedGzipWhenAccepted(t *testing.T) {
 		t.Fatalf("roundtrip mismatch: err=%v len=%d", err, len(decoded))
 	}
 }
+
+func TestPrecompressedAssetsServeDirectlyOrDecompressAndHideGzPath(t *testing.T) {
+	payload := strings.Repeat("export const board = 'lgmon';\n", 100)
+	var buf strings.Builder
+	gw := gzip.NewWriter(&buf)
+	_, _ = gw.Write([]byte(payload))
+	_ = gw.Close()
+	h := &handler{files: fstest.MapFS{
+		"assets/pre.js.gz": {Data: []byte(buf.String())},
+	}}
+	// Direct .gz path must stay hidden.
+	direct := httptest.NewRecorder()
+	h.ServeHTTP(direct, httptest.NewRequest("GET", "http://127.0.0.1/assets/pre.js.gz", nil))
+	if direct.Code != 404 {
+		t.Fatalf("direct .gz exposed: %d", direct.Code)
+	}
+	// With gzip support, serve embedded bytes directly without recompressing.
+	req := httptest.NewRequest("GET", "http://127.0.0.1/assets/pre.js", nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	gzRec := httptest.NewRecorder()
+	h.ServeHTTP(gzRec, req)
+	if gzRec.Code != 200 || gzRec.Header().Get("Content-Encoding") != "gzip" || gzRec.Body.String() != buf.String() {
+		t.Fatalf("precompressed gzip mismatch: code=%d enc=%q", gzRec.Code, gzRec.Header().Get("Content-Encoding"))
+	}
+	// Without gzip support, transparently decompress.
+	plain := httptest.NewRecorder()
+	h.ServeHTTP(plain, httptest.NewRequest("GET", "http://127.0.0.1/assets/pre.js", nil))
+	if plain.Code != 200 || plain.Header().Get("Content-Encoding") != "" || plain.Body.String() != payload {
+		t.Fatalf("plain decompress mismatch: code=%d len=%d", plain.Code, plain.Body.Len())
+	}
+}

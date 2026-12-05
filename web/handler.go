@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -105,7 +106,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	name := strings.TrimPrefix(r.URL.Path, "/")
 	index := name == ""
-	if !index && (!strings.HasPrefix(name, "assets/") || !fs.ValidPath(name) || path.Clean(name) != name) {
+	if !index && (!strings.HasPrefix(name, "assets/") || strings.HasSuffix(strings.ToLower(name), ".gz") || !fs.ValidPath(name) || path.Clean(name) != name) {
 		http.NotFound(w, r)
 		return
 	}
@@ -116,13 +117,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if index {
 		name = "index.html"
 	}
-	entry, err := fs.Stat(h.files, name)
-	if err != nil || entry.IsDir() {
-		http.NotFound(w, r)
-		return
-	}
-	data, err := fs.ReadFile(h.files, name)
-	if err != nil {
+	precompressed := false
+	var data []byte
+	if entry, err := fs.Stat(h.files, name); err == nil && !entry.IsDir() {
+		read, readErr := fs.ReadFile(h.files, name)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		data = read
+	} else if !index && compressibleAsset(name) {
+		gzName := name + ".gz"
+		gzEntry, gzErr := fs.Stat(h.files, gzName)
+		if gzErr != nil || gzEntry.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		read, readErr := fs.ReadFile(h.files, gzName)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		data = read
+		precompressed = true
+	} else {
 		http.NotFound(w, r)
 		return
 	}
@@ -161,7 +179,24 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		if compressibleAsset(name) {
 			w.Header().Add("Vary", "Accept-Encoding")
-			if acceptsGzip(r) {
+			if precompressed {
+				if acceptsGzip(r) {
+					w.Header().Set("Content-Encoding", "gzip")
+				} else {
+					zr, err := gzip.NewReader(bytes.NewReader(data))
+					if err != nil {
+						http.Error(w, "静态资源解压失败", http.StatusInternalServerError)
+						return
+					}
+					plain, err := io.ReadAll(zr)
+					_ = zr.Close()
+					if err != nil {
+						http.Error(w, "静态资源解压失败", http.StatusInternalServerError)
+						return
+					}
+					data = plain
+				}
+			} else if acceptsGzip(r) {
 				if gz, ok := h.gzippedAsset(name, data); ok {
 					w.Header().Set("Content-Encoding", "gzip")
 					data = gz

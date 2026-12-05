@@ -20,8 +20,14 @@ func TestProductionBundleContainsEntryAndCanBeServedWithoutDisk(t *testing.T) {
 	if err != nil || !strings.Contains(string(data), "<!--LGMON_BOOTSTRAP-->") {
 		t.Fatalf("missing production bootstrap entry: %v", err)
 	}
-	entries, err := fs.Glob(files, "assets/*.js")
-	if err != nil || len(entries) == 0 {
+	plainJS, _ := fs.Glob(files, "assets/*.js")
+	gzJS, _ := fs.Glob(files, "assets/*.js.gz")
+	entries := make([]string, 0, len(plainJS)+len(gzJS))
+	entries = append(entries, plainJS...)
+	for _, name := range gzJS {
+		entries = append(entries, strings.TrimSuffix(name, ".gz"))
+	}
+	if len(entries) == 0 {
 		t.Fatal("production JavaScript is missing")
 	}
 	h := NewHandler(nil)
@@ -30,6 +36,15 @@ func TestProductionBundleContainsEntryAndCanBeServedWithoutDisk(t *testing.T) {
 		h.ServeHTTP(w, httptest.NewRequest("GET", "http://127.0.0.1/"+name, nil))
 		if w.Code != 200 || w.Body.Len() == 0 {
 			t.Fatalf("embedded asset %s unavailable: %d", name, w.Code)
+		}
+		if name != "" {
+			req := httptest.NewRequest("GET", "http://127.0.0.1/"+name, nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			gw := httptest.NewRecorder()
+			h.ServeHTTP(gw, req)
+			if gw.Code != 200 || gw.Body.Len() == 0 {
+				t.Fatalf("embedded gzip asset %s unavailable: %d", name, gw.Code)
+			}
 		}
 	}
 }
