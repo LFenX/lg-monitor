@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
+	"github.com/LFenX/lg-monitor/internal/update"
 	"github.com/LFenX/lg-monitor/internal/webwindow"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
@@ -119,6 +120,13 @@ func run(args []string, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updates := &updater{current: version, feed: updateFeed(), dir: updateDir(), client: updateClient()}
+	// Reclaim legacy unused WebView2 component downloads before Embed locks files, and prune old update installers off-thread.
+	webwindow.PruneWebViewCache(opts.data)
+	go func() {
+		if updates.dir != "" {
+			_, _ = update.PruneInstallers(updates.dir, "", version)
+		}
+	}()
 	launchInstaller := func(window *webwindow.Window, path string) {
 		cmd := exec.Command(path, "--update")
 		if err := cmd.Start(); err != nil {

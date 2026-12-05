@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 	"unsafe"
@@ -51,6 +53,7 @@ var (
 	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
 	procCreateBitmap                  = gdi32.NewProc("CreateBitmap")
 	procCreateSolidBrush              = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject                  = gdi32.NewProc("DeleteObject")
 	procDwmSetWindowAttribute         = dwmapi.NewProc("DwmSetWindowAttribute")
 	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
 )
@@ -372,6 +375,10 @@ func Run(opts Options) error {
 				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate)
 			return 0
 		case wmDestroy:
+			ready = false
+			if window.view != nil {
+				window.view.ShuttingDown()
+			}
 			procPostQuitMessage.Call(0)
 			return 0
 		}
@@ -427,6 +434,16 @@ func Run(opts Options) error {
 	view := edge.NewChromium()
 	window.view = view
 	view.DataPath = opts.DataDir
+	// Prevent WebView2 from downloading ~60+ MiB of unused DRM, ad-filter, speech, and telemetry components.
+	view.AdditionalBrowserArgs = []string{
+		"--disable-component-update",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--no-first-run",
+		"--disk-cache-size=8388608",
+		"--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,OptimizationHints,Translate",
+	}
 	view.MessageCallback = func(text string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		if opts.OnMessage != nil {
 			opts.OnMessage(window, text)
@@ -500,6 +517,7 @@ func createIcon(size int) uintptr {
 	if color == 0 || bits == nil {
 		return 0
 	}
+	defer procDeleteObject.Call(color)
 	pixels := DrawMark(size)
 	target := unsafe.Slice((*byte)(bits), size*size*4)
 	for index := 0; index < size*size; index++ {
@@ -511,7 +529,33 @@ func createIcon(size int) uintptr {
 	// The alpha channel decides what shows; the mask only has to exist.
 	mask := make([]byte, ((size+15)/16*2)*size)
 	monochrome, _, _ := procCreateBitmap.Call(uintptr(size), uintptr(size), 1, 1, uintptr(unsafe.Pointer(&mask[0])))
+	if monochrome != 0 {
+		defer procDeleteObject.Call(monochrome)
+	}
 	info := iconInfo{IsIcon: 1, Mask: monochrome, Color: color}
 	icon, _, _ := procCreateIconIndirect.Call(uintptr(unsafe.Pointer(&info)))
 	return icon
+}
+
+// PruneWebViewCache removes previously downloaded unused Chromium component directories under dataDir\EBWebView.
+func PruneWebViewCache(dataDir string) {
+	if dataDir == "" {
+		return
+	}
+	eb := filepath.Join(filepath.Clean(dataDir), "EBWebView")
+	if info, err := os.Stat(eb); err != nil || !info.IsDir() {
+		return
+	}
+	for _, name := range []string{
+		"WidevineCdm",
+		"component_crx_cache",
+		"Subresource Filter",
+		"Speech Recognition",
+		"BrowserMetrics",
+		"OnDeviceHeadSuggestModel",
+		"OptimizationHints",
+		"ZxcvbnData",
+	} {
+		_ = os.RemoveAll(filepath.Join(eb, name))
+	}
 }

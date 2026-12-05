@@ -110,6 +110,7 @@ func (q *notificationQueue) collectToastBatch(ctx context.Context, queue *notifi
 	}
 	if q.waiter != nil {
 		waitCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)

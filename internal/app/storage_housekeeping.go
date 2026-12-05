@@ -135,5 +135,16 @@ func installerUpdateDirs(home string) []string {
 	if home == "" {
 		return nil
 	}
-	return []string{filepath.Join(filepath.Clean(home), "updates")}
+	cleanHome := filepath.Clean(home)
+	dirs := []string{filepath.Join(cleanHome, "updates")}
+	// Include the current user's cache updates directory for non-test homes (skip temp test fixtures).
+	if tmp := filepath.Clean(os.TempDir()); tmp == "" || !isSubOrSamePath(cleanHome, tmp) {
+		if cache, err := os.UserCacheDir(); err == nil && cache != "" {
+			userDir := filepath.Join(filepath.Clean(cache), "lg-monitor", "updates")
+			if !strings.EqualFold(userDir, dirs[0]) {
+				dirs = append(dirs, userDir)
+			}
+		}
+	}
+	return dirs
 }

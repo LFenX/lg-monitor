@@ -312,12 +312,16 @@ func newStorageCommand() *cobra.Command {
 					}
 				}
 			}
+			tempCutoff := time.Now().Add(-time.Hour)
 			_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
 				if err != nil || entry == nil || entry.IsDir() {
 					return nil
 				}
 				name := strings.ToLower(entry.Name())
-				if strings.HasSuffix(name, ".tmp") || name == ".lgmon-write-probe" {
+				if !strings.HasSuffix(name, ".tmp") && name != ".lgmon-write-probe" {
+					return nil
+				}
+				if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().Before(tempCutoff) {
 					_ = os.Remove(path)
 				}
 				return nil

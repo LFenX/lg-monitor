@@ -465,13 +465,17 @@ func (b *APIBackend) compactHomeInPlace(ctx context.Context, home string) {
 		_, _ = update.PruneInstallers(dir, "", b.options.Version)
 	}
 
-	// 2. Remove stale temporary files.
+	// 2. Remove stale temporary files older than 1 hour so in-flight archive or durable writes are never deleted.
+	cutoff := b.options.Now().Add(-housekeepingTempMaxAge)
 	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry == nil || entry.IsDir() {
 			return nil
 		}
 		name := strings.ToLower(entry.Name())
-		if strings.HasSuffix(name, ".tmp") || name == ".lgmon-write-probe" {
+		if !strings.HasSuffix(name, ".tmp") && name != ".lgmon-write-probe" {
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil && info.ModTime().Before(cutoff) {
 			_ = os.Remove(path)
 		}
 		return nil
