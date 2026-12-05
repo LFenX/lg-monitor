@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/pipeline"
 )
 
@@ -76,11 +77,23 @@ func (e *Engine) observeBackfill(message pipeline.Message) {
 	late := clockAdjustedTime(at, offset).Before(time.UnixMilli(now.UnixMilli() - 30000))
 	wasLate := e.backfill[message.CollectorID]
 	if !late && !wasLate {
+		// Release any identities held over from an earlier backfill as soon as their own fresh sample arrives.
+		if len(e.backfillHeld) > 0 {
+			for _, spec := range e.specs {
+				if !spec.target.AppliesTo(message.CollectorID, e.hostnames[message.CollectorID]) || !affectsCondition(spec, message) {
+					continue
+				}
+				for _, value := range e.conditions(spec, message.CollectorID, now) {
+					delete(e.backfillHeld, value.identity)
+				}
+			}
+		}
 		return
 	}
 	if late {
 		e.backfill[message.CollectorID] = true
 	}
+	touched := make(map[key]bool)
 	for _, spec := range e.specs {
 		if !spec.target.AppliesTo(message.CollectorID, e.hostnames[message.CollectorID]) || !affectsCondition(spec, message) {
 			continue
@@ -94,6 +107,7 @@ func (e *Engine) observeBackfill(message pipeline.Message) {
 			if spec.rule.Type == "cert_expiry" && identity.instance != CertificateInstanceKey(message.CollectorID, spec.target.ID, message.ProbeResult.Probe) {
 				continue
 			}
+			touched[identity] = true
 			previous, exists := e.dataWindows[identity]
 			next := dataWindow{met: met, known: known}
 			if met && known {
@@ -116,17 +130,45 @@ func (e *Engine) observeBackfill(message pipeline.Message) {
 		}
 	}
 	if !late {
+		holdUntil := now.Add(60 * time.Second)
 		for identity, window := range e.dataWindows {
 			if identity.collector != message.CollectorID {
 				continue
 			}
 			if window.known && window.met {
 				e.resumeSince[identity] = window.since
+				if !touched[identity] {
+					// Wait briefly for this identity's own fresh sample so an unrelated metric tick cannot trip a stale outage.
+					e.backfillHeld[identity] = holdUntil
+				}
+			}
+			if touched[identity] {
+				delete(e.backfillHeld, identity)
 			}
 			delete(e.dataWindows, identity)
 		}
 		delete(e.backfill, message.CollectorID)
 	}
+}
+
+func (e *Engine) hasUnderlyingDownRule(targetID string, target targetView) bool {
+	processDown := target.process == collector.ProcessMissing
+	serviceDown := target.service == "stopped" || target.service == "missing" || target.service == "deleted" || target.service == "paused"
+	if !processDown && !serviceDown {
+		return false
+	}
+	for _, spec := range e.specs {
+		if spec.target.ID != targetID {
+			continue
+		}
+		if processDown && spec.rule.Type == "process_absent" {
+			return true
+		}
+		if serviceDown && spec.rule.Type == "service_stopped" {
+			return true
+		}
+	}
+	return false
 }
 
 func (e *Engine) clockOffset(id string) int64 {

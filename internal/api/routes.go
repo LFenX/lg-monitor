@@ -38,8 +38,10 @@ const (
 	GetAlertDiagnostics     Operation = "get_alert_diagnostics"
 	ListRuleErrors          Operation = "list_rule_errors"
 	AckAlert                Operation = "ack_alert"
+	ListSilences            Operation = "list_silences"
 	CreateSilence           Operation = "create_silence"
 	DeleteSilence           Operation = "delete_silence"
+	ListNotificationHistory Operation = "list_notification_history"
 	GetTargetsConfig        Operation = "get_targets_config"
 	PutTargetsConfig        Operation = "put_targets_config"
 	GetRulesConfig          Operation = "get_rules_config"
@@ -100,7 +102,7 @@ type SilenceInput struct {
 	Rule   string          `json:"rule,omitempty"`
 	Target string          `json:"target,omitempty"`
 	For    config.Duration `json:"for"`
-	Reason string          `json:"reason"`
+	Reason string          `json:"reason,omitempty"`
 }
 
 type PauseInput struct {
@@ -235,7 +237,9 @@ func coreRoutes() []Route {
 		{GetNotificationPause, "GET", "/api/v1/notifications/pause", "读取全局通知暂停状态", ScopeRead, nil, store.NotificationPause{}, nil},
 		{PutNotificationPause, "PUT", "/api/v1/notifications/pause", "暂停全部通知或修改结束时间，1 分钟到 24 小时", ScopeConfig, PauseInput{}, store.NotificationPause{}, nil},
 		{DeleteNotificationPause, "DELETE", "/api/v1/notifications/pause", "恢复全部通知并登记持久化补发", ScopeConfig, nil, store.NotificationPause{}, nil},
+		{ListNotificationHistory, "GET", "/api/v1/notifications/history", "查询近期通知发送记录", ScopeRead, nil, []store.NotificationLogEntry{}, []Parameter{{"limit", "返回条数，1～200，默认 50"}}},
 		{AckAlert, "POST", "/api/v1/alerts/{id}/ack", "确认告警", ScopeConfig, nil, Confirmation{}, nil},
+		{ListSilences, "GET", "/api/v1/silences", "列出当前生效中的告警静音", ScopeRead, nil, []store.Silence{}, nil},
 		{CreateSilence, "POST", "/api/v1/silences", "创建规则或目标静音", ScopeConfig, SilenceInput{}, store.Silence{}, nil},
 		{DeleteSilence, "DELETE", "/api/v1/silences/{id}", "删除静音", ScopeConfig, nil, Confirmation{}, nil},
 		{GetTargetsConfig, "GET", "/api/v1/config/targets", "读取目标配置", ScopeRead, nil, config.TargetsFile{}, nil},

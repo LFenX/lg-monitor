@@ -288,3 +288,66 @@ func (s *Store) RemoveSilence(ctx context.Context, id string) error {
 		return nil
 	})
 }
+
+type NotificationLogEntry struct {
+	ID         string `json:"id"`
+	AlertID    string `json:"alertId"`
+	RuleID     string `json:"ruleId,omitempty"`
+	TargetID   string `json:"targetId,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	State      string `json:"state"`
+	NotifierID string `json:"notifierId"`
+	Template   string `json:"template,omitempty"`
+	TS         int64  `json:"ts"`
+	OK         bool   `json:"ok"`
+	Skipped    bool   `json:"skipped"`
+	StatusCode int    `json:"statusCode,omitempty"`
+	Error      string `json:"error,omitempty"`
+	MessageID  string `json:"messageId,omitempty"`
+}
+
+func (v *View) ActiveSilences(ctx context.Context, now int64) ([]Silence, error) {
+	rows, err := v.db.QueryContext(ctx, `SELECT id,rule_id,target_id,starts_at,ends_at,reason FROM silences WHERE ends_at>? ORDER BY ends_at ASC, id ASC LIMIT 500`, now)
+	if err != nil {
+		return nil, fmt.Errorf("查询生效中的静音失败：%w", err)
+	}
+	defer rows.Close()
+	items := []Silence{}
+	for rows.Next() {
+		var item Silence
+		if err := rows.Scan(&item.ID, &item.RuleID, &item.TargetID, &item.StartsAt, &item.EndsAt, &item.Reason); err != nil {
+			return nil, fmt.Errorf("读取静音字段失败：%w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历静音列表失败：%w", err)
+	}
+	return items, nil
+}
+
+func (v *View) RecentNotifications(ctx context.Context, limit int) ([]NotificationLogEntry, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	rows, err := v.db.QueryContext(ctx, `SELECT n.id,n.alert_id,coalesce(a.rule_id,''),coalesce(a.target_id,''),coalesce(a.summary,''),n.state,n.notifier_id,coalesce(n.template,''),n.ts,n.ok,n.skipped,coalesce(n.status_code,0),coalesce(n.error,''),coalesce(n.message_id,'') FROM notifications n LEFT JOIN alerts a ON a.id=n.alert_id ORDER BY n.ts DESC, n.rowid DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("查询通知发送记录失败：%w", err)
+	}
+	defer rows.Close()
+	items := []NotificationLogEntry{}
+	for rows.Next() {
+		var item NotificationLogEntry
+		if err := rows.Scan(&item.ID, &item.AlertID, &item.RuleID, &item.TargetID, &item.Summary, &item.State, &item.NotifierID, &item.Template, &item.TS, &item.OK, &item.Skipped, &item.StatusCode, &item.Error, &item.MessageID); err != nil {
+			return nil, fmt.Errorf("读取通知发送记录失败：%w", err)
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历通知发送记录失败：%w", err)
+	}
+	return items, nil
+}

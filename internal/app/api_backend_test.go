@@ -408,6 +408,19 @@ func TestHTTPBackendAckAndSilencePersistWithoutSending(t *testing.T) {
 	if err := json.Unmarshal(result.Body.Bytes(), &silence); err != nil || silence.EndsAt-silence.StartsAt != time.Hour.Milliseconds() {
 		t.Fatalf("silence not persisted: %+v %v", silence, err)
 	}
+	listed := f.request(t, "GET", "/api/v1/silences", "read", "", 200)
+	if !strings.Contains(listed.Body.String(), silence.ID) {
+		t.Fatalf("active silence missing from list: %s", listed.Body.String())
+	}
+	blank := f.request(t, "POST", "/api/v1/silences", "config", `{"rule":"down","for":"15m"}`, 200)
+	if !strings.Contains(blank.Body.String(), "手动静音") {
+		t.Fatalf("expected default silence reason: %s", blank.Body.String())
+	}
+	offlineSilence := f.request(t, "POST", "/api/v1/silences", "config", `{"rule":"`+config.DefaultOfflineRuleID+`","for":"15m"}`, 200)
+	if !strings.Contains(offlineSilence.Body.String(), config.DefaultOfflineRuleID) {
+		t.Fatalf("expected collector-offline silence to succeed: %s", offlineSilence.Body.String())
+	}
+	f.request(t, "GET", "/api/v1/notifications/history?limit=10", "read", "", 200)
 	f.request(t, "DELETE", "/api/v1/silences/"+silence.ID, "config", "", 200)
 	f.request(t, "DELETE", "/api/v1/silences/"+silence.ID, "config", "", 404)
 	f.request(t, "POST", "/api/v1/silences", "config", `{"rule":"missing","for":"1h","reason":"fake"}`, 404)

@@ -153,6 +153,7 @@ type Engine struct {
 	repository         Repository
 	notifications      NotificationSink
 	now                func() time.Time
+	startedAt          time.Time
 	clock              collector.ProbeClock
 	newID              func() string
 	specs              []ruleSpec
@@ -174,6 +175,7 @@ type Engine struct {
 	queries            QueryExecutor
 	sql                map[string]*sqlSnapshot
 	backfill           map[string]bool
+	backfillHeld       map[key]time.Time
 	dataWindows        map[key]dataWindow
 	resumeSince        map[key]time.Time
 	replay             bool
@@ -203,7 +205,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 	if options.Logger == nil {
 		options.Logger = slog.Default()
 	}
-	e := &Engine{repository: options.Repository, notifications: options.Notifications, now: options.Now, clock: options.Clock, newID: options.NewID, specs: specs, states: make(map[key]*ruleState), collectors: make(map[string]bool), targets: make(map[targetKey]targetView), probes: make(map[targetKey]map[int]probeView), logger: options.Logger}
+	e := &Engine{repository: options.Repository, notifications: options.Notifications, now: options.Now, startedAt: options.Now(), clock: options.Clock, newID: options.NewID, specs: specs, states: make(map[key]*ruleState), collectors: make(map[string]bool), targets: make(map[targetKey]targetView), probes: make(map[targetKey]map[int]probeView), logger: options.Logger}
 	e.observer = options.Observer
 	e.minimumFor = options.MinimumFor
 	e.eventLogs = options.EventLogs
@@ -217,7 +219,7 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 	e.collectorClock, _ = options.Collectors.(CollectorClock)
 	e.usageAt = map[string]int64{}
 	e.systems, e.processes, e.sql, e.queries = make(map[string]collector.SystemMetrics), make(map[targetKey]map[int32]pipeline.ProcessRef), make(map[string]*sqlSnapshot), options.Queries
-	e.backfill, e.dataWindows, e.resumeSince, e.replay = make(map[string]bool), make(map[key]dataWindow), make(map[key]time.Time), options.Replay
+	e.backfill, e.backfillHeld, e.dataWindows, e.resumeSince, e.replay = make(map[string]bool), make(map[key]time.Time), make(map[key]dataWindow), make(map[key]time.Time), options.Replay
 	e.updateAssignments(options.Config)
 	if err := e.pruneRuleErrors(ctx); err != nil {
 		return nil, err
@@ -687,6 +689,12 @@ func (e *Engine) evaluateRule(ctx context.Context, spec ruleSpec, id string, now
 }
 
 func (e *Engine) evaluateCondition(ctx context.Context, spec ruleSpec, identity key, now time.Time, met, known bool, reason string) error {
+	if until, held := e.backfillHeld[identity]; held {
+		if now.Before(until) {
+			return nil
+		}
+		delete(e.backfillHeld, identity)
+	}
 	id := identity.collector
 	state := e.states[identity]
 	if state == nil {
@@ -739,10 +747,16 @@ func (e *Engine) evaluateCondition(ctx context.Context, spec ruleSpec, identity 
 		state.pendingSourceAt = since
 		delete(e.resumeSince, identity)
 	}
+	confirmFrom := state.pendingAt
 	if spec.rule.Type == "collector_offline" {
 		state.pendingAt = time.UnixMilli(e.presence[id].LastSeen)
+		confirmFrom = state.pendingAt
+		// After a reboot or monitor restart, give every paired collector the full confirmation delay to reconnect.
+		if !e.replay && confirmFrom.Before(e.startedAt) {
+			confirmFrom = e.startedAt
+		}
 	}
-	if now.Sub(state.pendingAt) < spec.delay {
+	if now.Sub(confirmFrom) < spec.delay {
 		return nil
 	}
 	startedAt := state.pendingAt
@@ -856,6 +870,9 @@ func (e *Engine) condition(spec ruleSpec, collectorID string) (met, known bool, 
 	}
 	if target.state == collector.StateUnknown {
 		return false, false, ""
+	}
+	if spec.rule.Type == "probe_failed" && e.hasUnderlyingDownRule(spec.target.ID, target) {
+		return false, true, ""
 	}
 	allKnown := true
 	for index := range spec.target.Probes {

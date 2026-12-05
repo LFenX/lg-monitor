@@ -529,22 +529,60 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 			return nil, err
 		}
 		return api.Confirmation{OK: true, Message: "告警已确认"}, nil
+	case api.ListSilences:
+		if share != nil {
+			return []store.Silence{}, nil
+		}
+		reader, ok := b.options.Read.(interface {
+			ActiveSilences(context.Context, int64) ([]store.Silence, error)
+		})
+		if !ok {
+			return []store.Silence{}, nil
+		}
+		return reader.ActiveSilences(ctx, b.options.Now().UTC().UnixMilli())
+	case api.ListNotificationHistory:
+		if share != nil {
+			return []store.NotificationLogEntry{}, nil
+		}
+		limit := 50
+		if raw := strings.TrimSpace(r.Query.Get("limit")); raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 1 || parsed > 200 {
+				return nil, invalidAPI("limit 必须为 1～200 的整数")
+			}
+			limit = parsed
+		}
+		reader, ok := b.options.Read.(interface {
+			RecentNotifications(context.Context, int) ([]store.NotificationLogEntry, error)
+		})
+		if !ok {
+			return []store.NotificationLogEntry{}, nil
+		}
+		return reader.RecentNotifications(ctx, limit)
 	case api.CreateSilence:
 		var body api.SilenceInput
 		if err := api.DecodeBody(r.Body, &body); err != nil {
 			return nil, err
 		}
-		duration, err := body.For.Parse()
-		if err != nil || duration <= 0 || (strings.TrimSpace(body.Rule) == "") == (strings.TrimSpace(body.Target) == "") || strings.TrimSpace(body.Reason) == "" || len(body.Reason) > 4096 {
-			return nil, invalidAPI("静音须指定一个 rule 或 target、正数 for 和不超过 4096 字节的非空 reason")
+		reason := strings.TrimSpace(body.Reason)
+		if reason == "" {
+			reason = "手动静音"
 		}
-		if body.Rule != "" && !slices.ContainsFunc(cfg.Rules, func(item config.Rule) bool { return item.ID == body.Rule }) {
-			return nil, missingAPI("指定的规则不存在")
+		duration, err := body.For.Parse()
+		if err != nil || duration <= 0 || (strings.TrimSpace(body.Rule) == "") == (strings.TrimSpace(body.Target) == "") || len(reason) > 4096 {
+			return nil, invalidAPI("静音须指定一个 rule 或 target、正数 for 和不超过 4096 字节的 reason")
+		}
+		if body.Rule != "" {
+			ruleExists := slices.ContainsFunc(cfg.Rules, func(item config.Rule) bool { return item.ID == body.Rule }) ||
+				slices.ContainsFunc(config.OfflineRules(cfg), func(item config.Rule) bool { return item.ID == body.Rule })
+			if !ruleExists {
+				return nil, missingAPI("指定的规则不存在")
+			}
 		}
 		if body.Target != "" && !slices.ContainsFunc(cfg.Targets, func(item config.Target) bool { return item.ID == body.Target }) {
 			return nil, missingAPI("指定的目标不存在")
 		}
-		return b.options.Write.AddSilence(ctx, body.Rule, body.Target, duration, body.Reason)
+		return b.options.Write.AddSilence(ctx, body.Rule, body.Target, duration, reason)
 	case api.DeleteSilence:
 		if err := b.options.Write.RemoveSilence(ctx, r.Params["id"]); err != nil {
 			return nil, err
