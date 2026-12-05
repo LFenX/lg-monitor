@@ -65,7 +65,8 @@ func TestPendingOfflineNotificationDoesNotBlockCollectorCommitOrReplay(t *testin
 				}
 			}()
 			ticker := receiveRuntime(t, f.clock.created)
-			f.clock.tick(ticker, time.Second)
+			// Advance past the monitor startup reconnect grace window (U33-03) so the offline alert fires.
+			f.clock.tick(ticker, config.FailureConfirmation+time.Second)
 			for {
 				alerts, err := f.db.ActiveAlerts(ctx)
 				if err != nil {

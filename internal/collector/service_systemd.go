@@ -9,16 +9,37 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type systemctlRunner func(ctx context.Context, args ...string) (string, error)
 
+const maxSystemctlOutputBytes = 8 << 20
+
+type limitedBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len() < b.max {
+		rem := b.max - b.buf.Len()
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
 func execSystemctl(ctx context.Context, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "systemctl", args...)
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 2 * time.Second
+	out := &limitedBuffer{max: maxSystemctlOutputBytes}
+	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
-	text := strings.TrimSpace(out.String())
+	text := strings.TrimSpace(out.buf.String())
 	if err != nil {
 		if text == "" {
 			return text, fmt.Errorf("systemctl %s 失败：%w", strings.Join(args, " "), err)
@@ -66,11 +87,11 @@ func (s *systemdSession) Names(ctx context.Context) ([]string, error) {
 			return
 		}
 		name := strings.TrimSuffix(unit, ".service")
-		key := strings.ToLower(name)
-		if name == "" || seen[key] {
+		// Systemd unit names are case-sensitive on Linux.
+		if name == "" || seen[name] {
 			return
 		}
-		seen[key] = true
+		seen[name] = true
 		names = append(names, name)
 	}
 	if out, err := s.run(ctx, "list-unit-files", "--type=service", "--no-legend", "--no-pager"); err == nil {
@@ -88,6 +109,46 @@ func (s *systemdSession) Names(ctx context.Context) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func (s *systemdSession) ReadBatch(ctx context.Context, names []string) (map[string]Service, bool) {
+	if len(names) <= 1 || ctx.Err() != nil {
+		return nil, false
+	}
+	const chunkSize = 100
+	results := make(map[string]Service, len(names))
+	for start := 0; start < len(names); start += chunkSize {
+		end := min(start+chunkSize, len(names))
+		chunk := names[start:end]
+		args := make([]string, 0, len(chunk)+3)
+		args = append(args, "show")
+		for _, name := range chunk {
+			unit := systemdUnitName(name)
+			if unit != "" {
+				args = append(args, unit)
+			}
+		}
+		args = append(args, "--property=Id,LoadState,ActiveState,UnitFileState,MainPID,Description", "--no-pager")
+		out, err := s.run(ctx, args...)
+		if err != nil {
+			return nil, false
+		}
+		blocks := strings.Split(strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n"), "\n\n")
+		if len(blocks) != len(chunk) {
+			return nil, false
+		}
+		for i, block := range blocks {
+			row, parseErr := parseSystemdService(chunk[i], block)
+			if parseErr != nil {
+				row = Service{Name: chunk[i], DisplayName: chunk[i], State: ServiceUnknown, StartType: "unknown", Error: "服务状态读取失败，请检查访问权限"}
+				if parseErr == errServiceMissing {
+					row.State, row.Error = ServiceMissing, "服务不存在"
+				}
+			}
+			results[chunk[i]] = row
+		}
+	}
+	return results, true
 }
 
 func (s *systemdSession) Read(ctx context.Context, name string) (Service, error) {

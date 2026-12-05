@@ -89,7 +89,8 @@ func (c *Controller) needRoot() error {
 // quote writes one ExecStart argument the way systemd reads it: double quotes, with backslashes, quotes and
 // percent signs (systemd specifiers) escaped.
 func quote(value string) string {
-	value = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "%", "%%").Replace(value)
+	// Strip CR/LF control characters to defend against systemd directive injection in ExecStart lines.
+	value = strings.NewReplacer("\r", "", "\n", "", `\`, `\\`, `"`, `\"`, "%", "%%").Replace(value)
 	return `"` + value + `"`
 }
 

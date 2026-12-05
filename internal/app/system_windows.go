@@ -10,11 +10,13 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -61,10 +63,15 @@ func psSingleQuote(value string) string {
 }
 
 func launchRestartHelper(serviceIdentity string, onDesktopCancel func()) (string, error) {
+	sysDir, err := windows.GetSystemDirectory()
+	if err != nil || sysDir == "" {
+		sysDir = `C:\Windows\System32`
+	}
 	if serviceIdentity == "LocalSystem" {
-		// In service mode lgmon runs as LocalSystem, so a detached cmd running `net stop lgmon && net start lgmon`
-		// cleanly stops, waits for flush, and immediately restarts the Windows service without UAC prompts.
-		cmd := exec.Command("cmd.exe", "/c", "timeout /t 1 /nobreak >nul & net stop lgmon >nul 2>&1 & net start lgmon >nul 2>&1")
+		// In service mode lgmon runs as LocalSystem; wait until the service genuinely reaches STOPPED before starting.
+		cmdExe := filepath.Join(sysDir, "cmd.exe")
+		restartScript := `timeout /t 1 /nobreak >nul & sc stop lgmon >nul 2>&1 & for /L %i in (1,1,60) do (sc query lgmon | find /I "STOPPED" >nul && (sc start lgmon >nul 2>&1 & exit /b 0) || timeout /t 1 /nobreak >nul) & sc start lgmon >nul 2>&1`
+		cmd := exec.Command(cmdExe, "/c", restartScript)
 		cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedHelperProcFlags}
 		if err := cmd.Start(); err != nil {
 			return "", fmt.Errorf("启动服务重启进程失败：%w", err)
@@ -89,7 +96,8 @@ func launchRestartHelper(serviceIdentity string, onDesktopCancel func()) (string
 		startCmd = fmt.Sprintf("Start-Process -FilePath %s -WindowStyle Hidden", psSingleQuote(exe))
 	}
 	script := fmt.Sprintf("Wait-Process -Id %d -Timeout 20 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 300; %s", pid, startCmd)
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
+	psExe := filepath.Join(sysDir, "WindowsPowerShell", "v1.0", "powershell.exe")
+	cmd := exec.Command(psExe, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: detachedHelperProcFlags}
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("启动重启辅助进程失败：%w", err)

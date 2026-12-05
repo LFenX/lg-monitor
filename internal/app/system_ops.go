@@ -67,20 +67,23 @@ func (b *APIBackend) updateHTTPClient() *http.Client {
 	if b.options.UpdateClient != nil {
 		return b.options.UpdateClient
 	}
-	fallback := systemProxyURL()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = func(request *http.Request) (*url.URL, error) {
-		if address, err := http.ProxyFromEnvironment(request); address != nil || err != nil {
-			return address, err
+	b.updateClientOnce.Do(func() {
+		fallback := systemProxyURL()
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = func(request *http.Request) (*url.URL, error) {
+			if address, err := http.ProxyFromEnvironment(request); address != nil || err != nil {
+				return address, err
+			}
+			host := request.URL.Hostname()
+			if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) || !strings.Contains(host, ".") {
+				return nil, nil
+			}
+			return fallback, nil
 		}
-		host := request.URL.Hostname()
-		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) || !strings.Contains(host, ".") {
-			return nil, nil
-		}
-		return fallback, nil
-	}
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	return &http.Client{Transport: transport}
+		transport.ResponseHeaderTimeout = 30 * time.Second
+		b.updateClient = &http.Client{Transport: transport}
+	})
+	return b.updateClient
 }
 
 func (b *APIBackend) updateFeedURL() string {

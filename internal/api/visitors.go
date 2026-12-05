@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"hash/fnv"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -217,7 +218,7 @@ func (c *latestDownloadCache) resolve(ctx context.Context) string {
 	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := githubDefaultClient.Do(req)
 	if err != nil {
 		return latestReleasePage
 	}
@@ -232,7 +233,7 @@ func (c *latestDownloadCache) resolve(ctx context.Context) string {
 			BrowserDownloadURL string `json:"browser_download_url"`
 		} `json:"assets"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&release); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&release); err != nil {
 		return latestReleasePage
 	}
 	target := release.HTMLURL
@@ -344,28 +345,43 @@ func (c *githubStatsCache) get(ctx context.Context) GitHubStats {
 	c.mu.Unlock()
 
 	fresh, retry, ok := c.fetch(ctx, now)
+	var needPageVersion bool
+	var pageClient *http.Client
+	var pageURL string
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.fetching = false
 	if !ok {
 		c.retryAt = now.Add(retry)
-		if !c.hasData && c.stats.Version == "" {
-			// The public release page redirect needs no API quota, so the bar can still name the version.
-			c.mu.Unlock()
-			version := latestTagFromPage(ctx, c.httpClient(), c.pageURL)
-			c.mu.Lock()
-			if version != "" {
-				c.stats.Version = version
-			}
+		needPageVersion = !c.hasData && c.stats.Version == ""
+		if needPageVersion {
+			pageClient = c.httpClient()
+			pageURL = c.pageURL
 		}
-		return c.withFallbacksLocked()
+		if !needPageVersion {
+			c.fetching = false
+			out := c.withFallbacksLocked()
+			c.mu.Unlock()
+			return out
+		}
+		c.mu.Unlock()
+		version := latestTagFromPage(ctx, pageClient, pageURL)
+		c.mu.Lock()
+		c.fetching = false
+		if version != "" {
+			c.stats.Version = version
+		}
+		out := c.withFallbacksLocked()
+		c.mu.Unlock()
+		return out
 	}
+	c.fetching = false
 	c.stats = fresh
 	c.hasData = true
 	c.expiresAt = now.Add(githubStatsTTL)
 	c.retryAt = time.Time{}
 	c.saveLocked()
-	return c.withFallbacksLocked()
+	out := c.withFallbacksLocked()
+	c.mu.Unlock()
+	return out
 }
 
 func (c *githubStatsCache) withFallbacksLocked() GitHubStats {
@@ -410,16 +426,20 @@ func (c *githubStatsCache) saveLocked() {
 		return
 	}
 	tmp := c.file + ".tmp"
-	if os.WriteFile(tmp, data, 0o644) == nil {
-		_ = os.Rename(tmp, c.file)
+	if os.WriteFile(tmp, data, 0o600) == nil {
+		if err := os.Rename(tmp, c.file); err != nil {
+			_ = os.Remove(tmp)
+		}
 	}
 }
+
+var githubDefaultClient = &http.Client{Timeout: 10 * time.Second}
 
 func (c *githubStatsCache) httpClient() *http.Client {
 	if c.client != nil {
 		return c.client
 	}
-	return http.DefaultClient
+	return githubDefaultClient
 }
 
 // latestTagFromPage reads the newest stable tag from the redirect of GitHub's public "latest release" page.

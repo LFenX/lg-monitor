@@ -121,17 +121,12 @@ func (b *remoteTray) Status(ctx context.Context) (TrayStatus, error) {
 	address, saved := b.credentials()
 	defer clear(saved)
 	state := TrayStatus{PanelURL: address, Help: TraySetupHint}
-	read := func(token string) error {
+	finishRead := func(token string, pause store.NotificationPause, scope api.Scope) error {
 		reader, err := NewTrayHTTPReader(address, trayBearer{transport: b.transport, token: token})
 		if err != nil {
 			return err
 		}
 		alerts, err := reader.Read(ctx)
-		if err != nil {
-			return err
-		}
-		var pause store.NotificationPause
-		scope, err := b.request(ctx, address, "GET", "/api/v1/notifications/pause", token, nil, &pause)
 		if err != nil {
 			return err
 		}
@@ -145,12 +140,20 @@ func (b *remoteTray) Status(ctx context.Context) (TrayStatus, error) {
 		}
 		return nil
 	}
-	if len(saved) > 0 {
-		// Probe the pause route first so revocation is distinguishable from a network failure.
+	read := func(token string) error {
 		var pause store.NotificationPause
-		_, err := b.request(ctx, address, "GET", "/api/v1/notifications/pause", string(saved), nil, &pause)
+		scope, err := b.request(ctx, address, "GET", "/api/v1/notifications/pause", token, nil, &pause)
+		if err != nil {
+			return err
+		}
+		return finishRead(token, pause, scope)
+	}
+	if len(saved) > 0 {
+		// Probe the pause route once and reuse its result so revocation is distinct from network failure without doubling requests.
+		var pause store.NotificationPause
+		scope, err := b.request(ctx, address, "GET", "/api/v1/notifications/pause", string(saved), nil, &pause)
 		if err == nil {
-			err = read(string(saved))
+			err = finishRead(string(saved), pause, scope)
 			return state, err
 		}
 		if err != trayHTTPFault(401) {

@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -181,7 +182,14 @@ func (b *APIBackend) extractArchive(ctx context.Context, r api.Request) (store.A
 		Offset:      int(offsetVal),
 	})
 	if err != nil {
-		return store.ArchiveExtractResult{}, invalidAPI(err.Error())
+		if ctx.Err() != nil {
+			return store.ArchiveExtractResult{}, err
+		}
+		lower := strings.ToLower(err.Error())
+		if strings.Contains(lower, "不支持") || strings.Contains(lower, "必须") || strings.Contains(lower, "非法") || strings.Contains(lower, "超出") {
+			return store.ArchiveExtractResult{}, invalidAPI(err.Error())
+		}
+		return store.ArchiveExtractResult{}, fmt.Errorf("提取历史归档失败：%w", err)
 	}
 	return res, nil
 }
@@ -335,12 +343,15 @@ func measureHomeUsage(home string) homeUsageSummary {
 func isSubOrSamePath(parent, child string) bool {
 	p := filepath.Clean(parent)
 	c := filepath.Clean(child)
-	if !strings.EqualFold(filepath.VolumeName(p), filepath.VolumeName(c)) {
-		return false
+	if runtime.GOOS == "windows" {
+		if !strings.EqualFold(filepath.VolumeName(p), filepath.VolumeName(c)) {
+			return false
+		}
+		p, c = strings.ToLower(p), strings.ToLower(c)
 	}
-	rel, err := filepath.Rel(strings.ToLower(p), strings.ToLower(c))
+	rel, err := filepath.Rel(p, c)
 	if err != nil {
-		return true
+		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }

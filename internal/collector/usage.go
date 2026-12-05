@@ -204,22 +204,29 @@ var ErrNoContainerEngine = errors.New("没有找到 docker 命令")
 // DockerCLI asks the docker command for one round of stats. The command is looked up again every ten minutes,
 // so installing Docker later is noticed without a restart.
 type DockerCLI struct {
-	Now    func() time.Time
-	mu     sync.Mutex
-	path   string
-	looked time.Time
-	run    func(ctx context.Context, path string) ([]byte, error)
+	Now       func() time.Time
+	mu        sync.Mutex
+	path      string
+	looked    time.Time
+	failures  int
+	retryAt   time.Time
+	lastError error
+	run       func(ctx context.Context, path string) ([]byte, error)
+}
+
+func (d *DockerCLI) nowTime() time.Time {
+	if d.Now != nil {
+		return d.Now()
+	}
+	return time.Now()
 }
 
 func (d *DockerCLI) command() string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	now := time.Now
-	if d.Now != nil {
-		now = d.Now
-	}
-	if d.looked.IsZero() || now().Sub(d.looked) > 10*time.Minute {
-		d.looked = now()
+	now := d.nowTime()
+	if d.looked.IsZero() || now.Sub(d.looked) > 10*time.Minute {
+		d.looked = now
 		d.path, _ = exec.LookPath("docker")
 	}
 	return d.path
@@ -230,15 +237,37 @@ func (d *DockerCLI) Containers(ctx context.Context) ([]ContainerUsage, error) {
 	if path == "" {
 		return nil, ErrNoContainerEngine
 	}
+	now := d.nowTime()
+	d.mu.Lock()
+	if d.lastError != nil && now.Before(d.retryAt) {
+		cached := d.lastError
+		d.mu.Unlock()
+		return nil, cached
+	}
+	d.mu.Unlock()
 	run := d.run
 	if run == nil {
 		run = runDockerStats
 	}
 	out, err := run(ctx, path)
 	if err != nil {
+		d.mu.Lock()
+		d.failures++
+		backoff := min(time.Minute<<min(d.failures-1, 4), 10*time.Minute)
+		d.retryAt = d.nowTime().Add(backoff)
+		d.lastError = err
+		d.mu.Unlock()
 		return nil, err
 	}
-	return ParseDockerStats(out)
+	parsed, err := ParseDockerStats(out)
+	if err == nil {
+		d.mu.Lock()
+		d.failures = 0
+		d.retryAt = time.Time{}
+		d.lastError = nil
+		d.mu.Unlock()
+	}
+	return parsed, err
 }
 
 func runDockerStats(ctx context.Context, path string) ([]byte, error) {

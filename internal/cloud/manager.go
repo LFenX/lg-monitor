@@ -1475,6 +1475,9 @@ func (m *Manager) DeviceMonitorDoc(ctx context.Context, deviceID, monitorID stri
 		return "", fmt.Errorf("解析远程服务文档失败：%w", err)
 	}
 	m.mu.Lock()
+	if len(m.docCache) >= 256 {
+		clear(m.docCache)
+	}
 	m.docCache[cacheKey] = cachedDoc{hash: doc.Hash, markdown: doc.Markdown}
 	m.mu.Unlock()
 	return doc.Markdown, nil
@@ -1534,6 +1537,9 @@ func (m *Manager) fetchDeviceJob(ctx context.Context, deviceID, monitorID string
 		m.mu.Lock()
 		delete(m.jobInflight, cacheKey)
 		if err == nil && keep != "" {
+			if len(m.jobCache) >= 256 {
+				clear(m.jobCache)
+			}
 			m.jobCache[cacheKey] = cachedJob{hash: keep, data: data}
 		}
 		m.mu.Unlock()

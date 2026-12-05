@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -280,8 +281,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handle(route Route) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
-			if recover() != nil {
-				s.options.Logger.Error("API handler panicked", "operation", route.ID)
+			if rec := recover(); rec != nil {
+				stack := string(debug.Stack())
+				if len(stack) > 4096 {
+					stack = stack[:4096]
+				}
+				s.options.Logger.Error("API handler panicked", "operation", route.ID, "panic", fmt.Sprint(rec), "stack", stack)
 				writeError(w, 500, "internal_error", "接口执行失败，请检查服务日志")
 			}
 		}()

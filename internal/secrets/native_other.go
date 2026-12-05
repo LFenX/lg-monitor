@@ -48,17 +48,37 @@ func (p *keyFileProtector) cipher() (cipher.AEAD, error) {
 			if err := os.MkdirAll(filepath.Dir(p.path), 0o700); err != nil {
 				return nil, fmt.Errorf("创建密钥目录失败：%w", err)
 			}
-			// O_EXCL: two processes creating the key at once must not each keep a different one.
-			file, createErr := os.OpenFile(p.path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-			if errors.Is(createErr, fs.ErrExist) {
+			// Write and fsync a temp file first, then atomically hard-link onto p.path so concurrent starters
+			// hitting fs.ErrExist never observe a newly created 0-byte key file.
+			tmpFile, tmpErr := os.CreateTemp(filepath.Dir(p.path), ".secrets-key-*.tmp")
+			if tmpErr != nil {
+				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", tmpErr)
+			}
+			tmpPath := tmpFile.Name()
+			if chmodErr := tmpFile.Chmod(0o600); chmodErr != nil {
+				_ = tmpFile.Close()
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("设置密钥库主密钥权限失败：%w", chmodErr)
+			}
+			_, writeErr := tmpFile.Write(key)
+			if syncErr := tmpFile.Sync(); writeErr == nil {
+				writeErr = syncErr
+			}
+			if closeErr := tmpFile.Close(); writeErr == nil {
+				writeErr = closeErr
+			}
+			if writeErr != nil {
+				_ = os.Remove(tmpPath)
+				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", writeErr)
+			}
+			linkErr := os.Link(tmpPath, p.path)
+			_ = os.Remove(tmpPath)
+			if errors.Is(linkErr, fs.ErrExist) {
 				key, err = os.ReadFile(p.path)
-			} else if createErr != nil {
-				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", createErr)
+			} else if linkErr != nil {
+				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", linkErr)
 			} else {
-				_, err = file.Write(key)
-				if closeErr := file.Close(); err == nil {
-					err = closeErr
-				}
+				err = nil
 			}
 		}
 		if err != nil {

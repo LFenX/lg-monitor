@@ -99,22 +99,40 @@ func (s *serviceSource) read(ctx context.Context, names []string, enumerate bool
 		}
 	}
 	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-	rows := make([]Service, 0, len(names))
-	seen := make(map[string]bool)
+	unique := make([]string, 0, len(names))
+	seen := make(map[string]bool, len(names))
 	for _, name := range names {
-		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("服务采集已取消：%w", err)
-		}
 		key := strings.ToLower(name)
 		if key == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		row, err := session.Read(ctx, name)
-		if err != nil {
-			row = Service{Name: name, DisplayName: name, State: ServiceUnknown, StartType: "unknown", Error: "服务状态读取失败，请检查访问权限"}
-			if errors.Is(err, errServiceMissing) {
-				row.State, row.Error = ServiceMissing, "服务不存在"
+		unique = append(unique, name)
+	}
+	var preloaded map[string]Service
+	if batch, ok := session.(interface {
+		ReadBatch(context.Context, []string) (map[string]Service, bool)
+	}); ok && len(unique) > 1 {
+		if loaded, used := batch.ReadBatch(ctx, unique); used {
+			preloaded = loaded
+		}
+	}
+	rows := make([]Service, 0, len(unique))
+	for _, name := range unique {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("服务采集已取消：%w", err)
+		}
+		var row Service
+		if preloaded != nil {
+			row = preloaded[name]
+		} else {
+			var err error
+			row, err = session.Read(ctx, name)
+			if err != nil {
+				row = Service{Name: name, DisplayName: name, State: ServiceUnknown, StartType: "unknown", Error: "服务状态读取失败，请检查访问权限"}
+				if errors.Is(err, errServiceMissing) {
+					row.State, row.Error = ServiceMissing, "服务不存在"
+				}
 			}
 		}
 		if err := row.Validate(); err != nil {

@@ -67,13 +67,19 @@ sha256_file() {
     sha256sum "$1" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
     shasum -a 256 "$1" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print $NF}'
   else
     echo ""
   fi
 }
 
 TMPDIR_PATH="$(mktemp -d)"
-cleanup() { rm -rf "$TMPDIR_PATH"; }
+STAGE=""
+cleanup() {
+  rm -rf "$TMPDIR_PATH"
+  if [ -n "$STAGE" ] && [ -e "$STAGE" ]; then rm -f "$STAGE"; fi
+}
 trap cleanup EXIT INT TERM
 
 echo "Downloading ${ASSET}..."
@@ -86,7 +92,11 @@ if [ -z "$EXPECTED" ]; then
   exit 1
 fi
 ACTUAL="$(sha256_file "${TMPDIR_PATH}/${ASSET}" | tr '[:upper:]' '[:lower:]')"
-if [ -n "$ACTUAL" ] && [ "$ACTUAL" != "$EXPECTED" ]; then
+if [ -z "$ACTUAL" ]; then
+  echo "Unable to verify SHA-256: install sha256sum, shasum, or openssl." >&2
+  exit 1
+fi
+if [ "$ACTUAL" != "$EXPECTED" ]; then
   echo "SHA-256 mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}" >&2
   exit 1
 fi

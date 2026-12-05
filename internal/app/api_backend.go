@@ -138,13 +138,15 @@ type APIBackend struct {
 	help               helpIndex
 	docs               docChoices
 	// background tracks work started for later, such as building 波西米亚's index, so a shutdown can wait for it.
-	background      sync.WaitGroup
-	models          assistantModels
-	storage         storageState
-	autoClean       autoCleanTracker
-	outboxCompactMu sync.Mutex
-	outboxCompact   func(context.Context) error
-	updater         systemUpdateManager
+	background       sync.WaitGroup
+	models           assistantModels
+	storage          storageState
+	autoClean        autoCleanTracker
+	outboxCompactMu  sync.Mutex
+	outboxCompact    func(context.Context) error
+	updater          systemUpdateManager
+	updateClientOnce sync.Once
+	updateClient     *http.Client
 }
 
 // SetOutboxCompactor wires the embedded collector's Outbox.CompactNow safely into storage compaction.

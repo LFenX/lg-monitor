@@ -147,7 +147,8 @@ func (c *Collector) Run(parent context.Context) (err error) {
 	ticker := options.Clock.NewTicker(options.Interval)
 	defer ticker.Stop()
 	var processSnapshotTicks <-chan time.Time
-	if options.Snapshots != nil {
+	// Avoid redundant full process+port scans when the main collection ticker already refreshes faster or equally often.
+	if options.Snapshots != nil && (options.Interval <= 0 || options.ProcessInterval < options.Interval) {
 		processSnapshotTicker := options.Clock.NewTicker(options.ProcessInterval)
 		defer processSnapshotTicker.Stop()
 		processSnapshotTicks = processSnapshotTicker.Ticks()

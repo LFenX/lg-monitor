@@ -117,6 +117,9 @@ func newCollectorSources(now func() time.Time, logger *slog.Logger, inventory co
 			value.Disks = slices.Clone(value.Disks)
 			value.Networks = slices.Clone(value.Networks)
 			value.Errors = slices.Clone(value.Errors)
+			value.CorePercent = slices.Clone(value.CorePercent)
+			value.Top = slices.Clone(value.Top)
+			value.Containers = slices.Clone(value.Containers)
 			return value
 		}}},
 		services: sharedServiceCollection{sharedCollection: &sharedCollection[[]collector.Service]{now: now, read: services.Snapshot, clone: slices.Clone[[]collector.Service]}, source: services},
