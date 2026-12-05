@@ -1,10 +1,12 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { buildCSV, downloadText, safeFilename } from './export'
 import { useI18n } from './i18n'
 import { hostLink, targetLink, timestamp, title } from './model'
 import { useApp, useResource } from './state'
-import { Badge, Empty, ErrorNotice, Icon, Modal, Panel, Range } from './ui'
+import { useToast } from './toast'
+import { Badge, Empty, ErrorNotice, Modal, Panel, Range } from './ui'
 import type { Alert, AlertEvents } from './types'
 import { ReadOnlyNote } from './access'
 import { durationText } from './Incidents'
@@ -13,14 +15,16 @@ import { ActiveSilencesPanel } from './NotificationControls'
 export function Alerts() {
   const { api, data, scope, version, now, refresh } = useApp()
   const { t } = useI18n()
+  const toast = useToast()
   const [state, setState] = useState('firing'),
     [severity, setSeverity] = useState(''),
     [collector, setCollector] = useState(''),
     [search, setSearch] = useState(''),
     [hours, setHours] = useState(24)
   const [busy, setBusy] = useState(''),
+    [bulkBusy, setBulkBusy] = useState(false),
+    [selectedIds, setSelectedIds] = useState<string[]>([]),
     [error, setError] = useState(''),
-    [success, setSuccess] = useState(''),
     [silence, setSilence] = useState<Alert>()
   const [detail, setDetail] = useState<Alert>()
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
@@ -49,13 +53,26 @@ export function Alerts() {
           .toLowerCase()
           .includes(search.toLowerCase())),
   )
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
+  const visibleSelected = useMemo(
+    () => alerts.filter((a) => selectedSet.has(a.id)),
+    [alerts, selectedSet],
+  )
+  const unackedFiring = useMemo(
+    () => alerts.filter((a) => a.state === 'firing' && !a.acknowledgedAt),
+    [alerts],
+  )
+  const toggleSelect = (id: string) =>
+    setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
+  const allChecked = alerts.length > 0 && visibleSelected.length === alerts.length
+  const toggleAll = () => setSelectedIds(allChecked ? [] : alerts.map((a) => a.id))
+
   const ack = async (alert: Alert) => {
     setBusy(alert.id)
     setError('')
-    setSuccess('')
     try {
       await api.request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
-      setSuccess(t('alertsAckSuccess'))
+      toast.success(t('alertsAckSuccess'), alert.summary || alert.ruleId)
       refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : '确认失败，请重试')
@@ -63,6 +80,73 @@ export function Alerts() {
       setBusy('')
     }
   }
+  const bulkAck = async (list: Alert[]) => {
+    const targets = list.filter((a) => a.state === 'firing' && !a.acknowledgedAt)
+    if (!targets.length) {
+      toast.info('所选告警中没有待确认的触发项')
+      return
+    }
+    setBulkBusy(true)
+    setError('')
+    const settled = await Promise.allSettled(
+      targets.map((a) => api.request('/alerts/' + encodeURIComponent(a.id) + '/ack', { method: 'POST' })),
+    )
+    const okCount = settled.filter((r) => r.status === 'fulfilled').length
+    const failCount = settled.length - okCount
+    setSelectedIds([])
+    setBulkBusy(false)
+    if (okCount > 0) toast.success(`已批量确认 ${okCount} 条告警`, failCount ? `另有 ${failCount} 条失败` : undefined)
+    else setError('批量确认失败，请重试')
+    refresh()
+  }
+  const bulkSilence = async (list: Alert[]) => {
+    const uniqueRules = [...new Set(list.map((a) => a.ruleId).filter(Boolean))]
+    if (!uniqueRules.length) return
+    setBulkBusy(true)
+    setError('')
+    const settled = await Promise.allSettled(
+      uniqueRules.map((rule) =>
+        api.request('/silences', {
+          method: 'POST',
+          body: JSON.stringify({ rule, for: '1h', reason: '批量静音 1 小时' }),
+        }),
+      ),
+    )
+    const okCount = settled.filter((r) => r.status === 'fulfilled').length
+    setSelectedIds([])
+    setBulkBusy(false)
+    if (okCount > 0) toast.success(`已静音 ${okCount} 条规则（1 小时）`)
+    else setError('批量静音失败，请重试')
+    refresh()
+  }
+  const exportCSV = () => {
+    const csv = buildCSV(
+      ['ID', '规则', '严重程度', '状态', '主机', '目标', '摘要', '开始时间', '恢复时间', '已确认'],
+      alerts.map((a) => [
+        a.id,
+        a.ruleId,
+        a.severity,
+        a.state,
+        a.collectorId,
+        a.targetId,
+        a.summary,
+        new Date(a.startedAt).toISOString(),
+        a.resolvedAt > 0 ? new Date(a.resolvedAt).toISOString() : '',
+        a.acknowledgedAt ? '是' : '否',
+      ]),
+    )
+    downloadText(safeFilename('alerts-' + state, 'csv'), csv, 'text/csv;charset=utf-8')
+    toast.success('已导出告警 CSV')
+  }
+  const exportJSON = () => {
+    downloadText(
+      safeFilename('alerts-' + state, 'json'),
+      JSON.stringify(alerts, null, 2),
+      'application/json;charset=utf-8',
+    )
+    toast.success('已导出告警 JSON')
+  }
+  const currentNow = now()
   return (
     <>
       <div className="page-heading">
@@ -71,16 +155,32 @@ export function Alerts() {
           <h1>{t('alertsTitle')}</h1>
           <p className="muted">{t('alertsLead')}</p>
         </div>
-        {(state === 'resolved' || state === 'all') && <Range hours={hours} change={setHours} />}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          {(state === 'resolved' || state === 'all') && <Range hours={hours} change={setHours} />}
+          {editable && unackedFiring.length >= 2 && (
+            <button
+              type="button"
+              className="button small-button"
+              disabled={bulkBusy}
+              onClick={() => void bulkAck(unackedFiring)}
+            >
+              一键确认全部 ({unackedFiring.length})
+            </button>
+          )}
+          {alerts.length > 0 && (
+            <>
+              <button type="button" className="button small-button" onClick={exportCSV}>
+                导出 CSV
+              </button>
+              <button type="button" className="button small-button" onClick={exportJSON}>
+                JSON
+              </button>
+            </>
+          )}
+        </div>
       </div>
       <ReadOnlyNote what="确认告警和静音" />
       <ErrorNotice message={resource.error || error} />
-      {success && (
-        <div className="notice notice-success" role="status">
-          <Icon name="check" />
-          <span>{success}</span>
-        </div>
-      )}
       <div className="filters">
         <label>
           <span>{t('alertsState')}</span>
@@ -121,12 +221,58 @@ export function Alerts() {
           />
         </label>
       </div>
-      <Panel title={t('alertsTableTitle')} extra={<span className="count">{alerts.length}</span>}>
+      <Panel
+        title={t('alertsTableTitle')}
+        extra={
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            {editable && visibleSelected.length > 0 && (
+              <>
+                <span className="small muted">已选 {visibleSelected.length} 条</span>
+                <button
+                  type="button"
+                  className="button small-button"
+                  disabled={bulkBusy}
+                  onClick={() => void bulkAck(visibleSelected)}
+                >
+                  批量确认
+                </button>
+                <button
+                  type="button"
+                  className="button small-button"
+                  disabled={bulkBusy}
+                  onClick={() => void bulkSilence(visibleSelected)}
+                >
+                  批量静音 1h
+                </button>
+                <button
+                  type="button"
+                  className="button small-button"
+                  disabled={bulkBusy}
+                  onClick={() => setSelectedIds([])}
+                >
+                  取消选择
+                </button>
+              </>
+            )}
+            <span className="count">{alerts.length}</span>
+          </div>
+        }
+      >
         {alerts.length ? (
           <div className="table-scroll">
             <table className="alerts-table">
               <thead>
                 <tr>
+                  {editable && (
+                    <th style={{ width: 32 }}>
+                      <input
+                        type="checkbox"
+                        aria-label="全选当前告警"
+                        checked={allChecked}
+                        onChange={toggleAll}
+                      />
+                    </th>
+                  )}
                   <th>{t('alertsColAlert')}</th>
                   <th>{t('alertsColHostTarget')}</th>
                   <th>{t('alertsColState')}</th>
@@ -137,6 +283,16 @@ export function Alerts() {
               <tbody>
                 {alerts.map((alert) => (
                   <tr key={alert.id}>
+                    {editable && (
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={'选择告警 ' + (alert.summary || alert.id)}
+                          checked={selectedSet.has(alert.id)}
+                          onChange={() => toggleSelect(alert.id)}
+                        />
+                      </td>
+                    )}
                     <td>
                       <Badge state={alert.severity} />
                       <p className="strong alert-summary">{alert.summary || '监控条件触发'}</p>
@@ -162,7 +318,13 @@ export function Alerts() {
                     </td>
                     <td className="muted small">
                       {timestamp(alert.startedAt)}
-                      {alert.resolvedAt > 0 && <p>恢复 {timestamp(alert.resolvedAt)}</p>}
+                      {alert.resolvedAt > 0 ? (
+                        <p>
+                          恢复 {timestamp(alert.resolvedAt)}（持续 {durationText(alert.resolvedAt - alert.startedAt)}）
+                        </p>
+                      ) : currentNow > alert.startedAt ? (
+                        <p>已持续 {durationText(currentNow - alert.startedAt)}</p>
+                      ) : null}
                     </td>
                     <td>
                       <div className="row-actions">
@@ -215,7 +377,14 @@ export function Alerts() {
       <div style={{ margin: '14px 0' }}>
         <ActiveSilencesPanel hideWhenEmpty />
       </div>
-      {state === 'firing' && <AlertHistory open={setDetail} />}
+      {state === 'firing' && (
+        <AlertHistory
+          open={setDetail}
+          severity={severity}
+          collector={collector}
+          search={search}
+        />
+      )}
       {detail && <AlertEventDetails key={detail.id} alert={detail} close={() => setDetail(undefined)} />}
       {silence && (
         <Silence
@@ -223,7 +392,7 @@ export function Alerts() {
           close={() => setSilence(undefined)}
           complete={() => {
             setSilence(undefined)
-            setSuccess('已设置静音。监控仍会记录状态，静音期间不发送匹配的通知。')
+            toast.success('已设置静音', '监控仍会记录状态，静音期间不发送匹配的通知。')
             refresh()
           }}
         />
@@ -257,7 +426,17 @@ function clock(ts: number) {
  * Alerts that already ended stay readable: by day, newest first, how long each lasted. The page opens on what is
  * firing now, and this history sits right under it instead of behind a filter.
  */
-export function AlertHistory({ open }: { open: (alert: Alert) => void }) {
+export function AlertHistory({
+  open,
+  severity = '',
+  collector = '',
+  search = '',
+}: {
+  open: (alert: Alert) => void
+  severity?: string
+  collector?: string
+  search?: string
+}) {
   const { api, data, version, now } = useApp()
   const [days, setDays] = useState(7)
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
@@ -267,7 +446,19 @@ export function AlertHistory({ open }: { open: (alert: Alert) => void }) {
     [api, days, historyTick, firingKey],
     String(days),
   )
-  const items = [...(resource.value || [])].sort((a, b) => b.startedAt - a.startedAt)
+  const q = search.trim().toLowerCase()
+  const items = [...(resource.value || [])]
+    .filter(
+      (alert) =>
+        (!severity || alert.severity === severity) &&
+        (!collector || alert.collectorId === collector) &&
+        (!q ||
+          [alert.summary, alert.targetId, alert.ruleId, title(data?.definitions || [], alert.targetId)]
+            .join(' ')
+            .toLowerCase()
+            .includes(q)),
+    )
+    .sort((a, b) => b.startedAt - a.startedAt)
   const groups: { label: string; items: Alert[] }[] = []
   for (const alert of items) {
     const label = dayLabel(alert.startedAt, now())

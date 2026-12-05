@@ -1,15 +1,17 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useState } from 'react'
-import type { FormEvent } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import type { GlyphName } from './glyphs'
 import { useGate } from './access'
 import { AgentCard } from './AgentCard'
 import { Dialog, boardPrompt, childPrompt, useAgentSetup } from './parts'
+import { roles } from './roles'
 import { useApp, useResource } from './state'
-import type { ExploreItem, ExploreKind, ExploreResult } from './types'
+import { useToast } from './toast'
+import type { ExploreItem, ExploreKind, ExploreResult, Role } from './types'
 
 type Kind = 'port' | 'url' | 'service' | 'process' | 'task'
 export type ParentOption = { id: string; name: string; depth: number }
@@ -103,6 +105,8 @@ export function AgentAdd({
   )
 }
 
+const ADD_MODE_KEY = 'lgmon-add-service-mode'
+
 export function AddService({
   board,
   parents,
@@ -116,30 +120,61 @@ export function AddService({
   close: () => void
   manual?: boolean
 }) {
-  const [mode, setMode] = useState<'agent' | 'manual'>(manual ? 'manual' : 'agent')
+  const [mode, setMode] = useState<'agent' | 'manual'>(() => {
+    if (manual) return 'manual'
+    try {
+      return sessionStorage.getItem(ADD_MODE_KEY) === 'manual' ? 'manual' : 'agent'
+    } catch {
+      return 'agent'
+    }
+  })
   const gate = useGate()
+  const switchMode = (next: 'agent' | 'manual') => {
+    const commit = () => {
+      setMode(next)
+      try {
+        sessionStorage.setItem(ADD_MODE_KEY, next)
+      } catch {
+        /* Ignore sessionStorage refusal. */
+      }
+    }
+    if (next === 'manual') gate('config', '手动添加服务', commit)
+    else commit()
+  }
   const target = parents.find((item) => item.id === parent)
   const title = target ? '添加子服务' : '添加服务'
+  const switcher = (
+    <div className="lm-seg" role="group" aria-label="添加方式">
+      <button
+        type="button"
+        aria-pressed={mode === 'agent'}
+        onClick={() => switchMode('agent')}
+      >
+        <Glyph name="agent" size={14} />
+        交给 Agent
+      </button>
+      <button
+        type="button"
+        aria-pressed={mode === 'manual'}
+        onClick={() => switchMode('manual')}
+      >
+        <Glyph name="edit" size={14} />
+        手动创建
+      </button>
+    </div>
+  )
   if (mode === 'agent')
     return (
       <Dialog
         title={target ? title + ' · 挂在「' + target.name + '」下面' : title}
         close={close}
-        action={
-          <button
-            className="lm-btn ghost small"
-            onClick={() => gate('config', '手动添加服务', () => setMode('manual'))}
-          >
-            <Glyph name="edit" size={15} />
-            手动创建
-          </button>
-        }
+        action={switcher}
       >
         <AgentAdd board={board} parent={target} />
       </Dialog>
     )
   return (
-    <ManualAdd board={board} parents={parents} parent={parent} close={close} agent={() => setMode('agent')} />
+    <ManualAdd board={board} parents={parents} parent={parent} close={close} switcher={switcher} />
   )
 }
 
@@ -148,24 +183,33 @@ function ManualAdd({
   parents,
   parent,
   close,
-  agent,
+  switcher,
 }: {
   board?: { id: string; name: string }
   parents: ParentOption[]
   parent: string
   close: () => void
-  agent: () => void
+  switcher: ReactNode
 }) {
   const { api, guide, refresh } = useApp()
+  const toast = useToast()
   const [kind, setKind] = useState<Kind>('port')
   const [query, setQuery] = useState(''),
     [search, setSearch] = useState('')
   const [picked, setPicked] = useState<ExploreItem>()
+  const [customTarget, setCustomTarget] = useState('')
   const [url, setUrl] = useState('')
   const [name, setName] = useState(''),
     [named, setNamed] = useState(false)
   const [under, setUnder] = useState(parent)
   const [computer, setComputer] = useState('')
+  const [severity, setSeverity] = useState<'critical' | 'warning' | 'info'>('critical')
+  const [holdFor, setHoldFor] = useState('1m')
+  const [role, setRole] = useState<Role | ''>('')
+  const [description, setDescription] = useState('')
+  const [entry, setEntry] = useState('')
+  const [tagsRaw, setTagsRaw] = useState('')
+  const [cmdline, setCmdline] = useState('')
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const spec = kinds.find((item) => item.id === kind)!
@@ -188,29 +232,72 @@ function ManualAdd({
   const choose = (next: Kind) => {
     setKind(next)
     setPicked(undefined)
+    setCustomTarget('')
     setQuery('')
     setSearch('')
+    setError('')
     if (!named) setName('')
   }
   const pick = (item: ExploreItem) => {
     setPicked(item)
+    setCustomTarget('')
+    setError('')
     if (!named) setName(item.suggest?.name || item.displayName || item.name)
   }
   const submit = (event: FormEvent) => {
     event.preventDefault()
-    const body: Record<string, unknown> = { name: name.trim() }
+    const trimmedName = name.trim()
+    const body: Record<string, unknown> = { name: trimmedName }
     if (board) body.board = board.id
     if (under) body.parent = under
     if (computer) body.collector = computer
-    if (kind === 'url') body.url = url.trim()
-    else if (picked?.suggest) Object.assign(body, { ...picked.suggest, name: name.trim() })
-    else return setError('先在列表里选一个要监控的对象')
-    if (!name.trim()) return setError('给它起个名字，例如“博客网站”')
+    const manualValue = customTarget.trim()
+    if (kind === 'url') {
+      const cleanedUrl = url.trim()
+      if (!/^https?:\/\//i.test(cleanedUrl)) return setError('请输入以 http:// 或 https:// 开头的完整网址')
+      body.url = cleanedUrl
+    } else if (picked?.suggest) {
+      Object.assign(body, { ...picked.suggest, name: trimmedName })
+    } else if (manualValue) {
+      if (kind === 'port') {
+        const cleaned = manualValue.replace(/^:/, '')
+        const parsed = Number(cleaned)
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+          return setError('端口号需要是 1 到 65535 之间的整数')
+        }
+        body.port = parsed
+      } else if (kind === 'service') {
+        body.service = manualValue
+      } else if (kind === 'process') {
+        body.process = manualValue
+      } else if (kind === 'task') {
+        if (!manualValue.startsWith('\\')) return setError('计划任务路径需以 \\ 开头，例如 \\Backup\\Nightly')
+        body.task = manualValue
+      }
+    } else {
+      return setError('请从下方列表选择，或在输入框直接填写要监控的对象')
+    }
+    if (!trimmedName) return setError('给它起个名字，例如“博客网站”')
+    if (severity !== 'critical') body.severity = severity
+    if (holdFor && holdFor !== '1m') body.for = holdFor
+    if (role) body.role = role
+    if (description.trim()) body.description = description.trim()
+    if (entry.trim()) {
+      if (!/^https?:\/\//i.test(entry.trim())) return setError('访问入口须以 http:// 或 https:// 开头')
+      body.entry = entry.trim()
+    }
+    if (kind === 'process' && cmdline.trim()) body.cmdline = cmdline.trim()
+    const tags = tagsRaw
+      .split(/[,，\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+    if (tags.length) body.tags = tags
     setBusy(true)
     setError('')
     api
       .request('/monitors', { method: 'POST', body: JSON.stringify(body) })
       .then(() => {
+        toast.success(`已添加服务「${trimmedName}」`)
         refresh()
         close()
       })
@@ -218,16 +305,19 @@ function ManualAdd({
       .finally(() => setBusy(false))
   }
   const items = list.value?.items || []
+  const customPlaceholder =
+    kind === 'port'
+      ? '例如 8080（支持尚未启动的端口）'
+      : kind === 'service'
+        ? '例如 postgresql-x64-16 或 nginx.service'
+        : kind === 'task'
+          ? '例如 \\Backup\\Nightly'
+          : '例如 nginx.exe 或 python'
   return (
     <Dialog
       title={under ? '添加子服务' : '添加服务'}
       close={close}
-      action={
-        <button className="lm-btn ghost small" type="button" onClick={agent}>
-          <Glyph name="agent" size={15} />
-          交给 Agent
-        </button>
-      }
+      action={switcher}
       footer={
         <>
           {error && <p className="lm-error">{error}</p>}
@@ -290,13 +380,31 @@ function ManualAdd({
           </label>
         ) : (
           <div style={{ display: 'grid', gap: 8 }}>
+            <label className="lm-field">
+              <span>直接输入{spec.label}（可选，程序未启动也能先加）</span>
+              <input
+                className="lm-input"
+                type="text"
+                inputMode={kind === 'port' ? 'numeric' : undefined}
+                placeholder={customPlaceholder}
+                value={customTarget}
+                onChange={(event) => {
+                  const val = event.target.value
+                  setCustomTarget(val)
+                  if (val.trim()) setPicked(undefined)
+                  if (!named && val.trim()) {
+                    setName(kind === 'port' ? '端口 ' + val.trim().replace(/^:/, '') : val.trim())
+                  }
+                }}
+              />
+            </label>
             <input
               className="lm-input"
               type="search"
               placeholder={
-                '搜索' +
+                '或从运行中的' +
                 spec.label +
-                '，例如 ' +
+                '挑选，例如 ' +
                 (kind === 'port'
                   ? '3000、node'
                   : kind === 'service'
@@ -383,6 +491,98 @@ function ManualAdd({
             </select>
           </label>
         </div>
+        <details
+          style={{
+            border: '1px solid var(--line)',
+            borderRadius: 10,
+            padding: '8px 12px',
+            background: 'var(--fill)',
+          }}
+        >
+          <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 600, color: 'var(--text-2)' }}>
+            高级选项（告警级别、确认时长、角色、标签）
+          </summary>
+          <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
+            <div className="lm-grid-2">
+              <label className="lm-field">
+                告警级别
+                <select
+                  className="lm-input"
+                  value={severity}
+                  onChange={(e) => setSeverity(e.target.value as 'critical' | 'warning' | 'info')}
+                >
+                  <option value="critical">严重（critical）</option>
+                  <option value="warning">警告（warning）</option>
+                  <option value="info">提示（info）</option>
+                </select>
+              </label>
+              <label className="lm-field">
+                持续多久才告警
+                <select className="lm-input" value={holdFor} onChange={(e) => setHoldFor(e.target.value)}>
+                  <option value="1m">1 分钟（默认）</option>
+                  <option value="2m">2 分钟</option>
+                  <option value="5m">5 分钟</option>
+                  <option value="10m">10 分钟</option>
+                  <option value="15m">15 分钟</option>
+                  <option value="30m">30 分钟</option>
+                </select>
+              </label>
+            </div>
+            <div className="lm-grid-2">
+              <label className="lm-field">
+                服务角色
+                <select className="lm-input" value={role} onChange={(e) => setRole(e.target.value as Role | '')}>
+                  <option value="">自动推断</option>
+                  {(Object.keys(roles) as Role[]).map((id) => (
+                    <option key={id} value={id}>
+                      {roles[id].name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="lm-field">
+                标签（逗号分隔）
+                <input
+                  className="lm-input"
+                  placeholder="例如：prod, core"
+                  value={tagsRaw}
+                  onChange={(e) => setTagsRaw(e.target.value)}
+                />
+              </label>
+            </div>
+            <label className="lm-field">
+              访问入口 URL（选填）
+              <input
+                className="lm-input"
+                type="url"
+                placeholder="https://app.example.com"
+                value={entry}
+                onChange={(e) => setEntry(e.target.value)}
+              />
+            </label>
+            {kind === 'process' && (
+              <label className="lm-field">
+                命令行匹配正则（选填，用于区分同名进程）
+                <input
+                  className="lm-input"
+                  placeholder="例如：server\\.py"
+                  value={cmdline}
+                  onChange={(e) => setCmdline(e.target.value)}
+                />
+              </label>
+            )}
+            <label className="lm-field">
+              简介（选填）
+              <input
+                className="lm-input"
+                maxLength={300}
+                placeholder="一句话说明这个服务做什么、谁在用"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </label>
+          </div>
+        </details>
       </form>
     </Dialog>
   )
