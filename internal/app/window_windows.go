@@ -32,7 +32,7 @@ func OpenAppWindow(ctx context.Context, address string) error {
 	if desktop.OpenWindow(target, os.Getenv("LGMON_WINDOW_DATA")) == nil {
 		return nil
 	}
-	if desktop.OpenEdgeApp(target, 1280, 820) == nil {
+	if desktop.OpenEdgeApp(target, 1360, 860) == nil {
 		return nil
 	}
 	return desktop.ShellOpen(target)

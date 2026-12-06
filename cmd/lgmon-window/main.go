@@ -23,8 +23,8 @@ import (
 
 // Logical size of the desktop window (and optional compact overview widget); scaled to the screen's DPI.
 const (
-	windowWidth   = 1280
-	windowHeight  = 820
+	windowWidth   = 1360
+	windowHeight  = 860
 	compactWidth  = 460
 	compactHeight = 760
 	minWidth      = 400

@@ -62,7 +62,8 @@
   background-clip: content-box;
 }
 .lm-rail-scroll::-webkit-scrollbar,
-.lm-seg::-webkit-scrollbar {
+.lm-seg::-webkit-scrollbar,
+.lm-view-seg::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -562,23 +563,143 @@ details[open] > summary::before {
   transform: rotate(90deg);
 }
 
-/* ---------- BoardToolbar lock-in: always wins over lgmon.css .lm-input ---------- */
+/* ---------- Spacious Board Header, Slim KPI Strip, Unified View & Display Bar ---------- */
+.lm-page {
+  max-width: 1220px;
+  padding: 28px 36px 76px;
+}
+
+.lm-head {
+  align-items: flex-start;
+  gap: 20px;
+  margin-bottom: 18px;
+}
+
+.lm-title {
+  font-size: 28px;
+  line-height: 1.2;
+}
+
+.lm-lead {
+  margin-top: 5px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  max-width: 68ch;
+}
+
+.lm-head .lm-actions {
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* Slimmer, calmer 5-cell KPI strip (~64px vs ~106px) */
+.lm-stats {
+  margin: 0 0 16px;
+  border-radius: 12px;
+}
+
+.lm-stat {
+  padding: 11px 16px;
+}
+
+.lm-stat dt {
+  font-size: 12px;
+  gap: 6px;
+}
+
+.lm-stat dd {
+  margin-top: 4px;
+  font-size: 22px;
+  line-height: 1.15;
+}
+
+@media (max-width: 760px) {
+  .lm-page {
+    padding: 18px 14px 56px;
+  }
+  .lm-head {
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .lm-title {
+    font-size: 23px;
+  }
+  .lm-head .lm-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .lm-stat {
+    padding: 9px 12px;
+  }
+  .lm-stat dd {
+    font-size: 19px;
+  }
+}
+
+/* Single-line View Switcher — NEVER wraps into orphan 2nd line */
+.lm-view-seg {
+  display: inline-flex;
+  flex-wrap: nowrap;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fill) 85%, transparent);
+}
+
+.lm-view-seg button {
+  height: 28px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: 12.5px;
+  border-radius: 7px;
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 960px) {
+  .lm-view-seg button span {
+    display: none;
+  }
+  .lm-view-seg button {
+    padding: 0 8px;
+  }
+}
+
+/* Unified single-row BoardToolbar */
+.lm-btool-wrap {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
 .lm-btool {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px 12px;
-  margin: 0 0 14px;
+  margin: 0;
 }
 
-.lm-btool-left,
+.lm-btool-views {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
 .lm-btool-right {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  margin-left: auto;
 }
 
 .lm-btool-search {
@@ -599,17 +720,25 @@ details[open] > summary::before {
 }
 
 .lm-btool .lm-btool-search input[type='search'].lm-input {
-  width: 204px;
-  min-width: 148px;
+  width: 176px;
+  min-width: 128px;
   height: 32px;
   min-height: 32px;
-  padding: 0 10px 0 32px;
+  padding: 0 10px 0 31px;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: var(--card);
   font-size: 12.5px;
   line-height: normal;
   box-sizing: border-box;
+  transition:
+    width 0.18s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+.lm-btool .lm-btool-search input[type='search'].lm-input:focus {
+  width: 214px;
 }
 
 .lm-btool .lm-btool-search input[type='search'].lm-input:hover:not(:focus) {
@@ -620,74 +749,479 @@ details[open] > summary::before {
   height: 32px;
   padding: 0 10px;
   white-space: nowrap;
+  flex: none;
 }
 
-.lm-btool .lm-btool-right select.lm-input.lm-btool-sel {
-  width: auto;
-  min-width: 0;
-  max-width: 176px;
-  flex: 0 0 auto;
+/* Linear-style Display & Filter trigger button */
+.lm-bdisp-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
   height: 32px;
-  min-height: 32px;
-  padding: 0 26px 0 10px;
+  padding: 0 11px;
   border: 1px solid var(--line);
   border-radius: 9px;
-  background-color: var(--card);
-  background-position: right 8px center;
-  font-size: 12px;
-  line-height: 30px;
+  background: var(--card);
   color: var(--text-2);
-  box-sizing: border-box;
+  font: 500 12.5px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
 }
 
-.lm-btool-right select.lm-input.lm-btool-sel:hover:not(:disabled) {
+.lm-bdisp-btn:hover {
   border-color: var(--line-2);
+  background: var(--fill);
   color: var(--text);
 }
 
-.lm-btool-right select.lm-input.lm-btool-sel[data-filtered='true'] {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  background-color: var(--accent-soft);
+.lm-bdisp-btn[data-active='true'] {
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: var(--accent-soft);
   color: var(--accent);
-  font-weight: 500;
 }
 
-.lm-btool-right .lm-menu > .lm-btn {
+.lm-bdisp-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Portal Display & Filter popover panel */
+.lm-bdisp-pop {
+  position: fixed;
+  z-index: 1200;
+  width: min(296px, calc(100vw - 20px));
+  box-sizing: border-box;
+  overflow-y: auto;
+  display: grid;
+  gap: 12px;
+  padding: 13px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--select-shadow);
+  transform-origin: top right;
+  animation: lm-sel-in 0.14s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
+.lm-bdisp-sec {
+  display: grid;
+  gap: 6px;
+}
+
+.lm-bdisp-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+}
+
+.lm-bdisp-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.lm-bdisp-chips .lm-fchip {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+
+.lm-bdisp-grid {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.lm-bdisp-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.lm-bdisp-row select.lm-input {
+  width: 100%;
   height: 32px;
-  width: 32px;
-  border: 1px solid var(--line);
-  background: var(--card);
-  border-radius: 9px;
+  min-height: 32px;
+  line-height: 30px;
+  font-size: 12.5px;
+  padding: 0 28px 0 10px;
 }
 
-.lm-btool-right .lm-menu > .lm-btn:hover {
+.lm-bdisp-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.lm-bdisp-btns button {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  color: var(--text-2);
+  font: 500 12px/1 var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.lm-bdisp-btns button:hover {
   border-color: var(--line-2);
+  background: var(--fill);
+  color: var(--text);
+}
+
+.lm-bdisp-foot {
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.lm-bdisp-foot button {
+  border: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--accent);
+  font: 500 12px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.lm-bdisp-foot button:hover {
+  background: var(--accent-soft);
+}
+
+/* Contextual active-filter removable chips (hidden in steady state) */
+.lm-bactive {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.lm-bactive-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font: 500 11.5px/1 var(--sans);
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.lm-bactive-chip:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.lm-bactive-clear {
+  border: 0;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 11.5px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.lm-bactive-clear:hover {
+  color: var(--text);
   background: var(--fill);
 }
 
-@media (max-width: 640px) {
-  .lm-btool-left,
+@media (max-width: 720px) {
+  .lm-btool-views {
+    width: 100%;
+  }
   .lm-btool-right {
     width: 100%;
+    flex-wrap: wrap;
+    margin-left: 0;
   }
   .lm-btool-search {
-    width: 100%;
+    flex: 1 1 140px;
   }
-  .lm-btool .lm-btool-search input[type='search'].lm-input {
+  .lm-btool .lm-btool-search input[type='search'].lm-input,
+  .lm-btool .lm-btool-search input[type='search'].lm-input:focus {
     width: 100%;
-  }
-  .lm-btool-right select.lm-input.lm-btool-sel {
-    flex: 1 1 auto;
-    max-width: none;
   }
 }
 
-/* Legacy pages & filter bars: harmonize select/input heights & spacing */
+/* ---------- Streamlined Sidebar: fits 4+ devices cleanly with smooth bottom scroll fade ---------- */
+.lm-side-head {
+  padding: 12px 12px 4px;
+}
+
+.lm-side-scroll {
+  padding: 2px 10px 18px;
+  mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 14px), transparent 100%);
+}
+
+.lm-dev-list {
+  gap: 5px;
+}
+
+.lm-dev-card {
+  gap: 1px;
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.lm-nav button.lm-dev-head,
+.lm-dev-head-static {
+  min-height: 26px;
+  padding: 3px 5px;
+  gap: 7px;
+}
+
+.lm-dev-body {
+  gap: 1px;
+}
+
+.lm-dev-body a {
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.lm-nav .lm-dev-body .lm-nav-board > a {
+  padding-right: 26px;
+}
+
+.lm-nav .lm-dev-body .lm-side-fold {
+  top: 2.5px;
+  right: 2px;
+}
+
+.lm-dev-body .add {
+  height: 26px;
+  margin-top: 1px;
+  padding: 0 8px;
+  font-size: 12px;
+}
+
+.lm-side-bottom {
+  padding: 6px 10px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.lm-nav-main a {
+  height: 28px;
+  padding: 0 9px;
+  gap: 8px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+.lm-side-dock {
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.lm-cloud-pill {
+  min-height: 28px;
+  padding: 3px 8px;
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+
+.lm-side-credit {
+  margin-top: 4px;
+  padding: 2px 2px 3px 6px;
+  font-size: 10.5px;
+}
+
+.lm-side-credit .lm-credits {
+  padding: 1px;
+  gap: 1px;
+}
+
+.lm-side-credit .lm-credits a {
+  width: 21px;
+  height: 21px;
+}
+
+.lm-side-foot {
+  padding: 5px 2px 0;
+}
+
+.lm-side-foot .live {
+  height: 26px;
+  padding: 0 6px;
+  font-size: 11.5px;
+}
+
+/* ---------- Calmer Service List Hierarchy & Quiet Hover "访问" Links ---------- */
+.lm-row {
+  grid-template-columns: 20px 60px minmax(220px, 1.45fr) minmax(120px, 0.72fr) 62px;
+  gap: 14px 16px;
+  padding: 12px 16px;
+}
+
+.lm-row.child {
+  padding: 8.5px 16px;
+  background: color-mix(in srgb, var(--fill) 32%, var(--card));
+}
+
+.lm-row.child .lm-pill {
+  height: 20px;
+  min-width: 52px;
+  font-size: 11px;
+}
+
+.lm-row.child .lm-row-name strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.lm-row.child:not([data-overall='down']) .lm-beats {
+  opacity: 0.78;
+  transition: opacity 0.14s ease;
+}
+
+.lm-row.child:not([data-overall='down']) .lm-beats i {
+  height: 15px;
+}
+
+.lm-row.child:hover .lm-beats {
+  opacity: 1;
+}
+
+.lm-row.child .lm-tree {
+  top: -9px;
+  bottom: var(--tree-reach, -9px);
+}
+
+.lm-row.child .lm-tree i[data-elbow]::after {
+  top: 19px;
+}
+
+.lm-row.child .lm-tree i[data-elbow][data-last]::before {
+  height: 19px;
+}
+
+:root[data-density='compact'] .lm-row.child {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+:root[data-density='spacious'] .lm-row.child {
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+/* Quiet inline external entry link — avoids 20+ bordered pills cluttering titles */
+.lm-row-name a.lm-open,
+.lm-card-head a.lm-open {
+  border-color: transparent;
+  background: transparent;
+  color: var(--faint);
+  padding: 0 5px;
+  height: 20px;
+  font-size: 11px;
+}
+
+.lm-row:hover .lm-row-name a.lm-open,
+.lm-card:hover .lm-card-head a.lm-open {
+  border-color: var(--line);
+  background: var(--card);
+  color: var(--muted);
+}
+
+.lm-row-name a.lm-open:hover,
+.lm-row-name a.lm-open:focus-visible,
+.lm-card-head a.lm-open:hover,
+.lm-card-head a.lm-open:focus-visible {
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (max-width: 760px) {
+  .lm-row {
+    grid-template-columns: 18px 54px minmax(0, 1fr) auto;
+    gap: 8px 10px;
+    padding: 10px 12px;
+  }
+  .lm-row.child {
+    padding: 8px 12px;
+  }
+}
+
+@media (max-width: 620px) {
+  .lm-row .lm-tree,
+  .lm-row.parent[data-open] .lm-row-name::after {
+    display: none;
+  }
+  .lm-row.child .lm-row-name {
+    padding-left: calc(var(--depth, 1) * 10px + 2px);
+    border-left: 2px solid var(--line-2);
+  }
+  .lm-row.child .lm-row-name .lm-row-sub {
+    padding-left: 0;
+  }
+}
+
+/* ---------- Legacy & secondary pages breathing room ---------- */
+.lm-legacy {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 28px 36px 76px;
+}
+
+@media (max-width: 760px) {
+  .lm-legacy {
+    padding: 18px 14px 56px;
+  }
+}
+
+.lm-legacy .page-heading {
+  margin-bottom: 18px;
+}
+
 .lm-legacy .filters {
   display: flex;
   flex-wrap: wrap;
   align-items: end;
   gap: 10px 12px;
+  margin-bottom: 16px;
 }
 
 .lm-legacy .filters select,
@@ -735,37 +1269,13 @@ details[open] > summary::before {
   flex: none;
 }
 
-.lm-btool-reset {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 32px;
-  padding: 0 9px;
-  border: 1px dashed var(--line-2);
-  border-radius: 9px;
-  background: transparent;
-  color: var(--muted);
-  font: 500 12px/1 var(--sans);
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    color 0.12s ease,
-    border-color 0.12s ease,
-    background-color 0.12s ease;
-}
-.lm-btool-reset:hover {
-  color: var(--accent);
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-/* Desktop app footer bar inside lgmon-window.exe */
+/* Slim desktop app action strip inside lgmon-window.exe */
 .lm-desktop-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   margin-top: 4px;
-  padding: 4px 2px 2px;
+  padding: 0;
 }
 
 .lm-desktop-bar button {
@@ -773,14 +1283,14 @@ details[open] > summary::before {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  height: 28px;
-  padding: 0 8px;
+  gap: 4px;
+  height: 25px;
+  padding: 0 6px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--card) 82%, transparent);
-  color: var(--text-2);
-  font: 500 11.5px/1 var(--sans);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  color: var(--muted);
+  font: 500 11px/1 var(--sans);
   white-space: nowrap;
   cursor: pointer;
   transition:
@@ -888,6 +1398,7 @@ details[open] > summary::before {
 
 @media (prefers-reduced-motion: reduce) {
   .lm-select-pop,
+  .lm-bdisp-pop,
   input[type='checkbox'],
   input[type='checkbox']::after,
   input[type='radio'],
