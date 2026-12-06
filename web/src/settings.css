@@ -16,7 +16,7 @@
 }
 .set-nav {
   position: sticky;
-  top: 20px;
+  top: calc(var(--topbar-h, 50px) + 20px);
   display: grid;
   gap: 2px;
 }

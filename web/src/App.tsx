@@ -25,6 +25,7 @@ import { AlertWatcher, NotificationBell } from './NotificationBell'
 import { SelectEnhancer } from './SelectEnhancer'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
+import { TopMenuBar, useIsMobile } from './TopMenuBar'
 import { inLauncher, openCurrentInBrowser, setHostWindowMode, syncHostTheme, syncHostTitle } from './launcher'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
@@ -42,7 +43,7 @@ import {
   SideFold,
   useSideFolds,
 } from './side'
-import { SideRail, SideToggle, useSideRail } from './rail'
+import { SideRail, useSideRail } from './rail'
 import type { RailPage } from './rail'
 import { CrossDeviceCard } from './relations'
 import { State, useApp } from './state'
@@ -439,6 +440,7 @@ function Shell({
   )
   const folds = useSideFolds()
   const { rail, toggle: toggleRail } = useSideRail()
+  const isMobile = useIsMobile()
   useEffect(() => {
     const isTyping = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
@@ -588,6 +590,7 @@ function Shell({
   const activeCloudDeviceId = parts[0] === 'cloud' ? parts[1] : undefined
   const activeCloudBoardId = activeCloudDeviceId && parts[2] === 'boards' ? parts[3] : undefined
   const activeCloudMonitorId = activeCloudDeviceId && parts[2] === 'monitors' ? parts[3] : undefined
+  const boardsActive = !pages.some((page) => page.match)
 
   const saveDeviceOrder = (order: string[]) =>
     new Promise<void>((done, failed) => {
@@ -660,8 +663,8 @@ function Shell({
   )
 
   // The drawer of a narrow screen always shows the whole sidebar.
-  const folded = rail && !drawer
-  const tools = (
+  const folded = rail && !drawer && !isMobile
+  const drawerTools = (
     <>
       <button
         className="lm-btn ghost small icon"
@@ -753,10 +756,11 @@ function Shell({
             }
       }
       expand={toggleRail}
+      hideChrome={!isMobile}
       tools={
         <>
           {!guest && <WebUpdatePill compact />}
-          {tools}
+          {drawerTools}
           <button
             className="lm-btn ghost small icon"
             onClick={refresh}
@@ -780,15 +784,57 @@ function Shell({
       <a className="lm-skip" href="#main-content">
         {lang === 'en' ? 'Skip to content' : '跳到正文'}
       </a>
+      <TopMenuBar
+        isMobile={isMobile}
+        title={title}
+        hash={hash}
+        brand={<Brand />}
+        rail={rail}
+        toggleRail={toggleRail}
+        onOpenDrawer={() => setDrawer(true)}
+        boardsActive={boardsActive}
+        pages={pages}
+        guest={guest}
+        launcher={launcher}
+        theme={theme}
+        onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+        assistant={assistant}
+        onToggleAssistant={() => {
+          setDrawer(false)
+          toggleAssistant()
+        }}
+        onOpenSearch={() => {
+          setDrawer(false)
+          setPalette(true)
+        }}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        liveConnected={status === 'connected'}
+        liveState={liveState}
+        liveTitle={liveTitle}
+        onRefresh={refresh}
+        agentsNode={<SideAgents />}
+        visitorsNode={<HostVisitorsPill />}
+        updateNode={!launcher ? <WebUpdatePill compact /> : undefined}
+        accountNode={<CloudAccountPill />}
+      />
       <aside className="lm-side" aria-label="导航">
         {folded ? (
           railNodes
         ) : (
           <>
-            <div className="lm-side-head">
-              <Brand />
-              <SideToggle rail={false} toggle={toggleRail} />
-            </div>
+            {isMobile && (
+              <div className="lm-side-head">
+                <Brand />
+                <button
+                  type="button"
+                  className="lm-btn ghost small icon"
+                  aria-label={lang === 'en' ? 'Close navigation' : '关闭导航'}
+                  onClick={() => setDrawer(false)}
+                >
+                  <Glyph name="close" size={16} />
+                </button>
+              </div>
+            )}
             <div className="lm-side-scroll">
               <section className="lm-side-sec" aria-label={t('boards')}>
                 <div className="lm-sec-head">
@@ -883,114 +929,80 @@ function Shell({
                 />
               )}
             </div>
-            <div className="lm-side-bottom">
-              <nav className="lm-nav lm-nav-main" aria-label="主导航">
-                {pages.map((page) => (
-                  <a key={page.href} href={page.href} aria-current={page.match ? 'page' : undefined}>
-                    <Glyph name={page.glyph} size={17} />
-                    <span className="name">{page.label}</span>
-                    {page.count ? (
-                      <span className={'count ' + (page.href === '#/alerts' ? 'bad' : 'accent')}>
-                        {page.count}
-                      </span>
-                    ) : null}
-                  </a>
-                ))}
-              </nav>
-              {!guest && (
-                <div className="lm-side-dock">
-                  <SideAgents />
-                  <HostVisitorsPill />
-                  <CloudAccountPill />
-                  {!launcher && <WebUpdatePill />}
-                </div>
-              )}
-              {launcher && (
-                <div className="lm-desktop-bar" role="group" aria-label={lang === 'en' ? 'Desktop window' : '桌面窗口操作'}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDrawer(false)
-                      setHostWindowMode('compact')
-                      window.location.hash = '#/start'
-                    }}
-                    title={lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗'}
+            {isMobile ? (
+              <div className="lm-side-bottom">
+                <nav className="lm-nav lm-nav-main" aria-label="主导航">
+                  {pages.map((page) => (
+                    <a key={page.href} href={page.href} aria-current={page.match ? 'page' : undefined}>
+                      <Glyph name={page.glyph} size={17} />
+                      <span className="name">{page.label}</span>
+                      {page.count ? (
+                        <span className={'count ' + (page.href === '#/alerts' ? 'bad' : 'accent')}>
+                          {page.count}
+                        </span>
+                      ) : null}
+                    </a>
+                  ))}
+                </nav>
+                {!guest && (
+                  <div className="lm-side-dock">
+                    <SideAgents />
+                    <HostVisitorsPill />
+                    <CloudAccountPill />
+                    {!launcher && <WebUpdatePill />}
+                  </div>
+                )}
+                {launcher && (
+                  <div
+                    className="lm-desktop-bar"
+                    role="group"
+                    aria-label={lang === 'en' ? 'Desktop window' : '桌面窗口操作'}
                   >
-                    <Glyph name="minimize" size={13} />
-                    {lang === 'en' ? 'Compact' : '概览小窗'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => openCurrentInBrowser()}
-                    title={lang === 'en' ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
-                  >
-                    <Glyph name="external" size={13} />
-                    {lang === 'en' ? 'Browser' : '网页版'}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDrawer(false)
+                        setHostWindowMode('compact')
+                        window.location.hash = '#/start'
+                      }}
+                      title={lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗'}
+                    >
+                      <Glyph name="minimize" size={13} />
+                      {lang === 'en' ? 'Compact' : '概览小窗'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openCurrentInBrowser()}
+                      title={lang === 'en' ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
+                    >
+                      <Glyph name="external" size={13} />
+                      {lang === 'en' ? 'Browser' : '网页版'}
+                    </button>
+                  </div>
+                )}
+                <div className="lm-side-credit">
+                  <span>© 2026 LFen</span>
+                  <Credits />
                 </div>
-              )}
-              <div className="lm-side-credit">
+                <div className="lm-side-foot">
+                  <button className="live" onClick={refresh} aria-label="刷新数据" title={liveTitle}>
+                    <Dot state={status === 'connected' ? 'up' : 'unknown'} />
+                    {liveState}
+                  </button>
+                  {drawerTools}
+                </div>
+              </div>
+            ) : (
+              <div className="lm-side-microfoot">
                 <span>© 2026 LFen</span>
                 <Credits />
               </div>
-              <div className="lm-side-foot">
-                <button className="live" onClick={refresh} aria-label="刷新数据" title={liveTitle}>
-                  <Dot state={status === 'connected' ? 'up' : 'unknown'} />
-                  {liveState}
-                </button>
-                {tools}
-              </div>
-            </div>
+            )}
           </>
         )}
       </aside>
       <div className="lm-scrim" onClick={() => setDrawer(false)} />
       <div className="lm-main">
-        <header className="lm-top">
-          <button className="lm-btn ghost icon" aria-label="打开导航" onClick={() => setDrawer(true)}>
-            <Glyph name="menu" />
-          </button>
-          <BrandMark size={22} />
-          <strong>{title}</strong>
-          <div className="lm-top-actions">
-            <button
-              type="button"
-              className="lm-btn ghost small icon"
-              onClick={() => setPalette(true)}
-              title={t('searchTitle')}
-              aria-label={t('search')}
-            >
-              <Glyph name="search" size={16} />
-            </button>
-            <NotificationBell placement="top" />
-            <button
-              className="lm-btn ghost small icon"
-              onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-              title={t('langSwitchTitle')}
-              aria-label={t('langSwitchTitle')}
-              style={{ fontSize: 11.5, fontWeight: 600 }}
-            >
-              {lang === 'zh' ? 'EN' : '中'}
-            </button>
-            <button
-              className="lm-btn ghost small icon"
-              onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-              title={theme === 'light' ? t('toDark') : t('toLight')}
-              aria-label={theme === 'light' ? t('toDark') : t('toLight')}
-            >
-              <Glyph name={theme === 'light' ? 'moon' : 'sun'} size={16} />
-            </button>
-            <button
-              className="lm-btn ghost small icon"
-              aria-pressed={assistant}
-              onClick={toggleAssistant}
-              title={t('bohemiaTitle')}
-              aria-label={t('bohemia')}
-            >
-              <BohemiaMark size={18} />
-            </button>
-          </div>
-        </header>
         <main id="main-content">
           <div className="lm-banners">
             {launcher && (

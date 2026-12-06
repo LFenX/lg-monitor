@@ -1106,7 +1106,7 @@ it('folds the sidebar to a strip of icons and remembers it', async () => {
   expect(screen.queryByRole('group', { name: '家里电脑 的面板' })).not.toBeInTheDocument()
   const main = screen.getByRole('navigation', { name: '主导航' })
   expect(within(main).getByRole('link', { name: '设置' })).toBeVisible()
-  expect(within(main).getByRole('link', { name: 'user@example.com' })).toHaveAttribute(
+  expect(within(screen.getByRole('banner', { name: '顶部菜单栏' })).getByRole('link', { name: /user@example\.com/ })).toHaveAttribute(
     'href',
     '#/settings/account',
   )

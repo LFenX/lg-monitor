@@ -111,6 +111,7 @@ export function SideRail({
   account,
   expand,
   tools,
+  hideChrome = false,
 }: {
   boards: BoardInfo[]
   currentBoard?: string
@@ -124,17 +125,21 @@ export function SideRail({
   account?: { label: string; tone?: Tone }
   expand: () => void
   tools: ReactNode
+  /* When the desktop top menu bar holds brand, toggle, primary nav, and tools, the rail stays pure overview. */
+  hideChrome?: boolean
 }) {
   const { t } = useI18n()
   const summaries = useRemoteSummaries(remoteBoards.map((item) => item.id))
   return (
     <>
-      <div className="lm-rail-head">
-        <a href="#/" className="lm-rail-brand" aria-label="lgmon 首页">
-          <BrandMark size={28} />
-        </a>
-        <SideToggle rail toggle={expand} />
-      </div>
+      {!hideChrome && (
+        <div className="lm-rail-head">
+          <a href="#/" className="lm-rail-brand" aria-label="lgmon 首页">
+            <BrandMark size={28} />
+          </a>
+          <SideToggle rail toggle={expand} />
+        </div>
+      )}
       <div className="lm-rail-scroll">
         <nav className="lm-rail-nav" aria-label="面板">
           {boards.map((board) => (
@@ -217,28 +222,30 @@ export function SideRail({
           </nav>
         )}
       </div>
-      <div className="lm-rail-bottom">
-        <nav className="lm-rail-nav" aria-label="主导航">
-          {pages.map((page) => (
-            <Tile
-              key={page.href}
-              href={page.href}
-              label={page.label}
-              current={page.match}
-              count={page.count}
-              accent={page.href !== '#/alerts' && page.href !== '#/devices'}
-            >
-              <Glyph name={page.glyph} size={18} />
-            </Tile>
-          ))}
-          {account && (
-            <Tile href="#/settings/account" label={account.label} tone={account.tone}>
-              <Glyph name="cloud" size={18} />
-            </Tile>
-          )}
-        </nav>
-        <div className="lm-rail-tools">{tools}</div>
-      </div>
+      {!hideChrome && (
+        <div className="lm-rail-bottom">
+          <nav className="lm-rail-nav" aria-label="主导航">
+            {pages.map((page) => (
+              <Tile
+                key={page.href}
+                href={page.href}
+                label={page.label}
+                current={page.match}
+                count={page.count}
+                accent={page.href !== '#/alerts' && page.href !== '#/devices'}
+              >
+                <Glyph name={page.glyph} size={18} />
+              </Tile>
+            ))}
+            {account && (
+              <Tile href="#/settings/account" label={account.label} tone={account.tone}>
+                <Glyph name="cloud" size={18} />
+              </Tile>
+            )}
+          </nav>
+          <div className="lm-rail-tools">{tools}</div>
+        </div>
+      )}
     </>
   )
 }

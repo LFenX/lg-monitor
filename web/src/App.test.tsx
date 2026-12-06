@@ -464,7 +464,7 @@ it('shows real zero values, notification setup and a functioning theme control',
   expect(screen.getByRole('heading', { name: '测试主机' })).toBeVisible()
   // Without a system preference the page starts light, like the rest of the frame.
   expect(document.documentElement.dataset.theme).toBe('light')
-  await user.click(within(screen.getByRole('complementary', { name: '导航' })).getByRole('button', { name: '切换到深色' }))
+  await user.click(within(screen.getByRole('banner', { name: '顶部菜单栏' })).getByRole('button', { name: '切换到深色' }))
   expect(document.documentElement.dataset.theme).toBe('dark')
   // The settings follow the system again when asked, and remember a fixed choice otherwise.
   await user.click(
