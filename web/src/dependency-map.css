@@ -14,7 +14,6 @@
   background:
     radial-gradient(circle at 1px 1px, var(--fill-2) 1px, transparent 1.5px) 0 0 / 18px 18px,
     var(--bg, var(--card));
-  scrollbar-width: thin;
 }
 .dm-canvas {
   position: relative;

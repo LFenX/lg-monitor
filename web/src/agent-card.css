@@ -167,7 +167,6 @@
   text-align: left;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  scrollbar-width: thin;
   animation: agent-open 0.2s ease;
 }
 @keyframes agent-open {
@@ -449,7 +448,6 @@
   padding: 0;
   overflow-y: auto;
   list-style: none;
-  scrollbar-width: thin;
 }
 .agent-sheet li {
   padding: 4px;

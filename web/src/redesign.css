@@ -131,10 +131,7 @@ body {
   font-feature-settings: 'tnum' 1;
   -webkit-font-smoothing: antialiased;
 }
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--fill-2) transparent;
-}
+/* Scrollbars are styled globally in controls.css (avoid scrollbar-width: thin on Chromium). */
 ::selection {
   background: var(--accent-soft);
 }
@@ -177,10 +174,8 @@ h3 {
   color: var(--t1);
 }
 
-/* ---------- form controls: one look everywhere ---------- */
-input:not([type='checkbox']):not([type='radio']):not([type='range']),
-select,
-textarea {
+/* ---------- form controls: one look everywhere (zero specificity so component classes win) ---------- */
+:where(input:not([type='checkbox']):not([type='radio']):not([type='range']), select, textarea) {
   box-sizing: border-box;
   min-height: 36px;
   padding: 7px 12px;
@@ -194,13 +189,10 @@ textarea {
     border-color 0.15s,
     box-shadow 0.15s;
 }
-input::placeholder,
-textarea::placeholder {
+:where(input::placeholder, textarea::placeholder) {
   color: var(--t4);
 }
-input:not([type='checkbox']):not([type='radio']):focus,
-select:focus,
-textarea:focus {
+:where(input:not([type='checkbox']):not([type='radio']):focus, select:focus, textarea:focus) {
   outline: 0;
   border-color: var(--t3);
   box-shadow: 0 0 0 3px var(--fill-2);

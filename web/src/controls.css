@@ -1,0 +1,898 @@
+/* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
+
+/*
+ * Loaded last from main.tsx so every form control, dropdown popup, disclosure triangle,
+ * and scrollbar across both new and legacy pages follows one cohesive Bohemian aesthetic
+ * with zero raw OS widgets.
+ */
+
+:root,
+:root[data-theme='light'] {
+  --chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%23141413' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 12.5L10 8l4.5 4.5'/%3E%3C/svg%3E");
+  --check-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.2 8.4l3.1 3.1 6.5-6.8'/%3E%3C/svg%3E");
+  --dash-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23ffffff' stroke-width='2.3' stroke-linecap='round'%3E%3Cpath d='M3.5 8h9'/%3E%3C/svg%3E");
+  --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
+  --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
+  --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%2373726c' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
+  --sb-thumb: rgb(20 20 19 / 16%);
+  --sb-thumb-hover: rgb(20 20 19 / 30%);
+  --select-shadow: 0 14px 36px -10px rgb(20 20 19 / 20%), 0 2px 8px -2px rgb(20 20 19 / 8%);
+}
+
+:root[data-theme='dark'] {
+  --chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%23faf9f5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 12.5L10 8l4.5 4.5'/%3E%3C/svg%3E");
+  --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
+  --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
+  --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%23a5a29a' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
+  --sb-thumb: rgb(250 249 245 / 16%);
+  --sb-thumb-hover: rgb(250 249 245 / 30%);
+  --select-shadow: 0 18px 46px -10px rgb(0 0 0 / 62%), 0 2px 10px -2px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+/* ---------- Scrollbars: arrow-free slim warm pills in WebView2/Chromium & Safari ---------- */
+*::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+*::-webkit-scrollbar-button,
+*::-webkit-scrollbar-button:single-button,
+*::-webkit-scrollbar-button:start:decrement,
+*::-webkit-scrollbar-button:end:increment {
+  display: none;
+  width: 0;
+  height: 0;
+  background: transparent;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  background-clip: content-box;
+  transition: background 0.15s ease;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--sb-thumb-hover);
+  border: 1px solid transparent;
+  background-clip: content-box;
+}
+.lm-rail-scroll::-webkit-scrollbar,
+.lm-seg::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Firefox-only thin scrollbar fallback (never applied to Chromium, where scrollbar-width draws OS arrows). */
+@-moz-document url-prefix() {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb) transparent;
+  }
+}
+
+/* ---------- Unified select trigger ---------- */
+/* With appearance: none in Chromium/WebView2, line-height matching inner height (height - 2px border)
+   vertically centers single-line text; line-height: normal top-aligns CJK text inside fixed heights. */
+select:not([multiple]) {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  height: 36px;
+  min-height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-left: 11px;
+  padding-right: 30px;
+  line-height: 34px;
+  vertical-align: middle;
+  background-color: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 12px 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+select.lm-input {
+  height: 38px;
+  min-height: 38px;
+  line-height: 36px;
+}
+
+.dv-alert-rule input[type='number'].lm-input {
+  width: 72px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 8px;
+  line-height: 28px;
+  text-align: center;
+}
+
+.dv-alert-rule select.lm-input {
+  width: auto;
+  min-width: 72px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0 24px 0 9px;
+  line-height: 28px;
+  background-position: right 7px center;
+  font-size: 12.5px;
+}
+
+select:not([multiple]):hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--muted) 48%, var(--line-2));
+  background-color: color-mix(in srgb, var(--fill) 45%, var(--card));
+}
+
+select:not([multiple]):focus,
+select:not([multiple])[data-select-open='true'] {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+select:not([multiple])[data-select-open='true'] {
+  background-image: var(--chevron-up);
+  background-color: var(--card);
+}
+
+select:not([multiple]) option,
+select:not([multiple]) optgroup {
+  background-color: var(--raised);
+  color: var(--text);
+}
+
+/* ---------- Custom Select portal listbox ---------- */
+.lm-select-pop {
+  position: fixed;
+  z-index: 10050;
+  box-sizing: border-box;
+  padding: 5px;
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: var(--select-shadow);
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--sans);
+  transform-origin: top center;
+  animation: lm-sel-in 0.13s cubic-bezier(0.2, 0.85, 0.25, 1);
+  user-select: none;
+}
+
+.lm-select-pop[data-placement='up'] {
+  transform-origin: bottom center;
+  animation-name: lm-sel-in-up;
+}
+
+@keyframes lm-sel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes lm-sel-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.lm-select-group {
+  padding: 6px 10px 3px;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.lm-select-group:first-child {
+  margin-top: 0;
+  border-top: 0;
+  padding-top: 4px;
+}
+
+.lm-select-opt {
+  box-sizing: border-box;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: 400 13px/1.35 var(--sans);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.1s ease,
+    color 0.1s ease;
+}
+
+.lm-select-opt[data-active='true']:not(:disabled),
+.lm-select-opt:hover:not(:disabled) {
+  background: var(--fill);
+}
+
+.lm-select-opt[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.lm-select-opt[aria-selected='true'][data-active='true']:not(:disabled),
+.lm-select-opt[aria-selected='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.lm-select-opt:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.lm-select-opt-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-select-check {
+  flex: none;
+  color: var(--accent);
+}
+
+/* ---------- Custom Checkboxes (rounded square + crisp SVG tick) ---------- */
+input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--line-2);
+  border-radius: 5px;
+  background-color: var(--card);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 11px 11px;
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    transform 0.1s ease;
+}
+
+input[type='checkbox']:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: var(--check-svg);
+}
+
+input[type='checkbox']:indeterminate {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: var(--dash-svg);
+}
+
+input[type='checkbox']:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input[type='checkbox']:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* ---------- Pill toggle switches for settings/notification/device rows ---------- */
+input[type='checkbox'].lm-switch,
+.lm-nt-switch-row input[type='checkbox'],
+.lm-nt-quiet-head input[type='checkbox'],
+.lm-nc-pref input[type='checkbox'],
+.dv-switch input[type='checkbox'] {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line-2);
+  background-color: var(--fill-2);
+  background-image: none;
+}
+
+input[type='checkbox'].lm-switch::after,
+.lm-nt-switch-row input[type='checkbox']::after,
+.lm-nt-quiet-head input[type='checkbox']::after,
+.lm-nc-pref input[type='checkbox']::after,
+.dv-switch input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgb(20 20 19 / 28%);
+  transition: transform 0.18s cubic-bezier(0.25, 0.9, 0.3, 1.15);
+}
+
+input[type='checkbox'].lm-switch:checked,
+.lm-nt-switch-row input[type='checkbox']:checked,
+.lm-nt-quiet-head input[type='checkbox']:checked,
+.lm-nc-pref input[type='checkbox']:checked,
+.dv-switch input[type='checkbox']:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  background-image: none;
+}
+
+input[type='checkbox'].lm-switch:checked::after,
+.lm-nt-switch-row input[type='checkbox']:checked::after,
+.lm-nt-quiet-head input[type='checkbox']:checked::after,
+.lm-nc-pref input[type='checkbox']:checked::after,
+.dv-switch input[type='checkbox']:checked::after {
+  transform: translateX(16px);
+}
+
+input[type='checkbox'].lm-switch:active:not(:disabled),
+.lm-nt-switch-row input[type='checkbox']:active:not(:disabled),
+.lm-nt-quiet-head input[type='checkbox']:active:not(:disabled),
+.lm-nc-pref input[type='checkbox']:active:not(:disabled),
+.dv-switch input[type='checkbox']:active:not(:disabled) {
+  transform: none;
+}
+
+/* ---------- Custom Radio buttons ---------- */
+input[type='radio'] {
+  appearance: none;
+  -webkit-appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--line-2);
+  border-radius: 50%;
+  background-color: var(--card);
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    border-color 0.14s ease,
+    background-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+input[type='radio']:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+input[type='radio']:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+  box-shadow: inset 0 0 0 3px var(--card);
+}
+
+input[type='radio']:focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow:
+    inset 0 0 0 3px var(--card),
+    0 0 0 3px var(--accent-soft);
+}
+
+/* ---------- Search / Number / Time / Date inputs: zero native OS chrome ---------- */
+input[type='search'] {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type='search']::-webkit-search-decoration,
+input[type='search']::-webkit-search-results-button,
+input[type='search']::-webkit-search-results-decoration {
+  display: none;
+}
+
+input[type='search']::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-left: 4px;
+  border-radius: 50%;
+  background-image: var(--clear-svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 11px 11px;
+  cursor: pointer;
+  opacity: 0.72;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease;
+}
+
+input[type='search']::-webkit-search-cancel-button:hover {
+  opacity: 1;
+  background-color: var(--fill-2);
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='number']::-webkit-outer-spin-button,
+input[type='number']::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='time'],
+input[type='date'],
+input[type='datetime-local'] {
+  font-variant-numeric: tabular-nums;
+}
+
+input[type='time']::-webkit-calendar-picker-indicator {
+  background-image: var(--clock-svg);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 14px 14px;
+  color: transparent;
+  width: 18px;
+  height: 18px;
+  padding: 2px;
+  border-radius: 6px;
+  cursor: pointer;
+  opacity: 0.8;
+  transition:
+    opacity 0.12s ease,
+    background-color 0.12s ease;
+}
+
+input[type='time']::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+  background-color: var(--fill);
+}
+
+input[type='date']::-webkit-calendar-picker-indicator,
+input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  opacity: 0.72;
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 2px;
+  transition: opacity 0.12s ease;
+}
+
+:root[data-theme='dark'] input[type='date']::-webkit-calendar-picker-indicator,
+:root[data-theme='dark'] input[type='datetime-local']::-webkit-calendar-picker-indicator {
+  filter: invert(0.85);
+}
+
+input[type='date']::-webkit-calendar-picker-indicator:hover,
+input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+
+/* ---------- Consistent accent focus ring on legacy inputs too ---------- */
+input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+/* ---------- Custom <details> / <summary> disclosures (replaces raw black triangle) ---------- */
+details > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+details > summary::-webkit-details-marker {
+  display: none;
+}
+
+details > summary::before {
+  content: '';
+  flex: none;
+  width: 12px;
+  height: 12px;
+  background-image: var(--summary-chevron);
+  background-repeat: no-repeat;
+  background-position: center;
+  background-size: 12px 12px;
+  transition: transform 0.16s ease;
+}
+
+details[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+/* ---------- BoardToolbar lock-in: always wins over lgmon.css .lm-input ---------- */
+.lm-btool {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin: 0 0 14px;
+}
+
+.lm-btool-left,
+.lm-btool-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lm-btool-search {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+}
+
+.lm-btool-search > svg {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.lm-btool .lm-btool-search input[type='search'].lm-input {
+  width: 204px;
+  min-width: 148px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 10px 0 32px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+  font-size: 12.5px;
+  line-height: normal;
+  box-sizing: border-box;
+}
+
+.lm-btool .lm-btool-search input[type='search'].lm-input:hover:not(:focus) {
+  border-color: var(--line-2);
+}
+
+.lm-btool .lm-fchip {
+  height: 32px;
+  padding: 0 10px;
+  white-space: nowrap;
+}
+
+.lm-btool .lm-btool-right select.lm-input.lm-btool-sel {
+  width: auto;
+  min-width: 0;
+  max-width: 176px;
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 26px 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background-color: var(--card);
+  background-position: right 8px center;
+  font-size: 12px;
+  line-height: 30px;
+  color: var(--text-2);
+  box-sizing: border-box;
+}
+
+.lm-btool-right select.lm-input.lm-btool-sel:hover:not(:disabled) {
+  border-color: var(--line-2);
+  color: var(--text);
+}
+
+.lm-btool-right select.lm-input.lm-btool-sel[data-filtered='true'] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+.lm-btool-right .lm-menu > .lm-btn {
+  height: 32px;
+  width: 32px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 9px;
+}
+
+.lm-btool-right .lm-menu > .lm-btn:hover {
+  border-color: var(--line-2);
+  background: var(--fill);
+}
+
+@media (max-width: 640px) {
+  .lm-btool-left,
+  .lm-btool-right {
+    width: 100%;
+  }
+  .lm-btool-search {
+    width: 100%;
+  }
+  .lm-btool .lm-btool-search input[type='search'].lm-input {
+    width: 100%;
+  }
+  .lm-btool-right select.lm-input.lm-btool-sel {
+    flex: 1 1 auto;
+    max-width: none;
+  }
+}
+
+/* Legacy pages & filter bars: harmonize select/input heights & spacing */
+.lm-legacy .filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 12px;
+}
+
+.lm-legacy .filters select,
+.lm-legacy .range-control select {
+  height: 36px;
+  min-height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 34px;
+  border-color: var(--line-2);
+  border-radius: 9px;
+  background-color: var(--card);
+  color: var(--text);
+}
+
+.lm-legacy .filters input[type='search'] {
+  height: 36px;
+  min-height: 36px;
+  padding: 0 10px 0 11px;
+  line-height: normal;
+  border-color: var(--line-2);
+  border-radius: 9px;
+  background-color: var(--card);
+  color: var(--text);
+}
+
+.lm-nt-field select.lm-input {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 30px 0 11px;
+  line-height: 36px;
+}
+
+/* Keep AlertHistory segmented range selector wrapped inside narrow mobile viewports */
+.lm-history > header {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.lm-history > header > div:first-child {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.lm-history > header .lm-seg {
+  max-width: 100%;
+  flex: none;
+}
+
+.lm-btool-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px dashed var(--line-2);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 12px/1 var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    color 0.12s ease,
+    border-color 0.12s ease,
+    background-color 0.12s ease;
+}
+.lm-btool-reset:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+/* Desktop app footer bar inside lgmon-window.exe */
+.lm-desktop-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 4px 2px 2px;
+}
+
+.lm-desktop-bar button {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--card) 82%, transparent);
+  color: var(--text-2);
+  font: 500 11.5px/1 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+
+.lm-desktop-bar button:hover {
+  background: var(--card);
+  border-color: var(--line-2);
+  color: var(--text);
+}
+
+/* Desktop host update banner inside main shell (mirrors start.css when Start chunk is not loaded) */
+.lm-banners .lm-start-update {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: var(--s1);
+}
+.lm-banners .lm-start-update-ic {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.lm-banners .lm-start-update[data-state='error'] .lm-start-update-ic {
+  background: var(--down-soft);
+  color: var(--down-ink);
+}
+.lm-banners .lm-start-update-t {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.lm-banners .lm-start-update-t b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+.lm-banners .lm-start-update-t small {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lm-banners .lm-start-update-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.lm-banners .lm-start-update-bar {
+  display: block;
+  height: 4px;
+  margin-top: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill-2);
+}
+.lm-banners .lm-start-update-bar i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+.lm-banners .lm-start-update-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 13px;
+  border: 1px solid var(--line-2);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--text);
+  font: 600 12.5px/1 var(--sans);
+  cursor: pointer;
+}
+.lm-banners .lm-start-update-btn:hover {
+  background: var(--fill);
+}
+.lm-banners .lm-start-update-btn.primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: #ffffff;
+}
+.lm-banners .lm-start-update-btn.primary:hover {
+  background: var(--accent-2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lm-select-pop,
+  input[type='checkbox'],
+  input[type='checkbox']::after,
+  input[type='radio'],
+  details > summary::before {
+    animation: none !important;
+    transition: none !important;
+  }
+}

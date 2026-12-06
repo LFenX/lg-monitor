@@ -6,6 +6,7 @@ import { App } from './App'
 import './style.css'
 import './redesign.css'
 import './lgmon.css'
+import './controls.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
