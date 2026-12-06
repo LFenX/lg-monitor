@@ -1,7 +1,8 @@
 // Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor
 
-// Command lgmon-window is lgmon's own launcher: the small start page in a window with lgmon's icon and title,
-// rather than a browser tab. lgmon.exe starts it; it is not meant to be run by hand.
+// Command lgmon-window is lgmon's Windows desktop window: it displays all boards, services, devices,
+// alerts, and settings directly in a native WebView2 window while keeping browser access one click away.
+// lgmon.exe starts it; it is not meant to be run by hand.
 package main
 
 import (
@@ -20,13 +21,23 @@ import (
 	"github.com/LFenX/lg-monitor/internal/update"
 )
 
-// Logical size of the window's page; the window scales it to the screen's DPI.
+// Logical size of the desktop window (and optional compact overview widget); scaled to the screen's DPI.
 const (
-	windowWidth  = 460
-	windowHeight = 760
-	minWidth     = 400
-	minHeight    = 560
+	windowWidth   = 1280
+	windowHeight  = 820
+	compactWidth  = 460
+	compactHeight = 760
+	minWidth      = 400
+	minHeight     = 560
 )
+
+func isCompactURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	frag := strings.TrimPrefix(strings.TrimSpace(u.Fragment), "/")
+	return frag == "start" || strings.HasPrefix(frag, "start/") || strings.HasPrefix(frag, "start?")
+}
 
 // version is set at build time; a development build does not look for updates.
 var version = "dev"
@@ -42,7 +53,7 @@ func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 func parseOptions(args []string, stderr io.Writer) (options, error) {
 	flags := flag.NewFlagSet("lgmon-window", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	address := flags.String("url", "", "lgmon 小窗口的地址，例如 http://127.0.0.1:7444/#/start")
+	address := flags.String("url", "", "lgmon 窗口的地址，例如 http://127.0.0.1:7444/#/")
 	action := flags.String("update-action", "", "在小窗检查、下载或自动安装更新（check、download 或 apply）")
 	data := flags.String("data", "", "窗口的浏览器数据目录；省略时放在本人的 %LOCALAPPDATA%\\lg-monitor\\window")
 	if err := flags.Parse(args); err != nil {
@@ -126,10 +137,9 @@ func external(target string, start *url.URL) (string, bool) {
 	return address.String(), true
 }
 
-// bridge runs before the page's own scripts. Links meant for a new tab (the board, alerts, settings) open in
-// the default browser instead of a second, chromeless window, and the page knows it is inside lgmon's window.
-// An lgmon page already open in the browser is reused: lgmon tells it to go to the link and mark its title, and
-// the window brings that browser window forward (see reveal); only when none shows up does a new page open.
+// bridge runs before the page's own scripts. Internal lgmon links stay inside the desktop app window;
+// explicit browser actions (data-open-browser), author credits, and ticketed 留白 entries open in the
+// system browser (reusing an existing lgmon tab via /api/v1/pages/reveal when available).
 //
 // A link marked data-lgmon-opens is opened by the page itself (through window.open below), such as 留白's entry,
 // which needs a ticket first.
@@ -137,6 +147,7 @@ func external(target string, start *url.URL) (string, bool) {
 // It runs as the document is created, before <html> exists, so nothing here may assume document.documentElement.
 const bridge = `(() => {
   window.lgmonLauncher = true;
+  window.lgmonDesktop = true;
   const post = (href) => {
     const target = new URL(href, location.href);
     if (target.origin !== location.origin) {
@@ -163,10 +174,27 @@ const bridge = `(() => {
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
     if (!link || link.hasAttribute('data-lgmon-opens')) return;
     const href = new URL(link.href, location.href);
+    if (link.hasAttribute('data-open-browser')) {
+      event.preventDefault();
+      post(href.href);
+      return;
+    }
+    if (href.origin === location.origin && link.target === '_blank') {
+      event.preventDefault();
+      location.hash = href.hash || '#/';
+      return;
+    }
     if (link.target === '_blank' || href.origin !== location.origin) {
       event.preventDefault();
       post(href.href);
     }
   }, true);
+  window.addEventListener('keydown', (event) => {
+    if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const tag = event.target instanceof Element ? event.target.tagName : '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); history.back(); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); history.forward(); }
+  });
   window.open = (href) => { if (href) post(String(href)); return null; };
 })();`

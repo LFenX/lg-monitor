@@ -96,14 +96,14 @@ Source: "{#ArtIcon}"; DestDir: "{app}"; DestName: "lgmon.ico"; Flags: ignorevers
 #endif
 
 #ifndef FixtureMode
-; lgmon.exe without a command opens lgmon's small window: status, the agent card and the board.
+; lgmon.exe without a command opens lgmon's Windows desktop window with all boards, devices, alerts, and Agent setup.
 [Icons]
 #ifdef ArtIcon
-Name: "{autoprograms}\lgmon"; Filename: "{app}\lgmon.exe"; Parameters: "--home ""{code:DataHome}"""; WorkingDir: "{app}"; Comment: "lgmon 的服务状况和接入 Agent"; IconFilename: "{app}\lgmon.ico"; Check: HasMonitor
+Name: "{autoprograms}\lgmon"; Filename: "{app}\lgmon.exe"; Parameters: "--home ""{code:DataHome}"""; WorkingDir: "{app}"; Comment: "lgmon 桌面端：看板、服务状况和接入 Agent"; IconFilename: "{app}\lgmon.ico"; Check: HasMonitor
 #else
-Name: "{autoprograms}\lgmon"; Filename: "{app}\lgmon.exe"; Parameters: "--home ""{code:DataHome}"""; WorkingDir: "{app}"; Comment: "lgmon 的服务状况和接入 Agent"; Check: HasMonitor
+Name: "{autoprograms}\lgmon"; Filename: "{app}\lgmon.exe"; Parameters: "--home ""{code:DataHome}"""; WorkingDir: "{app}"; Comment: "lgmon 桌面端：看板、服务状况和接入 Agent"; Check: HasMonitor
 #endif
-Name: "{autoprograms}\lgmon 看板"; Filename: "{code:PanelAddress}"; Check: HasMonitor
+Name: "{autoprograms}\lgmon 网页看板"; Filename: "{code:PanelAddress}"; Check: HasMonitor
 
 [Run]
 Filename: "{app}\lgmon.exe"; Parameters: "--home ""{code:DataHome}"""; Description: "打开 lgmon"; Flags: nowait postinstall skipifsilent runhidden runasoriginaluser; Check: HasMonitor

@@ -26,7 +26,7 @@ import type {
   Monitor,
   Profile,
 } from './types'
-import { inLauncher } from './launcher'
+import { inLauncher, openCurrentInBrowser, setHostWindowMode, syncHostTheme } from './launcher'
 import { useTripleClick } from './license'
 import { Credits, Signature } from './credits'
 import { departmentTree, flatten, useDepartments } from './departments'
@@ -34,20 +34,24 @@ import { ago } from './kit'
 import './start.css'
 
 function boardLink(href: string, after?: () => void) {
+  if (inLauncher()) {
+    return {
+      href,
+      onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
+        after?.()
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+        event.preventDefault()
+        setHostWindowMode('desktop')
+        window.location.hash = href
+      },
+    }
+  }
   return {
     href,
     target: '_blank' as const,
     onClick: (event: ReactMouseEvent<HTMLAnchorElement>) => {
       after?.()
-      if (
-        inLauncher() ||
-        event.metaKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.altKey ||
-        event.button !== 0
-      )
-        return
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
       event.preventDefault()
       openBoardPage(href)
     },
@@ -804,7 +808,13 @@ function Me() {
   )
 }
 
-export function StartPage() {
+export function StartPage({
+  theme,
+  onSetTheme,
+}: {
+  theme?: 'light' | 'dark'
+  onSetTheme?: (next: 'light' | 'dark') => void
+} = {}) {
   const {
     data,
     error,
@@ -998,21 +1008,31 @@ export function StartPage() {
                 ? 'Checking services…'
                 : t('startAllUp')
       : headline(state, monitors, down)
-  const [darkMode, setDarkMode] = useState(
+  const [localDark, setLocalDark] = useState(
     () => typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark',
   )
+  const darkMode = theme ? theme === 'dark' : localDark
+  const toggleTheme = () => {
+    const next = darkMode ? 'light' : 'dark'
+    if (onSetTheme) {
+      onSetTheme(next)
+    } else {
+      document.documentElement.dataset.theme = next
+      setLocalDark(next === 'dark')
+      try {
+        localStorage.setItem('lgmon-theme', next)
+      } catch {
+        /* Ignore storage refusal. */
+      }
+      syncHostTheme(next)
+    }
+  }
   return (
     <div className="lm-start" data-mood={state}>
       <i className="lm-start-glow" aria-hidden="true" />
       <header className="lm-start-head">
         <span className="lm-start-left">
-          <button
-            type="button"
-            className="lm-start-brand"
-            style={{ border: 0, padding: 0, background: 'transparent', font: 'inherit', color: 'inherit', cursor: 'pointer' }}
-            onClick={triple}
-            aria-label="lgmon"
-          >
+          <button type="button" className="lm-start-brand" onClick={triple} aria-label="lgmon">
             <BrandMark size={28} />
             <Wordmark />
             <Signature />
@@ -1022,16 +1042,7 @@ export function StartPage() {
         <span className="lm-start-tools">
           {data?.pause?.paused && (
             <a
-              className="lm-start-lang"
-              style={{
-                background: 'var(--pending-soft)',
-                color: 'var(--pending-ink)',
-                borderColor: 'var(--amber-border, var(--line))',
-                textDecoration: 'none',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-              }}
+              className="lm-start-lang lm-start-muted"
               {...boardLink('#/settings/notifications')}
               title={lang === 'en' ? 'Notifications paused — click to manage' : '告警通知已暂停，点击管理'}
             >
@@ -1042,16 +1053,7 @@ export function StartPage() {
           <button
             type="button"
             className="lm-start-lang"
-            onClick={() => {
-              const next = darkMode ? 'light' : 'dark'
-              document.documentElement.dataset.theme = next
-              setDarkMode(next === 'dark')
-              try {
-                localStorage.setItem('lgmon-theme', next)
-              } catch {
-                /* Ignore storage refusal. */
-              }
-            }}
+            onClick={toggleTheme}
             title={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
             aria-label={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
           >
@@ -1195,11 +1197,24 @@ export function StartPage() {
           </a>
           <a {...boardLink('#/settings')}>{t('settings')}</a>
           {launcher && (
+            <button
+              type="button"
+              className="lm-start-foot-link"
+              onClick={() => openCurrentInBrowser('#/')}
+            >
+              {lang === 'en' ? 'Browser' : '网页版'}
+            </button>
+          )}
+          {launcher && (
             <Suspense fallback={null}>
               <UpdateLink />
             </Suspense>
           )}
         </nav>
+        <div className="lm-start-foot-credits">
+          <span>© 2026 LFen</span>
+          <Credits />
+        </div>
       </footer>
     </div>
   )

@@ -22,8 +22,10 @@ import { HostWarnings } from './Computers'
 import { BohemiaMark } from './bohemia'
 import { BrandMark, Wordmark } from './brand'
 import { AlertWatcher, NotificationBell } from './NotificationBell'
+import { SelectEnhancer } from './SelectEnhancer'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
+import { inLauncher, openCurrentInBrowser, setHostWindowMode, syncHostTheme, syncHostTitle } from './launcher'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { HTTPWarning } from './HTTPWarning'
@@ -53,6 +55,7 @@ import { NewBoard, Welcome } from './Welcome'
 import type { Scope, Theme, ThemeChoice } from './types'
 
 const StartPage = lazy(() => import('./Start').then((value) => ({ default: value.StartPage })))
+const HostUpdateCard = lazy(() => import('./update').then((value) => ({ default: value.UpdateCard })))
 const ServicePage = lazy(() => import('./Service').then((value) => ({ default: value.ServicePage })))
 const Settings = lazy(() => import('./Settings').then((value) => ({ default: value.Settings })))
 const LanPage = lazy(() => import('./Lan').then((value) => ({ default: value.LanPage })))
@@ -150,7 +153,8 @@ function applyDocumentTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', theme === 'dark' ? '#1f1e1d' : '#faf9f5')
+    ?.setAttribute('content', theme === 'dark' ? '#262624' : '#faf9f5')
+  syncHostTheme(theme)
 }
 
 export function App() {
@@ -263,6 +267,7 @@ export function App() {
   if (!token)
     return (
       <I18nProvider>
+        <SelectEnhancer />
         <main className="login-screen">
           <div className="login-card">
             <HTTPWarning />
@@ -301,6 +306,7 @@ export function App() {
             theme={theme}
           >
             <ToastProvider>
+              <SelectEnhancer />
               <AlertWatcher />
               <Shell
                 theme={theme}
@@ -504,15 +510,30 @@ function Shell({
   usePrefetchPages()
   const { license } = useLicense()
   const parts = parse(hash) || []
-  // The small window lgmon opens stands on its own, without the board's frame.
+  const launcher = inLauncher()
+  const firstBoard = boardList[0]?.id
+  const currentBoard = parts[0] === 'boards' ? parts[1] : !parts.length ? firstBoard : undefined
+  const hostTitle = (() => {
+    if (parts[0] === 'start') return 'lgmon'
+    const matchedBoard = boardList.find((b) => b.id === currentBoard)?.name
+    if (matchedBoard) return matchedBoard
+    if (parts[0] === 'devices') return t('devicesNav')
+    if (parts[0] === 'alerts') return t('alerts')
+    if (parts[0] === 'lan') return t('lan')
+    if (['settings', 'notifications', 'connect', 'views', 'hosts', 'explore', 'teams'].includes(parts[0] || ''))
+      return t('settings')
+    return 'lgmon'
+  })()
+  useEffect(() => {
+    if (launcher) syncHostTitle(hostTitle)
+  }, [launcher, hostTitle])
+  // The compact overview window can still be opened anytime (#/start), standalone without the sidebar.
   if (parts[0] === 'start')
     return (
       <Suspense fallback={null}>
-        <StartPage />
+        <StartPage theme={theme} onSetTheme={(next) => setTheme(next)} />
       </Suspense>
     )
-  const firstBoard = boardList[0]?.id
-  const currentBoard = parts[0] === 'boards' ? parts[1] : !parts.length ? firstBoard : undefined
   const firing = data?.alerts.length || 0
   const deviceAlerts = (data?.alerts || []).filter((alert) => alert.ruleId.startsWith('device-')).length
   const pages: RailPage[] = [
@@ -671,6 +692,17 @@ function Shell({
       >
         <Glyph name={theme === 'light' ? 'moon' : 'sun'} size={16} />
       </button>
+      {launcher && folded && (
+        <button
+          type="button"
+          className="lm-btn ghost small icon"
+          onClick={() => openCurrentInBrowser()}
+          title={lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前页面'}
+          aria-label={lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前页面'}
+        >
+          <Glyph name="external" size={15} />
+        </button>
+      )}
       <button
         className="lm-btn ghost small icon"
         aria-pressed={assistant}
@@ -870,7 +902,31 @@ function Shell({
                   <SideAgents />
                   <HostVisitorsPill />
                   <CloudAccountPill />
-                  <WebUpdatePill />
+                  {!launcher && <WebUpdatePill />}
+                </div>
+              )}
+              {launcher && (
+                <div className="lm-desktop-bar" role="group" aria-label={lang === 'en' ? 'Desktop window' : '桌面窗口操作'}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawer(false)
+                      setHostWindowMode('compact')
+                      window.location.hash = '#/start'
+                    }}
+                    title={lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗'}
+                  >
+                    <Glyph name="minimize" size={13} />
+                    {lang === 'en' ? 'Compact' : '概览小窗'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openCurrentInBrowser()}
+                    title={lang === 'en' ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
+                  >
+                    <Glyph name="external" size={13} />
+                    {lang === 'en' ? 'Browser' : '网页版'}
+                  </button>
                 </div>
               )}
               <div className="lm-side-credit">
@@ -937,6 +993,11 @@ function Shell({
         </header>
         <main id="main-content">
           <div className="lm-banners">
+            {launcher && (
+              <Suspense fallback={null}>
+                <HostUpdateCard />
+              </Suspense>
+            )}
             {leaveLAN && (
               <div className="lm-note" data-tone="info">
                 <Glyph name="lock" size={16} />

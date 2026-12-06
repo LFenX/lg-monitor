@@ -15,7 +15,12 @@ func OpenAppWindow(context.Context, string) error {
 	return fmt.Errorf("lgmon 小窗口仅支持 Windows 10/11")
 }
 
-// StartPageURL is the small page shown when lgmon is opened.
+// AppWindowURL is the full dashboard address opened by the Windows desktop window.
+func AppWindowURL(address string) string {
+	return strings.TrimRight(address, "/") + "/#/"
+}
+
+// StartPageURL is the compact overview page (#/start).
 func StartPageURL(address string) string {
 	return strings.TrimRight(address, "/") + "/#/start"
 }

@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
@@ -138,10 +139,28 @@ func run(args []string, stderr io.Writer) int {
 		_ = cmd.Process.Release()
 		window.Close()
 	}
+	saved := loadWindowState(opts.data)
+	var stateMu sync.Mutex
+	compact := isCompactURL(start)
+	initW, initH, initMax := saved.Width, saved.Height, saved.Maximized
+	if compact {
+		initW, initH, initMax = compactWidth, compactHeight, false
+	}
 	err = webwindow.Run(webwindow.Options{
-		ClassName: className, Title: "lgmon", Width: windowWidth, Height: windowHeight,
-		MinWidth: minWidth, MinHeight: minHeight, Resizable: true,
+		ClassName: className, Title: "lgmon", Width: initW, Height: initH,
+		MinWidth: minWidth, MinHeight: minHeight, Resizable: true, Maximized: initMax,
 		DataDir: opts.data, URL: start.String(), Script: bridge,
+		OnClose: func(w, h int, maximized bool) {
+			stateMu.Lock()
+			wasCompact := compact
+			current := saved
+			if !wasCompact && w >= minSavedWidth && h >= minSavedHeight {
+				current = windowState{Width: w, Height: h, Maximized: maximized}
+				saved = current
+			}
+			stateMu.Unlock()
+			saveWindowState(opts.data, current)
+		},
 		OnActivate: func(action string) {
 			go updates.checkForUpdate(ctx, true, action == "download" || action == "apply", action == "apply")
 		},
@@ -173,11 +192,55 @@ func run(args []string, stderr io.Writer) int {
 				Open   string `json:"open"`
 				Reveal string `json:"reveal"`
 				Type   string `json:"type"`
+				Theme  string `json:"theme"`
+				Title  string `json:"title"`
+				Mode   string `json:"mode"`
+				URL    string `json:"url"`
 			}
 			if json.Unmarshal([]byte(text), &request) != nil {
 				return
 			}
 			switch request.Type {
+			case "theme":
+				if request.Theme == "dark" || request.Theme == "light" {
+					window.SetTheme(request.Theme == "dark")
+				}
+				return
+			case "title":
+				clean := strings.TrimSpace(strings.NewReplacer("\r", "", "\n", "").Replace(request.Title))
+				if len([]rune(clean)) > 120 {
+					clean = string([]rune(clean)[:120])
+				}
+				window.SetTitle(clean)
+				return
+			case "window-mode":
+				switch request.Mode {
+				case "compact":
+					stateMu.Lock()
+					if !compact {
+						if w, h, max := window.LogicalBounds(); w >= minSavedWidth && h >= minSavedHeight {
+							saved = windowState{Width: w, Height: h, Maximized: max}
+						}
+						compact = true
+					}
+					stateMu.Unlock()
+					window.ResizeTo(compactWidth, compactHeight)
+				case "desktop":
+					stateMu.Lock()
+					targetW, targetH := saved.Width, saved.Height
+					wasCompact := compact
+					compact = false
+					stateMu.Unlock()
+					if wasCompact {
+						window.ResizeTo(targetW, targetH)
+					}
+				}
+				return
+			case "open-browser":
+				if target, ok := external(request.URL, start); ok {
+					go reveal(ctx, target, "")
+				}
+				return
 			case "update-check":
 				go updates.check(ctx, false)
 				return

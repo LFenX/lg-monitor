@@ -13,11 +13,41 @@ import { useSystemUpdate } from './WebUpdate'
 export type Host = {
   chrome?: { webview?: { postMessage: (message: string) => void } }
   lgmonLauncher?: boolean
+  lgmonDesktop?: boolean
 }
 
 export const inLauncher = () => {
   const host = window as unknown as Host
   return !!host.lgmonLauncher && !!host.chrome?.webview
+}
+
+function postHost(payload: Record<string, unknown>) {
+  const host = window as unknown as Host
+  if (!host.lgmonLauncher || !host.chrome?.webview) return
+  try {
+    host.chrome.webview.postMessage(JSON.stringify(payload))
+  } catch {
+    /* Ignore transient host detach during window close. */
+  }
+}
+
+export function syncHostTheme(theme: 'light' | 'dark') {
+  postHost({ type: 'theme', theme })
+}
+
+export function syncHostTitle(pageTitle: string) {
+  const clean = pageTitle.trim()
+  postHost({ type: 'title', title: clean && clean !== 'lgmon' ? `${clean} — lgmon` : 'lgmon' })
+}
+
+export function setHostWindowMode(mode: 'desktop' | 'compact') {
+  postHost({ type: 'window-mode', mode })
+}
+
+export function openCurrentInBrowser(hash?: string) {
+  const targetHash = hash ?? (window.location.hash || '#/')
+  const url = new URL(targetHash, window.location.origin + window.location.pathname).href
+  postHost({ type: 'open-browser', url })
 }
 
 export function UpdateRow({ version }: { version: string }) {

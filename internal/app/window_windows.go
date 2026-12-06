@@ -13,8 +13,9 @@ import (
 	"github.com/LFenX/lg-monitor/internal/desktop"
 )
 
-// OpenAppWindow shows lgmon's small start page in lgmon's own window (lgmon-window.exe). When that program is
-// missing it falls back to an Edge app window, which has no address bar or tabs, and then to the default browser.
+// OpenAppWindow shows lgmon's full desktop interface in lgmon's own window (lgmon-window.exe). When that
+// program is missing it falls back to an Edge app window, without an address bar or tabs, and then to the
+// default browser. Browser access remains available alongside the desktop window.
 func OpenAppWindow(ctx context.Context, address string) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -26,18 +27,23 @@ func OpenAppWindow(ctx context.Context, address string) error {
 	if !trayPanelURL(address) {
 		return fmt.Errorf("lgmon 地址必须为不含凭据、查询参数和片段的 HTTP/HTTPS 地址")
 	}
-	target := StartPageURL(address)
+	target := AppWindowURL(address)
 	// LGMON_WINDOW_DATA keeps a development window's browser profile inside its own home.
 	if desktop.OpenWindow(target, os.Getenv("LGMON_WINDOW_DATA")) == nil {
 		return nil
 	}
-	if desktop.OpenEdgeApp(target, 460, 760) == nil {
+	if desktop.OpenEdgeApp(target, 1280, 820) == nil {
 		return nil
 	}
 	return desktop.ShellOpen(target)
 }
 
-// StartPageURL is the small page shown when lgmon is opened.
+// AppWindowURL is the full dashboard address opened by the Windows desktop window.
+func AppWindowURL(address string) string {
+	return strings.TrimRight(address, "/") + "/#/"
+}
+
+// StartPageURL is the compact overview page (#/start), kept available from inside the desktop window and URLs.
 func StartPageURL(address string) string {
 	return strings.TrimRight(address, "/") + "/#/start"
 }

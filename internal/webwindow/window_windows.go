@@ -40,6 +40,11 @@ var (
 	procSetForegroundWindow           = user32.NewProc("SetForegroundWindow")
 	procFindWindowW                   = user32.NewProc("FindWindowW")
 	procIsIconic                      = user32.NewProc("IsIconic")
+	procIsZoomed                      = user32.NewProc("IsZoomed")
+	procGetWindowPlacement            = user32.NewProc("GetWindowPlacement")
+	procSetWindowTextW                = user32.NewProc("SetWindowTextW")
+	procMonitorFromWindow             = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW               = user32.NewProc("GetMonitorInfoW")
 	procSetWindowPos                  = user32.NewProc("SetWindowPos")
 	procLoadCursorW                   = user32.NewProc("LoadCursorW")
 	procSendMessageW                  = user32.NewProc("SendMessageW")
@@ -71,21 +76,23 @@ const (
 	wmDispatch        = 0x8001
 	wmActivateRequest = 0x8002
 
-	styleDialog    = 0x00c00000 | 0x00080000  // caption and system menu: only the close button
-	styleFixed     = styleDialog | 0x00020000 // and minimize
-	styleResizable = styleFixed | 0x00040000  // and a sizing frame
+	styleDialog    = 0x00c00000 | 0x00080000              // caption and system menu: only the close button
+	styleFixed     = styleDialog | 0x00020000             // and minimize
+	styleResizable = styleFixed | 0x00040000 | 0x00010000 // and a sizing frame + maximize button
 
-	swShow         = 5
-	swRestore      = 9
-	idcArrow       = 32512
-	spiGetWorkArea = 0x0030
-	swpNoSize      = 0x0001
-	swpNoMove      = 0x0002
-	swpNoZOrder    = 0x0004
-	swpNoActivate  = 0x0010
-	swpShowWindow  = 0x0040
-	hwndTopMost    = ^uintptr(0)
-	hwndNoTopMost  = ^uintptr(1)
+	swShowMaximized      = 3
+	swShow               = 5
+	swRestore            = 9
+	monitorDefaultToNear = 2
+	idcArrow             = 32512
+	spiGetWorkArea       = 0x0030
+	swpNoSize            = 0x0001
+	swpNoMove            = 0x0002
+	swpNoZOrder          = 0x0004
+	swpNoActivate        = 0x0010
+	swpShowWindow        = 0x0040
+	hwndTopMost          = ^uintptr(0)
+	hwndNoTopMost        = ^uintptr(1)
 
 	dwmwaUseImmersiveDarkMode = 20
 	dwmwaCaptionColor         = 35
@@ -133,6 +140,22 @@ type minMaxInfo struct {
 	Reserved, MaxSize, MaxPosition, MinTrackSize, MaxTrackSize point
 }
 
+type windowPlacement struct {
+	Length         uint32
+	Flags          uint32
+	ShowCmd        uint32
+	MinPosition    point
+	MaxPosition    point
+	NormalPosition rect
+}
+
+type monitorInfo struct {
+	Size    uint32
+	Monitor rect
+	Work    rect
+	Flags   uint32
+}
+
 // Options describe one window. Sizes are logical pixels; the window scales them to the screen.
 type Options struct {
 	// ClassName identifies the window, so a second launch can bring the first one forward.
@@ -141,6 +164,7 @@ type Options struct {
 	Width, Height       int
 	MinWidth, MinHeight int
 	Resizable           bool
+	Maximized           bool
 	// Dialog shows only the close button, for a window that is a single step such as the installer.
 	Dialog     bool
 	DataDir    string
@@ -150,11 +174,14 @@ type Options struct {
 	OnMessage  func(window *Window, message string)
 	OnReady    func(window *Window)
 	OnActivate func(action string)
+	// OnClose receives the restored logical client width/height and maximized flag right before closing.
+	OnClose func(width, height int, maximized bool)
 }
 
 // Window is a running window. Its methods may be called from any goroutine.
 type Window struct {
 	handle uintptr
+	style  uintptr
 	view   *edge.Chromium
 	mu     sync.Mutex
 	queue  []func()
@@ -288,6 +315,138 @@ func (w *Window) Eval(script string) {
 // Close closes the window, which ends Run.
 func (w *Window) Close() { procPostMessageW.Call(w.handle, wmClose, 0, 0) }
 
+// SetTheme dynamically recolours the Windows 11 title bar and WebView2 background to match the page theme.
+func (w *Window) SetTheme(dark bool) {
+	w.Dispatch(func() {
+		bg, fg := themePalette(dark)
+		applyTitlebarTheme(w.handle, dark, bg, fg)
+		if w.view != nil {
+			w.view.SetBackgroundColour(bg[0], bg[1], bg[2], 255)
+		}
+	})
+}
+
+// SetTitle updates the native window title bar text.
+func (w *Window) SetTitle(title string) {
+	if title == "" {
+		title = "lgmon"
+	}
+	w.Dispatch(func() {
+		ptr, err := windows.UTF16PtrFromString(title)
+		if err == nil {
+			procSetWindowTextW.Call(w.handle, uintptr(unsafe.Pointer(ptr)))
+		}
+	})
+}
+
+// ResizeTo resizes the window to logical client pixels, un-maximizing first and clamping inside the active monitor.
+func (w *Window) ResizeTo(logicalWidth, logicalHeight int) {
+	if logicalWidth <= 0 || logicalHeight <= 0 {
+		return
+	}
+	w.Dispatch(func() {
+		if zoomed, _, _ := procIsZoomed.Call(w.handle); zoomed != 0 {
+			procShowWindow.Call(w.handle, swRestore)
+		}
+		dpi := windowDPI(w.handle)
+		area := workAreaFor(w.handle)
+		width, height := clampFrame(logicalWidth, logicalHeight, w.style, dpi, area)
+		x := area.Left + (area.Right-area.Left-width)/2
+		y := area.Top + (area.Bottom-area.Top-height)/2
+		procSetWindowPos.Call(w.handle, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpShowWindow)
+		if w.view != nil {
+			w.view.Resize()
+		}
+	})
+}
+
+// LogicalBounds returns the restored normal client width/height (in logical pixels) and whether the window is maximized.
+func (w *Window) LogicalBounds() (int, int, bool) {
+	if w.handle == 0 {
+		return 0, 0, false
+	}
+	dpi := windowDPI(w.handle)
+	zoomed, _, _ := procIsZoomed.Call(w.handle)
+	maximized := zoomed != 0
+	var wp windowPlacement
+	wp.Length = uint32(unsafe.Sizeof(wp))
+	if ok, _, _ := procGetWindowPlacement.Call(w.handle, uintptr(unsafe.Pointer(&wp))); ok == 0 {
+		return 0, 0, maximized
+	}
+	chrome := rect{}
+	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&chrome)), w.style, 0, 0, uintptr(dpi))
+	outerW := wp.NormalPosition.Right - wp.NormalPosition.Left
+	outerH := wp.NormalPosition.Bottom - wp.NormalPosition.Top
+	clientW := outerW - (chrome.Right - chrome.Left)
+	clientH := outerH - (chrome.Bottom - chrome.Top)
+	if clientW < 0 {
+		clientW = 0
+	}
+	if clientH < 0 {
+		clientH = 0
+	}
+	return int(clientW) * 96 / int(dpi), int(clientH) * 96 / int(dpi), maximized
+}
+
+func themePalette(dark bool) ([3]uint8, [3]uint8) {
+	if dark {
+		return darkBackground, darkText
+	}
+	return lightBackground, lightText
+}
+
+func applyTitlebarTheme(handle uintptr, dark bool, background, foreground [3]uint8) {
+	// Windows 11 colours the title bar like the page; older systems ignore these and keep their own.
+	darkMode := uint32(0)
+	if dark {
+		darkMode = 1
+	}
+	caption, text := uint32(colorRef(background)), uint32(colorRef(foreground))
+	procDwmSetWindowAttribute.Call(handle, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkMode)), 4)
+	procDwmSetWindowAttribute.Call(handle, dwmwaCaptionColor, uintptr(unsafe.Pointer(&caption)), 4)
+	procDwmSetWindowAttribute.Call(handle, dwmwaTextColor, uintptr(unsafe.Pointer(&text)), 4)
+}
+
+func windowDPI(handle uintptr) uint32 {
+	dpi, _, _ := procGetDpiForWindow.Call(handle)
+	if dpi == 0 {
+		dpi, _, _ = procGetDpiForSystem.Call()
+	}
+	if dpi == 0 {
+		return 96
+	}
+	return uint32(dpi)
+}
+
+func workAreaFor(handle uintptr) rect {
+	if handle != 0 {
+		if mon, _, _ := procMonitorFromWindow.Call(handle, monitorDefaultToNear); mon != 0 {
+			var info monitorInfo
+			info.Size = uint32(unsafe.Sizeof(info))
+			if ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&info))); ok != 0 {
+				return info.Work
+			}
+		}
+	}
+	var area rect
+	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&area)), 0)
+	return area
+}
+
+func clampFrame(logicalWidth, logicalHeight int, style uintptr, dpi uint32, area rect) (int32, int32) {
+	frame := rect{Right: scaled(logicalWidth, dpi), Bottom: scaled(logicalHeight, dpi)}
+	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0, uintptr(dpi))
+	width, height := frame.Right-frame.Left, frame.Bottom-frame.Top
+	margin := scaled(24, dpi)
+	if roomW := area.Right - area.Left - margin; roomW > 0 && width > roomW {
+		width = roomW
+	}
+	if roomH := area.Bottom - area.Top - margin; roomH > 0 && height > roomH {
+		height = roomH
+	}
+	return width, height
+}
+
 func (w *Window) drain() {
 	w.mu.Lock()
 	queue := w.queue
@@ -311,10 +470,7 @@ func Run(opts Options) error {
 	procSetProcessDpiAwarenessContext.Call(^uintptr(3))
 	instance, _, _ := procGetModuleHandleW.Call(0)
 	dark := Dark()
-	background, foreground := lightBackground, lightText
-	if dark {
-		background, foreground = darkBackground, darkText
-	}
+	background, foreground := themePalette(dark)
 	style := uintptr(styleFixed)
 	if opts.Resizable {
 		style = styleResizable
@@ -322,7 +478,7 @@ func Run(opts Options) error {
 	if opts.Dialog {
 		style = styleDialog
 	}
-	window := &Window{}
+	window := &Window{style: style}
 	ready := false
 	acceptActivation := false
 	procedure := windows.NewCallback(func(handle, msg, wParam, lParam uintptr) uintptr {
@@ -374,6 +530,11 @@ func Run(opts Options) error {
 			procSetWindowPos.Call(handle, 0, uintptr(suggested.Left), uintptr(suggested.Top),
 				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate)
 			return 0
+		case wmClose:
+			if opts.OnClose != nil {
+				w, h, max := window.LogicalBounds()
+				opts.OnClose(w, h, max)
+			}
 		case wmDestroy:
 			ready = false
 			if window.view != nil {
@@ -400,14 +561,8 @@ func Run(opts Options) error {
 		return fmt.Errorf("注册 lgmon 窗口失败：%w", err)
 	}
 
-	var area rect
-	procSystemParametersInfoW.Call(spiGetWorkArea, 0, uintptr(unsafe.Pointer(&area)), 0)
-	frame := rect{Right: scaled(opts.Width, uint32(dpi)), Bottom: scaled(opts.Height, uint32(dpi))}
-	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0, dpi)
-	width, height := frame.Right-frame.Left, frame.Bottom-frame.Top
-	if room := area.Bottom - area.Top - scaled(24, uint32(dpi)); room > 0 && height > room {
-		height = room
-	}
+	area := workAreaFor(0)
+	width, height := clampFrame(opts.Width, opts.Height, style, uint32(dpi), area)
 	x := area.Left + (area.Right-area.Left-width)/2
 	y := area.Top + (area.Bottom-area.Top-height)/2
 	title, _ := windows.UTF16PtrFromString(opts.Title)
@@ -419,16 +574,12 @@ func Run(opts Options) error {
 	window.handle = handle
 	procSendMessageW.Call(handle, wmSetIcon, 1, bigIcon)
 	procSendMessageW.Call(handle, wmSetIcon, 0, smallIcon)
-	// Windows 11 colours the title bar like the page; older systems ignore these and keep their own.
-	darkMode := uint32(0)
-	if dark {
-		darkMode = 1
+	applyTitlebarTheme(handle, dark, background, foreground)
+	showCmd := uintptr(swShow)
+	if opts.Maximized && opts.Resizable && !opts.Dialog {
+		showCmd = swShowMaximized
 	}
-	caption, text := uint32(colorRef(background)), uint32(colorRef(foreground))
-	procDwmSetWindowAttribute.Call(handle, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkMode)), 4)
-	procDwmSetWindowAttribute.Call(handle, dwmwaCaptionColor, uintptr(unsafe.Pointer(&caption)), 4)
-	procDwmSetWindowAttribute.Call(handle, dwmwaTextColor, uintptr(unsafe.Pointer(&text)), 4)
-	procShowWindow.Call(handle, swShow)
+	procShowWindow.Call(handle, showCmd)
 	procUpdateWindow.Call(handle)
 
 	view := edge.NewChromium()

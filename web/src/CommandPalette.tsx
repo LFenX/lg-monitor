@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { allows } from './access'
 import { useI18n } from './i18n'
+import { inLauncher, openCurrentInBrowser, setHostWindowMode } from './launcher'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { ExploreItem, ExploreResult, ThemeChoice } from './types'
@@ -238,6 +239,27 @@ export function CommandPalette({
         icon: 'globe',
         run: () => setLang(lang === 'zh' ? 'en' : 'zh'),
       },
+      ...(inLauncher()
+        ? [
+            {
+              id: 'act:open-browser',
+              title: lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前网页',
+              alias: 'browser web external open tab 网页版',
+              icon: 'globe' as IconName,
+              run: () => openCurrentInBrowser(),
+            },
+            {
+              id: 'act:compact-window',
+              title: lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗',
+              alias: 'compact mini start overview window 小窗 概览',
+              icon: 'board' as IconName,
+              run: () => {
+                setHostWindowMode('compact')
+                window.location.hash = '#/start'
+              },
+            },
+          ]
+        : []),
       ...(canEdit
         ? [
             {

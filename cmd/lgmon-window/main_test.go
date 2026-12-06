@@ -79,3 +79,27 @@ func TestWebHandoffSelectsTheMonitorWindowAndSupportsApply(t *testing.T) {
 		t.Fatal("accepted unknown update action")
 	}
 }
+
+func TestWindowStatePersistenceAndCompactDetection(t *testing.T) {
+	dir := t.TempDir()
+	def := loadWindowState(dir)
+	if def.Width != windowWidth || def.Height != windowHeight || def.Maximized {
+		t.Fatalf("unexpected default window state: %+v", def)
+	}
+	saveWindowState(dir, windowState{Width: 1440, Height: 900, Maximized: true})
+	got := loadWindowState(dir)
+	if got.Width != 1440 || got.Height != 900 || !got.Maximized {
+		t.Fatalf("unexpected saved window state: %+v", got)
+	}
+	// Compact dimensions (< minSavedWidth) must not overwrite desktop state.
+	saveWindowState(dir, windowState{Width: compactWidth, Height: compactHeight})
+	after := loadWindowState(dir)
+	if after.Width != 1440 || after.Height != 900 {
+		t.Fatalf("compact write clobbered desktop state: %+v", after)
+	}
+	startU, _ := startURL("http://127.0.0.1:7444/#/start")
+	boardU, _ := startURL("http://127.0.0.1:7444/#/")
+	if !isCompactURL(startU) || isCompactURL(boardU) {
+		t.Fatalf("compact URL detection mismatch: start=%v board=%v", isCompactURL(startU), isCompactURL(boardU))
+	}
+}
