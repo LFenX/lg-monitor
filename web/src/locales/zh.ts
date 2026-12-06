@@ -568,7 +568,8 @@ export const zh = {
   storageTopFilesTitle: '占用最大文件',
   storageTopTablesTitle: '数据库表估算占用',
   storageRowsCount: '{count} 行',
-  storageAutoCleanNote: '后台自动清理已启用：过期历史先 gzip 压缩校验归档再清理在线副本，WAL 与日志定期截断',
+  storageAutoCleanNote:
+    '全自动后台瘦身已启用：启动后与每 6 小时自动截断超 16 MiB 的 WAL、回收膨胀空闲页、清理历史 0/0 空闲网卡与冗余清单快照、压缩离线缓存库、按 512 MiB 上限淘汰最旧归档，并清理超限日志、旧安装包、临时安装目录与 WebView2 冗余缓存。',
   storageArchiveTitle: '历史压缩归档与按需提取',
   storageArchiveLead:
     '超过在线保留期的状态、探测、事件与分钟汇总按天以 gzip 最高压缩比归档并校验 SHA-256，可按时间段提取查看或导出 JSONL。',

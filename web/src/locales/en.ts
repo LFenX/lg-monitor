@@ -593,7 +593,7 @@ export const en: Record<MessageKey, string> = {
   storageTopTablesTitle: 'Database Tables (Est.)',
   storageRowsCount: '{count} rows',
   storageAutoCleanNote:
-    'Automatic periodic cleanup is active: expired history is gzip-archived and verified before pruning; WAL and logs are truncated automatically.',
+    'Automatic background cleanup is active on startup and every 6 hours: truncates WAL files over 16 MiB, auto-vacuums bloated freelists, prunes legacy idle 0/0 adapter metrics and old inventory snapshots, compacts drained outbox cache, caps compressed archives at 512 MiB, and trims oversized logs, superseded installers, stale setup temp folders, and unused WebView2 caches.',
   storageArchiveTitle: 'Compressed History Archives & Extraction',
   storageArchiveLead:
     'Status, probe, event log, and minute-rollup history beyond online retention is gzip-archived by UTC day with SHA-256 verification and can be extracted on demand.',

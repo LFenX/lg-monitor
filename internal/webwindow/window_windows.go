@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -688,7 +689,11 @@ func createIcon(size int) uintptr {
 	return icon
 }
 
-// PruneWebViewCache removes previously downloaded unused Chromium component directories under dataDir\EBWebView.
+const webViewCacheCapBytes = 16 * 1024 * 1024
+
+// PruneWebViewCache removes previously downloaded unused Chromium component directories, old crash
+// dumps, regenerable GPU shader caches, and oversized WebView2 caches under dataDir\EBWebView
+// without touching cookies, Local Storage, or session state.
 func PruneWebViewCache(dataDir string) {
 	if dataDir == "" {
 		return
@@ -697,7 +702,7 @@ func PruneWebViewCache(dataDir string) {
 	if info, err := os.Stat(eb); err != nil || !info.IsDir() {
 		return
 	}
-	for _, name := range []string{
+	for _, rel := range []string{
 		"WidevineCdm",
 		"component_crx_cache",
 		"Subresource Filter",
@@ -706,7 +711,36 @@ func PruneWebViewCache(dataDir string) {
 		"OnDeviceHeadSuggestModel",
 		"OptimizationHints",
 		"ZxcvbnData",
+		"GrShaderCache",
+		"GraphiteDawnCache",
+		"ShaderCache",
+		filepath.Join("Crashpad", "reports"),
 	} {
-		_ = os.RemoveAll(filepath.Join(eb, name))
+		_ = os.RemoveAll(filepath.Join(eb, rel))
 	}
+	for _, rel := range []string{
+		filepath.Join("Default", "Code Cache"),
+		filepath.Join("Default", "GPUCache"),
+		filepath.Join("Default", "DawnWebGPUCache"),
+		filepath.Join("Default", "DawnGraphiteCache"),
+	} {
+		full := filepath.Join(eb, rel)
+		if dirSizeBytes(full) > webViewCacheCapBytes {
+			_ = os.RemoveAll(full)
+		}
+	}
+}
+
+func dirSizeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil || entry == nil || entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		if info, infoErr := entry.Info(); infoErr == nil && info.Size() > 0 {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }

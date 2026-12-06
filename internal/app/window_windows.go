@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
+	"github.com/LFenX/lg-monitor/internal/update"
 )
 
 // OpenAppWindow shows lgmon's full desktop interface in lgmon's own window (lgmon-window.exe). When that
@@ -28,6 +30,8 @@ func OpenAppWindow(ctx context.Context, address string) error {
 		return fmt.Errorf("lgmon 地址必须为不含凭据、查询参数和片段的 HTTP/HTTPS 地址")
 	}
 	target := AppWindowURL(address)
+	// Clean stale user-profile setup artifacts off-thread even when opening in Edge/browser fallback.
+	go func() { _, _ = update.PruneUserSessionCaches("", time.Now()) }()
 	// LGMON_WINDOW_DATA keeps a development window's browser profile inside its own home.
 	if desktop.OpenWindow(target, os.Getenv("LGMON_WINDOW_DATA")) == nil {
 		return nil

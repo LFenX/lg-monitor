@@ -668,6 +668,8 @@ begin
     AcquireGuard;
 #ifndef FixtureMode
     ClearUpgradeProxy(DataHome(''));
+    // Remove legacy WebView2 profile created by very old versions running as LocalSystem (nobody can view it).
+    DelTree(ExpandConstant('{sys}\config\systemprofile\AppData\Local\lg-monitor\window'), True, True, True);
 #endif
     SetupSucceeded := True;
   end;

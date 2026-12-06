@@ -464,19 +464,5 @@ func removeAllRetry(dir string) {
 }
 
 func sweepStaleSetupTemp(now time.Time) {
-	root := os.TempDir()
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "lgmon-setup-") {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil || now.Sub(info.ModTime()) < time.Hour {
-			continue
-		}
-		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
-	}
+	_, _ = update.PruneStaleTempDirs(os.TempDir(), now, update.DefaultStaleTempAge)
 }
