@@ -85,7 +85,10 @@ func (s *Store) maintenanceLoop(ctx context.Context, ticker Ticker) {
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				s.logger.Warn("Background aggregation or retention failed; retrying next minute", "error", err)
-				continue
+				// Partial prune runs that timed out may still have freed thousands of pages; still check freelist.
+				if !errors.Is(err, context.DeadlineExceeded) {
+					continue
+				}
 			}
 			s.autoVacuumIfBloated(ctx)
 		}
@@ -134,7 +137,7 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 	s.lastVacuum = now
 	s.rollupMu.Unlock()
 
-	vacCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	vacCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	_ = s.Checkpoint(vacCtx, "PASSIVE")
 	if err := s.rawMaintenanceOperation(vacCtx, func(ctx context.Context, db *sql.DB) error {
@@ -142,6 +145,9 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 		return err
 	}); err == nil {
 		s.truncateWALWithRetry(vacCtx)
+		s.logger.Info("Reclaimed bloated database freelist pages", "pagesBefore", pages, "freelistPages", free)
+	} else if ctx.Err() == nil {
+		s.logger.Warn("Automatic database vacuum did not complete; will retry later", "pages", pages, "freelistPages", free, "error", err)
 	}
 }
 
