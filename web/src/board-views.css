@@ -1,14 +1,14 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-/* 6-mode compact segmented switcher */
+/* 6-mode compact segmented switcher — stays on one crisp horizontal line */
 .lm-view-seg {
   display: inline-flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .lm-view-seg button span {
   white-space: nowrap;
 }
-@media (max-width: 1120px) {
+@media (max-width: 960px) {
   .lm-view-seg button span {
     display: none;
   }

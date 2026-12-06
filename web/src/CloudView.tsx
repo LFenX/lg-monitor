@@ -174,11 +174,6 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
               )}
             </p>
           </div>
-          <div className="lm-actions">
-            {(!empty || !!view.board.graph?.length) && (
-              <BoardViewSwitcher layout={layout} onChange={chooseLayout} />
-            )}
-          </div>
         </header>
         {empty ? (
           <div className="lm-filter-empty">
@@ -187,18 +182,18 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
         ) : (
           <>
             <Stats board={view.board} />
-            {layout !== 'map' && (
-              <BoardToolbar
-                board={view.board}
-                groups={groups}
-                state={filterState}
-                onChange={(patch) => setFilterState((prev) => ({ ...prev, ...patch }))}
-                pins={EMPTY_PINS}
-                showExpand={layout === 'list' && hasChildren}
-                onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
-                onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
-              />
-            )}
+            <BoardToolbar
+              board={view.board}
+              groups={groups}
+              state={filterState}
+              onChange={(patch) => setFilterState((prev) => ({ ...prev, ...patch }))}
+              pins={EMPTY_PINS}
+              left={<BoardViewSwitcher layout={layout} onChange={chooseLayout} />}
+              showControls={layout !== 'map'}
+              showExpand={layout === 'list' && hasChildren}
+              onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
+              onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
+            />
             {layout === 'map' ? (
               <BoardMap board={view.board} remote />
             ) : shown.length === 0 ? (

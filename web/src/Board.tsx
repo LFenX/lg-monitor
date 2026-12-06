@@ -623,18 +623,15 @@ export function BoardPage({ id }: { id: string }) {
         </div>
         <div className="lm-actions">
           {(!empty || !!board.graph?.length) && (
-            <>
-              <BoardViewSwitcher layout={layout} onChange={choose} />
-              <button
-                type="button"
-                className="lm-btn ghost icon"
-                title="大屏 / TV 全屏模式"
-                aria-label="大屏模式"
-                onClick={() => setWallboard(true)}
-              >
-                <Glyph name="expand" size={16} />
-              </button>
-            </>
+            <button
+              type="button"
+              className="lm-btn ghost icon"
+              title="大屏 / TV 全屏模式"
+              aria-label="大屏模式"
+              onClick={() => setWallboard(true)}
+            >
+              <Glyph name="expand" size={16} />
+            </button>
           )}
           {!guest && (
             <button className="lm-btn primary" onClick={() => setDialog('add')}>
@@ -699,29 +696,51 @@ export function BoardPage({ id }: { id: string }) {
         </div>
       )}
       {empty && guest ? (
-        layout === 'map' && board.graph?.length ? (
-          <BoardMap board={board} />
-        ) : (
-          <p className="lm-muted">{t('lanNoSharedServices')}</p>
-        )
+        <>
+          {!!board.graph?.length && (
+            <div className="lm-btool-wrap">
+              <div className="lm-btool">
+                <div className="lm-btool-views">
+                  <BoardViewSwitcher layout={layout} onChange={choose} />
+                </div>
+              </div>
+            </div>
+          )}
+          {layout === 'map' && board.graph?.length ? (
+            <BoardMap board={board} />
+          ) : (
+            <p className="lm-muted">{t('lanNoSharedServices')}</p>
+          )}
+        </>
       ) : empty ? (
-        <EmptyBoard board={board} manual={() => setDialog('manual')} />
+        <>
+          {!!board.graph?.length && (
+            <div className="lm-btool-wrap">
+              <div className="lm-btool">
+                <div className="lm-btool-views">
+                  <BoardViewSwitcher layout={layout} onChange={choose} />
+                </div>
+              </div>
+            </div>
+          )}
+          <EmptyBoard board={board} manual={() => setDialog('manual')} />
+        </>
       ) : (
         <>
           <ExternalNote board={board} />
           <Stats board={board} />
-          {layout !== 'map' && (
-            <BoardToolbar
-              board={board}
-              groups={groups}
-              state={filterState}
-              onChange={updateFilter}
-              pins={pins}
-              showExpand={layout === 'list' && hasChildren}
-              onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
-              onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
-            />
-          )}
+          <BoardToolbar
+            board={board}
+            groups={groups}
+            state={filterState}
+            onChange={updateFilter}
+            pins={pins}
+            left={<BoardViewSwitcher layout={layout} onChange={choose} />}
+            showControls={layout !== 'map'}
+            showExpand={layout === 'list' && hasChildren}
+            onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
+            onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
+          />
           {layout === 'map' ? (
             <BoardMap board={board} />
           ) : shown.length === 0 ? (

@@ -1,10 +1,11 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { buildCSV, copyText, downloadText, safeFilename } from './export'
 import { Glyph, kindName } from './glyphs'
 import { useI18n } from './i18n'
-import { Menu } from './parts'
 import { roleOf, roles } from './roles'
 import { healthText, latencyText, percentText, severity } from './status'
 import { useToast } from './toast'
@@ -64,12 +65,7 @@ function groupWorstState(group: ServiceGroup): Health {
 }
 
 export function hasActiveBoardFilter(state: BoardFilterState): boolean {
-  return (
-    !!state.query.trim() ||
-    state.status !== 'all' ||
-    !!state.kind ||
-    state.onlyPinned
-  )
+  return !!state.query.trim() || state.status !== 'all' || !!state.kind || state.onlyPinned
 }
 
 export function filterAndSortGroups(
@@ -171,12 +167,53 @@ export function buildBoardMarkdown(board: BoardView): string {
   return lines.join('\n') + '\n'
 }
 
+const sortLabels: Record<SortMode, { zh: string; en: string }> = {
+  severity: { zh: '异常优先', en: 'Severity' },
+  name: { zh: '名称 A→Z', en: 'Name A→Z' },
+  uptimeAsc: { zh: '可用率低→高', en: 'Uptime ↑' },
+  uptimeDesc: { zh: '可用率高→低', en: 'Uptime ↓' },
+  latencyDesc: { zh: '响应慢→快', en: 'Slowest' },
+  checked: { zh: '最近检查', en: 'Last check' },
+}
+
+const groupLabels: Record<GroupByMode, { zh: string; en: string }> = {
+  none: { zh: '无', en: 'None' },
+  role: { zh: '角色', en: 'Role' },
+  kind: { zh: '类型', en: 'Kind' },
+  status: { zh: '状态', en: 'State' },
+  host: { zh: '主机', en: 'Host' },
+}
+
+const statusLabels: Record<StatusFilter, { zh: string; en: string }> = {
+  all: { zh: '全部', en: 'All' },
+  down: { zh: '异常', en: 'Down' },
+  unknown: { zh: '等待', en: 'Wait' },
+  up: { zh: '正常', en: 'Up' },
+}
+
+type PanelPos = { left: number; top: number; maxHeight: number }
+
+function placePopover(anchor: HTMLElement, panelWidth = 296): PanelPos {
+  const rect = anchor.getBoundingClientRect()
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1200
+  const vh = window.innerHeight || document.documentElement.clientHeight || 800
+  const pad = 10
+  const width = Math.min(panelWidth, vw - pad * 2)
+  let left = rect.right - width
+  left = Math.max(pad, Math.min(left, vw - pad - width))
+  const top = Math.min(rect.bottom + 6, Math.max(pad, vh - 160))
+  const maxHeight = Math.max(180, vh - top - pad)
+  return { left: Math.round(left), top: Math.round(top), maxHeight }
+}
+
 export function BoardToolbar({
   board,
   groups,
   state,
   onChange,
   pins,
+  left,
+  showControls = true,
   showExpand,
   onExpandAll,
   onCollapseAll,
@@ -186,6 +223,8 @@ export function BoardToolbar({
   state: BoardFilterState
   onChange: (patch: Partial<BoardFilterState>) => void
   pins: Set<string>
+  left?: ReactNode
+  showControls?: boolean
   showExpand?: boolean
   onExpandAll?: () => void
   onCollapseAll?: () => void
@@ -193,6 +232,10 @@ export function BoardToolbar({
   const { t, lang } = useI18n()
   const toast = useToast()
   const en = lang === 'en'
+  const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<PanelPos | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popRef = useRef<HTMLDivElement | null>(null)
 
   const counts = useMemo(() => {
     let up = 0,
@@ -218,6 +261,92 @@ export function BoardToolbar({
     return [...set]
   }, [groups])
 
+  const activeChips = useMemo(() => {
+    const chips: { key: string; label: string; clear: () => void }[] = []
+    if (state.status !== 'all') {
+      chips.push({
+        key: 'status',
+        label: (en ? 'State: ' : '状态：') + (en ? statusLabels[state.status].en : statusLabels[state.status].zh),
+        clear: () => onChange({ status: 'all' }),
+      })
+    }
+    if (state.onlyPinned) {
+      chips.push({
+        key: 'pinned',
+        label: en ? 'Pinned only' : '仅看置顶',
+        clear: () => onChange({ onlyPinned: false }),
+      })
+    }
+    if (state.kind) {
+      chips.push({
+        key: 'kind',
+        label: (en ? 'Kind: ' : '类型：') + (kindName[state.kind] || state.kind),
+        clear: () => onChange({ kind: '' }),
+      })
+    }
+    if (state.sort !== 'severity') {
+      chips.push({
+        key: 'sort',
+        label: (en ? 'Sort: ' : '排序：') + (en ? sortLabels[state.sort].en : sortLabels[state.sort].zh),
+        clear: () => onChange({ sort: 'severity' }),
+      })
+    }
+    if (state.groupBy !== 'none') {
+      chips.push({
+        key: 'group',
+        label: (en ? 'Group: ' : '分组：') + (en ? groupLabels[state.groupBy].en : groupLabels[state.groupBy].zh),
+        clear: () => onChange({ groupBy: 'none' }),
+      })
+    }
+    return chips
+  }, [state.status, state.onlyPinned, state.kind, state.sort, state.groupBy, en, onChange])
+
+  const activeCount = activeChips.length
+
+  useEffect(() => {
+    if (!showControls && open) setOpen(false)
+  }, [showControls, open])
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return
+    setPos(placePopover(triggerRef.current))
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return
+      // Keep the Display popover open while interacting with a portaled SelectEnhancer menu.
+      if (target.closest('.lm-select-pop')) return
+      setOpen(false)
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
+      }
+    }
+    const sync = () => {
+      if (triggerRef.current) setPos(placePopover(triggerRef.current))
+    }
+    const dismiss = () => setOpen(false)
+    document.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', sync, { passive: true })
+    window.addEventListener('scroll', sync, { passive: true, capture: true })
+    window.addEventListener('hashchange', dismiss)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', sync)
+      window.removeEventListener('scroll', sync, true)
+      window.removeEventListener('hashchange', dismiss)
+    }
+  }, [open])
+
   const exportCSV = () => {
     const csv = buildCSV(
       ['ID', '名称', '层级', '状态', '类型', '24h可用率(%)', '7d可用率(%)', '30d可用率(%)', '响应(ms)', '主机', '监控项'],
@@ -237,15 +366,21 @@ export function BoardToolbar({
     )
     downloadText(safeFilename(board.name, 'csv'), csv, 'text/csv;charset=utf-8')
     toast.success(en ? 'CSV exported' : '已导出 CSV')
+    setOpen(false)
   }
 
   const exportJSON = () => {
     downloadText(
       safeFilename(board.name, 'json'),
-      JSON.stringify({ id: board.id, name: board.name, exportedAt: new Date().toISOString(), summary: board.summary, items: board.items }, null, 2),
+      JSON.stringify(
+        { id: board.id, name: board.name, exportedAt: new Date().toISOString(), summary: board.summary, items: board.items },
+        null,
+        2,
+      ),
       'application/json;charset=utf-8',
     )
     toast.success(en ? 'JSON exported' : '已导出 JSON')
+    setOpen(false)
   }
 
   const copyMarkdown = () => {
@@ -253,138 +388,257 @@ export function BoardToolbar({
       if (ok) toast.success(en ? 'Markdown summary copied' : '已复制 Markdown 状态摘要')
       else toast.error(en ? 'Copy failed' : '复制失败')
     })
+    setOpen(false)
   }
 
+  const portalRoot =
+    typeof document !== 'undefined'
+      ? document.fullscreenElement instanceof HTMLElement
+        ? document.fullscreenElement
+        : document.body
+      : null
+
   return (
-    <div className="lm-btool" role="region" aria-label={en ? 'Filter and sort services' : '筛选与排序服务'}>
-      <div className="lm-btool-left">
-        <div className="lm-btool-search">
-          <Glyph name="search" size={14} />
-          <input
-            className="lm-input"
-            type="search"
-            placeholder={t('boardFilterPlaceholder')}
-            aria-label={t('boardFilterPlaceholder')}
-            value={state.query}
-            onChange={(e) => onChange({ query: e.target.value })}
-          />
-        </div>
-        <div className="lm-btool-chips" role="group" aria-label={en ? 'Status filter' : '按状态筛选'}>
-          {(
-            [
-              ['all', en ? 'All' : '全部', counts.all],
-              ['down', en ? 'Down' : '异常', counts.down],
-              ['unknown', en ? 'Wait' : '等待', counts.unknown],
-              ['up', en ? 'Up' : '正常', counts.up],
-            ] as [StatusFilter, string, number][]
-          ).map(([id, label, count]) => (
+    <div className="lm-btool-wrap">
+      <div className="lm-btool" role="region" aria-label={en ? 'View, filter and sort services' : '视图、筛选与排序'}>
+        {left && <div className="lm-btool-views">{left}</div>}
+
+        {showControls && (
+          <div className="lm-btool-right">
+            <div className="lm-btool-search">
+              <Glyph name="search" size={14} />
+              <input
+                className="lm-input"
+                type="search"
+                placeholder={t('boardFilterPlaceholder')}
+                aria-label={t('boardFilterPlaceholder')}
+                value={state.query}
+                onChange={(e) => onChange({ query: e.target.value })}
+              />
+            </div>
+
+            {counts.down > 0 && (
+              <button
+                type="button"
+                className="lm-fchip"
+                data-tone="down"
+                aria-pressed={state.status === 'down'}
+                onClick={() => onChange({ status: state.status === 'down' ? 'all' : 'down' })}
+                title={en ? 'Toggle failing services only' : '一键只看异常服务'}
+              >
+                {en ? 'Down' : '异常'}
+                <span>{counts.down}</span>
+              </button>
+            )}
+
             <button
-              key={id}
+              ref={triggerRef}
               type="button"
-              className="lm-fchip"
-              data-tone={id === 'down' && count > 0 ? 'down' : id === 'unknown' && count > 0 ? 'warn' : undefined}
-              aria-pressed={state.status === id}
-              onClick={() => onChange({ status: id })}
+              className="lm-bdisp-btn"
+              data-active={open || activeCount > 0 ? 'true' : undefined}
+              aria-expanded={open}
+              aria-haspopup="dialog"
+              aria-label={en ? 'Display and filter options' : '筛选与显示选项'}
+              onClick={() => setOpen((prev) => !prev)}
             >
-              {label}
-              <span>{count}</span>
+              <Glyph name="settings" size={14} />
+              <span>{en ? 'Display' : '筛选与显示'}</span>
+              {activeCount > 0 && <b className="lm-bdisp-badge">{activeCount}</b>}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {showControls && activeChips.length > 0 && (
+        <div className="lm-bactive" role="region" aria-label={en ? 'Active filters' : '当前已启用筛选'}>
+          {activeChips.map((chip) => (
+            <button
+              key={chip.key}
+              type="button"
+              className="lm-bactive-chip"
+              onClick={chip.clear}
+              title={en ? 'Remove filter' : '取消此项'}
+            >
+              <span>{chip.label}</span>
+              <Glyph name="close" size={11} />
             </button>
           ))}
-          {counts.pinned > 0 && (
+          {(activeChips.length > 1 || !!state.query.trim()) && (
             <button
               type="button"
-              className="lm-fchip"
-              aria-pressed={state.onlyPinned}
-              onClick={() => onChange({ onlyPinned: !state.onlyPinned })}
+              className="lm-bactive-clear"
+              onClick={() => onChange(defaultBoardFilter)}
             >
-              <Glyph name="pin" size={12} />
-              {en ? 'Pinned' : '置顶'}
-              <span>{counts.pinned}</span>
+              {en ? 'Reset all' : '重置全部'}
             </button>
           )}
         </div>
-      </div>
+      )}
 
-      <div className="lm-btool-right">
-        {kinds.length > 1 && (
-          <select
-            className="lm-input lm-btool-sel"
-            data-filtered={state.kind ? 'true' : undefined}
-            aria-label={en ? 'Kind filter' : '按类型筛选'}
-            value={state.kind}
-            onChange={(e) => onChange({ kind: e.target.value })}
+      {open &&
+        pos &&
+        portalRoot &&
+        createPortal(
+          <div
+            ref={popRef}
+            className="lm-bdisp-pop"
+            role="dialog"
+            aria-label={en ? 'Display and filter options' : '筛选与显示选项'}
+            style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           >
-            <option value="">{en ? 'All kinds' : '全部类型'}</option>
-            {kinds.map((k) => (
-              <option key={k} value={k}>
-                {kindName[k] || k}
-              </option>
-            ))}
-          </select>
+            <div className="lm-bdisp-sec">
+              <span className="lm-bdisp-label">{en ? 'Status' : '状态'}</span>
+              <div className="lm-bdisp-chips" role="group" aria-label={en ? 'Status filter' : '按状态筛选'}>
+                {(
+                  [
+                    ['all', counts.all],
+                    ['down', counts.down],
+                    ['unknown', counts.unknown],
+                    ['up', counts.up],
+                  ] as [StatusFilter, number][]
+                ).map(([id, count]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="lm-fchip"
+                    data-tone={
+                      id === 'down' && count > 0 ? 'down' : id === 'unknown' && count > 0 ? 'warn' : undefined
+                    }
+                    aria-pressed={state.status === id}
+                    onClick={() => onChange({ status: id })}
+                  >
+                    {en ? statusLabels[id].en : statusLabels[id].zh}
+                    <span>{count}</span>
+                  </button>
+                ))}
+                {counts.pinned > 0 && (
+                  <button
+                    type="button"
+                    className="lm-fchip"
+                    aria-pressed={state.onlyPinned}
+                    onClick={() => onChange({ onlyPinned: !state.onlyPinned })}
+                  >
+                    <Glyph name="pin" size={12} />
+                    {en ? 'Pinned' : '置顶'}
+                    <span>{counts.pinned}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="lm-bdisp-grid">
+              {kinds.length > 1 && (
+                <label className="lm-bdisp-row">
+                  <span>{en ? 'Kind' : '类型'}</span>
+                  <select
+                    className="lm-input"
+                    aria-label={en ? 'Kind filter' : '按类型筛选'}
+                    value={state.kind}
+                    onChange={(e) => onChange({ kind: e.target.value })}
+                  >
+                    <option value="">{en ? 'All kinds' : '全部类型'}</option>
+                    {kinds.map((k) => (
+                      <option key={k} value={k}>
+                        {kindName[k] || k}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label className="lm-bdisp-row">
+                <span>{en ? 'Sort' : '排序'}</span>
+                <select
+                  className="lm-input"
+                  aria-label={en ? 'Sort services' : '排序方式'}
+                  value={state.sort}
+                  onChange={(e) => onChange({ sort: e.target.value as SortMode })}
+                >
+                  {(Object.keys(sortLabels) as SortMode[]).map((mode) => (
+                    <option key={mode} value={mode}>
+                      {en ? sortLabels[mode].en : sortLabels[mode].zh}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="lm-bdisp-row">
+                <span>{en ? 'Group' : '分组'}</span>
+                <select
+                  className="lm-input"
+                  aria-label={en ? 'Group services' : '分组方式'}
+                  value={state.groupBy}
+                  onChange={(e) => onChange({ groupBy: e.target.value as GroupByMode })}
+                >
+                  {(Object.keys(groupLabels) as GroupByMode[]).map((mode) => (
+                    <option key={mode} value={mode}>
+                      {en ? groupLabels[mode].en : groupLabels[mode].zh}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {showExpand && onExpandAll && onCollapseAll && (
+              <div className="lm-bdisp-sec">
+                <span className="lm-bdisp-label">{en ? 'Sub-services' : '子服务层级'}</span>
+                <div className="lm-bdisp-btns">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onExpandAll()
+                      setOpen(false)
+                    }}
+                  >
+                    {en ? 'Expand all' : '全部展开'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onCollapseAll()
+                      setOpen(false)
+                    }}
+                  >
+                    {en ? 'Collapse all' : '全部收起'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div className="lm-bdisp-sec">
+              <span className="lm-bdisp-label">{en ? 'Export snapshot' : '导出状态'}</span>
+              <div className="lm-bdisp-btns">
+                <button type="button" onClick={exportCSV}>
+                  <Glyph name="download" size={13} />
+                  CSV
+                </button>
+                <button type="button" onClick={exportJSON}>
+                  <Glyph name="download" size={13} />
+                  JSON
+                </button>
+                <button type="button" onClick={copyMarkdown}>
+                  <Glyph name="copy" size={13} />
+                  Markdown
+                </button>
+              </div>
+            </div>
+
+            {(activeCount > 0 || !!state.query.trim()) && (
+              <div className="lm-bdisp-foot">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(defaultBoardFilter)
+                    setOpen(false)
+                  }}
+                >
+                  {en ? 'Reset to default' : '恢复默认显示'}
+                </button>
+              </div>
+            )}
+          </div>,
+          portalRoot,
         )}
-        <select
-          className="lm-input lm-btool-sel"
-          data-filtered={state.sort !== 'severity' ? 'true' : undefined}
-          aria-label={en ? 'Sort services' : '排序方式'}
-          value={state.sort}
-          onChange={(e) => onChange({ sort: e.target.value as SortMode })}
-        >
-          <option value="severity">{en ? 'Sort: Severity' : '排序：异常优先'}</option>
-          <option value="name">{en ? 'Sort: Name' : '排序：名称 A→Z'}</option>
-          <option value="uptimeAsc">{en ? 'Sort: Uptime ↑' : '排序：可用率低→高'}</option>
-          <option value="uptimeDesc">{en ? 'Sort: Uptime ↓' : '排序：可用率高→低'}</option>
-          <option value="latencyDesc">{en ? 'Sort: Slowest' : '排序：响应慢→快'}</option>
-          <option value="checked">{en ? 'Sort: Last check' : '排序：最近检查'}</option>
-        </select>
-        <select
-          className="lm-input lm-btool-sel"
-          data-filtered={state.groupBy !== 'none' ? 'true' : undefined}
-          aria-label={en ? 'Group services' : '分组方式'}
-          value={state.groupBy}
-          onChange={(e) => onChange({ groupBy: e.target.value as GroupByMode })}
-        >
-          <option value="none">{en ? 'Group: None' : '分组：无'}</option>
-          <option value="role">{en ? 'Group: Role' : '分组：角色'}</option>
-          <option value="kind">{en ? 'Group: Kind' : '分组：类型'}</option>
-          <option value="status">{en ? 'Group: State' : '分组：状态'}</option>
-          <option value="host">{en ? 'Group: Host' : '分组：主机'}</option>
-        </select>
-        {(hasActiveBoardFilter(state) || state.sort !== 'severity' || state.groupBy !== 'none') && (
-          <button
-            type="button"
-            className="lm-btool-reset"
-            onClick={() => onChange(defaultBoardFilter)}
-            title={en ? 'Reset filters and sorting' : '重置全部筛选与排序'}
-          >
-            <Glyph name="close" size={12} />
-            {en ? 'Reset' : '重置'}
-          </button>
-        )}
-        {showExpand && onExpandAll && onCollapseAll && (
-          <>
-            <button type="button" className="lm-btn ghost small" onClick={onExpandAll}>
-              {en ? 'Expand' : '全部展开'}
-            </button>
-            <button type="button" className="lm-btn ghost small" onClick={onCollapseAll}>
-              {en ? 'Collapse' : '全部收起'}
-            </button>
-          </>
-        )}
-        <Menu label={en ? 'Export board' : '导出状态'}>
-          <button type="button" onClick={exportCSV}>
-            <Glyph name="download" size={15} />
-            {en ? 'Export CSV' : '导出 CSV 表格'}
-          </button>
-          <button type="button" onClick={exportJSON}>
-            <Glyph name="download" size={15} />
-            {en ? 'Export JSON' : '导出 JSON 数据'}
-          </button>
-          <button type="button" onClick={copyMarkdown}>
-            <Glyph name="copy" size={15} />
-            {en ? 'Copy Markdown report' : '复制 Markdown 摘要'}
-          </button>
-        </Menu>
-      </div>
     </div>
   )
 }
