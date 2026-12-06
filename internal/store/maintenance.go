@@ -12,8 +12,19 @@ import (
 	"github.com/LFenX/lg-monitor/internal/config"
 )
 
-// jobEventRetention is how long batch job events are kept.
-const jobEventRetention = 400 * 24 * time.Hour
+const (
+	// jobEventRetention is how long batch job events are kept.
+	jobEventRetention = 400 * 24 * time.Hour
+	// idleNetworkCleanupInterval throttles legacy 0/0 adapter scans to once a day once caught up.
+	idleNetworkCleanupInterval = 24 * time.Hour
+	// autoInventorySnapshotKeep retains recent full inventory snapshots while inventory_current and
+	// inventory_changes keep the live baseline and complete diff history.
+	autoInventorySnapshotKeep = 6 * time.Hour
+	// autoVacuumCooldown prevents repeated full-database VACUUM cycles under steady churn.
+	autoVacuumCooldown = 30 * time.Minute
+	autoVacuumMinFree  = 2048 // ~8 MiB at 4 KiB pages (when >= 20% of DB)
+	autoVacuumHardFree = 8192 // ~32 MiB at 4 KiB pages (regardless of ratio)
+)
 
 func (s *Store) SetRetention(policy config.Retention) error {
 	value, err := policy.Effective()
@@ -114,41 +125,151 @@ func (s *Store) MaintenanceStats() MaintenanceStats {
 	}
 }
 
-// autoVacuumIfBloated reclaims disk space when deleted rows leave >= 16 MiB (4096 pages) and >= 20% of
-// the database file, or >= 64 MiB (16384 pages) regardless of ratio, on the SQLite freelist,
-// throttled to at most once every 30 minutes.
+// autoVacuumIfBloated shrinks oversized physical WAL files and reclaims SQLite freelist pages when
+// deleted rows leave >= 8 MiB (2048 pages) and >= 20% of the database file, or >= 32 MiB (8192 pages)
+// regardless of ratio, throttled to at most once every 30 minutes.
 func (s *Store) autoVacuumIfBloated(ctx context.Context) {
+	if !s.vacuuming.CompareAndSwap(false, true) {
+		return
+	}
+	defer s.vacuuming.Store(false)
+
+	if s.walFileSize() >= walTruncateBytes {
+		walCtx, cancel := context.WithTimeout(ctx, time.Minute)
+		_ = s.truncateWALWithRetry(walCtx)
+		cancel()
+	}
+
 	now := s.now().UnixMilli()
 	s.rollupMu.Lock()
-	if now-s.lastVacuum < int64(30*time.Minute/time.Millisecond) {
+	if s.lastVacuum > 0 && now-s.lastVacuum < int64(autoVacuumCooldown/time.Millisecond) {
 		s.rollupMu.Unlock()
 		return
 	}
 	s.rollupMu.Unlock()
 
-	var pages, free int64
-	if err := s.maintenanceView.db.QueryRowContext(ctx, `SELECT (SELECT page_count FROM pragma_page_count()), (SELECT freelist_count FROM pragma_freelist_count())`).Scan(&pages, &free); err != nil {
+	var pages, free, pageSize int64
+	if err := s.maintenanceView.db.QueryRowContext(ctx, `SELECT (SELECT page_count FROM pragma_page_count()), (SELECT freelist_count FROM pragma_freelist_count()), (SELECT page_size FROM pragma_page_size())`).Scan(&pages, &free, &pageSize); err != nil {
 		return
 	}
-	if !(free >= 4096 && free*5 >= pages) && free < 16384 {
+	if !(free >= autoVacuumMinFree && free*5 >= pages) && free < autoVacuumHardFree {
 		return
 	}
 	s.rollupMu.Lock()
 	s.lastVacuum = now
 	s.rollupMu.Unlock()
 
-	vacCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	timeout := 5 * time.Minute
+	if pages*pageSize > 512*1024*1024 {
+		timeout = 8 * time.Minute
+	}
+	vacCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	_ = s.Checkpoint(vacCtx, "PASSIVE")
 	if err := s.rawMaintenanceOperation(vacCtx, func(ctx context.Context, db *sql.DB) error {
 		_, err := db.ExecContext(ctx, "VACUUM")
 		return err
 	}); err == nil {
-		s.truncateWALWithRetry(vacCtx)
-		s.logger.Info("Reclaimed bloated database freelist pages", "pagesBefore", pages, "freelistPages", free)
+		_ = s.truncateWALWithRetry(vacCtx)
+		s.logger.Info("Reclaimed bloated database freelist pages", "pagesBefore", pages, "freelistPages", free, "reclaimedBytes", free*pageSize)
 	} else if ctx.Err() == nil {
 		s.logger.Warn("Automatic database vacuum did not complete; will retry later", "pages", pages, "freelistPages", free, "error", err)
 	}
+}
+
+// AutoCleanBloated runs safe, bounded background reclamation: legacy 0/0 idle-adapter pruning,
+// redundant old inventory snapshot trimming, archive TTL + disk-budget enforcement, physical WAL
+// truncation, and freelist VACUUM when bloated. It returns the net byte reduction across lgmon.db*.
+func (s *Store) AutoCleanBloated(ctx context.Context) (int64, error) {
+	before := s.dbFilesSize()
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-s.stopping:
+		return 0, s.stoppedError()
+	case s.maintenanceGate <- struct{}{}:
+		func() {
+			defer func() { <-s.maintenanceGate }()
+			idleCtx, cancelIdle := context.WithTimeout(ctx, 30*time.Second)
+			_ = s.purgeLegacyIdleNetworkMetrics(idleCtx, false)
+			cancelIdle()
+
+			snapCtx, cancelSnap := context.WithTimeout(ctx, 15*time.Second)
+			_ = s.trimOldInventorySnapshots(snapCtx, s.now().UnixMilli())
+			cancelSnap()
+
+			s.retentionMu.RLock()
+			archiveTTL := s.retention.Archive
+			s.retentionMu.RUnlock()
+			archCtx, cancelArch := context.WithTimeout(ctx, 15*time.Second)
+			_ = s.cleanExpiredArchives(archCtx, archiveTTL, s.now().UnixMilli())
+			cancelArch()
+		}()
+	}
+	s.autoVacuumIfBloated(ctx)
+	after := s.dbFilesSize()
+	if before > after {
+		return before - after, nil
+	}
+	return 0, nil
+}
+
+// purgeLegacyIdleNetworkMetrics deletes permanently idle 0/0 virtual network adapter rows recorded by
+// older lgmon versions so they neither bloat lgmon.db nor get archived into data/archives.
+func (s *Store) purgeLegacyIdleNetworkMetrics(ctx context.Context, force bool) error {
+	now := s.now().UnixMilli()
+	if !force {
+		s.rollupMu.Lock()
+		recent := s.lastIdleNetClean > 0 && now-s.lastIdleNetClean < int64(idleNetworkCleanupInterval/time.Millisecond)
+		s.rollupMu.Unlock()
+		if recent {
+			return nil
+		}
+	}
+	var totalDeleted int64
+	deleted, err := s.maintenanceBatchesCount(ctx, `DELETE FROM network_metrics WHERE rowid IN (SELECT rowid FROM network_metrics WHERE bytes_sent=0 AND bytes_received=0 AND send_bytes_per_sec=0 AND receive_bytes_per_sec=0 LIMIT 5000)`)
+	totalDeleted += deleted
+	if err != nil {
+		return err
+	}
+	for _, table := range []string{"metric_minute", "metric_hour"} {
+		type idleAdapter struct{ collector, resource string }
+		var adapters []idleAdapter
+		rows, qErr := s.maintenanceView.db.QueryContext(ctx, `SELECT collector_id, resource FROM `+table+` WHERE source_table='network_metrics' GROUP BY collector_id, resource HAVING max(max_value)=0 AND min(max_value)=0 AND max(sum_value)=0 AND min(sum_value)=0`)
+		if qErr != nil {
+			return qErr
+		}
+		for rows.Next() {
+			var a idleAdapter
+			if scanErr := rows.Scan(&a.collector, &a.resource); scanErr == nil {
+				adapters = append(adapters, a)
+			}
+		}
+		iterErr := rows.Err()
+		_ = rows.Close()
+		if iterErr != nil {
+			return iterErr
+		}
+		for _, a := range adapters {
+			n, delErr := s.maintenanceBatchesCount(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT rowid FROM `+table+` WHERE source_table='network_metrics' AND collector_id=? AND resource=? AND sum_value=0 AND max_value=0 LIMIT 5000)`, a.collector, a.resource)
+			totalDeleted += n
+			if delErr != nil {
+				return delErr
+			}
+		}
+	}
+	s.rollupMu.Lock()
+	s.lastIdleNetClean = now
+	s.rollupMu.Unlock()
+	if totalDeleted > 0 {
+		s.logger.Info("Purged legacy idle network adapter metrics", "deletedRows", totalDeleted)
+	}
+	return nil
+}
+
+func (s *Store) trimOldInventorySnapshots(ctx context.Context, now int64) error {
+	invCutoff := now - int64(autoInventorySnapshotKeep/time.Millisecond)
+	return s.maintenanceBatches(ctx, `DELETE FROM inventory_snapshots WHERE rowid IN (SELECT s.rowid FROM inventory_snapshots s WHERE s.ts<? AND s.ts<(SELECT max(l.ts) FROM inventory_snapshots l WHERE l.collector_id=s.collector_id AND l.kind=s.kind AND l.scope=s.scope) LIMIT 5000)`, invCutoff)
 }
 
 func (s *Store) truncateWALWithRetry(ctx context.Context) error {
@@ -173,15 +294,15 @@ func (s *Store) truncateWALWithRetry(ctx context.Context) error {
 	return lastErr
 }
 
-// Compact prunes expired samples, trims bulky historical full-table inventory snapshots beyond 6 hours,
-// runs SQLite VACUUM on the writer connection, and truncates the WAL file.
+// Compact prunes expired samples, purges legacy idle 0/0 network adapter rows, trims bulky historical
+// full-table inventory snapshots beyond 6 hours, runs SQLite VACUUM on the writer connection, and truncates WAL.
 func (s *Store) Compact(ctx context.Context) error {
 	if err := s.Prune(ctx); err != nil {
 		s.logger.Warn("Pre-compact prune returned warning", "error", err)
 	}
+	_ = s.purgeLegacyIdleNetworkMetrics(ctx, true)
 	now := s.now().UnixMilli()
-	invCutoff := now - int64(6*time.Hour/time.Millisecond)
-	_ = s.maintenanceBatches(ctx, `DELETE FROM inventory_snapshots WHERE rowid IN (SELECT rowid FROM inventory_snapshots WHERE ts<? LIMIT 5000)`, invCutoff)
+	_ = s.trimOldInventorySnapshots(ctx, now)
 	_ = s.Checkpoint(ctx, "PASSIVE")
 	if err := s.rawMaintenanceOperation(ctx, func(ctx context.Context, db *sql.DB) error {
 		_, err := db.ExecContext(ctx, "VACUUM")
@@ -301,6 +422,12 @@ func (s *Store) commitAggregate(ctx context.Context, bucket aggregateBucket) err
 }
 
 func (s *Store) maintenanceBatches(ctx context.Context, query string, args ...any) error {
+	_, err := s.maintenanceBatchesCount(ctx, query, args...)
+	return err
+}
+
+func (s *Store) maintenanceBatchesCount(ctx context.Context, query string, args ...any) (int64, error) {
+	var total int64
 	for {
 		var affected int64
 		if err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -314,10 +441,11 @@ func (s *Store) maintenanceBatches(ctx context.Context, query string, args ...an
 			}
 			return nil
 		}); err != nil {
-			return err
+			return total, err
 		}
+		total += affected
 		if affected == 0 {
-			return nil
+			return total, nil
 		}
 	}
 }

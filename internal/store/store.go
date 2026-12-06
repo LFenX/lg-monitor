@@ -64,6 +64,7 @@ type request struct {
 }
 
 type Store struct {
+	path              string
 	db                *sql.DB
 	now               func() time.Time
 	clock             Clock
@@ -95,11 +96,14 @@ type Store struct {
 	rollupMu            sync.Mutex
 	lastRollup          int64
 	lastVacuum          int64
+	lastIdleNetClean    int64
 	lastPruneAt         int64
 	lastArchiveAt       int64
 	lastArchivedRecords int
+	vacuuming           atomic.Bool
 	archiveDir          string
 	disableArchive      bool
+	maxArchiveBytes     int64
 	// checkpointer copies the write-ahead log into the database file off the writer's path; see checkpoint.go.
 	checkpointer   *sql.DB
 	checkpointStop chan struct{}
@@ -144,7 +148,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	// The writer never checkpoints at commit time; checkpointLoop does it on its own connection.
 	// NORMAL synchronous in WAL mode avoids per-commit fsync stalls while remaining safe on process crash,
 	// and journal_size_limit keeps the WAL file from staying gigabytes wide after a busy burst.
-	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-16000)", "temp_store(MEMORY)", "journal_size_limit(33554432)"}, "_txlock": {"immediate"}}
+	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-16000)", "temp_store(MEMORY)", "journal_size_limit(16777216)"}, "_txlock": {"immediate"}}
 	uri.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
@@ -175,7 +179,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	cpURI := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-1000)", "journal_size_limit(33554432)"}}.Encode()}
+	cpURI := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-1000)", "journal_size_limit(16777216)"}}.Encode()}
 	checkpointer, err := openCheckpointer(ctx, cpURI.String())
 	if err != nil {
 		view.Close()
@@ -187,9 +191,9 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		archiveDir = filepath.Join(filepath.Dir(path), "archives")
 	}
 	maintenanceCtx, cancel := context.WithCancel(context.Background())
-	s := &Store{db: db, now: options.Now, clock: options.Clock, requests: make(chan request, 2048), stopping: make(chan struct{}), done: make(chan struct{}), logger: options.Logger, maxPending: options.MaxPending,
+	s := &Store{path: path, db: db, now: options.Now, clock: options.Clock, requests: make(chan request, 2048), stopping: make(chan struct{}), done: make(chan struct{}), logger: options.Logger, maxPending: options.MaxPending,
 		maintenance: make(chan request, 1), maintenanceGate: make(chan struct{}, 1), maintenanceDone: make(chan struct{}), maintenanceCancel: cancel, maintenanceView: view, aggregates: sqliteAggregates{db: view.db}, retention: retention, ruleErrorChanges: make(chan struct{}, 1), tasksArrived: make(chan struct{}, 1),
-		archiveDir: archiveDir, disableArchive: options.DisableArchive,
+		archiveDir: archiveDir, disableArchive: options.DisableArchive, maxArchiveBytes: defaultMaxArchiveBytes,
 		checkpointer: checkpointer, checkpointStop: make(chan struct{}), checkpointDone: make(chan struct{})}
 	flushTicker := s.clock.NewTicker(500 * time.Millisecond)
 	go s.writeLoop(flushTicker)

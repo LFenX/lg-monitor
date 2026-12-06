@@ -24,11 +24,12 @@ import (
 )
 
 const (
-	archiveFormatVersion = 1
-	archiveDefaultLimit  = 500
-	archiveMaxLimit      = 5000
-	archiveBatchLimit    = 10000
-	archiveOrphanMaxAge  = time.Hour
+	archiveFormatVersion   = 1
+	archiveDefaultLimit    = 500
+	archiveMaxLimit        = 5000
+	archiveBatchLimit      = 10000
+	archiveOrphanMaxAge    = time.Hour
+	defaultMaxArchiveBytes = 512 * 1024 * 1024
 )
 
 // ArchiveRecord preserves one expired online database row losslessly in compressed archives.
@@ -811,6 +812,18 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 		}
 		return err
 	}
+	type keptChunk struct {
+		day      string
+		id       string
+		maxTS    int64
+		size     int64
+		dayDir   string
+		gzPath   string
+		metaPath string
+	}
+	var kept []keptChunk
+	var totalBytes int64
+	newestDay := ""
 	for _, dayEntry := range entries {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -840,7 +853,27 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 				}
 				_ = os.Remove(metaPath)
 			} else if pathErr == nil {
-				referenced[filepath.Clean(gzPath)] = true
+				cleanGZ := filepath.Clean(gzPath)
+				referenced[cleanGZ] = true
+				size := meta.CompressedBytes
+				if size <= 0 {
+					if info, statErr := os.Stat(cleanGZ); statErr == nil {
+						size = info.Size()
+					}
+				}
+				kept = append(kept, keptChunk{
+					day:      dayEntry.Name(),
+					id:       meta.ID,
+					maxTS:    meta.MaxTS,
+					size:     size,
+					dayDir:   dayDir,
+					gzPath:   cleanGZ,
+					metaPath: metaPath,
+				})
+				totalBytes += size
+				if dayEntry.Name() > newestDay {
+					newestDay = dayEntry.Name()
+				}
 			}
 		}
 		// Clean orphan .jsonl.gz files left behind by interrupted commits (only after 1 hour).
@@ -859,6 +892,46 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 		}
 		if remaining, err := os.ReadDir(dayDir); err == nil && len(remaining) == 0 {
 			_ = os.Remove(dayDir)
+		}
+	}
+
+	// Enforce a total compressed archive disk budget by evicting oldest historical chunks first,
+	// always preserving the most recent archive day so fresh archives are not immediately dropped.
+	budget := s.maxArchiveBytes
+	if budget > 0 && totalBytes > budget && len(kept) > 1 {
+		sort.Slice(kept, func(i, j int) bool {
+			if kept[i].maxTS != kept[j].maxTS {
+				return kept[i].maxTS < kept[j].maxTS
+			}
+			if kept[i].day != kept[j].day {
+				return kept[i].day < kept[j].day
+			}
+			return kept[i].id < kept[j].id
+		})
+		var evicted int
+		var freed int64
+		touchedDirs := make(map[string]bool)
+		for _, chunk := range kept {
+			if totalBytes <= budget || ctx.Err() != nil {
+				break
+			}
+			if chunk.day == newestDay {
+				continue
+			}
+			_ = os.Remove(chunk.gzPath)
+			_ = os.Remove(chunk.metaPath)
+			totalBytes -= chunk.size
+			freed += chunk.size
+			evicted++
+			touchedDirs[chunk.dayDir] = true
+		}
+		for dir := range touchedDirs {
+			if remaining, err := os.ReadDir(dir); err == nil && len(remaining) == 0 {
+				_ = os.Remove(dir)
+			}
+		}
+		if evicted > 0 {
+			s.logger.Info("Pruned oldest archive chunks to stay within disk budget", "evictedChunks", evicted, "freedBytes", freed, "remainingBytes", totalBytes, "budgetBytes", budget)
 		}
 	}
 	return nil

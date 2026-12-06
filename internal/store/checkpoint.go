@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -32,37 +33,82 @@ func openCheckpointer(ctx context.Context, uri string) (*sql.DB, error) {
 	return db, nil
 }
 
-// walTruncatePages is the size (~32 MiB at 4 KiB pages) at which a clean passive checkpoint also
-// truncates the WAL file so an idle disk never stays pinned to a multi-hundred-megabyte log.
-const walTruncatePages = 8192
+// walTruncatePages is the size (~16 MiB at 4 KiB pages) at which a checkpoint also truncates
+// the WAL file so an idle disk never stays pinned to a multi-hundred-megabyte log.
+const (
+	walTruncatePages       = 4096
+	walTruncateBytes int64 = walTruncatePages * 4096
+)
+
+func (s *Store) walFileSize() int64 {
+	if s.path == "" {
+		return 0
+	}
+	info, err := os.Stat(s.path + "-wal")
+	if err != nil || info.IsDir() {
+		return 0
+	}
+	return info.Size()
+}
+
+func (s *Store) dbFilesSize() int64 {
+	if s.path == "" {
+		return 0
+	}
+	var total int64
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if info, err := os.Stat(s.path + suffix); err == nil && !info.IsDir() {
+			total += info.Size()
+		}
+	}
+	return total
+}
+
+func (s *Store) checkpointAndTruncateIfOversized(ctx context.Context) {
+	busy, logPages, copied, err := s.checkpointStats(ctx, "PASSIVE")
+	if err != nil {
+		s.logger.Warn("Database checkpoint failed; retrying later", "error", err)
+		return
+	}
+	// SQLite PASSIVE checkpoints wrap logical logPages back to 1 without shrinking the physical -wal file,
+	// so check on-disk WAL bytes in addition to logical frame count.
+	walBefore := s.walFileSize()
+	if logPages < walTruncatePages && walBefore < walTruncateBytes {
+		return
+	}
+	if busy == 0 && (logPages == 0 || copied == logPages) {
+		if _, _, _, err := s.checkpointStats(ctx, "TRUNCATE"); err != nil {
+			s.logger.Warn("Database WAL truncation failed; retrying later", "logPages", logPages, "walBytes", walBefore, "error", err)
+		} else if walAfter := s.walFileSize(); walBefore > walAfter && walBefore-walAfter >= 4*1024*1024 {
+			s.logger.Info("Truncated oversized database WAL file", "beforeBytes", walBefore, "afterBytes", walAfter)
+		}
+		return
+	}
+	if logPages >= walTruncatePages*2 || walBefore >= walTruncateBytes*2 {
+		// Transient readers can prevent a single passive pass from draining the WAL; run TRUNCATE
+		// (which honors busy_timeout) so the WAL file cannot stay bloated across upgrades or spikes.
+		if tBusy, tPages, tCopied, err := s.checkpointStats(ctx, "TRUNCATE"); err != nil || tBusy != 0 {
+			s.logger.Warn("Database WAL is large because active readers prevented full truncation", "logPages", logPages, "walBytes", walBefore, "copied", copied, "busy", busy, "truncateBusy", tBusy, "truncatePages", tPages, "truncateCopied", tCopied, "error", err)
+		} else if walAfter := s.walFileSize(); walBefore > walAfter && walBefore-walAfter >= 4*1024*1024 {
+			s.logger.Info("Truncated oversized database WAL file", "beforeBytes", walBefore, "afterBytes", walAfter)
+		}
+	}
+}
 
 // checkpointLoop keeps a wall-clock ticker of its own: it is housekeeping, not something tests step through.
 func (s *Store) checkpointLoop(ticker *time.Ticker) {
 	defer close(s.checkpointDone)
 	defer ticker.Stop()
+	// Reclaim a legacy oversized WAL file right after boot/upgrade instead of waiting for write activity.
+	if s.walFileSize() >= walTruncateBytes {
+		s.checkpointAndTruncateIfOversized(context.Background())
+	}
 	for {
 		select {
 		case <-s.checkpointStop:
 			return
 		case <-ticker.C:
-			busy, logPages, copied, err := s.checkpointStats(context.Background(), "PASSIVE")
-			if err != nil {
-				s.logger.Warn("Database checkpoint failed; retrying later", "error", err)
-				continue
-			}
-			if logPages >= walTruncatePages {
-				if busy == 0 && copied == logPages {
-					if _, _, _, err := s.checkpointStats(context.Background(), "TRUNCATE"); err != nil {
-						s.logger.Warn("Database WAL truncation failed; retrying later", "logPages", logPages, "error", err)
-					}
-				} else if logPages >= walTruncatePages*2 {
-					// Transient readers can prevent a single passive pass from draining the WAL; run TRUNCATE
-					// (which honors busy_timeout) so the WAL file cannot grow without bound.
-					if tBusy, tPages, tCopied, err := s.checkpointStats(context.Background(), "TRUNCATE"); err != nil || tBusy != 0 {
-						s.logger.Warn("Database WAL is large because active readers prevented full truncation", "logPages", logPages, "copied", copied, "busy", busy, "truncateBusy", tBusy, "truncatePages", tPages, "truncateCopied", tCopied, "error", err)
-					}
-				}
-			}
+			s.checkpointAndTruncateIfOversized(context.Background())
 		}
 	}
 }
