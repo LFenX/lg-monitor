@@ -309,6 +309,7 @@ export function BoardToolbar({
         {kinds.length > 1 && (
           <select
             className="lm-input lm-btool-sel"
+            data-filtered={state.kind ? 'true' : undefined}
             aria-label={en ? 'Kind filter' : '按类型筛选'}
             value={state.kind}
             onChange={(e) => onChange({ kind: e.target.value })}
@@ -323,6 +324,7 @@ export function BoardToolbar({
         )}
         <select
           className="lm-input lm-btool-sel"
+          data-filtered={state.sort !== 'severity' ? 'true' : undefined}
           aria-label={en ? 'Sort services' : '排序方式'}
           value={state.sort}
           onChange={(e) => onChange({ sort: e.target.value as SortMode })}
@@ -336,6 +338,7 @@ export function BoardToolbar({
         </select>
         <select
           className="lm-input lm-btool-sel"
+          data-filtered={state.groupBy !== 'none' ? 'true' : undefined}
           aria-label={en ? 'Group services' : '分组方式'}
           value={state.groupBy}
           onChange={(e) => onChange({ groupBy: e.target.value as GroupByMode })}
@@ -346,6 +349,17 @@ export function BoardToolbar({
           <option value="status">{en ? 'Group: State' : '分组：状态'}</option>
           <option value="host">{en ? 'Group: Host' : '分组：主机'}</option>
         </select>
+        {(hasActiveBoardFilter(state) || state.sort !== 'severity' || state.groupBy !== 'none') && (
+          <button
+            type="button"
+            className="lm-btool-reset"
+            onClick={() => onChange(defaultBoardFilter)}
+            title={en ? 'Reset filters and sorting' : '重置全部筛选与排序'}
+          >
+            <Glyph name="close" size={12} />
+            {en ? 'Reset' : '重置'}
+          </button>
+        )}
         {showExpand && onExpandAll && onCollapseAll && (
           <>
             <button type="button" className="lm-btn ghost small" onClick={onExpandAll}>

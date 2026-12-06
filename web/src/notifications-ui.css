@@ -166,21 +166,25 @@
 
 .lm-bell-badge {
   position: absolute;
-  top: 2px;
-  right: 1px;
-  min-width: 15px;
-  height: 15px;
+  top: 0;
+  right: 0;
+  transform: translate(22%, -20%);
+  min-width: 14px;
+  height: 14px;
   padding: 0 3.5px;
   border-radius: 999px;
   background: var(--down);
   color: #fff;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
-  line-height: 15px;
+  line-height: 14px;
   text-align: center;
   font-variant-numeric: tabular-nums;
   pointer-events: none;
   box-shadow: 0 0 0 1.5px var(--side);
+}
+.lm-top .lm-bell-badge {
+  box-shadow: 0 0 0 1.5px var(--bg);
 }
 
 .lm-bell-badge[data-paused='true'] {

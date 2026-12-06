@@ -172,6 +172,7 @@
 .lm-mtile {
   position: relative;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 10px 11px;
   border: 1px solid var(--line);
@@ -266,6 +267,7 @@
 
 .lm-mcard {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 13px 15px;
   border: 1px solid var(--line);
@@ -275,6 +277,18 @@
   text-decoration: none;
   transition: border-color 0.14s, box-shadow 0.14s, transform 0.14s;
   min-width: 0;
+  overflow: hidden;
+}
+.lm-mcard .lm-beats {
+  width: 100%;
+  max-width: 100%;
+  gap: 2px;
+  justify-content: stretch;
+}
+.lm-mcard .lm-beats i {
+  width: auto;
+  flex: 1 1 0;
+  min-width: 1px;
 }
 .lm-mcard:hover {
   border-color: var(--line-2);

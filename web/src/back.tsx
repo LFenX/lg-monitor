@@ -78,8 +78,16 @@ export function BackBar() {
   const { boardList, monitors, remoteBoards } = useApp()
   const { trail, back } = useTrail()
   const here = clean(window.location.hash)
+  const firstBoard = boardList[0]?.id
   const target = trail[trail.length - 1] || parentOf(here)
-  if (!target || target === here || here === '#/' || here.startsWith('#/start')) return null
+  if (
+    !target ||
+    target === here ||
+    here === '#/' ||
+    (firstBoard && here === '#/boards/' + encodeURIComponent(firstBoard)) ||
+    here.startsWith('#/start')
+  )
+    return null
   const name = (hash: string) => {
     const [section, first, second, third, fourth] = hash.slice(2).split('/').map(decodeURIComponent)
     if (!section) return boardList[0]?.name || '面板'

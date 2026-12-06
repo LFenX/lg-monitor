@@ -194,6 +194,18 @@ export function GlobalPauseBar() {
   )
 }
 
+const TIME_SLOTS: string[] = Array.from({ length: 48 }, (_, i) => {
+  const hh = String(Math.floor(i / 2)).padStart(2, '0')
+  const mm = i % 2 === 0 ? '00' : '30'
+  return `${hh}:${mm}`
+})
+
+function timeOptionsWith(current: string): string[] {
+  const val = current.trim()
+  if (!val || TIME_SLOTS.includes(val)) return TIME_SLOTS
+  return [...TIME_SLOTS, val].sort()
+}
+
 type PreviewSample = 'critical' | 'batch' | 'resolved'
 
 type ToastDraft = {
@@ -464,7 +476,10 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           opacity: draft.enabled ? 1 : 0.58,
         }}
       >
-        <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}>
+        <label
+          className="lm-nt-quiet-head"
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}
+        >
           <span>
             <strong style={{ display: 'block', fontSize: 13 }}>夜间免打扰时段（Quiet Hours）</strong>
             <small style={{ fontSize: 11.5, color: 'var(--muted)' }}>
@@ -483,23 +498,33 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           <div className="lm-nt-grid">
             <label className="lm-nt-field">
               <span>开始时间</span>
-              <input
-                type="time"
+              <select
                 className="lm-input"
                 value={draft.quietStart}
                 disabled={guest || !draft.enabled}
                 onChange={(e) => patch({ quietStart: e.target.value })}
-              />
+              >
+                {timeOptionsWith(draft.quietStart).map((slot) => (
+                  <option key={slot} value={slot}>
+                    {slot}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="lm-nt-field">
               <span>结束时间</span>
-              <input
-                type="time"
+              <select
                 className="lm-input"
                 value={draft.quietEnd}
                 disabled={guest || !draft.enabled}
                 onChange={(e) => patch({ quietEnd: e.target.value })}
-              />
+              >
+                {timeOptionsWith(draft.quietEnd).map((slot) => (
+                  <option key={slot} value={slot}>
+                    {slot}
+                  </option>
+                ))}
+              </select>
             </label>
             <label className="lm-nt-field">
               <span>免打扰行为</span>
