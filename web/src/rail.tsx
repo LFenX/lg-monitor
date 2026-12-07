@@ -94,6 +94,7 @@ const toneOf = (state?: string): Tone =>
 export type RailPage = {
   href: string
   glyph: GlyphName
+  bohemia?: boolean
   label: string
   count?: number
   match: boolean

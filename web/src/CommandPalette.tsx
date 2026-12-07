@@ -98,6 +98,7 @@ export function CommandPalette({
 
     const pages: [string, string, IconName, string][] = [
       ['告警中心', '#/alerts', 'alert', 'alerts'],
+      ['波西米亚对话页', '#/assistant', 'sparkles', 'bohemia ai chat assistant 全屏 页面'],
       ...(!guest
         ? ([
             ['设备监控', '#/devices', 'server', 'devices cpu memory disk'],

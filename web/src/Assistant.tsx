@@ -8,9 +8,11 @@ import type { SavedChat } from './assistant-history'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { useGate } from './access'
 import { APIError, readEvents } from './api'
 import { assistantPrompt } from './AssistantSettings'
 import { BohemiaMark } from './bohemia'
+import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Avatar } from './avatar'
 import { CopyBox } from './kit'
@@ -51,30 +53,231 @@ type Turn = {
 const storageKey = 'lgmon-assistant-turns'
 const chatKey = 'lgmon-assistant-chat'
 
-/* What the assistant still needs, said as two steps with one place to do them. */
-function SetupCard({ status, close }: { status: AssistantStatus; close: () => void }) {
-  const { t } = useI18n()
+/* Streamlined inline key setup: paste DeepSeek key directly and start chatting; 百炼 is optional. */
+function SetupCard({
+  status,
+  close,
+  onSaved,
+}: {
+  status: AssistantStatus
+  close: () => void
+  onSaved: () => void
+}) {
+  const { api, guest } = useApp()
+  const { lang, t } = useI18n()
+  const en = lang === 'en'
+  const gate = useGate()
   const setup = useAgentSetup('all')
+  const [deepseekKey, setDeepseekKey] = useState('')
+  const [dashscopeKey, setDashscopeKey] = useState('')
+  const [region, setRegion] = useState<'beijing' | 'singapore'>(status.region || 'beijing')
+  const [showMore, setShowMore] = useState(status.deepseekKey && !status.dashscopeKey)
+  const [showDS, setShowDS] = useState(false)
+  const [showBL, setShowBL] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const submitQuick = () => {
+    const ds = deepseekKey.trim()
+    const bl = dashscopeKey.trim()
+    if (!ds && !bl) return
+    gate('config', '配置波西米亚', () => {
+      const body: Record<string, string> = {}
+      if (ds) body.deepseekKey = ds
+      if (bl) {
+        body.dashscopeKey = bl
+        body.region = region
+      }
+      setSaving(true)
+      setFeedback(null)
+      api
+        .request<AssistantStatus>('/assistant', { method: 'PUT', body: JSON.stringify(body) })
+        .then(() => {
+          setDeepseekKey('')
+          setDashscopeKey('')
+          setFeedback({
+            ok: true,
+            text: en ? 'Connected and ready to chat.' : '已验证并保存，可以开始对话了。',
+          })
+          onSaved()
+        })
+        .catch((err: unknown) =>
+          setFeedback({
+            ok: false,
+            text: err instanceof Error ? err.message : en ? 'Save failed' : '保存失败，请检查密钥',
+          }),
+        )
+        .finally(() => setSaving(false))
+    })
+  }
+
   return (
-    <div className="ai-hello">
+    <div className="ai-hello ai-hello-setup">
       <span className="ai-hello-mark">
         <BohemiaMark size={48} />
       </span>
       <h2>{t('aiSetupTitle')}</h2>
-      <p>{t('aiSetupBody')}</p>
+      <p>
+        {en
+          ? 'Paste your DeepSeek API key to start chatting immediately. Alibaba Bailian is optional for semantic doc search.'
+          : '只需粘贴 DeepSeek 的 API Key 即可立刻开聊；阿里云百炼为可选项，用于增强文档语义检索。'}
+      </p>
+
+      {!guest && (
+        <form
+          className="ai-quick-setup"
+          aria-label={en ? 'Quick API key setup' : '快速填入密钥'}
+          onSubmit={(event) => {
+            event.preventDefault()
+            submitQuick()
+          }}
+        >
+          {!status.deepseekKey && (
+            <div className="ai-qs-field">
+              <div className="ai-qs-head">
+                <label htmlFor="ai-qs-ds">
+                  DeepSeek API Key <em className="ai-qs-tag is-req">{en ? 'Required' : '必填'}</em>
+                </label>
+                <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">
+                  {en ? 'Get key ↗' : '去获取密钥 ↗'}
+                </a>
+              </div>
+              <div className="ai-key-wrap">
+                <input
+                  id="ai-qs-ds"
+                  className="lm-input"
+                  type={showDS ? 'text' : 'password'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  value={deepseekKey}
+                  onChange={(event) => setDeepseekKey(event.target.value)}
+                  placeholder={en ? 'Paste sk-... key' : '粘贴以 sk- 开头的 DeepSeek API Key'}
+                />
+                <button
+                  type="button"
+                  className="ai-key-eye"
+                  aria-label={showDS ? (en ? 'Hide key' : '隐藏密钥') : en ? 'Show key' : '显示密钥'}
+                  aria-pressed={showDS}
+                  onClick={() => setShowDS((v) => !v)}
+                >
+                  <Glyph name="eye" size={15} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!status.dashscopeKey && (
+            <div className="ai-qs-opt">
+              {!status.deepseekKey && (
+                <button
+                  type="button"
+                  className="ai-qs-toggle"
+                  aria-expanded={showMore}
+                  onClick={() => setShowMore((v) => !v)}
+                >
+                  <Glyph name="chevron" size={12} />
+                  <span>
+                    {en
+                      ? 'Optional: add Bailian key for vector doc search'
+                      : '可选：同时填写阿里云百炼密钥（增强文档语义检索）'}
+                  </span>
+                </button>
+              )}
+              {showMore && (
+                <div className="ai-qs-field">
+                  <div className="ai-qs-head">
+                    <label htmlFor="ai-qs-bl">
+                      {en ? 'Bailian API Key' : '阿里云百炼 API Key'}{' '}
+                      <em className="ai-qs-tag">{en ? 'Optional' : '可选'}</em>
+                    </label>
+                    <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noreferrer">
+                      {en ? 'Get key ↗' : '去获取密钥 ↗'}
+                    </a>
+                  </div>
+                  <div className="ai-key-wrap">
+                    <input
+                      id="ai-qs-bl"
+                      className="lm-input"
+                      type={showBL ? 'text' : 'password'}
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={dashscopeKey}
+                      onChange={(event) => setDashscopeKey(event.target.value)}
+                      placeholder={en ? 'Paste DashScope API Key' : '粘贴百炼控制台的 API Key（可留空）'}
+                    />
+                    <button
+                      type="button"
+                      className="ai-key-eye"
+                      aria-label={showBL ? (en ? 'Hide key' : '隐藏密钥') : en ? 'Show key' : '显示密钥'}
+                      aria-pressed={showBL}
+                      onClick={() => setShowBL((v) => !v)}
+                    >
+                      <Glyph name="eye" size={15} />
+                    </button>
+                  </div>
+                  <div className="ai-qs-region">
+                    <span>{en ? 'Region' : '地域'}</span>
+                    <div className="lm-seg" role="group" aria-label={en ? 'Bailian region' : '百炼地域'}>
+                      <button
+                        type="button"
+                        aria-pressed={region === 'beijing'}
+                        onClick={() => setRegion('beijing')}
+                      >
+                        {en ? 'Beijing' : '北京'}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={region === 'singapore'}
+                        onClick={() => setRegion('singapore')}
+                      >
+                        {en ? 'Singapore' : '新加坡'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {feedback && (
+            <p className={feedback.ok ? 'lm-ai-ok' : 'lm-error'} role={feedback.ok ? 'status' : 'alert'}>
+              {feedback.text}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="ai-qs-submit"
+            disabled={saving || (!deepseekKey.trim() && !dashscopeKey.trim())}
+          >
+            {saving
+              ? en
+                ? 'Testing & saving…'
+                : '正在验证并保存…'
+              : en
+                ? 'Verify & Start Chatting'
+                : '验证并开始对话'}
+          </button>
+        </form>
+      )}
+
       <ol className="ai-setup">
         <li data-done={status.deepseekKey || undefined}>
           <b>{t('aiDeepseekKey')}</b>
-          <span>{status.deepseekKey ? t('aiKeySaved') : t('aiDeepseekHint')}</span>
+          <span>
+            {status.deepseekKey ? t('aiKeySaved') : `${t('aiDeepseekHint')} · ${en ? 'Required' : '必填'}`}
+          </span>
         </li>
         <li data-done={status.dashscopeKey || undefined}>
           <b>{t('aiDashscopeKey')}</b>
-          <span>{status.dashscopeKey ? t('aiKeySaved') : t('aiDashscopeHint')}</span>
+          <span>
+            {status.dashscopeKey ? t('aiKeySaved') : `${t('aiDashscopeHint')} · ${en ? 'Optional' : '可选'}`}
+          </span>
         </li>
       </ol>
       {/* The panel would cover the form it points to, so it steps aside. */}
-      <a className="ai-resume" href="#/settings/assistant" onClick={close}>
-        <Icon name="settings" size={16} />
+      <a className="ai-resume is-subtle" href="#/settings/assistant" onClick={close}>
+        <Icon name="settings" size={15} />
         <span className="ai-resume-t">
           <b>{t('aiGoSettings')}</b>
         </span>
@@ -399,10 +602,21 @@ function Changes({ changes }: { changes: Change[] }) {
   )
 }
 
-export function Assistant({ close }: { close: () => void }) {
+export function Assistant({
+  close,
+  mode = 'panel',
+  onSwitchToPanel,
+}: {
+  close: () => void
+  mode?: 'panel' | 'page'
+  onSwitchToPanel?: () => void
+}) {
+  const isPage = mode === 'page'
   const { api, version, monitors = [], boardList = [], lan, remoteBoards = [], guest } = useApp()
   const { lang, t } = useI18n()
+  const en = lang === 'en'
   const frame = useFrame()
+  const [wsSideOpen, setWsSideOpen] = useState(false)
   // Starters are chosen when the panel opens and on "换一批"; they do not reshuffle while someone reads them.
   const [round, setRound] = useState(0)
   const starters = useMemo(
@@ -450,13 +664,13 @@ export function Assistant({ close }: { close: () => void }) {
     const done = turns.filter((turn) => turn.answer || turn.error)
     if (done.length) setChats(keepChat(chat, done))
   }, [turns, chat, busy])
-  // Follows the answer down as it grows, unless the reader has scrolled up to read something.
+  // Follows the answer down as it grows during a conversation; keep setup / welcome pinned to top.
   useLayoutEffect(() => {
     const element = list.current,
       inner = flow.current
     if (!element || !inner) return
     const follow = () => {
-      if (stick.current) element.scrollTop = element.scrollHeight
+      if (latest.current.length > 0 && stick.current) element.scrollTop = element.scrollHeight
     }
     follow()
     if (typeof ResizeObserver === 'undefined') return
@@ -464,10 +678,17 @@ export function Assistant({ close }: { close: () => void }) {
     observer.observe(inner)
     return () => observer.disconnect()
   }, [])
+  const configured = status.value?.configured
   useEffect(() => {
-    stick.current = true
-    if (list.current) list.current.scrollTop = list.current.scrollHeight
-  }, [turns.length])
+    if (!list.current) return
+    if (turns.length === 0) {
+      stick.current = false
+      list.current.scrollTop = 0
+    } else {
+      stick.current = true
+      list.current.scrollTop = list.current.scrollHeight
+    }
+  }, [turns.length, configured])
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
@@ -475,13 +696,13 @@ export function Assistant({ close }: { close: () => void }) {
     element.style.height = Math.min(132, element.scrollHeight) + 'px'
   }, [input])
   useEffect(() => {
+    if (isPage) return
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !busy && !document.querySelector('dialog[open]')) close()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [busy, close])
-  const configured = status.value?.configured
+  }, [isPage, busy, close])
   const [draft, setDraft] = useState('')
   useEffect(() => {
     // The search palette leaves a question here when the user picks "ask AI".
@@ -679,6 +900,393 @@ export function Assistant({ close }: { close: () => void }) {
       setTimeout(() => setCopied(-1), 1400)
     })
   }
+  const flushSession = () => {
+    try {
+      const done = latest.current.filter((turn) => turn.answer || turn.error)
+      sessionStorage.setItem(storageKey, JSON.stringify(done))
+      sessionStorage.setItem(chatKey, chat)
+      if (done.length) keepChat(chat, done)
+    } catch {
+      /* Ignore storage refusal. */
+    }
+  }
+  const startNewChat = () => {
+    pending.current?.abort()
+    setQueue([])
+    setTurns([])
+    setChat(newChatID())
+    setHistory(false)
+    setWsSideOpen(false)
+    field.current?.focus()
+  }
+  const pickSavedChat = (saved: SavedChat<Turn>) => {
+    pending.current?.abort()
+    setQueue([])
+    setTurns(restored(saved.turns))
+    setChat(saved.id)
+    setHistory(false)
+    setWsSideOpen(false)
+  }
+  const dropSavedChat = (id: string) => {
+    setChats(dropChat<Turn>(id))
+    if (id === chat) {
+      pending.current?.abort()
+      setTurns([])
+      setChat(newChatID())
+    }
+  }
+
+  const streamContent = (
+    <>
+      {status.value?.sharedBy && (
+        <p className="ai-shared" title={t('aiSharedModelTip')}>
+          <Avatar value={status.value.sharedBy.avatar} seed={status.value.sharedBy.name} size={20} />
+          <span>
+            {t('aiSharedModelLine', {
+              name: status.value.sharedBy.name,
+              model: status.value.sharedBy.model,
+            })}
+          </span>
+        </p>
+      )}
+      <div
+        className="ai-scroll"
+        ref={list}
+        onScroll={(event) => {
+          const element = event.currentTarget
+          stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+          setScrolled(element.scrollTop > 4)
+        }}
+      >
+        <div className="ai-flow" ref={flow}>
+          {status.value && !configured ? (
+            <SetupCard status={status.value} close={close} onSaved={status.reload} />
+          ) : !turns.length ? (
+            <div className="ai-hello">
+              <span className="ai-hello-mark">
+                <BohemiaMark size={56} />
+              </span>
+              <h2>{t('aiHelloTitle')}</h2>
+              <p>{guest ? t('aiHelloGuestBody') : t('aiHelloBody')}</p>
+              <div className="ai-starters" aria-label={t('aiStartersAria')}>
+                {starters.map((item) => (
+                  <button
+                    key={item.text}
+                    className={'st-' + item.tone}
+                    disabled={!configured}
+                    onClick={() => void send(item.text)}
+                  >
+                    <span className="ai-st-k">{item.kind}</span>
+                    <span className="ai-st-t">{item.text}</span>
+                  </button>
+                ))}
+              </div>
+              <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
+                <Icon name="refresh" size={13} />
+                {t('aiReroll')}
+              </button>
+              <p className="ai-note">{guest ? t('aiHelloGuestNote') : t('aiHelloNote')}</p>
+            </div>
+          ) : (
+            turns.map((turn, index) => {
+              const last = index === turns.length - 1
+              const live = busy && last
+              const before = turns[index - 1]
+              const pause = !before || turn.at - before.at > 30 * 60 * 1000
+              return (
+                <section className="ai-turn" key={index} aria-busy={live}>
+                  {pause && clock(turn.at) && (
+                    <div className="ai-when">
+                      <span>{clock(turn.at)}</span>
+                    </div>
+                  )}
+                  <div className="ai-q">
+                    <span>{turn.question}</span>
+                  </div>
+                  <div className="ai-a">
+                    <Steps turn={turn} live={live} />
+                    {turn.asks.map((ask) => (
+                      <AskCard key={ask.id} ask={ask} answer={(approve) => void answer(ask.id, approve)} />
+                    ))}
+                    {turn.answer && (
+                      <div className="ai-text">
+                        <Reply text={turn.answer} />
+                        {live && <i className="ai-caret" />}
+                      </div>
+                    )}
+                    <Changes changes={turn.changes} />
+                    {turn.error && (
+                      <div className="ai-error" role="alert">
+                        <Icon name="alert" size={16} />
+                        <span>{turn.error}</span>
+                        {last && !busy && turn.error !== t('aiStopped') && (
+                          <button onClick={() => void send(turn.question, turns.slice(0, -1))}>
+                            {t('aiRetry')}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {!live && turn.answer && !turn.error && (
+                      <div className="ai-acts">
+                        <button
+                          type="button"
+                          className="icon-button"
+                          title={copied === index ? t('copied') : t('copy')}
+                          aria-label={t('aiCopyAnswer')}
+                          onClick={() => copy(index, turn.answer)}
+                        >
+                          <Icon name={copied === index ? 'check' : 'copy'} size={15} />
+                        </button>
+                        {last && !busy && (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            title={t('aiRegenerate')}
+                            aria-label={t('aiRegenerate')}
+                            onClick={() => void send(turn.question, turns.slice(0, -1))}
+                          >
+                            <Icon name="refresh" size={15} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )
+            })
+          )}
+        </div>
+      </div>
+      <div className="ai-bottom">
+        {queue.length > 0 && (
+          <ul className="ai-queue" aria-label={t('aiQueueAria')}>
+            {queue.map((item, index) => (
+              <li key={index}>
+                <span>{item}</span>
+                <button
+                  aria-label={t('aiRemoveQueue')}
+                  onClick={() => setQueue((value) => value.filter((_, at) => at !== index))}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form
+          className="ai-compose"
+          onSubmit={(event) => {
+            event.preventDefault()
+            submit(false)
+          }}
+        >
+          <textarea
+            ref={field}
+            rows={1}
+            value={input}
+            maxLength={8000}
+            disabled={!configured}
+            placeholder={
+              configured
+                ? busy
+                  ? t('aiPlaceholderBusy')
+                  : turns.length
+                    ? t('aiPlaceholderFollow')
+                    : guest
+                      ? t('aiPlaceholderGuest')
+                      : t('aiPlaceholderFirst')
+                : t('aiPlaceholderSetup')
+            }
+            aria-label={t('aiInputAria')}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                submit(event.ctrlKey || event.metaKey)
+              }
+            }}
+          />
+          {busy && !input.trim() ? (
+            <button
+              type="button"
+              className="ai-send stop"
+              aria-label={t('aiStop')}
+              title={t('aiStop')}
+              onClick={() => pending.current?.abort()}
+            >
+              <Icon name="stop" size={14} />
+            </button>
+          ) : (
+            <button
+              className="ai-send"
+              aria-label={t('aiSend')}
+              title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
+              disabled={!configured || !input.trim()}
+            >
+              <Icon name="send" size={16} />
+            </button>
+          )}
+        </form>
+      </div>
+    </>
+  )
+
+  if (isPage) {
+    const ragHint = status.value?.dashscopeKey
+      ? en
+        ? 'Semantic doc search'
+        : '语义检索已开'
+      : status.value?.sharedBy
+        ? en
+          ? 'Shared model'
+          : '共享模型'
+        : en
+          ? 'Keyword doc search'
+          : '关键词检索'
+    return (
+      <section
+        className="ai-workspace"
+        data-side={wsSideOpen ? 'open' : undefined}
+        aria-label={t('bohemia')}
+      >
+        <div className="ai-ws-scrim" onClick={() => setWsSideOpen(false)} />
+        <aside className="ai-ws-side" aria-label={t('aiHistoryTitle')}>
+          <div className="ai-ws-side-top">
+            <button type="button" className="ai-ws-new" onClick={startNewChat}>
+              <Icon name="plus" size={15} />
+              <span>{t('aiNewChat')}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-button ai-ws-side-close"
+              aria-label={t('aiHistoryClose')}
+              onClick={() => setWsSideOpen(false)}
+            >
+              <Icon name="close" size={15} />
+            </button>
+          </div>
+          <div className="ai-ws-side-label">
+            <span>{t('aiHistoryTitle')}</span>
+            {chats.length > 0 && <small>{chats.length}</small>}
+          </div>
+          <div className="ai-ws-list">
+            {chats.length === 0 ? (
+              <p className="ai-ws-empty">{t('aiHistoryEmpty')}</p>
+            ) : (
+              <ul>
+                {chats.map((item) => (
+                  <li key={item.id} aria-current={item.id === chat ? 'true' : undefined}>
+                    <button type="button" className="ai-history-pick" onClick={() => pickSavedChat(item)}>
+                      <span className="ai-history-t">{item.title || t('aiHistoryUntitled')}</span>
+                      <small>
+                        {when(item.at, lang, t)} · {t('aiHistoryQuestions', { count: item.turns.length })}
+                      </small>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button ai-ws-drop"
+                      aria-label={item.title || t('aiHistoryUntitled')}
+                      title={en ? 'Delete conversation' : '删除对话'}
+                      onClick={() => dropSavedChat(item.id)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="ai-ws-foot">
+            {!guest && (
+              <a className="ai-ws-status" href="#/settings/assistant">
+                <i className="ai-ws-dot" data-ready={configured || undefined} aria-hidden="true" />
+                <span>
+                  <b>{configured ? status.value?.model || 'deepseek-chat' : en ? 'Setup API key' : '待配置密钥'}</b>
+                  <small>{configured ? ragHint : en ? 'Paste DeepSeek key' : '填 DeepSeek 密钥即可用'}</small>
+                </span>
+                <Icon name="settings" size={14} />
+              </a>
+            )}
+            {onSwitchToPanel && (
+              <button
+                type="button"
+                className="ai-ws-float-btn"
+                onClick={() => {
+                  flushSession()
+                  onSwitchToPanel()
+                }}
+              >
+                <Glyph name="minimize" size={14} />
+                <span>{en ? 'Switch to floating popup' : '切换为浮窗模式'}</span>
+              </button>
+            )}
+          </div>
+        </aside>
+
+        <div className="ai-ws-main ai-box" data-scrolled={scrolled || undefined}>
+          <header className={'ai-head ai-ws-head' + (busy ? ' busy' : '')}>
+            <button
+              type="button"
+              className="icon-button ai-ws-side-toggle"
+              aria-label={t('aiHistoryTitle')}
+              aria-expanded={wsSideOpen}
+              onClick={() => setWsSideOpen((v) => !v)}
+            >
+              <Icon name="clock" size={16} />
+            </button>
+            <BohemiaMark size={28} think={busy} />
+            <div className="ai-head-t">
+              <b>{t('bohemia')}</b>
+              <span className="ai-head-sub">
+                {guest ? t('bohemiaReadOnly') : configured ? `${subtitle} · ${ragHint}` : subtitle}
+              </span>
+            </div>
+            <div className="ai-head-r">
+              {!!turns.length && (
+                <button
+                  type="button"
+                  className="icon-button ai-ws-mob-new"
+                  title={t('aiNewChat')}
+                  aria-label={t('aiNewChat')}
+                  onClick={startNewChat}
+                >
+                  <Icon name="plus" size={16} />
+                </button>
+              )}
+              {onSwitchToPanel && (
+                <button
+                  type="button"
+                  className="ai-ws-pill-btn"
+                  title={en ? 'Return to board with floating popup' : '收起为右下角浮窗'}
+                  aria-label={en ? 'Floating mode' : '收为浮窗'}
+                  onClick={() => {
+                    flushSession()
+                    onSwitchToPanel()
+                  }}
+                >
+                  <Glyph name="minimize" size={14} />
+                  <span>{en ? 'Popup' : '收为浮窗'}</span>
+                </button>
+              )}
+              {!guest && (
+                <a
+                  className="icon-button"
+                  title={t('settings')}
+                  aria-label={t('aiSettingsAria')}
+                  href="#/settings/assistant"
+                >
+                  <Icon name="settings" size={16} />
+                </a>
+              )}
+            </div>
+            <i className="ai-head-line" aria-hidden="true" />
+          </header>
+          {streamContent}
+        </div>
+      </section>
+    )
+  }
+
   const placed = frame.frame
   return (
     <aside
@@ -727,16 +1335,23 @@ export function Assistant({ close }: { close: () => void }) {
                 className="icon-button"
                 title={t('aiNewChat')}
                 aria-label={t('aiNewChat')}
-                onClick={() => {
-                  pending.current?.abort()
-                  setTurns([])
-                  setChat(newChatID())
-                  setHistory(false)
-                }}
+                onClick={startNewChat}
               >
                 <Icon name="plus" size={17} />
               </button>
             )}
+            <a
+              className="icon-button"
+              href="#/assistant"
+              title={en ? 'Open full-page chat workspace' : '切换为页面对话模式'}
+              aria-label={en ? 'Page mode' : '页面模式'}
+              onClick={() => {
+                flushSession()
+                close()
+              }}
+            >
+              <Glyph name="sidebar" size={16} />
+            </a>
             {frame.desk && (
               <button
                 className="icon-button"
@@ -774,213 +1389,11 @@ export function Assistant({ close }: { close: () => void }) {
             chats={chats}
             current={chat}
             close={() => setHistory(false)}
-            pick={(saved) => {
-              pending.current?.abort()
-              setQueue([])
-              setTurns(restored(saved.turns))
-              setChat(saved.id)
-              setHistory(false)
-            }}
-            drop={(id) => {
-              setChats(dropChat<Turn>(id))
-              if (id === chat) {
-                pending.current?.abort()
-                setTurns([])
-                setChat(newChatID())
-              }
-            }}
+            pick={pickSavedChat}
+            drop={dropSavedChat}
           />
         )}
-        {status.value?.sharedBy && (
-          <p className="ai-shared" title={t('aiSharedModelTip')}>
-            <Avatar value={status.value.sharedBy.avatar} seed={status.value.sharedBy.name} size={20} />
-            <span>
-              {t('aiSharedModelLine', {
-                name: status.value.sharedBy.name,
-                model: status.value.sharedBy.model,
-              })}
-            </span>
-          </p>
-        )}
-        <div
-          className="ai-scroll"
-          ref={list}
-          onScroll={(event) => {
-            const element = event.currentTarget
-            stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
-            setScrolled(element.scrollTop > 4)
-          }}
-        >
-          <div className="ai-flow" ref={flow}>
-            {status.value && !configured ? (
-              <SetupCard status={status.value} close={close} />
-            ) : !turns.length ? (
-              <div className="ai-hello">
-                <span className="ai-hello-mark">
-                  <BohemiaMark size={56} />
-                </span>
-                <h2>{t('aiHelloTitle')}</h2>
-                <p>{guest ? t('aiHelloGuestBody') : t('aiHelloBody')}</p>
-                <div className="ai-starters" aria-label={t('aiStartersAria')}>
-                  {starters.map((item) => (
-                    <button
-                      key={item.text}
-                      className={'st-' + item.tone}
-                      disabled={!configured}
-                      onClick={() => void send(item.text)}
-                    >
-                      <span className="ai-st-k">{item.kind}</span>
-                      <span className="ai-st-t">{item.text}</span>
-                    </button>
-                  ))}
-                </div>
-                <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
-                  <Icon name="refresh" size={13} />
-                  {t('aiReroll')}
-                </button>
-                <p className="ai-note">{guest ? t('aiHelloGuestNote') : t('aiHelloNote')}</p>
-              </div>
-            ) : (
-              turns.map((turn, index) => {
-                const last = index === turns.length - 1
-                const live = busy && last
-                const before = turns[index - 1]
-                const pause = !before || turn.at - before.at > 30 * 60 * 1000
-                return (
-                  <section className="ai-turn" key={index} aria-busy={live}>
-                    {pause && clock(turn.at) && (
-                      <div className="ai-when">
-                        <span>{clock(turn.at)}</span>
-                      </div>
-                    )}
-                    <div className="ai-q">
-                      <span>{turn.question}</span>
-                    </div>
-                    <div className="ai-a">
-                      <Steps turn={turn} live={live} />
-                      {turn.asks.map((ask) => (
-                        <AskCard key={ask.id} ask={ask} answer={(approve) => void answer(ask.id, approve)} />
-                      ))}
-                      {turn.answer && (
-                        <div className="ai-text">
-                          <Reply text={turn.answer} />
-                          {live && <i className="ai-caret" />}
-                        </div>
-                      )}
-                      <Changes changes={turn.changes} />
-                      {turn.error && (
-                        <div className="ai-error" role="alert">
-                          <Icon name="alert" size={16} />
-                          <span>{turn.error}</span>
-                          {last && !busy && turn.error !== t('aiStopped') && (
-                            <button onClick={() => void send(turn.question, turns.slice(0, -1))}>
-                              {t('aiRetry')}
-                            </button>
-                          )}
-                        </div>
-                      )}
-                      {!live && turn.answer && !turn.error && (
-                        <div className="ai-acts">
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title={copied === index ? t('copied') : t('copy')}
-                            aria-label={t('aiCopyAnswer')}
-                            onClick={() => copy(index, turn.answer)}
-                          >
-                            <Icon name={copied === index ? 'check' : 'copy'} size={15} />
-                          </button>
-                          {last && !busy && (
-                            <button
-                              type="button"
-                              className="icon-button"
-                              title={t('aiRegenerate')}
-                              aria-label={t('aiRegenerate')}
-                              onClick={() => void send(turn.question, turns.slice(0, -1))}
-                            >
-                              <Icon name="refresh" size={15} />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  </section>
-                )
-              })
-            )}
-          </div>
-        </div>
-        <div className="ai-bottom">
-          {queue.length > 0 && (
-            <ul className="ai-queue" aria-label={t('aiQueueAria')}>
-              {queue.map((item, index) => (
-                <li key={index}>
-                  <span>{item}</span>
-                  <button
-                    aria-label={t('aiRemoveQueue')}
-                    onClick={() => setQueue((value) => value.filter((_, at) => at !== index))}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <form
-            className="ai-compose"
-            onSubmit={(event) => {
-              event.preventDefault()
-              submit(false)
-            }}
-          >
-            <textarea
-              ref={field}
-              rows={1}
-              value={input}
-              maxLength={8000}
-              disabled={!configured}
-              placeholder={
-                configured
-                  ? busy
-                    ? t('aiPlaceholderBusy')
-                    : turns.length
-                      ? t('aiPlaceholderFollow')
-                      : guest
-                        ? t('aiPlaceholderGuest')
-                        : t('aiPlaceholderFirst')
-                  : t('aiPlaceholderSetup')
-              }
-              aria-label={t('aiInputAria')}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                  event.preventDefault()
-                  submit(event.ctrlKey || event.metaKey)
-                }
-              }}
-            />
-            {busy && !input.trim() ? (
-              <button
-                type="button"
-                className="ai-send stop"
-                aria-label={t('aiStop')}
-                title={t('aiStop')}
-                onClick={() => pending.current?.abort()}
-              >
-                <Icon name="stop" size={14} />
-              </button>
-            ) : (
-              <button
-                className="ai-send"
-                aria-label={t('aiSend')}
-                title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
-                disabled={!configured || !input.trim()}
-              >
-                <Icon name="send" size={16} />
-              </button>
-            )}
-          </form>
-        </div>
+        {streamContent}
       </div>
       {frame.desk &&
         edges.map((edge) => (
@@ -994,4 +1407,8 @@ export function Assistant({ close }: { close: () => void }) {
         ))}
     </aside>
   )
+}
+
+export function AssistantPage({ openPanel }: { openPanel: () => void }) {
+  return <Assistant mode="page" close={() => {}} onSwitchToPanel={openPanel} />
 }

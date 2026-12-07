@@ -201,7 +201,7 @@ func psQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", 
 
 // sitePages are the pages 波西米亚 may open, with the names the chat shows for them.
 var sitePages = map[string]string{
-	"": "首页", "alerts": "告警", "views": "图表页", "lan": "内网",
+	"": "首页", "alerts": "告警", "assistant": "波西米亚对话页", "views": "图表页", "lan": "内网",
 	"settings": "设置 → 通用", "settings/general": "设置 → 通用", "settings/notifications": "设置 → 通知",
 	"settings/computers": "设置 → 电脑", "settings/agent": "设置 → Agent", "settings/assistant": "设置 → 波西米亚",
 	"settings/access": "设置 → 访问权限", "notifications": "通知渠道", "notifications/setup": "接入飞书",
@@ -262,6 +262,8 @@ func describePage(page *api.AssistantPage, monitors, boards map[string]string) s
 		}
 	case "alerts":
 		where = "告警页"
+	case "assistant":
+		where = "波西米亚对话页"
 	case "settings":
 		where = "设置"
 	case "views":

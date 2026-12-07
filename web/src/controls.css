@@ -587,6 +587,12 @@ details[open] > summary::before {
   max-width: 68ch;
 }
 
+.lm-head-remote .lm-lead.lm-remote-desc {
+  margin-top: 7px;
+  max-width: 78ch;
+  line-height: 1.55;
+}
+
 .lm-head .lm-actions {
   flex: none;
   flex-wrap: nowrap;
@@ -1616,7 +1622,7 @@ details[open] > summary::before {
   align-items: center;
   gap: 6px;
   height: 28px;
-  padding: 0 11px;
+  padding: 0 10px;
   border-radius: 8px;
   color: var(--text-2);
   font: 500 13px/1 var(--sans);
@@ -1628,7 +1634,8 @@ details[open] > summary::before {
     box-shadow 0.14s ease;
 }
 
-.lm-mb-item .lm-glyph {
+.lm-mb-item .lm-glyph,
+.lm-mb-item > .bh {
   color: var(--muted);
   flex: none;
   transition: color 0.14s ease;
@@ -1961,7 +1968,7 @@ details[open] > summary::before {
 
 .lm-mb-status-pills .lm-cloud-pill {
   width: auto;
-  max-width: 196px;
+  max-width: 184px;
   height: 30px;
   min-height: 30px;
   padding: 0 9px;
@@ -2205,7 +2212,8 @@ details[open] > summary::before {
 }
 
 .lm-menubar[data-compact='5'] .lm-brand .wordmark,
-.lm-menubar[data-compact='5'] .lm-mb-item .lm-glyph {
+.lm-menubar[data-compact='5'] .lm-mb-item .lm-glyph,
+.lm-menubar[data-compact='5'] .lm-mb-item > .bh {
   display: none;
 }
 

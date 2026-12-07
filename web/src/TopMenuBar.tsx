@@ -298,6 +298,13 @@ const SETTINGS_ITEMS: QuickItem[] = [
 
 const TOOL_ITEMS: QuickItem[] = [
   {
+    href: '#/assistant',
+    bohemia: true,
+    zh: '波西米亚对话页',
+    en: 'Bohemia Chat Page',
+    match: (h) => h === '#/assistant' || h.startsWith('#/assistant/'),
+  },
+  {
     href: '#/notifications',
     glyph: 'mail',
     zh: '通知渠道与记录',
@@ -637,7 +644,7 @@ export function TopMenuBar({
               className="lm-mb-item"
               aria-current={page.match ? 'page' : undefined}
             >
-              <Glyph name={page.glyph} size={15} />
+              {page.bohemia ? <BohemiaMark size={15} /> : <Glyph name={page.glyph} size={15} />}
               <span>{page.label}</span>
               {page.count ? (
                 <span className={'lm-mb-badge ' + (page.href === '#/alerts' ? 'is-bad' : 'is-accent')}>
@@ -803,7 +810,11 @@ export function TopMenuBar({
                   data-active={active ? 'true' : undefined}
                   onClick={() => setMenuOpen(false)}
                 >
-                  {item.glyph && <Glyph name={item.glyph} size={15} />}
+                  {item.bohemia ? (
+                    <BohemiaMark size={15} />
+                  ) : (
+                    item.glyph && <Glyph name={item.glyph} size={15} />
+                  )}
                   <span>{en ? item.en : item.zh}</span>
                   {active && <Glyph name="check" size={13} className="lm-mb-menu-check" />}
                 </a>

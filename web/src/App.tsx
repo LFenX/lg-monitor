@@ -85,6 +85,9 @@ const CommandPalette = lazy(() =>
   import('./CommandPalette').then((value) => ({ default: value.CommandPalette })),
 )
 const Assistant = lazy(() => import('./Assistant').then((value) => ({ default: value.Assistant })))
+const AssistantPage = lazy(() =>
+  import('./Assistant').then((value) => ({ default: value.AssistantPage })),
+)
 const Explore = lazy(() => import('./Explore').then((value) => ({ default: value.Explore })))
 const Connect = lazy(() => import('./Connect').then((value) => ({ default: value.Connect })))
 const Alerts = lazy(() => import('./Alerts').then((value) => ({ default: value.Alerts })))
@@ -434,9 +437,13 @@ function Shell({
     [drawer, setDrawer] = useState(false),
     [creating, setCreating] = useState(false)
   const chordRef = useRef<{ key: string; at: number } | null>(null)
+  const lastNonAssistantRef = useRef('#/')
   useEffect(() => {
     window.scrollTo(0, 0)
     setDrawer(false)
+    if (hash && !hash.startsWith('#/assistant') && !hash.startsWith('#/start')) {
+      lastNonAssistantRef.current = hash
+    }
   }, [hash])
   useEffect(() => {
     const change = () => setHash(window.location.hash || '#/')
@@ -451,6 +458,12 @@ function Shell({
       }),
     [],
   )
+  const switchAssistantToPanel = useCallback(() => {
+    store('lgmon-assistant', 'open')
+    setAssistant(true)
+    const back = lastNonAssistantRef.current
+    window.location.hash = back && !back.startsWith('#/assistant') ? back : '#/'
+  }, [])
   const folds = useSideFolds()
   const { rail, toggle: toggleRail } = useSideRail()
   const isMobile = useIsMobile()
@@ -537,6 +550,7 @@ function Shell({
     if (parts[0] === 'devices') return t('devicesNav')
     if (parts[0] === 'alerts') return t('alerts')
     if (parts[0] === 'lan') return t('lan')
+    if (parts[0] === 'assistant') return t('bohemia')
     if (['settings', 'notifications', 'connect', 'views', 'hosts', 'explore', 'teams'].includes(parts[0] || ''))
       return t('settings')
     return 'lgmon'
@@ -563,6 +577,13 @@ function Shell({
             label: t('lan'),
             count: lan?.pending,
             match: parts[0] === 'lan' && parts[1] !== 'remote',
+          },
+          {
+            href: '#/assistant',
+            glyph: 'sparkle' as GlyphName,
+            bohemia: true,
+            label: t('bohemia'),
+            match: parts[0] === 'assistant',
           },
           ...(license?.admin
             ? [
@@ -813,10 +834,14 @@ function Shell({
         launcher={launcher}
         theme={theme}
         onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
-        assistant={assistant}
+        assistant={assistant || parts[0] === 'assistant'}
         onToggleAssistant={() => {
           setDrawer(false)
-          toggleAssistant()
+          if (parts[0] === 'assistant') {
+            switchAssistantToPanel()
+          } else {
+            toggleAssistant()
+          }
         }}
         onOpenSearch={() => {
           setDrawer(false)
@@ -956,7 +981,7 @@ function Shell({
                 <nav className="lm-nav lm-nav-main" aria-label="主导航">
                   {pages.map((page) => (
                     <a key={page.href} href={page.href} aria-current={page.match ? 'page' : undefined}>
-                      <Glyph name={page.glyph} size={17} />
+                      {page.bohemia ? <BohemiaMark size={17} /> : <Glyph name={page.glyph} size={17} />}
                       <span className="name">{page.label}</span>
                       {page.count ? (
                         <span className={'count ' + (page.href === '#/alerts' ? 'bad' : 'accent')}>
@@ -1024,31 +1049,33 @@ function Shell({
         )}
       </aside>
       <div className="lm-scrim" onClick={() => setDrawer(false)} />
-      <div className="lm-main">
+      <div className="lm-main" data-full={parts[0] === 'assistant' ? 'assistant' : undefined}>
         <main id="main-content">
-          <div className="lm-banners">
-            {launcher && (
-              <Suspense fallback={null}>
-                <HostUpdateCard />
-              </Suspense>
-            )}
-            {leaveLAN && (
-              <div className="lm-note" data-tone="info">
-                <Glyph name="lock" size={16} />
-                <span>{t('lanAccessInUse')}</span>
-                <button className="lm-btn small" onClick={leaveLAN}>
-                  {t('lanAccessLeave')}
-                </button>
-              </div>
-            )}
-            <HTTPWarning hidden={guest || !!lan?.web} />
-            <PortNotice />
-            <ErrorNotice message={error} />
-            <NotificationPauseBanner />
-            <CollectorConfigWarnings />
-            <HostWarnings />
-            <RuleErrorWarnings />
-          </div>
+          {parts[0] !== 'assistant' && (
+            <div className="lm-banners">
+              {launcher && (
+                <Suspense fallback={null}>
+                  <HostUpdateCard />
+                </Suspense>
+              )}
+              {leaveLAN && (
+                <div className="lm-note" data-tone="info">
+                  <Glyph name="lock" size={16} />
+                  <span>{t('lanAccessInUse')}</span>
+                  <button className="lm-btn small" onClick={leaveLAN}>
+                    {t('lanAccessLeave')}
+                  </button>
+                </div>
+              )}
+              <HTTPWarning hidden={guest || !!lan?.web} />
+              <PortNotice />
+              <ErrorNotice message={error} />
+              <NotificationPauseBanner />
+              <CollectorConfigWarnings />
+              <HostWarnings />
+              <RuleErrorWarnings />
+            </div>
+          )}
           {data && <BackBar />}
           {data ? (
             <ErrorBoundary resetKey={hash}>
@@ -1064,6 +1091,7 @@ function Shell({
                   themeChoice={themeChoice}
                   setTheme={setTheme}
                   openAssistant={() => !assistant && toggleAssistant()}
+                  switchAssistantToPanel={switchAssistantToPanel}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -1081,10 +1109,12 @@ function Shell({
               )}
             </div>
           )}
-          <GuestVisitorBar openAssistant={() => !assistant && toggleAssistant()} />
+          {parts[0] !== 'assistant' && (
+            <GuestVisitorBar openAssistant={() => !assistant && toggleAssistant()} />
+          )}
         </main>
       </div>
-      {assistant && (
+      {assistant && parts[0] !== 'assistant' && (
         <Suspense fallback={null}>
           <Assistant close={toggleAssistant} />
         </Suspense>
@@ -1093,7 +1123,7 @@ function Shell({
         <Suspense fallback={null}>
           <CommandPalette
             close={() => setPalette(false)}
-            askAssistant={() => !assistant && toggleAssistant()}
+            askAssistant={() => parts[0] !== 'assistant' && !assistant && toggleAssistant()}
             setTheme={setTheme}
             toggleRail={toggleRail}
             openShortcuts={() => setShortcutsOpen(true)}
@@ -1130,11 +1160,13 @@ function Route({
   themeChoice,
   setTheme,
   openAssistant,
+  switchAssistantToPanel,
 }: {
   parts: string[] | null
   themeChoice: ThemeChoice
   setTheme: (theme: ThemeChoice) => void
   openAssistant: () => void
+  switchAssistantToPanel: () => void
 }) {
   const { boardList, boardsLoaded, boards: views } = useApp()
   if (!parts) return <Missing title="页面地址无效" />
@@ -1176,6 +1208,8 @@ function Route({
         return <CloudServicePage key={first + ':' + third} deviceId={first} monitorId={third} />
       if (first && second === 'devices') return <DevicesPage cloudDevice={first} />
       break
+    case 'assistant':
+      return <AssistantPage openPanel={switchAssistantToPanel} />
     case 'settings':
       return (
         <Settings
