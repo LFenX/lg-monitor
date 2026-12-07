@@ -559,3 +559,87 @@ test('top menu bar compacts adaptively without overlap with all optional pills a
   await expect(page.getByRole('button', { name: '关闭' })).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
+
+test('synced cloud device board header and full-page Bohemia workspace lay out cleanly', async ({ page }) => {
+  await page.route(
+    (url) => url.pathname === '/api/v1/cloud/devices/fake-home/boards/home-main',
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          deviceId: 'fake-home',
+          deviceName: 'LFen-Home',
+          deviceAvatar: 'fiora-1',
+          deviceOs: 'Windows 11 25H2',
+          online: true,
+          lastSeen: Date.now() - 6000,
+          stateUpdated: Date.now() - 6000,
+          board: {
+            id: 'home-main',
+            name: 'LFen-Home-Service',
+            description:
+              'LFen 网站与 lgmon 云端服务。两个入口 lfen.ink、margin.lfen.ink 在上，共用的隧道和本机基础设施在下；两个 lgmon 云端 Worker 独立展示。',
+            summary: { services: 1, children: 0, up: 1, down: 0, unknown: 0, availability: 100 },
+            items: [
+              {
+                id: 'site',
+                name: '主站',
+                kind: 'url',
+                state: 'up',
+                depth: 0,
+                uptime: 100,
+                firing: 0,
+                rules: [],
+                beats: [],
+                beatSlots: [],
+                lastCheck: Date.now() - 6000,
+                watching: ['https://example.invalid'],
+                tags: [],
+                depends: [],
+                external: [],
+                hosts: [{ collectorId: 'c1', hostname: 'LFen-Home', state: 'up', ts: Date.now() - 6000 }],
+              },
+            ],
+          },
+        }),
+      }),
+  )
+
+  await page.setViewportSize({ width: 1360, height: 860 })
+  await page.goto('/#/')
+  await page.goto('/#/cloud/fake-home/boards/home-main')
+  await expect(page.getByRole('heading', { name: 'LFen-Home-Service' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: '返回' })).toHaveCount(0)
+
+  const headerGeom = await page.evaluate(() => {
+    const meta = document.querySelector('.lm-remote-meta')?.getBoundingClientRect()
+    const desc = document.querySelector('.lm-remote-desc')?.getBoundingClientRect()
+    const fresh = document.querySelector('.lm-fresh.is-pill')?.getBoundingClientRect()
+    const os = document.querySelector('.lm-remote-meta .lm-os')?.getBoundingClientRect()
+    return {
+      metaHeight: meta?.height ?? 0,
+      descWidth: desc?.width ?? 0,
+      descBelowMeta: !!meta && !!desc && desc.top >= meta.bottom - 1,
+      freshRightOfMeta: !!meta && !!fresh && fresh.left > meta.left + 400,
+      osAligned: !os || !meta || Math.abs(os.top + os.height / 2 - (meta.top + meta.height / 2)) <= 6,
+    }
+  })
+  expect(headerGeom.metaHeight).toBeLessThan(40)
+  expect(headerGeom.descWidth).toBeGreaterThan(480)
+  expect(headerGeom.descBelowMeta).toBe(true)
+  expect(headerGeom.freshRightOfMeta).toBe(true)
+  expect(headerGeom.osAligned).toBe(true)
+
+  // Full-page Bohemia workspace (#/assistant) with inline 1-step DeepSeek API key setup.
+  await page.goto('/#/assistant')
+  await expect(page.locator('.ai-workspace')).toBeVisible()
+  await expect(page.getByRole('complementary', { name: '最近的对话' })).toBeVisible()
+  await expect(page.getByLabel(/DeepSeek API Key/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '验证并开始对话' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '收为浮窗' })).toBeVisible()
+  // Unconfigured setup card stays scrolled to the top so the DeepSeek API key input is immediately visible.
+  const scrollTop = await page.evaluate(() => document.querySelector('.ai-workspace .ai-scroll')?.scrollTop ?? -1)
+  expect(scrollTop).toBe(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})

@@ -4,25 +4,27 @@ import { useEffect, useRef, useState } from 'react'
 import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
 import { AgentCard } from './AgentCard'
+import { Glyph } from './glyphs'
 import { CopyButton, useAgentSetup } from './parts'
 import { Group, Row } from './settings-rows'
 import { KnowledgeSettings, ShareSettings } from './assistant-library'
 import { Avatar } from './avatar'
 import { useApp, useResource } from './state'
 import type { AssistantStatus } from './types'
+import './assistant.css'
 
 /*
- * Where 波西米亚 gets its two models. Each part is a row with its own state, its key, its model and one button
- * that saves only after a small test, so a wrong key is caught here rather than mid-conversation.
+ * Where 波西米亚 gets its models: DeepSeek (required) writes the answers; 阿里云百炼 (optional) adds vector
+ * embedding + rerank search over lgmon's guides. Keys are verified with a small live check before saving.
  */
 
 export const assistantPrompt =
-  '请用 lgmon 的 MCP 工具帮我配置面板里的助手“波西米亚”：先调用 get_assistant 看还差什么。' +
-  '它需要 DeepSeek 的 API Key（回答问题）和阿里云百炼的 API Key（向量模型和 rerank，用来查 lgmon 的说明）。' +
-  '告诉我去哪里创建这两个密钥；我把密钥发给你后，用 configure_assistant 保存并让它验证，不要把密钥写进文件、日志或聊天记录以外的地方。' +
+  '请用 lgmon 的 MCP 工具帮我配置面板里的助手“波西米亚”：先调用 get_assistant 看当前状态。' +
+  '只需要 DeepSeek 的 API Key 就能开始对话；阿里云百炼的 API Key 为可选项（向量模型和 rerank，用来增强文档语义检索，不填则按关键词检索）。' +
+  '告诉我去哪里创建密钥；我把密钥发给你后，用 configure_assistant 保存并让它验证，不要把密钥写进文件、日志或聊天记录以外的地方。' +
   '保存后再调用一次 get_assistant 确认已就绪。'
 
-type Part = 'deepseek' | 'dashscope'
+type Part = 'deepseek' | 'dashscope' | 'both'
 
 function State({ ready, text }: { ready: boolean; text: string }) {
   return (
@@ -45,6 +47,8 @@ export function AssistantSettings({ open }: { open: () => void }) {
     [region, setRegion] = useState<'beijing' | 'singapore'>('beijing'),
     [embedding, setEmbedding] = useState(''),
     [rerank, setRerank] = useState(''),
+    [showDS, setShowDS] = useState(false),
+    [showBL, setShowBL] = useState(false),
     [busy, setBusy] = useState<Part | ''>(''),
     [result, setResult] = useState<{ part: Part; ok: boolean; text: string } | null>(null),
     [modelsShown, setModelsShown] = useState(false),
@@ -63,9 +67,18 @@ export function AssistantSettings({ open }: { open: () => void }) {
       const body: Record<string, string> =
         part === 'deepseek'
           ? { model: model.trim() }
-          : { region, embeddingModel: embedding.trim(), rerankModel: rerank.trim() }
-      if (part === 'deepseek' && deepseekKey.trim()) body.deepseekKey = deepseekKey.trim()
-      if (part === 'dashscope' && dashscopeKey.trim()) body.dashscopeKey = dashscopeKey.trim()
+          : part === 'dashscope'
+            ? { region, embeddingModel: embedding.trim(), rerankModel: rerank.trim() }
+            : {
+                model: model.trim(),
+                region,
+                embeddingModel: embedding.trim(),
+                rerankModel: rerank.trim(),
+              }
+      if ((part === 'deepseek' || part === 'both') && deepseekKey.trim())
+        body.deepseekKey = deepseekKey.trim()
+      if ((part === 'dashscope' || part === 'both') && dashscopeKey.trim())
+        body.dashscopeKey = dashscopeKey.trim()
       setBusy(part)
       setResult(null)
       api
@@ -79,10 +92,12 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 ? '已连通 DeepSeek · ' +
                   next.model +
                   (next.models.length ? '（账号可用 ' + next.models.length + ' 个模型）' : '')
-                : '已连通百炼 · 向量模型和 rerank 都能用',
+                : part === 'dashscope'
+                  ? '已连通百炼 · 向量模型和 rerank 都能用'
+                  : '已同时连通 DeepSeek 与百炼，现在可以开始对话',
           })
-          if (part === 'deepseek') setDeepseekKey('')
-          else setDashscopeKey('')
+          if (part === 'deepseek' || part === 'both') setDeepseekKey('')
+          if (part === 'dashscope' || part === 'both') setDashscopeKey('')
           status.reload()
         })
         .catch((err: unknown) =>
@@ -98,6 +113,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
       </p>
     )
   const models = value.models.length ? value.models : [value.model]
+  const bothPasted = deepseekKey.trim() !== '' && dashscopeKey.trim() !== ''
   const note = (part: Part) =>
     result?.part === part && (
       <p className={result.ok ? 'lm-ai-ok' : 'lm-error'} role={result.ok ? 'status' : 'alert'}>
@@ -106,11 +122,44 @@ export function AssistantSettings({ open }: { open: () => void }) {
     )
   return (
     <>
+      <div className="set-card ai-set-hero" data-ready={value.configured || undefined}>
+        <div className="ai-set-hero-main">
+          <BohemiaMark size={34} />
+          <div className="ai-set-hero-copy">
+            <b>
+              {value.configured
+                ? `波西米亚已就绪 · ${value.model}`
+                : '只需 1 步：粘贴 DeepSeek API Key 即可开聊'}
+            </b>
+            <small>
+              {value.configured
+                ? value.dashscopeKey
+                  ? `已开启百炼语义检索${value.docs > 0 ? `（${value.docs} 段说明）` : ''}，支持页面全屏与浮窗两种模式。`
+                  : value.sharedBy
+                    ? `当前使用 ${value.sharedBy.name} 共享的模型，按关键词查找文档。`
+                    : '当前使用内置关键词检索文档；需要更准的语义检索时再补充下方百炼密钥即可。'
+                : '阿里云百炼为可选项，不填也能正常提问、查告警和执行工具。'}
+            </small>
+          </div>
+        </div>
+        <div className="ai-set-hero-acts">
+          <a className={'set-btn' + (value.configured ? ' primary' : '')} href="#/assistant">
+            <Glyph name="sidebar" size={14} />
+            页面模式对话
+          </a>
+          <button type="button" className="set-btn" onClick={open}>
+            打开浮窗
+          </button>
+        </div>
+      </div>
+
       <div className="set-card set-model" aria-label="DeepSeek">
         <div className="set-row set-row-head">
           <span className="set-row-t">
-            <b>DeepSeek</b>
-            <small>回答问题</small>
+            <b>
+              DeepSeek <em className="ai-qs-tag is-req">必填</em>
+            </b>
+            <small>核心对话模型 · 填好即可使用</small>
           </span>
           <State ready={value.deepseekKey} text={value.deepseekKey ? '密钥已保存' : '还没有密钥'} />
         </div>
@@ -120,18 +169,30 @@ export function AssistantSettings({ open }: { open: () => void }) {
             save('deepseek')
           }}
         >
-          <label className="lm-field">
-            API Key
-            <input
-              className="lm-input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={deepseekKey}
-              onChange={(event) => setDeepseekKey(event.target.value)}
-              placeholder={value.deepseekKey ? '已保存；要换时粘贴新的' : '粘贴以 sk- 开头的密钥'}
-            />
-          </label>
+          <div className="lm-field">
+            <label htmlFor="ai-set-ds-key">API Key</label>
+            <div className="ai-key-wrap">
+              <input
+                id="ai-set-ds-key"
+                className="lm-input"
+                type={showDS ? 'text' : 'password'}
+                autoComplete="off"
+                spellCheck={false}
+                value={deepseekKey}
+                onChange={(event) => setDeepseekKey(event.target.value)}
+                placeholder={value.deepseekKey ? '已保存；要换时粘贴新的' : '粘贴以 sk- 开头的密钥'}
+              />
+              <button
+                type="button"
+                className="ai-key-eye"
+                aria-label={showDS ? '隐藏 DeepSeek 密钥' : '显示 DeepSeek 密钥'}
+                aria-pressed={showDS}
+                onClick={() => setShowDS((v) => !v)}
+              >
+                <Glyph name="eye" size={15} />
+              </button>
+            </div>
+          </div>
           <label className="lm-field">
             模型
             <select className="lm-input" value={model} onChange={(event) => setModel(event.target.value)}>
@@ -161,13 +222,16 @@ export function AssistantSettings({ open }: { open: () => void }) {
           {note('deepseek')}
         </form>
       </div>
+
       <div className="set-card set-model" aria-label="百炼">
         <div className="set-row set-row-head">
           <span className="set-row-t">
-            <b>阿里云百炼</b>
-            <small>查 lgmon 的说明（向量模型 + rerank）</small>
+            <b>
+              阿里云百炼 <em className="ai-qs-tag">可选</em>
+            </b>
+            <small>增强文档语义检索（向量 + rerank）；不填则自动按关键词检索</small>
           </span>
-          <State ready={value.dashscopeKey} text={value.dashscopeKey ? '密钥已保存' : '还没有密钥'} />
+          <State ready={value.dashscopeKey} text={value.dashscopeKey ? '密钥已保存' : '未配置（可选）'} />
         </div>
         <form
           onSubmit={(event) => {
@@ -175,18 +239,30 @@ export function AssistantSettings({ open }: { open: () => void }) {
             save('dashscope')
           }}
         >
-          <label className="lm-field">
-            API Key
-            <input
-              className="lm-input"
-              type="password"
-              autoComplete="off"
-              spellCheck={false}
-              value={dashscopeKey}
-              onChange={(event) => setDashscopeKey(event.target.value)}
-              placeholder={value.dashscopeKey ? '已保存；要换时粘贴新的' : '粘贴百炼控制台里的 API Key'}
-            />
-          </label>
+          <div className="lm-field">
+            <label htmlFor="ai-set-bl-key">API Key</label>
+            <div className="ai-key-wrap">
+              <input
+                id="ai-set-bl-key"
+                className="lm-input"
+                type={showBL ? 'text' : 'password'}
+                autoComplete="off"
+                spellCheck={false}
+                value={dashscopeKey}
+                onChange={(event) => setDashscopeKey(event.target.value)}
+                placeholder={value.dashscopeKey ? '已保存；要换时粘贴新的' : '粘贴百炼控制台里的 API Key（可留空）'}
+              />
+              <button
+                type="button"
+                className="ai-key-eye"
+                aria-label={showBL ? '隐藏百炼密钥' : '显示百炼密钥'}
+                aria-pressed={showBL}
+                onClick={() => setShowBL((v) => !v)}
+              >
+                <Glyph name="eye" size={15} />
+              </button>
+            </div>
+          </div>
           <div className="lm-field">
             地域
             <div className="lm-seg" role="group" aria-label="百炼地域">
@@ -248,6 +324,24 @@ export function AssistantSettings({ open }: { open: () => void }) {
           {note('dashscope')}
         </form>
       </div>
+
+      {(bothPasted || result?.part === 'both') && (
+        <div className="set-card ai-set-both">
+          <span>{bothPasted ? '已同时填入两把密钥，可一次完成验证与保存。' : ''}</span>
+          {bothPasted && (
+            <button
+              type="button"
+              className="set-btn primary"
+              disabled={busy !== ''}
+              onClick={() => save('both')}
+            >
+              {busy === 'both' ? '正在同时测试…' : '一次保存并测试两项'}
+            </button>
+          )}
+          {note('both')}
+        </div>
+      )}
+
       {value.sharedBy && (
         <p className="ai-shared-note">
           <Avatar value={value.sharedBy.avatar} seed={value.sharedBy.name} size={22} />
@@ -260,7 +354,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
         quiet
         status={false}
         title="让 Agent 帮我配置"
-        lead="它会告诉你去哪里创建这两把密钥，你发给它后由它保存并测试。密钥只在保存时经过，不会被读出来。"
+        lead="它会告诉你去哪里创建密钥，你发给它后由它保存并测试。密钥只在保存时经过，不会被读出来。"
         text={setup + assistantPrompt}
       />
       <Group title="其他方式">
@@ -279,8 +373,11 @@ export function AssistantSettings({ open }: { open: () => void }) {
         </div>
         <Row
           title={value.configured ? '问波西米亚' : '打开波西米亚'}
-          hint={value.configured ? '已就绪，按 Ctrl J 随时打开。' : '配好两把密钥后就能提问。'}
+          hint={value.configured ? '已就绪，按 Ctrl J 开浮窗，或进入全屏对话页。' : '粘贴 DeepSeek API Key 后就能提问。'}
         >
+          <a className="set-btn" href="#/assistant">
+            页面模式
+          </a>
           <button className="set-btn" onClick={open}>
             <BohemiaMark size={16} />
             打开

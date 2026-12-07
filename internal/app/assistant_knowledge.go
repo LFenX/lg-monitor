@@ -393,7 +393,11 @@ func (b *APIBackend) searchHelp(ctx context.Context, cfg *config.Config, query s
 	} else {
 		var fault *api.Fault
 		if errors.As(keyErr, &fault) {
-			note = "百炼暂时不可用（" + fault.Message + "），这次按关键词查找。"
+			if fault.Code == "assistant_not_configured" {
+				note = "未配置百炼，这次按关键词查找。"
+			} else {
+				note = "百炼暂时不可用（" + fault.Message + "），这次按关键词查找。"
+			}
 		} else {
 			note = "百炼暂时不可用，这次按关键词查找。"
 		}

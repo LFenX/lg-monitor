@@ -13,7 +13,7 @@ import (
 func TestBohemiaOpensOnlyRealPagesAndSaysWhere(t *testing.T) {
 	monitors, boards := map[string]string{"web": "官网"}, map[string]string{"main": "我的服务"}
 	for raw, want := range map[string]string{
-		"#/settings/access": "设置 → 访问权限", "settings/assistant": "设置 → 波西米亚", "#/": "首页", "#/lan": "内网",
+		"#/settings/access": "设置 → 访问权限", "settings/assistant": "设置 → 波西米亚", "#/": "首页", "#/lan": "内网", "#/assistant": "波西米亚对话页",
 		"#/boards/main": "面板「我的服务」", "#/monitors/web": "服务「官网」", "#/lan/remote/lanout-1": "别人共享的面板",
 		"#/alerts/al-1/diagnostics": "告警诊断",
 	} {

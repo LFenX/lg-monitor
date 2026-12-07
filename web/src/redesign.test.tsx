@@ -3,7 +3,7 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { API } from './api'
-import { Assistant } from './Assistant'
+import { Assistant, AssistantPage } from './Assistant'
 import { AssistantSettings } from './AssistantSettings'
 import { DashboardPanel } from './DashboardPanel'
 import type { DashboardPanelDefinition } from './dashboard'
@@ -502,4 +502,79 @@ it('says whose model answers when a colleague shares theirs', async () => {
   const note = await screen.findByText(/共享的模型/)
   expect(note.closest('p')).toHaveTextContent('用的是 小王 共享的模型 · deepseek-chat')
   expect(await screen.findByLabelText('问波西米亚')).toBeEnabled()
+})
+
+it('lets the user configure DeepSeek inline inside SetupCard and saves both keys together in settings', async () => {
+  scope = 'config'
+  let saved = { ...status, configured: false, deepseekKey: false, dashscopeKey: false }
+  const puts: unknown[] = []
+  api = new API(
+    'fake',
+    vi.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, string>
+        puts.push(body)
+        if (body.deepseekKey) saved = { ...saved, configured: true, deepseekKey: true }
+        if (body.dashscopeKey) saved = { ...saved, dashscopeKey: true }
+        return Response.json(saved)
+      }
+      return Response.json(saved)
+    }) as unknown as typeof fetch,
+  )
+
+  const { unmount } = render(<AssistantPage openPanel={() => {}} />)
+  const input = await screen.findByLabelText(/DeepSeek API Key/)
+  expect(input).toHaveAttribute('type', 'password')
+  fireEvent.click(screen.getByRole('button', { name: '显示密钥' }))
+  expect(input).toHaveAttribute('type', 'text')
+  fireEvent.change(input, { target: { value: 'sk-inline-fast' } })
+  fireEvent.click(screen.getByRole('button', { name: '验证并开始对话' }))
+  await waitFor(() => expect(screen.getByLabelText('问波西米亚')).toBeEnabled())
+  expect(puts[0]).toEqual({ deepseekKey: 'sk-inline-fast' })
+  unmount()
+
+  // Settings supports pasting both keys and saving in one click.
+  saved = { ...status, configured: false, deepseekKey: false, dashscopeKey: false }
+  render(<AssistantSettings open={() => {}} />)
+  const ds = await screen.findByLabelText('DeepSeek')
+  const bl = screen.getByLabelText('百炼')
+  expect(screen.getByRole('link', { name: '页面模式对话' })).toHaveAttribute('href', '#/assistant')
+  fireEvent.change(within(ds).getByLabelText('API Key'), { target: { value: 'sk-both-ds' } })
+  fireEvent.change(within(bl).getByLabelText('API Key'), { target: { value: 'sk-both-bl' } })
+  fireEvent.click(screen.getByRole('button', { name: '一次保存并测试两项' }))
+  await waitFor(() =>
+    expect(puts[1]).toMatchObject({ deepseekKey: 'sk-both-ds', dashscopeKey: 'sk-both-bl' }),
+  )
+})
+
+it('supports full-page AssistantPage workspace with sidebar history and seamless popup switch', async () => {
+  localStorage.clear()
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      if (String(url).endsWith('/assistant'))
+        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: false })
+      return stream([
+        ['text', { delta: '全屏回复内容' }],
+        ['done', { ok: true }],
+      ])
+    }) as unknown as typeof fetch,
+  )
+  const openPanel = vi.fn()
+  render(<AssistantPage openPanel={openPanel} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  // Pressing Escape in full-page mode must not dismiss the workspace.
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(openPanel).not.toHaveBeenCalled()
+
+  fireEvent.change(field, { target: { value: '页面模式测试问题' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(await screen.findByText('全屏回复内容')).toBeVisible()
+
+  const sidebar = screen.getByRole('complementary', { name: '最近的对话' })
+  await waitFor(() => expect(within(sidebar).getByText('页面模式测试问题')).toBeVisible())
+  fireEvent.click(screen.getByRole('button', { name: '收为浮窗' }))
+  expect(openPanel).toHaveBeenCalledTimes(1)
+  expect(sessionStorage.getItem('lgmon-assistant-turns')).toContain('全屏回复内容')
 })

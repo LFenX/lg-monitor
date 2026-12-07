@@ -140,7 +140,7 @@ func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) ap
 	if status.Models == nil {
 		status.Models = []string{}
 	}
-	status.Configured = status.DeepSeekKey && status.DashScopeKey
+	status.Configured = status.DeepSeekKey
 	if !status.DeepSeekKey {
 		if shared := b.sharedModel(ctx); shared != nil {
 			// A colleague's model answers; without 百炼 here the library is searched by keywords.
@@ -149,13 +149,8 @@ func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) ap
 			return status
 		}
 	}
-	switch {
-	case !status.DeepSeekKey && !status.DashScopeKey:
-		status.Problem = "还没有配置：需要 DeepSeek 的 API Key（回答问题）和百炼的 API Key（查找说明用的向量模型和 rerank）。"
-	case !status.DeepSeekKey:
-		status.Problem = "还差 DeepSeek 的 API Key（回答问题用）。"
-	case !status.DashScopeKey:
-		status.Problem = "还差百炼的 API Key（查找说明用的向量模型和 rerank）。"
+	if !status.DeepSeekKey {
+		status.Problem = "只需要粘贴 DeepSeek 的 API Key 即可开始对话（阿里云百炼密钥可选，用于增强文档语义检索）。"
 	}
 	return status
 }
@@ -357,9 +352,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 	if err != nil {
 		return err
 	}
-	if _, err := b.dashScope(ctx, cfg.Settings.Assistant); err != nil && target.shared == nil {
-		return err
-	}
+	// 百炼 (DashScope) is optional: when unset, searchHelp falls back cleanly to built-in keyword search.
 	turn := &assistantTurn{backend: b, toolbox: toolbox, emit: emit, tools: b.assistantTools(toolbox), monitors: map[string]string{}, boards: map[string]string{}}
 	monitors, _ := b.monitors(ctx, cfg)
 	var system string

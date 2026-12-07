@@ -415,6 +415,17 @@ func TestAssistantConfiguresDeepSeekAndBailianAndAnswersFromDataAndGuides(t *tes
 	if f.vault.values[config.DeepSeekKeyRef] != nil || f.vault.values[config.DashScopeKeyRef] != nil {
 		t.Fatal("a failed check saved a key")
 	}
+	// DeepSeek alone is enough to start chatting; 百炼 is optional and search_help falls back to keywords.
+	var dsOnly api.AssistantStatus
+	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY"}`, 200).Body.Bytes(), &dsOnly); err != nil || !dsOnly.Configured || !dsOnly.DeepSeekKey || dsOnly.DashScopeKey {
+		t.Fatalf("deepseek-only status=%+v %v", dsOnly, err)
+	}
+	if kw := ask("web 现在怎么样？"); kw.Code != 200 || !strings.Contains(kw.Body.String(), "event: done") {
+		t.Fatalf("deepseek-only chat failed: status=%d body=%s", kw.Code, kw.Body.String())
+	}
+	chat.mu.Lock()
+	chat.bodies = nil
+	chat.mu.Unlock()
 	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY","model":"deepseek-reasoner","dashscopeKey":"FAKE_DASHSCOPE_KEY","region":"singapore"}`, 200).Body.Bytes(), &status); err != nil || !status.Configured || status.Model != "deepseek-reasoner" || status.Region != "singapore" || len(status.Models) != 2 {
 		t.Fatalf("configured status=%+v %v", status, err)
 	}
