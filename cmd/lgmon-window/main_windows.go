@@ -150,7 +150,11 @@ func run(args []string, stderr io.Writer) int {
 	err = webwindow.Run(webwindow.Options{
 		ClassName: className, Title: "lgmon", Width: initW, Height: initH,
 		MinWidth: minWidth, MinHeight: minHeight, Resizable: true, Maximized: initMax,
-		DataDir: opts.data, URL: start.String(), Script: bridge,
+		CustomChrome: true,
+		DataDir:      opts.data, URL: start.String(), Script: bridge,
+		OnMaximized: func(window *webwindow.Window, maximized bool) {
+			window.Send(map[string]any{"type": "window-state", "maximized": maximized})
+		},
 		OnClose: func(w, h int, maximized bool) {
 			stateMu.Lock()
 			wasCompact := compact
@@ -196,12 +200,31 @@ func run(args []string, stderr io.Writer) int {
 				Theme  string `json:"theme"`
 				Title  string `json:"title"`
 				Mode   string `json:"mode"`
+				Edge   string `json:"edge"`
 				URL    string `json:"url"`
 			}
 			if json.Unmarshal([]byte(text), &request) != nil {
 				return
 			}
 			switch request.Type {
+			case "window-drag":
+				window.StartDrag()
+				return
+			case "window-resize-top":
+				window.StartResizeTop(request.Edge)
+				return
+			case "window-minimize":
+				window.Minimize()
+				return
+			case "window-toggle-max":
+				window.ToggleMaximize()
+				return
+			case "window-close":
+				window.Close()
+				return
+			case "window-state-query":
+				window.Send(map[string]any{"type": "window-state", "maximized": window.IsMaximized()})
+				return
 			case "theme":
 				if request.Theme == "dark" || request.Theme == "light" {
 					window.SetTheme(request.Theme == "dark")

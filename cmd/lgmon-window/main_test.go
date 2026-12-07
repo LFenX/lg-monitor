@@ -45,7 +45,7 @@ func TestOnlyLgmonsOwnLinksGoToTheBrowser(t *testing.T) {
 			t.Fatalf("opened %q", other)
 		}
 	}
-	for _, part := range []string{"postMessage", "target === '_blank'", "dataset.launcher", "window.open", "data-lgmon-opens"} {
+	for _, part := range []string{"postMessage", "target === '_blank'", "dataset.launcher", "window.open", "data-lgmon-opens", "window.lgmonCustomChrome = true"} {
 		if !strings.Contains(bridge, part) {
 			t.Fatalf("bridge lacks %q", part)
 		}

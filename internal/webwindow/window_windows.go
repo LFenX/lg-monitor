@@ -55,12 +55,17 @@ var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procSystemParametersInfoW         = user32.NewProc("SystemParametersInfoW")
 	procAdjustWindowRectExForDpi      = user32.NewProc("AdjustWindowRectExForDpi")
+	procGetSystemMetrics              = user32.NewProc("GetSystemMetrics")
+	procGetSystemMetricsForDpi        = user32.NewProc("GetSystemMetricsForDpi")
+	procReleaseCapture                = user32.NewProc("ReleaseCapture")
+	procGetCursorPos                  = user32.NewProc("GetCursorPos")
 	procCreateIconIndirect            = user32.NewProc("CreateIconIndirect")
 	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
 	procCreateBitmap                  = gdi32.NewProc("CreateBitmap")
 	procCreateSolidBrush              = gdi32.NewProc("CreateSolidBrush")
 	procDeleteObject                  = gdi32.NewProc("DeleteObject")
 	procDwmSetWindowAttribute         = dwmapi.NewProc("DwmSetWindowAttribute")
+	procDwmExtendFrameIntoClientArea  = dwmapi.NewProc("DwmExtendFrameIntoClientArea")
 	procGetModuleHandleW              = kernel32.NewProc("GetModuleHandleW")
 )
 
@@ -72,6 +77,8 @@ const (
 	wmClose         = 0x0010
 	wmGetMinMaxInfo = 0x0024
 	wmSetIcon       = 0x0080
+	wmNCCalcSize    = 0x0083
+	wmNCLButtonDown = 0x00a1
 	wmDpiChanged    = 0x02e0
 	// wmDispatch runs work queued from other goroutines on the window's own thread, where WebView2 must be used.
 	wmDispatch        = 0x8001
@@ -83,7 +90,17 @@ const (
 
 	swShowMaximized      = 3
 	swShow               = 5
+	swMinimize           = 6
 	swRestore            = 9
+	sizeRestored         = 0
+	sizeMaximized        = 2
+	htCaption            = 2
+	htTop                = 12
+	htTopLeft            = 13
+	htTopRight           = 14
+	smCXFrame            = 32
+	smCYFrame            = 33
+	smCXPaddedBorder     = 92
 	monitorDefaultToNear = 2
 	idcArrow             = 32512
 	spiGetWorkArea       = 0x0030
@@ -91,13 +108,16 @@ const (
 	swpNoMove            = 0x0002
 	swpNoZOrder          = 0x0004
 	swpNoActivate        = 0x0010
+	swpFrameChanged      = 0x0020
 	swpShowWindow        = 0x0040
 	hwndTopMost          = ^uintptr(0)
 	hwndNoTopMost        = ^uintptr(1)
 
-	dwmwaUseImmersiveDarkMode = 20
-	dwmwaCaptionColor         = 35
-	dwmwaTextColor            = 36
+	dwmwaUseImmersiveDarkMode   = 20
+	dwmwaWindowCornerPreference = 33
+	dwmwaCaptionColor           = 35
+	dwmwaTextColor              = 36
+	dwmwcpRound                 = 2
 )
 
 // The pages' own background (--bg) and text (--text) in web/src/lgmon.css, so the title bar and the first frame
@@ -111,7 +131,12 @@ var (
 
 type point struct{ X, Y int32 }
 
-type rect struct{ Left, Top, Right, Bottom int32 }
+type dwmMargins struct{ Left, Right, Top, Bottom int32 }
+
+type ncCalcSizeParams struct {
+	Rgrc  [3]rect
+	Lppos uintptr
+}
 
 type message struct {
 	Window         uintptr
@@ -166,26 +191,31 @@ type Options struct {
 	MinWidth, MinHeight int
 	Resizable           bool
 	Maximized           bool
+	// CustomChrome merges the native Windows title bar into the page while keeping native rounded corners,
+	// shadow, Aero Snap, and outer sizing borders. The page draws its own caption buttons and drag area.
+	CustomChrome bool
 	// Dialog shows only the close button, for a window that is a single step such as the installer.
-	Dialog     bool
-	DataDir    string
-	URL        string
-	HTML       string
-	Script     string
-	OnMessage  func(window *Window, message string)
-	OnReady    func(window *Window)
-	OnActivate func(action string)
+	Dialog      bool
+	DataDir     string
+	URL         string
+	HTML        string
+	Script      string
+	OnMessage   func(window *Window, message string)
+	OnReady     func(window *Window)
+	OnActivate  func(action string)
+	OnMaximized func(window *Window, maximized bool)
 	// OnClose receives the restored logical client width/height and maximized flag right before closing.
 	OnClose func(width, height int, maximized bool)
 }
 
 // Window is a running window. Its methods may be called from any goroutine.
 type Window struct {
-	handle uintptr
-	style  uintptr
-	view   *edge.Chromium
-	mu     sync.Mutex
-	queue  []func()
+	handle       uintptr
+	style        uintptr
+	customChrome bool
+	view         *edge.Chromium
+	mu           sync.Mutex
+	queue        []func()
 }
 
 // ErrNoWebView means the WebView2 runtime was found but would not start in this window.
@@ -316,6 +346,67 @@ func (w *Window) Eval(script string) {
 // Close closes the window, which ends Run.
 func (w *Window) Close() { procPostMessageW.Call(w.handle, wmClose, 0, 0) }
 
+// Minimize collapses the window to the taskbar.
+func (w *Window) Minimize() {
+	w.Dispatch(func() {
+		if w.handle != 0 {
+			procShowWindow.Call(w.handle, swMinimize)
+		}
+	})
+}
+
+// ToggleMaximize alternates between maximized and restored normal window state.
+func (w *Window) ToggleMaximize() {
+	w.Dispatch(func() {
+		if w.handle == 0 {
+			return
+		}
+		if zoomed, _, _ := procIsZoomed.Call(w.handle); zoomed != 0 {
+			procShowWindow.Call(w.handle, swRestore)
+		} else {
+			procShowWindow.Call(w.handle, swShowMaximized)
+		}
+	})
+}
+
+// IsMaximized reports whether the window is currently maximized.
+func (w *Window) IsMaximized() bool {
+	if w.handle == 0 {
+		return false
+	}
+	zoomed, _, _ := procIsZoomed.Call(w.handle)
+	return zoomed != 0
+}
+
+// StartDrag begins a native Windows title-bar move from the current pointer position (supporting Aero Snap).
+func (w *Window) StartDrag() {
+	w.startNCHit(htCaption)
+}
+
+// StartResizeTop begins a native top-edge or top-corner resize ("top", "top-left", or "top-right").
+func (w *Window) StartResizeTop(edge string) {
+	switch edge {
+	case "top-left":
+		w.startNCHit(htTopLeft)
+	case "top-right":
+		w.startNCHit(htTopRight)
+	default:
+		w.startNCHit(htTop)
+	}
+}
+
+func (w *Window) startNCHit(hit uintptr) {
+	w.Dispatch(func() {
+		if w.handle == 0 {
+			return
+		}
+		var pt point
+		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
+		procReleaseCapture.Call()
+		procPostMessageW.Call(w.handle, wmNCLButtonDown, hit, packCursorLParam(pt.X, pt.Y))
+	})
+}
+
 // SetTheme dynamically recolours the Windows 11 title bar and WebView2 background to match the page theme.
 func (w *Window) SetTheme(dark bool) {
 	w.Dispatch(func() {
@@ -351,7 +442,7 @@ func (w *Window) ResizeTo(logicalWidth, logicalHeight int) {
 		}
 		dpi := windowDPI(w.handle)
 		area := workAreaFor(w.handle)
-		width, height := clampFrame(logicalWidth, logicalHeight, w.style, dpi, area)
+		width, height := clampFrame(logicalWidth, logicalHeight, w.style, w.customChrome, dpi, area)
 		x := area.Left + (area.Right-area.Left-width)/2
 		y := area.Top + (area.Bottom-area.Top-height)/2
 		procSetWindowPos.Call(w.handle, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpShowWindow)
@@ -374,12 +465,11 @@ func (w *Window) LogicalBounds() (int, int, bool) {
 	if ok, _, _ := procGetWindowPlacement.Call(w.handle, uintptr(unsafe.Pointer(&wp))); ok == 0 {
 		return 0, 0, maximized
 	}
-	chrome := rect{}
-	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&chrome)), w.style, 0, 0, uintptr(dpi))
 	outerW := wp.NormalPosition.Right - wp.NormalPosition.Left
 	outerH := wp.NormalPosition.Bottom - wp.NormalPosition.Top
-	clientW := outerW - (chrome.Right - chrome.Left)
-	clientH := outerH - (chrome.Bottom - chrome.Top)
+	addW, addH := frameExtras(w.style, w.customChrome, dpi)
+	clientW := outerW - addW
+	clientH := outerH - addH
 	if clientW < 0 {
 		clientW = 0
 	}
@@ -387,6 +477,39 @@ func (w *Window) LogicalBounds() (int, int, bool) {
 		clientH = 0
 	}
 	return int(clientW) * 96 / int(dpi), int(clientH) * 96 / int(dpi), maximized
+}
+
+func metricForDPI(index uintptr, dpi uint32) int32 {
+	if procGetSystemMetricsForDpi.Find() == nil {
+		val, _, _ := procGetSystemMetricsForDpi.Call(index, uintptr(dpi))
+		return int32(val)
+	}
+	val, _, _ := procGetSystemMetrics.Call(index)
+	return int32(val)
+}
+
+func customFrameMetrics(dpi uint32) (frameX, frameY int32) {
+	pad := metricForDPI(smCXPaddedBorder, dpi)
+	return metricForDPI(smCXFrame, dpi) + pad, metricForDPI(smCYFrame, dpi) + pad
+}
+
+func frameExtras(style uintptr, customChrome bool, dpi uint32) (addW, addH int32) {
+	if customChrome {
+		fx, fy := customFrameMetrics(dpi)
+		return customChromeInsets(fx, fy)
+	}
+	chrome := rect{}
+	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&chrome)), style, 0, 0, uintptr(dpi))
+	return chrome.Right - chrome.Left, chrome.Bottom - chrome.Top
+}
+
+func applyCustomChromeFrame(handle uintptr) {
+	// Extend 1px of DWM glass at the top so Windows 10/11 keeps crisp drop shadows and rounded corners.
+	m := dwmMargins{Top: 1}
+	procDwmExtendFrameIntoClientArea.Call(handle, uintptr(unsafe.Pointer(&m)))
+	pref := uint32(dwmwcpRound)
+	procDwmSetWindowAttribute.Call(handle, dwmwaWindowCornerPreference, uintptr(unsafe.Pointer(&pref)), 4)
+	procSetWindowPos.Call(handle, 0, 0, 0, 0, 0, swpFrameChanged|swpNoMove|swpNoSize|swpNoZOrder|swpNoActivate)
 }
 
 func themePalette(dark bool) ([3]uint8, [3]uint8) {
@@ -434,10 +557,9 @@ func workAreaFor(handle uintptr) rect {
 	return area
 }
 
-func clampFrame(logicalWidth, logicalHeight int, style uintptr, dpi uint32, area rect) (int32, int32) {
-	frame := rect{Right: scaled(logicalWidth, dpi), Bottom: scaled(logicalHeight, dpi)}
-	procAdjustWindowRectExForDpi.Call(uintptr(unsafe.Pointer(&frame)), style, 0, 0, uintptr(dpi))
-	width, height := frame.Right-frame.Left, frame.Bottom-frame.Top
+func clampFrame(logicalWidth, logicalHeight int, style uintptr, customChrome bool, dpi uint32, area rect) (int32, int32) {
+	addW, addH := frameExtras(style, customChrome, dpi)
+	width, height := scaled(logicalWidth, dpi)+addW, scaled(logicalHeight, dpi)+addH
 	margin := scaled(24, dpi)
 	if roomW := area.Right - area.Left - margin; roomW > 0 && width > roomW {
 		width = roomW
@@ -479,14 +601,34 @@ func Run(opts Options) error {
 	if opts.Dialog {
 		style = styleDialog
 	}
-	window := &Window{style: style}
+	customChrome := opts.CustomChrome && !opts.Dialog
+	window := &Window{style: style, customChrome: customChrome}
 	ready := false
 	acceptActivation := false
+	lastMaximized := false
+	hasMaximizedState := false
 	procedure := windows.NewCallback(func(handle, msg, wParam, lParam uintptr) uintptr {
 		switch msg {
+		case wmNCCalcSize:
+			if customChrome && wParam != 0 {
+				params := *(**ncCalcSizeParams)(unsafe.Pointer(&lParam))
+				dpi := windowDPI(handle)
+				fx, fy := customFrameMetrics(dpi)
+				zoomed, _, _ := procIsZoomed.Call(handle)
+				params.Rgrc[0] = calcCustomClientRect(params.Rgrc[0], fx, fy, zoomed != 0)
+				return 0
+			}
 		case wmSize:
 			if ready {
 				window.view.Resize()
+				if opts.OnMaximized != nil && (wParam == sizeRestored || wParam == sizeMaximized) {
+					maxNow := wParam == sizeMaximized
+					if !hasMaximizedState || maxNow != lastMaximized {
+						hasMaximizedState = true
+						lastMaximized = maxNow
+						opts.OnMaximized(window, maxNow)
+					}
+				}
 			}
 			return 0
 		case wmMove:
@@ -563,7 +705,7 @@ func Run(opts Options) error {
 	}
 
 	area := workAreaFor(0)
-	width, height := clampFrame(opts.Width, opts.Height, style, uint32(dpi), area)
+	width, height := clampFrame(opts.Width, opts.Height, style, customChrome, uint32(dpi), area)
 	x := area.Left + (area.Right-area.Left-width)/2
 	y := area.Top + (area.Bottom-area.Top-height)/2
 	title, _ := windows.UTF16PtrFromString(opts.Title)
@@ -576,6 +718,9 @@ func Run(opts Options) error {
 	procSendMessageW.Call(handle, wmSetIcon, 1, bigIcon)
 	procSendMessageW.Call(handle, wmSetIcon, 0, smallIcon)
 	applyTitlebarTheme(handle, dark, background, foreground)
+	if customChrome {
+		applyCustomChromeFrame(handle)
+	}
 	showCmd := uintptr(swShow)
 	if opts.Maximized && opts.Resizable && !opts.Dialog {
 		showCmd = swShowMaximized

@@ -148,6 +148,7 @@ func external(target string, start *url.URL) (string, bool) {
 const bridge = `(() => {
   window.lgmonLauncher = true;
   window.lgmonDesktop = true;
+  window.lgmonCustomChrome = true;
   const post = (href) => {
     const target = new URL(href, location.href);
     if (target.origin !== location.origin) {

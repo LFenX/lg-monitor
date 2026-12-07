@@ -26,7 +26,18 @@ import type {
   Monitor,
   Profile,
 } from './types'
-import { inLauncher, openCurrentInBrowser, setHostWindowMode, syncHostTheme } from './launcher'
+import {
+  closeHostWindow,
+  hasCustomChrome,
+  inLauncher,
+  minimizeHostWindow,
+  openCurrentInBrowser,
+  setHostWindowMode,
+  startHostDrag,
+  startHostResizeTop,
+  syncHostTheme,
+} from './launcher'
+import { TopResizeStrip, WindowControls, onChromeMouseDown } from './TopMenuBar'
 import { useTripleClick } from './license'
 import { Credits, Signature } from './credits'
 import { departmentTree, flatten, useDepartments } from './departments'
@@ -1027,10 +1038,31 @@ export function StartPage({
       syncHostTheme(next)
     }
   }
+  const customChrome = hasCustomChrome()
   return (
-    <div className="lm-start" data-mood={state}>
+    <div className={'lm-start' + (customChrome ? ' has-chrome' : '')} data-mood={state}>
+      <TopResizeStrip enabled={customChrome} onResizeTop={startHostResizeTop} />
       <i className="lm-start-glow" aria-hidden="true" />
-      <header className="lm-start-head">
+      {customChrome && (
+        <div
+          className="lm-start-winbar"
+          onMouseDown={(event) => onChromeMouseDown(event, { enabled: true, onDragStart: startHostDrag })}
+        >
+          <WindowControls
+            en={lang === 'en'}
+            compact
+            showMaximize={false}
+            onMinimize={minimizeHostWindow}
+            onClose={closeHostWindow}
+          />
+        </div>
+      )}
+      <header
+        className="lm-start-head"
+        onMouseDown={(event) =>
+          onChromeMouseDown(event, { enabled: customChrome, onDragStart: startHostDrag })
+        }
+      >
         <span className="lm-start-left">
           <button type="button" className="lm-start-brand" onClick={triple} aria-label="lgmon">
             <BrandMark size={28} />
