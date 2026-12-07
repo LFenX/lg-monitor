@@ -145,27 +145,39 @@ export function GlobalPauseBar() {
       </div>
 
       {!paused && !guest && (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
-          {[
-            ['15m', '15 分钟'],
-            ['1h', '1 小时'],
-            ['4h', '4 小时'],
-            [minutesUntilTomorrowNine(currentNow), '至今晚/明早 09:00'],
-          ].map(([dur, label]) => (
-            <button
-              key={label}
-              type="button"
-              className="lm-btn small"
-              disabled={busy}
-              onClick={() => startPause(dur, label)}
-            >
-              暂停 {label}
-            </button>
-          ))}
-          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' }}>
+        <div style={{ display: 'grid', gap: 10 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
+            {[
+              ['15m', '15 分钟'],
+              ['1h', '1 小时'],
+              ['4h', '4 小时'],
+              [minutesUntilTomorrowNine(currentNow), '至今晚/明早 09:00'],
+            ].map(([dur, label]) => (
+              <button
+                key={label}
+                type="button"
+                className="lm-btn small"
+                disabled={busy}
+                onClick={() => startPause(dur, label)}
+              >
+                暂停 {label}
+              </button>
+            ))}
+          </div>
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              gap: 7,
+              paddingTop: 10,
+              borderTop: '1px solid var(--line)',
+            }}
+          >
+            <span style={{ fontSize: 12, color: 'var(--muted)', marginRight: 2 }}>自定义</span>
             <input
               className="lm-input"
-              style={{ width: 78, padding: '4px 8px', fontSize: 12.5 }}
+              style={{ width: 82, height: 30, minHeight: 30, padding: '0 9px', fontSize: 12.5 }}
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               placeholder="如 2h"
@@ -173,7 +185,14 @@ export function GlobalPauseBar() {
             />
             <input
               className="lm-input"
-              style={{ width: 140, padding: '4px 8px', fontSize: 12.5 }}
+              style={{
+                flex: '1 1 180px',
+                maxWidth: 280,
+                height: 30,
+                minHeight: 30,
+                padding: '0 9px',
+                fontSize: 12.5,
+              }}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
               placeholder="原因（选填）"
@@ -181,13 +200,13 @@ export function GlobalPauseBar() {
             />
             <button
               type="button"
-              className="lm-btn small ghost"
+              className="lm-btn small"
               disabled={busy || !custom.trim()}
               onClick={() => startPause(custom, custom)}
             >
               暂停
             </button>
-          </span>
+          </div>
         </div>
       )}
     </div>

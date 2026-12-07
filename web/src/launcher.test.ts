@@ -2,11 +2,18 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  closeHostWindow,
+  hasCustomChrome,
   inLauncher,
+  minimizeHostWindow,
   openCurrentInBrowser,
+  requestHostWindowState,
   setHostWindowMode,
+  startHostDrag,
+  startHostResizeTop,
   syncHostTheme,
   syncHostTitle,
+  toggleHostMaximize,
 } from './launcher'
 import type { Host } from './launcher'
 
@@ -15,32 +22,48 @@ const win = window as unknown as Host
 afterEach(() => {
   delete win.lgmonLauncher
   delete win.lgmonDesktop
+  delete win.lgmonCustomChrome
   delete win.chrome
 })
 
 describe('Windows desktop host bridge helpers', () => {
   it('stays silent when running inside a regular browser', () => {
     expect(inLauncher()).toBe(false)
+    expect(hasCustomChrome()).toBe(false)
     expect(() => {
       syncHostTheme('dark')
       syncHostTitle('核心服务总览')
       setHostWindowMode('compact')
       openCurrentInBrowser('#/alerts')
+      startHostDrag()
+      startHostResizeTop('top-right')
+      minimizeHostWindow()
+      toggleHostMaximize()
+      closeHostWindow()
+      requestHostWindowState()
     }).not.toThrow()
   })
 
-  it('posts theme, title, window-mode, and open-browser messages inside lgmon-window', () => {
+  it('posts theme, title, window-mode, open-browser, and custom chrome messages inside lgmon-window', () => {
     const sent: Record<string, unknown>[] = []
     win.lgmonLauncher = true
+    win.lgmonCustomChrome = true
     win.chrome = { webview: { postMessage: vi.fn((raw: string) => sent.push(JSON.parse(raw))) } }
 
     expect(inLauncher()).toBe(true)
+    expect(hasCustomChrome()).toBe(true)
     syncHostTheme('dark')
     syncHostTitle('核心服务总览')
     syncHostTitle('lgmon')
     setHostWindowMode('compact')
     setHostWindowMode('desktop')
     openCurrentInBrowser('#/boards/core')
+    startHostDrag()
+    startHostResizeTop('top-left')
+    minimizeHostWindow()
+    toggleHostMaximize()
+    closeHostWindow()
+    requestHostWindowState()
 
     expect(sent).toEqual([
       { type: 'theme', theme: 'dark' },
@@ -49,6 +72,12 @@ describe('Windows desktop host bridge helpers', () => {
       { type: 'window-mode', mode: 'compact' },
       { type: 'window-mode', mode: 'desktop' },
       { type: 'open-browser', url: window.location.origin + window.location.pathname + '#/boards/core' },
+      { type: 'window-drag' },
+      { type: 'window-resize-top', edge: 'top-left' },
+      { type: 'window-minimize' },
+      { type: 'window-toggle-max' },
+      { type: 'window-close' },
+      { type: 'window-state-query' },
     ])
   })
 })

@@ -404,3 +404,158 @@ test('agent prompts and board creation work on desktop and phone without leaving
     }
   }
 })
+
+test('top menu bar compacts adaptively without overlap with all optional pills and desktop custom chrome', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const win = window as unknown as {
+      lgmonLauncher?: boolean
+      lgmonDesktop?: boolean
+      lgmonCustomChrome?: boolean
+      chrome?: { webview?: { postMessage: (raw: string) => void } }
+      __hostMsgs?: Array<Record<string, unknown>>
+    }
+    win.__hostMsgs = []
+    win.lgmonLauncher = true
+    win.lgmonDesktop = true
+    win.lgmonCustomChrome = true
+    win.chrome = {
+      webview: {
+        postMessage: (raw: string) => {
+          try {
+            win.__hostMsgs?.push(JSON.parse(raw) as Record<string, unknown>)
+          } catch {
+            // ignore malformed test payload
+          }
+        },
+      },
+    }
+  })
+  await page.route('**/api/v1/cloud/status', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        loggedIn: true,
+        email: 'demo.operator@example.com',
+        devicesCount: 4,
+        deviceName: 'Fake-Desktop',
+        deviceId: 'fake-self',
+      }),
+    }),
+  )
+  await page.route(
+    (url) => url.pathname === '/api/v1/license',
+    async (route) => {
+      const res = await route.fetch()
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ...body, admin: true, state: 'active' }),
+      })
+    },
+  )
+  await page.route(
+    (url) => url.pathname === '/api/v1/lan',
+    async (route) => {
+      const res = await route.fetch()
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          visible: true,
+          name: 'Fake-Desktop',
+          hostname: 'Fake-Desktop',
+          pending: 0,
+          ...body,
+          web: true,
+        }),
+      })
+    },
+  )
+  await page.route('**/api/v1/lan/visitors', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '[]' }),
+  )
+
+  await page.setViewportSize({ width: 1360, height: 860 })
+  await page.goto('/#/settings')
+  await page.goto('/#/settings/notifications')
+
+  const header = page.getByRole('banner', { name: '顶部菜单栏' })
+  await expect(header.getByRole('link', { name: '应用发展' })).toBeVisible()
+  await expect(header.getByRole('button', { name: /暂无访客/ })).toBeVisible()
+  await expect(header.getByRole('link', { name: /demo\.operator@example\.com|4 台设备/ })).toBeVisible()
+  await expect(header.getByRole('button', { name: '最小化' })).toBeVisible()
+  await expect(header.getByRole('button', { name: '最大化' })).toBeVisible()
+  await expect(header.getByRole('button', { name: '关闭' })).toBeVisible()
+  await expect(page.getByRole('navigation', { name: '返回' })).toHaveCount(0)
+
+  for (const width of [1360, 1280, 1120, 1024, 900, 825, 440, 390]) {
+    await page.setViewportSize({ width, height: 800 })
+    await page.waitForTimeout(80)
+    const audit = await page.evaluate(() => {
+      const bar = document.querySelector('header.lm-menubar') as HTMLElement | null
+      if (!bar) return { missing: true, overlaps: [], outOfBounds: [], barOverflow: false, pillOverflow: false }
+      const br = bar.getBoundingClientRect()
+      const pills = bar.querySelector('.lm-mb-status-pills') as HTMLElement | null
+      const items = [...bar.querySelectorAll<HTMLElement>('a, button')].filter((el) => {
+        const r = el.getBoundingClientRect()
+        return r.width > 0.5 && r.height > 0.5 && getComputedStyle(el).visibility !== 'hidden'
+      })
+      const overlaps: string[] = []
+      const outOfBounds: string[] = []
+      for (let i = 0; i < items.length; i++) {
+        const a = items[i].getBoundingClientRect()
+        if (a.left < br.left - 0.5 || a.right > br.right + 0.5) {
+          outOfBounds.push(items[i].getAttribute('aria-label') || items[i].textContent?.trim() || items[i].className)
+        }
+        for (let j = i + 1; j < items.length; j++) {
+          if (items[i].contains(items[j]) || items[j].contains(items[i])) continue
+          const b = items[j].getBoundingClientRect()
+          const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left)
+          const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top)
+          if (ox > 0.5 && oy > 0.5) {
+            overlaps.push(
+              `${items[i].getAttribute('aria-label') || items[i].textContent?.trim()} x ${items[j].getAttribute('aria-label') || items[j].textContent?.trim()} (${ox.toFixed(1)}px)`,
+            )
+          }
+        }
+      }
+      return {
+        missing: false,
+        compact: bar.dataset.compact ?? null,
+        barOverflow: bar.scrollWidth > bar.clientWidth + 1,
+        pillOverflow: pills ? pills.scrollWidth > pills.clientWidth + 1 : false,
+        overlaps,
+        outOfBounds,
+      }
+    })
+    expect(audit, `width=${width}`).toMatchObject({
+      missing: false,
+      barOverflow: false,
+      pillOverflow: false,
+      overlaps: [],
+      outOfBounds: [],
+    })
+  }
+
+  // Exercise desktop custom titlebar host messages (minimize, maximize, close).
+  await page.setViewportSize({ width: 1360, height: 860 })
+  await header.getByRole('button', { name: '最小化' }).click()
+  await header.getByRole('button', { name: '最大化' }).click()
+  await header.getByRole('button', { name: '关闭' }).click()
+  const types = await page.evaluate(
+    () => ((window as unknown as { __hostMsgs?: Array<{ type?: string }> }).__hostMsgs || []).map((m) => m.type),
+  )
+  expect(types).toEqual(expect.arrayContaining(['window-state-query', 'window-minimize', 'window-toggle-max', 'window-close']))
+
+  // Compact overview window (#/start) keeps frameless minimize & close controls without header overflow.
+  await page.setViewportSize({ width: 460, height: 760 })
+  await page.goto('/#/start')
+  await expect(page.getByRole('button', { name: '最小化' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '关闭' })).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})

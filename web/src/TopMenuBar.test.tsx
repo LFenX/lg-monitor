@@ -1,9 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
-import { TopMenuBar } from './TopMenuBar'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { TopMenuBar, resetChromeClickForTest } from './TopMenuBar'
 import type { RailPage } from './rail'
+
+afterEach(() => {
+  resetChromeClickForTest()
+})
 
 vi.mock('./NotificationBell', () => ({
   NotificationBell: () => <button type="button" aria-label="通知中心" />,
@@ -139,5 +143,162 @@ describe('TopMenuBar', () => {
     expect(screen.queryByRole('link', { name: 'demo@example.com' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '设置快捷菜单' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '概览小窗' })).not.toBeInTheDocument()
+  })
+
+  it('adaptively raises and relaxes data-compact via ResizeObserver to eliminate overflow', () => {
+    const callbacks: Array<() => void> = []
+    const origRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class MockRO {
+      cb: () => void
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = () => cb([], this as unknown as ResizeObserver)
+        callbacks.push(this.cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    try {
+      let available = 1120
+      const tierWidths: Record<string, number> = {
+        '0': 1340,
+        '1': 1250,
+        '2': 1140,
+        '3': 1020,
+        '4': 940,
+        '5': 810,
+      }
+      renderBar({
+        launcher: true,
+        customChrome: true,
+        pages: [
+          ...samplePages.slice(0, 2),
+          { href: '#/admin/growth', glyph: 'graph', label: '应用发展', match: false },
+          samplePages[2],
+        ],
+        visitorsNode: <button type="button">访客 0</button>,
+      })
+      const header = screen.getByRole('banner', { name: '顶部菜单栏' })
+      Object.defineProperty(header, 'clientWidth', { configurable: true, get: () => available })
+      Object.defineProperty(header, 'scrollWidth', {
+        configurable: true,
+        get: () => tierWidths[header.dataset.compact ?? '0'] ?? 1340,
+      })
+
+      act(() => callbacks.forEach((fn) => fn()))
+      expect(header).toHaveAttribute('data-compact', '3')
+
+      available = 850
+      act(() => callbacks.forEach((fn) => fn()))
+      expect(header).toHaveAttribute('data-compact', '5')
+
+      available = 1440
+      act(() => callbacks.forEach((fn) => fn()))
+      expect(header).toHaveAttribute('data-compact', '0')
+    } finally {
+      globalThis.ResizeObserver = origRO
+    }
+  })
+
+  it('renders custom frameless titlebar controls, handles drag/double-click, and preserves controls on narrow mobile width', () => {
+    const onDragStart = vi.fn()
+    const onResizeTop = vi.fn()
+    const onMinimize = vi.fn()
+    const onToggleMaximize = vi.fn()
+    const onCloseWindow = vi.fn()
+
+    const { rerender } = render(
+      <TopMenuBar
+        isMobile={false}
+        title="核心服务"
+        hash="#/"
+        brand={<a href="#/">lgmon</a>}
+        rail={false}
+        toggleRail={vi.fn()}
+        onOpenDrawer={vi.fn()}
+        boardsActive
+        pages={samplePages}
+        guest={false}
+        launcher
+        customChrome
+        maximized={false}
+        onDragStart={onDragStart}
+        onResizeTop={onResizeTop}
+        onMinimize={onMinimize}
+        onToggleMaximize={onToggleMaximize}
+        onCloseWindow={onCloseWindow}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        assistant={false}
+        onToggleAssistant={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        liveConnected
+        liveState="实时"
+        liveTitle="实时"
+        onRefresh={vi.fn()}
+      />,
+    )
+
+    const header = screen.getByRole('banner', { name: '顶部菜单栏' })
+    // Clicking an interactive nav link must not initiate a window drag.
+    fireEvent.mouseDown(screen.getByRole('link', { name: '看板' }), { button: 0, clientX: 200, clientY: 20 })
+    expect(onDragStart).not.toHaveBeenCalled()
+
+    // First click on blank header surface starts native drag; quick second click toggles maximize even if detail resets to 1.
+    fireEvent.mouseDown(header, { button: 0, detail: 1, clientX: 600, clientY: 18 })
+    expect(onDragStart).toHaveBeenCalledTimes(1)
+    fireEvent.mouseDown(header, { button: 0, detail: 1, clientX: 601, clientY: 18 })
+    expect(onToggleMaximize).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '最小化' }))
+    fireEvent.click(screen.getByRole('button', { name: '最大化' }))
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }))
+    expect(onMinimize).toHaveBeenCalledTimes(1)
+    expect(onToggleMaximize).toHaveBeenCalledTimes(2)
+    expect(onCloseWindow).toHaveBeenCalledTimes(1)
+
+    const resizeStrip = header.querySelector('.lm-win-resize-top')
+    expect(resizeStrip).not.toBeNull()
+    fireEvent.mouseDown(resizeStrip!, { button: 0, clientX: 4, clientY: 1 })
+    fireEvent.mouseDown(resizeStrip!, { button: 0, clientX: 400, clientY: 1 })
+    expect(onResizeTop).toHaveBeenNthCalledWith(1, 'top-left')
+    expect(onResizeTop).toHaveBeenNthCalledWith(2, 'top')
+
+    // Maximized hides the top resize strip and switches tooltip to Restore.
+    rerender(
+      <TopMenuBar
+        isMobile
+        title="核心服务"
+        hash="#/"
+        brand={<a href="#/">lgmon</a>}
+        rail={false}
+        toggleRail={vi.fn()}
+        onOpenDrawer={vi.fn()}
+        boardsActive
+        pages={samplePages}
+        guest={false}
+        launcher
+        customChrome
+        maximized
+        onMinimize={onMinimize}
+        onToggleMaximize={onToggleMaximize}
+        onCloseWindow={onCloseWindow}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        assistant={false}
+        onToggleAssistant={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        liveConnected
+        liveState="实时"
+        liveTitle="实时"
+        onRefresh={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '向下还原' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument()
+    expect(document.querySelector('.lm-win-resize-top')).toBeNull()
   })
 })
