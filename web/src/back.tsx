@@ -39,6 +39,8 @@ function parentOf(hash: string): string | undefined {
   if (parts[0] === 'lan' && parts[1] === 'remote' && parts[3] === 'monitors')
     return '#/lan/remote/' + parts[2]
   if (parts[0] === 'lan' && parts[1] === 'remote') return '#/lan'
+  if (parts[0] === 'cloud' && parts[1] && (parts[2] === 'boards' || parts[2] === 'devices')) return '#/'
+  if (parts[0] === 'cloud' && parts[1] && parts[2] === 'monitors') return '#/'
   if (parts[0] === 'alerts' && parts[1]) return '#/alerts'
   if (parts[0] === 'settings' && parts[1]) return '#/settings'
   if (parts[0] === 'monitors' || parts[0] === 'boards' || parts.length === 1) return '#/'
@@ -81,13 +83,22 @@ export function BackBar() {
   const firstBoard = boardList[0]?.id
   const target = trail[trail.length - 1] || parentOf(here)
   const inSettings = (h: string) => h === '#/settings' || h.startsWith('#/settings/')
+  const isTopBoard = (h: string) =>
+    h === '#/' ||
+    /^#\/boards\/[^/]+$/.test(h) ||
+    /^#\/cloud\/[^/]+\/boards\/[^/]+$/.test(h) ||
+    /^#\/cloud\/[^/]+\/devices$/.test(h) ||
+    /^#\/lan\/remote\/[^/]+$/.test(h)
   if (
     !target ||
     target === here ||
     here === '#/' ||
     (firstBoard && here === '#/boards/' + encodeURIComponent(firstBoard)) ||
     here.startsWith('#/start') ||
-    (inSettings(here) && inSettings(target))
+    here === '#/assistant' ||
+    here.startsWith('#/assistant/') ||
+    (inSettings(here) && inSettings(target)) ||
+    (isTopBoard(here) && isTopBoard(target))
   )
     return null
   const name = (hash: string) => {
@@ -103,6 +114,7 @@ export function BackBar() {
     const pages: Record<string, string> = {
       lan: '内网',
       alerts: '告警',
+      assistant: '波西米亚',
       settings: '设置',
       views: '视图',
       teams: '团队',

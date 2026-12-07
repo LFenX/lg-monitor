@@ -19,6 +19,7 @@ import {
   parseBoardLayout,
 } from './BoardViews'
 import type { BoardLayout } from './BoardViews'
+import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
 import { PageLoading } from './loading'
@@ -154,25 +155,34 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
   return (
     <SharedScope value={shared}>
       <div className="lm-page">
-        <header className="lm-head">
-          <div>
+        <header className="lm-head lm-head-remote">
+          <div className="lm-head-main">
             <h1 className="lm-title">{view.board.name}</h1>
-            <p className="lm-lead lm-remote-owner">
-              <Avatar value={view.deviceAvatar} seed={view.deviceId} size={22} />
-              <span>
-                {t('cloudFromDevice', { name: view.deviceName })}
-                {view.board.description ? ' · ' + view.board.description : ''}
+            <div className="lm-remote-meta">
+              <span className="lm-remote-source">
+                <Avatar value={view.deviceAvatar} seed={view.deviceId} size={20} />
+                <span>{t('cloudFromDevice', { name: view.deviceName })}</span>
               </span>
               <OSBadge os={view.deviceOs} />
-              {updatedAt > 0 && (
-                <span className="lm-fresh" data-stale={!view.online || undefined}>
-                  <i aria-hidden="true" />
-                  {view.online
-                    ? t('cloudUpdatedAgo', { ago: ago(updatedAt, now()) })
-                    : `${t('cloudDeviceOffline')} · ${ago(updatedAt, now())}`}
-                </span>
-              )}
-            </p>
+            </div>
+            {view.board.description && <p className="lm-lead lm-remote-desc">{view.board.description}</p>}
+          </div>
+          <div className="lm-actions lm-remote-actions">
+            {updatedAt > 0 && (
+              <span className="lm-fresh is-pill" data-stale={!view.online || undefined}>
+                <i aria-hidden="true" />
+                {view.online
+                  ? t('cloudUpdatedAgo', { ago: ago(updatedAt, now()) })
+                  : `${t('cloudDeviceOffline')} · ${ago(updatedAt, now())}`}
+              </span>
+            )}
+            <a
+              className="lm-btn ghost small"
+              href={'#/cloud/' + encodeURIComponent(view.deviceId) + '/devices'}
+            >
+              <Glyph name="computer" size={14} />
+              {t('devicesNav')}
+            </a>
           </div>
         </header>
         {empty ? (

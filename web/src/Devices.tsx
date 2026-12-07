@@ -2,6 +2,7 @@
 
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useGate } from './access'
+import { Avatar } from './avatar'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
@@ -1046,7 +1047,8 @@ export function DevicesPage({ focus, cloudDevice }: { focus?: string; cloudDevic
    warnings stay on that computer, so this page shows neither. */
 function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
   const L = useL()
-  const { api } = useApp()
+  const { api, cloudDevices = [], now } = useApp()
+  const { t } = useI18n()
   const [tick, setTick] = useState(0)
   useVisibleInterval(() => setTick((value) => value + 1), 30_000)
   const resource = useResource(
@@ -1058,23 +1060,57 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
     deviceId,
   )
   const value = resource.value
+  const summary = cloudDevices.find((item) => item.id === deviceId)
   const sampled = value?.devices.reduce((latest, device) => Math.max(latest, device.system?.ts || 0), 0) || 0
+  const firstBoard = summary?.boards[0]
+  const displayName = value?.deviceName || summary?.name
   return (
     <div className="lm-page wide dv-page">
-      <header className="lm-head">
-        <div>
+      <header className="lm-head lm-head-remote">
+        <div className="lm-head-main">
           <h1 className="lm-title">
             {L('设备', 'Devices')}
             {value ? ' · ' + value.deviceName : ''}
           </h1>
-          <p className="lm-lead">
+          {displayName && (
+            <div className="lm-remote-meta">
+              <span className="lm-remote-source">
+                <Avatar value={summary?.avatar} seed={deviceId} size={20} />
+                <span>{t('cloudFromDevice', { name: displayName })}</span>
+              </span>
+              <OSBadge os={summary?.os} />
+            </div>
+          )}
+          <p className="lm-lead lm-remote-desc">
             {L(
               '同一账号的这台设备同步过来的采样和历史曲线（1 小时到 7 天），大约每 5 分钟更新。预警设置留在那台电脑上。',
               "This device's synced sample and curves (1 hour to 7 days), refreshed about every five minutes. Warnings stay on that computer.",
             )}
-            {sampled ? ' ' + L('采样于 ', 'Sampled ') + ago(sampled, Date.now()) : ''}
           </p>
         </div>
+        {(sampled > 0 || firstBoard) && (
+          <div className="lm-actions lm-remote-actions">
+            {sampled > 0 && (
+              <span className="lm-fresh is-pill" data-stale={value && !value.online ? true : undefined}>
+                <i aria-hidden="true" />
+                {value && !value.online
+                  ? `${t('cloudDeviceOffline')} · ${ago(sampled, now())}`
+                  : L('采样于 ', 'Sampled ') + ago(sampled, now())}
+              </span>
+            )}
+            {firstBoard && (
+              <a
+                className="lm-btn ghost small"
+                href={
+                  '#/cloud/' + encodeURIComponent(deviceId) + '/boards/' + encodeURIComponent(firstBoard.id)
+                }
+              >
+                <Glyph name="board" size={14} />
+                {firstBoard.name}
+              </a>
+            )}
+          </div>
+        )}
       </header>
       {!value ? (
         resource.error ? (

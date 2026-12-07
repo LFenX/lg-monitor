@@ -133,19 +133,63 @@
   white-space: nowrap;
 }
 
-/* "From someone · read only" under a remote board's title. */
+/* Remote / synced device board & system headers: source row stays crisp on one line above full-width description. */
+.lm-head-remote {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 24px;
+}
+.lm-head-main {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.lm-remote-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-top: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.lm-remote-source {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--text-2);
+  font-weight: 500;
+}
+.lm-remote-source > .lm-avatar {
+  flex: none;
+}
+.lm-remote-desc {
+  margin-top: 7px;
+  max-width: 78ch;
+  color: var(--muted);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+.lm-remote-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
 .lm-remote-owner {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
+  max-width: none;
 }
-/* A long description wraps; the face and the freshness stay on its first line instead of floating mid-paragraph. */
 .lm-remote-owner > .lm-avatar,
 .lm-remote-owner > .lm-fresh {
-  align-self: flex-start;
-}
-.lm-remote-owner > .lm-fresh {
-  line-height: inherit;
+  flex: none;
 }
 
 /* How old the copy of a shared board is: a dot and a few words, amber only when it stopped updating. */
@@ -159,14 +203,38 @@
   color: var(--muted);
   font-size: 12.5px;
 }
+.lm-fresh.is-pill {
+  height: 28px;
+  margin-left: 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.lm-fresh.is-pill[data-stale] {
+  border-color: color-mix(in srgb, var(--pending) 38%, var(--line));
+  background: color-mix(in srgb, var(--pending-soft) 55%, var(--card));
+}
 .lm-fresh i {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--up);
+  flex: none;
 }
 .lm-fresh[data-stale] i {
   background: var(--pending);
+}
+@media (max-width: 760px) {
+  .lm-remote-actions {
+    width: 100%;
+    justify-content: flex-start;
+    padding-top: 0;
+  }
 }
 .lm-crumb-owner {
   display: inline-flex;

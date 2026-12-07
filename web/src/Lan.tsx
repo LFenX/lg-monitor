@@ -1136,14 +1136,18 @@ function RemoteMissing({ copy, label }: { copy: RemoteCopy; label: string }) {
 }
 
 /* How fresh the copy is; only a copy that has stopped updating for a while says so, and calmly. */
-function Freshness({ copy }: { copy: RemoteCopy }) {
+function Freshness({ copy, pill }: { copy: RemoteCopy; pill?: boolean }) {
   const { now } = useApp()
   useTick(5000)
   const at = copy.board?.fetchedAt || 0
   if (!at) return null
   const stale = !!copy.error && now() - at > 60_000
   return (
-    <span className="lm-fresh" data-stale={stale || undefined} title={stale ? copy.error : undefined}>
+    <span
+      className={'lm-fresh' + (pill ? ' is-pill' : '')}
+      data-stale={stale || undefined}
+      title={stale ? copy.error : undefined}
+    >
       <i aria-hidden="true" />
       {stale ? '对方暂时连不上，显示的是 ' + ago(at, now()) + '的状态' : ago(at, now()) + '更新'}
     </span>
@@ -1165,19 +1169,19 @@ export function RemoteBoardPage({ id }: { id: string }) {
   return (
     <SharedScope value={shared}>
       <div className="lm-page">
-        <header className="lm-head">
-          <div>
+        <header className="lm-head lm-head-remote">
+          <div className="lm-head-main">
             <h1 className="lm-title">{remote.board.name}</h1>
-            <p className="lm-lead lm-remote-owner">
-              <Avatar value={remote.ownerAvatar} seed={remote.ownerName} size={22} />
-              <span>
-                来自 {remote.ownerName} · 只读
-                {remote.board.description ? ' · ' + remote.board.description : ''}
+            <div className="lm-remote-meta">
+              <span className="lm-remote-source">
+                <Avatar value={remote.ownerAvatar} seed={remote.ownerName} size={20} />
+                <span>来自 {remote.ownerName} · 只读</span>
               </span>
-              <Freshness copy={copy} />
-            </p>
+            </div>
+            {remote.board.description && <p className="lm-lead lm-remote-desc">{remote.board.description}</p>}
           </div>
-          <div className="lm-actions">
+          <div className="lm-actions lm-remote-actions">
+            <Freshness copy={copy} pill />
             <div className="lm-seg" role="group" aria-label="显示方式">
               <button aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>
                 <Glyph name="list" size={15} />
