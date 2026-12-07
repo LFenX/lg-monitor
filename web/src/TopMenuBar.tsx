@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { BohemiaMark } from './bohemia'
 import { BrandMark } from './brand'
@@ -9,11 +9,202 @@ import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
 import { openCurrentInBrowser, setHostWindowMode } from './launcher'
+import type { TopResizeEdge } from './launcher'
 import { NotificationBell } from './NotificationBell'
 import { SideToggle } from './rail'
 import type { RailPage } from './rail'
 import { Dot } from './status'
 import type { Theme } from './types'
+
+const MAX_COMPACT = 5
+const INTERACTIVE_SEL =
+  'a, button, input, select, textarea, [role="button"], [role="menuitem"], .lm-win-resize-top, .lm-win-ctrls'
+
+function blurOnMouseClick(event: ReactMouseEvent<HTMLButtonElement>) {
+  if (event.detail > 0) event.currentTarget.blur()
+}
+
+let lastChromeClick = { at: 0, x: 0, y: 0 }
+
+export function resetChromeClickForTest() {
+  lastChromeClick = { at: 0, x: 0, y: 0 }
+}
+
+export function onChromeMouseDown(
+  event: ReactMouseEvent<HTMLElement>,
+  handlers: {
+    enabled?: boolean
+    onDragStart?: () => void
+    onToggleMaximize?: () => void
+  },
+) {
+  if (!handlers.enabled || event.button !== 0) return
+  if (event.target instanceof Element && event.target.closest(INTERACTIVE_SEL)) return
+  const now = Date.now()
+  // ReleaseCapture during a native Win32 drag can reset Chromium's event.detail back to 1; also match
+  // two quick mousedowns within 420ms and 6px so double-click maximize always responds smoothly.
+  const quickSecond =
+    now - lastChromeClick.at <= 420 &&
+    Math.abs(event.clientX - lastChromeClick.x) <= 6 &&
+    Math.abs(event.clientY - lastChromeClick.y) <= 6
+  if ((event.detail === 2 || quickSecond) && handlers.onToggleMaximize) {
+    lastChromeClick = { at: 0, x: 0, y: 0 }
+    event.preventDefault()
+    handlers.onToggleMaximize()
+    return
+  }
+  lastChromeClick = { at: now, x: event.clientX, y: event.clientY }
+  event.preventDefault()
+  handlers.onDragStart?.()
+}
+
+export function TopResizeStrip({
+  enabled,
+  onResizeTop,
+}: {
+  enabled?: boolean
+  onResizeTop?: (edge: TopResizeEdge) => void
+}) {
+  if (!enabled || !onResizeTop) return null
+  return (
+    <div
+      className="lm-win-resize-top"
+      aria-hidden="true"
+      onMouseDown={(event) => {
+        if (event.button !== 0) return
+        event.preventDefault()
+        event.stopPropagation()
+        const width = window.innerWidth || document.documentElement.clientWidth || 0
+        const edge: TopResizeEdge =
+          event.clientX <= 12 ? 'top-left' : width > 0 && event.clientX >= width - 12 ? 'top-right' : 'top'
+        onResizeTop(edge)
+      }}
+    />
+  )
+}
+
+export function WindowControls({
+  en,
+  compact = false,
+  maximized = false,
+  showMaximize = true,
+  onMinimize,
+  onToggleMaximize,
+  onClose,
+}: {
+  en: boolean
+  compact?: boolean
+  maximized?: boolean
+  showMaximize?: boolean
+  onMinimize?: () => void
+  onToggleMaximize?: () => void
+  onClose?: () => void
+}) {
+  const minLabel = en ? 'Minimize' : '最小化'
+  const maxLabel = maximized ? (en ? 'Restore' : '向下还原') : en ? 'Maximize' : '最大化'
+  const closeLabel = en ? 'Close' : '关闭'
+  return (
+    <div className={'lm-win-ctrls' + (compact ? ' is-compact' : '')} role="group" aria-label={en ? 'Window controls' : '窗口控制'}>
+      <button
+        type="button"
+        className="lm-win-btn"
+        title={minLabel}
+        aria-label={minLabel}
+        onClick={(event) => {
+          blurOnMouseClick(event)
+          onMinimize?.()
+        }}
+      >
+        <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true" focusable="false">
+          <line x1="1" y1="5.5" x2="10" y2="5.5" stroke="currentColor" strokeWidth="1.15" shapeRendering="crispEdges" />
+        </svg>
+      </button>
+      {showMaximize && (
+        <button
+          type="button"
+          className="lm-win-btn"
+          title={maxLabel}
+          aria-label={maxLabel}
+          onClick={(event) => {
+            blurOnMouseClick(event)
+            onToggleMaximize?.()
+          }}
+        >
+          {maximized ? (
+            <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true" focusable="false">
+              <path
+                d="M3.2 3.2V1.6h6.2v6.2H7.8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.05"
+                shapeRendering="crispEdges"
+              />
+              <rect
+                x="1.6"
+                y="3.2"
+                width="6.2"
+                height="6.2"
+                rx="0.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.05"
+                shapeRendering="crispEdges"
+              />
+            </svg>
+          ) : (
+            <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true" focusable="false">
+              <rect
+                x="1.6"
+                y="1.6"
+                width="7.8"
+                height="7.8"
+                rx="0.8"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.05"
+                shapeRendering="crispEdges"
+              />
+            </svg>
+          )}
+        </button>
+      )}
+      <button
+        type="button"
+        className="lm-win-btn is-close"
+        title={closeLabel}
+        aria-label={closeLabel}
+        onClick={(event) => {
+          blurOnMouseClick(event)
+          onClose?.()
+        }}
+      >
+        <svg width="11" height="11" viewBox="0 0 11 11" aria-hidden="true" focusable="false">
+          <path
+            d="M2 2l7 7M9 2L2 9"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.15"
+            strokeLinecap="round"
+          />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
+function hasBarOverflow(el: HTMLElement): boolean {
+  if (el.scrollWidth > el.clientWidth + 1) return true
+  const right = el.querySelector<HTMLElement>('.lm-mb-right')
+  if (right && right.scrollWidth > right.clientWidth + 1) return true
+  const pills = el.querySelector<HTMLElement>('.lm-mb-status-pills')
+  if (pills && pills.scrollWidth > pills.clientWidth + 1) return true
+  const nav = el.querySelector<HTMLElement>('.lm-mb-nav')
+  if (nav && nav.scrollWidth > nav.clientWidth + 1) return true
+  const left = el.querySelector<HTMLElement>('.lm-mb-left')
+  if (left && nav && left.getBoundingClientRect().right > nav.getBoundingClientRect().left + 0.5) return true
+  if (nav && right && nav.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5) return true
+  return false
+}
 
 const MOBILE_QUERY = '(max-width: 820px)'
 
@@ -168,6 +359,13 @@ export function TopMenuBar({
   visitorsNode,
   updateNode,
   accountNode,
+  customChrome = false,
+  maximized = false,
+  onDragStart,
+  onResizeTop,
+  onMinimize,
+  onToggleMaximize,
+  onCloseWindow,
 }: {
   isMobile: boolean
   title: string
@@ -194,11 +392,20 @@ export function TopMenuBar({
   visitorsNode?: ReactNode
   updateNode?: ReactNode
   accountNode?: ReactNode
+  customChrome?: boolean
+  maximized?: boolean
+  onDragStart?: () => void
+  onResizeTop?: (edge: TopResizeEdge) => void
+  onMinimize?: () => void
+  onToggleMaximize?: () => void
+  onCloseWindow?: () => void
 }) {
   const { lang, setLang, t } = useI18n()
   const en = lang === 'en'
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null)
+  const [compactLevel, setCompactLevel] = useState(0)
+  const barRef = useRef<HTMLElement | null>(null)
   const groupRef = useRef<HTMLDivElement | null>(null)
   const caretRef = useRef<HTMLButtonElement | null>(null)
   const popRef = useRef<HTMLDivElement | null>(null)
@@ -206,6 +413,55 @@ export function TopMenuBar({
   useEffect(() => {
     setMenuOpen(false)
   }, [hash, isMobile, guest])
+
+  useLayoutEffect(() => {
+    if (isMobile) {
+      setCompactLevel(0)
+      return
+    }
+    const el = barRef.current
+    if (!el) return
+    // Synchronously pick the lowest compaction tier that fits without overflow or sibling overlap.
+    const measure = () => {
+      if (el.clientWidth === 0 && el.scrollWidth === 0) return
+      let chosen = MAX_COMPACT
+      for (let level = 0; level <= MAX_COMPACT; level++) {
+        el.dataset.compact = String(level)
+        if (!hasBarOverflow(el)) {
+          chosen = level
+          break
+        }
+      }
+      el.dataset.compact = String(chosen)
+      setCompactLevel((prev) => (prev === chosen ? prev : chosen))
+    }
+    measure()
+    let raf = 0
+    const schedule = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        measure()
+      })
+    }
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    ro?.observe(el)
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
+    mo?.observe(el, { childList: true, subtree: true, characterData: true })
+    window.addEventListener('resize', schedule, { passive: true })
+    const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts
+    let alive = true
+    void fonts?.ready?.then(() => {
+      if (alive) measure()
+    })
+    return () => {
+      alive = false
+      if (raf) cancelAnimationFrame(raf)
+      ro?.disconnect()
+      mo?.disconnect()
+      window.removeEventListener('resize', schedule)
+    }
+  }, [isMobile, pages.length, guest, launcher, customChrome, lang, liveState, hash])
 
   useLayoutEffect(() => {
     if (!menuOpen || !groupRef.current) return
@@ -244,7 +500,14 @@ export function TopMenuBar({
 
   if (isMobile) {
     return (
-      <header className="lm-menubar is-mobile" aria-label={en ? 'Top menu bar' : '顶部菜单栏'}>
+      <header
+        className={'lm-menubar is-mobile' + (customChrome ? ' has-chrome' : '')}
+        aria-label={en ? 'Top menu bar' : '顶部菜单栏'}
+        onMouseDown={(event) =>
+          onChromeMouseDown(event, { enabled: customChrome, onDragStart, onToggleMaximize })
+        }
+      >
+        <TopResizeStrip enabled={customChrome && !maximized} onResizeTop={onResizeTop} />
         <button type="button" className="lm-btn ghost icon" aria-label="打开导航" onClick={onOpenDrawer}>
           <Glyph name="menu" />
         </button>
@@ -291,6 +554,15 @@ export function TopMenuBar({
             <BohemiaMark size={18} />
           </button>
         </div>
+        {customChrome && (
+          <WindowControls
+            en={en}
+            maximized={maximized}
+            onMinimize={onMinimize}
+            onToggleMaximize={onToggleMaximize}
+            onClose={onCloseWindow}
+          />
+        )}
       </header>
     )
   }
@@ -304,7 +576,16 @@ export function TopMenuBar({
       : null
 
   return (
-    <header className="lm-menubar" aria-label={en ? 'Top menu bar' : '顶部菜单栏'}>
+    <header
+      ref={barRef}
+      className={'lm-menubar' + (customChrome ? ' has-chrome' : '')}
+      data-compact={String(compactLevel)}
+      aria-label={en ? 'Top menu bar' : '顶部菜单栏'}
+      onMouseDown={(event) =>
+        onChromeMouseDown(event, { enabled: customChrome, onDragStart, onToggleMaximize })
+      }
+    >
+      <TopResizeStrip enabled={customChrome && !maximized} onResizeTop={onResizeTop} />
       <div className="lm-mb-left">
         <SideToggle rail={rail} toggle={toggleRail} />
         {brand}
@@ -429,7 +710,8 @@ export function TopMenuBar({
               <button
                 type="button"
                 className="lm-btn ghost small icon"
-                onClick={() => {
+                onClick={(event) => {
+                  blurOnMouseClick(event)
                   setHostWindowMode('compact')
                   window.location.hash = '#/start'
                 }}
@@ -441,7 +723,10 @@ export function TopMenuBar({
               <button
                 type="button"
                 className="lm-btn ghost small icon"
-                onClick={() => openCurrentInBrowser()}
+                onClick={(event) => {
+                  blurOnMouseClick(event)
+                  openCurrentInBrowser()
+                }}
                 title={en ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
                 aria-label={en ? 'Open in browser' : '网页版'}
               >
@@ -461,6 +746,16 @@ export function TopMenuBar({
           </button>
         </div>
       </div>
+
+      {customChrome && (
+        <WindowControls
+          en={en}
+          maximized={maximized}
+          onMinimize={onMinimize}
+          onToggleMaximize={onToggleMaximize}
+          onClose={onCloseWindow}
+        />
+      )}
 
       {menuOpen &&
         menuPos &&

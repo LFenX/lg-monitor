@@ -26,7 +26,20 @@ import { SelectEnhancer } from './SelectEnhancer'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
 import { TopMenuBar, useIsMobile } from './TopMenuBar'
-import { inLauncher, openCurrentInBrowser, setHostWindowMode, syncHostTheme, syncHostTitle } from './launcher'
+import {
+  closeHostWindow,
+  hasCustomChrome,
+  inLauncher,
+  minimizeHostWindow,
+  openCurrentInBrowser,
+  setHostWindowMode,
+  startHostDrag,
+  startHostResizeTop,
+  syncHostTheme,
+  syncHostTitle,
+  toggleHostMaximize,
+  useHostMaximized,
+} from './launcher'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { HTTPWarning } from './HTTPWarning'
@@ -513,6 +526,8 @@ function Shell({
   const { license } = useLicense()
   const parts = parse(hash) || []
   const launcher = inLauncher()
+  const customChrome = hasCustomChrome()
+  const hostMaximized = useHostMaximized(customChrome)
   const firstBoard = boardList[0]?.id
   const currentBoard = parts[0] === 'boards' ? parts[1] : !parts.length ? firstBoard : undefined
   const hostTitle = (() => {
@@ -813,9 +828,16 @@ function Shell({
         liveTitle={liveTitle}
         onRefresh={refresh}
         agentsNode={<SideAgents />}
-        visitorsNode={<HostVisitorsPill />}
+        visitorsNode={<HostVisitorsPill compact />}
         updateNode={!launcher ? <WebUpdatePill compact /> : undefined}
         accountNode={<CloudAccountPill />}
+        customChrome={customChrome}
+        maximized={hostMaximized}
+        onDragStart={startHostDrag}
+        onResizeTop={startHostResizeTop}
+        onMinimize={minimizeHostWindow}
+        onToggleMaximize={toggleHostMaximize}
+        onCloseWindow={closeHostWindow}
       />
       <aside className="lm-side" aria-label="导航">
         {folded ? (

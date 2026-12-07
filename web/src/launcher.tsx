@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useEffect, useState } from 'react'
 import { useGate } from './access'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
@@ -14,11 +15,19 @@ export type Host = {
   chrome?: { webview?: { postMessage: (message: string) => void } }
   lgmonLauncher?: boolean
   lgmonDesktop?: boolean
+  lgmonCustomChrome?: boolean
 }
+
+export type TopResizeEdge = 'top' | 'top-left' | 'top-right'
 
 export const inLauncher = () => {
   const host = window as unknown as Host
   return !!host.lgmonLauncher && !!host.chrome?.webview
+}
+
+export const hasCustomChrome = () => {
+  const host = window as unknown as Host
+  return !!host.lgmonLauncher && !!host.lgmonCustomChrome && !!host.chrome?.webview
 }
 
 function postHost(payload: Record<string, unknown>) {
@@ -48,6 +57,50 @@ export function openCurrentInBrowser(hash?: string) {
   const targetHash = hash ?? (window.location.hash || '#/')
   const url = new URL(targetHash, window.location.origin + window.location.pathname).href
   postHost({ type: 'open-browser', url })
+}
+
+export function startHostDrag() {
+  postHost({ type: 'window-drag' })
+}
+
+export function startHostResizeTop(edge: TopResizeEdge = 'top') {
+  postHost({ type: 'window-resize-top', edge })
+}
+
+export function minimizeHostWindow() {
+  postHost({ type: 'window-minimize' })
+}
+
+export function toggleHostMaximize() {
+  postHost({ type: 'window-toggle-max' })
+}
+
+export function closeHostWindow() {
+  postHost({ type: 'window-close' })
+}
+
+export function requestHostWindowState() {
+  postHost({ type: 'window-state-query' })
+}
+
+export function useHostMaximized(enabled: boolean): boolean {
+  const [maximized, setMaximized] = useState(false)
+  useEffect(() => {
+    if (!enabled) {
+      setMaximized(false)
+      return
+    }
+    const onHost = (event: Event) => {
+      const detail = (event as CustomEvent<{ type?: string; maximized?: unknown }>).detail
+      if (detail?.type === 'window-state' && typeof detail.maximized === 'boolean') {
+        setMaximized(detail.maximized)
+      }
+    }
+    window.addEventListener('lgmon-host', onHost)
+    requestHostWindowState()
+    return () => window.removeEventListener('lgmon-host', onHost)
+  }, [enabled])
+  return maximized
 }
 
 export function UpdateRow({ version }: { version: string }) {

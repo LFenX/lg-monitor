@@ -162,7 +162,7 @@ export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }
  * Shown at the bottom of the host owner's sidebar when LAN web viewing is enabled or visitors are online:
  * displays active visitor avatars and opens a dialog listing each visitor's IP and activity.
  */
-export function HostVisitorsPill() {
+export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
   const { api, guest, lan, now } = useApp()
   const { lang, t } = useI18n()
   const [visitors, setVisitors] = useState<LANVisitor[]>([])
@@ -191,21 +191,27 @@ export function HostVisitorsPill() {
 
   if (guest || (!lan?.web && visitors.length === 0)) return null
 
-  const label =
-    visitors.length > 0
+  const fullLabel =
+    visitors.length > 0 ? `${visitors.length} ${t('visitorsOnline')}` : t('visitorsNone')
+  const label = compact
+    ? visitors.length > 0
       ? lang === 'en'
-        ? `${visitors.length} ${t('visitorsOnline')}`
-        : `${visitors.length} ${t('visitorsOnline')}`
-      : t('visitorsNone')
+        ? 'LAN'
+        : '访客'
+      : lang === 'en'
+        ? 'LAN 0'
+        : '访客 0'
+    : fullLabel
 
   return (
     <>
       <button
         type="button"
-        className="lm-visitors-pill"
+        className={'lm-visitors-pill' + (compact ? ' is-compact' : '')}
         data-active={visitors.length > 0 || undefined}
         onClick={() => setOpen(true)}
-        title={t('visitorsTitle')}
+        title={compact ? `${t('visitorsTitle')} · ${fullLabel}` : t('visitorsTitle')}
+        aria-label={fullLabel}
       >
         {visitors.length > 0 ? (
           <span className="lm-visitors-faces" aria-hidden="true">
