@@ -615,6 +615,22 @@ export type CodexStatus = {
   connectCommand: string
   problem?: string
 }
+export type AssistantTarget = {
+  id: string
+  name: string
+  local?: boolean
+  os?: string
+  avatar?: string
+  online: boolean
+  codexReady: boolean
+  codexVersion?: string
+  model?: string
+  models?: string[]
+  account?: string
+  sandbox?: string
+  reasoningEffort?: string
+  problem?: string
+}
 export type AssistantStatus = {
   name: string
   engine?: string
@@ -623,6 +639,8 @@ export type AssistantStatus = {
   model: string
   models: string[]
   modelCatalog?: AssistantModelInfo[]
+  targets?: AssistantTarget[]
+  activeRunId?: string
   dashscopeKey: boolean
   region: 'beijing' | 'singapore'
   embeddingModel: string

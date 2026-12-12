@@ -7,17 +7,20 @@ import { useApp } from './state'
 import type { WidgetPayload } from './assistant-types'
 
 /*
- * Bespoke interactive lgmon UI tools rendered directly inside 波西米亚's Codex chat stream:
- *   1. services  — live service health table with status filters, uptime badges & heartbeat bars
- *   2. processes — real local processes & listening ports with live filter & 1-click "+ 加入监控"
- *   3. alerts    — firing alerts with live inline Ack & 1h Silence buttons + diagnostic jump
- *   4. devices   — CPU / Memory / Swap / Disk gauges & top processes/containers telemetry
- *   5. query     — SQL / metric result table with auto SVG sparkline chart + CSV / Markdown copy
- *   6. receipt   — mutation confirmation card with metadata badges & direct link
+ * Bespoke interactive lgmon UI tools rendered inside 波西米亚's Codex stream:
+ *   - Background lookup widgets (source: 'auto') default to a sleek 1-line lgmon telemetry strip
+ *     (status dots, summary counts, abnormal highlights & micro heartbeat preview) and expand on demand.
+ *   - Explicit render_ui_widget cards, mutation receipts, and firing alert cards render cleanly inline
+ *     with row caps (6 rows initially + "show all") and collapse toggles so chats stay uncluttered.
+ *   - Remote-device widgets automatically rewrite #/monitors/*, #/boards/*, and #/devices links
+ *     to #/cloud/<deviceId>/... so every click lands on the right computer.
  */
+
+const INITIAL_ROW_CAP = 6
 
 type WidgetProps = {
   widget: WidgetPayload
+  defaultCollapsed?: boolean
   onActionPrompt?: (prompt: string) => void
   onNavigate?: () => void
 }
@@ -63,10 +66,23 @@ function formatDurationMs(startedAt?: number): string {
   return `${Math.floor(sec / 86400)}d`
 }
 
-function safeHref(raw?: string): string | undefined {
-  if (!raw) return undefined
-  if (/^#\/[\w./:%-]*$/.test(raw)) return raw
-  return undefined
+export function resolveWidgetHref(raw?: string, deviceId?: string): string | undefined {
+  if (!raw || !/^#\/[\w./:%-]*$/.test(raw)) return undefined
+  if (!deviceId) return raw
+  const dev = encodeURIComponent(deviceId)
+  if (raw.startsWith('#/monitors/')) {
+    return `#/cloud/${dev}/monitors/${raw.slice('#/monitors/'.length)}`
+  }
+  if (raw.startsWith('#/boards/')) {
+    return `#/cloud/${dev}/boards/${raw.slice('#/boards/'.length)}`
+  }
+  if (raw === '#/devices') {
+    return `#/cloud/${dev}/devices`
+  }
+  if (raw === '#/') {
+    return `#/cloud/${dev}`
+  }
+  return raw
 }
 
 function toneForPercent(pct: number): 'up' | 'warn' | 'down' {
@@ -77,19 +93,78 @@ function toneForPercent(pct: number): 'up' | 'warn' | 'down' {
 
 /* ---------- 1. Service Health Widget ---------- */
 
-function ServiceHealthWidget({ widget, onNavigate }: WidgetProps) {
+function ServiceHealthWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
   const items = asArray(widget.data.items ?? widget.data.services)
+  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const [showAll, setShowAll] = useState(false)
   const [filter, setFilter] = useState<'all' | 'down' | 'up'>('all')
-  const downCount = items.filter((item) => str(item, 'state', 'status') === 'down').length
+
+  const downItems = items.filter((item) => str(item, 'state', 'status') === 'down')
+  const downCount = downItems.length
   const upCount = items.filter((item) => str(item, 'state', 'status') === 'up').length
+  const unknownCount = Math.max(0, items.length - downCount - upCount)
+
   const visible = useMemo(() => {
     if (filter === 'all') return items
     return items.filter((item) => str(item, 'state', 'status') === filter)
   }, [items, filter])
+
   const boardId = str(widget.data, 'boardId')
   const more = num(widget.data, 'more') || 0
+  const displayed = showAll ? visible : visible.slice(0, INITIAL_ROW_CAP)
+  const hiddenCount = Math.max(0, visible.length - displayed.length)
+
+  const stripSummary = (() => {
+    if (widget.subtitle) {
+      return widget.subtitle.replace(/\s*·\s*(?:等待|异常|pending|down)\s*0(?=\s*·|$)/gi, '')
+    }
+    if (downCount === 0 && unknownCount === 0) {
+      return en ? `${items.length} services · all up` : `共 ${items.length} 项 · 全部正常`
+    }
+    return en
+      ? `${items.length} services · ${upCount} up${downCount ? ` · ${downCount} down` : ''}${unknownCount ? ` · ${unknownCount} pending` : ''}`
+      : `共 ${items.length} 项 · 正常 ${upCount}${downCount ? ` · 异常 ${downCount}` : ''}${unknownCount ? ` · 等待 ${unknownCount}` : ''}`
+  })()
+
+  // Micro status strip preview (first 12 services' states as tiny lgmon pulse bars)
+  const previewStates = items.slice(0, 12).map((item) => str(item, 'state', 'status') || 'unknown')
+
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        className={`ai-w-strip${downCount > 0 ? ' is-warn' : ''}`}
+        aria-expanded={false}
+        onClick={() => setExpanded(true)}
+      >
+        <i className={`ai-w-dot is-${downCount > 0 ? 'down' : upCount > 0 ? 'up' : 'unknown'}`} aria-hidden="true" />
+        <b className="ai-w-strip-title">{widget.title}</b>
+        <span className="ai-w-strip-sub">{stripSummary}</span>
+        {downCount > 0 && (
+          <span className="ai-w-strip-alert">
+            {downItems
+              .slice(0, 2)
+              .map((d) => str(d, 'name', 'id'))
+              .join('、')}
+            {downCount > 2 ? ` +${downCount - 2}` : ''}
+          </span>
+        )}
+        {previewStates.length > 0 && (
+          <span className="ai-w-beats ai-w-strip-beats" aria-hidden="true">
+            {previewStates.map((st, idx) => (
+              <i key={idx} className={`is-${st}`} />
+            ))}
+          </span>
+        )}
+        <span className="ai-w-strip-act">
+          {en ? 'Expand' : '展开'}
+          <Glyph name="chevron" size={11} />
+        </span>
+      </button>
+    )
+  }
 
   return (
     <div className="ai-w ai-w-services" role="region" aria-label={widget.title}>
@@ -123,16 +198,28 @@ function ServiceHealthWidget({ widget, onNavigate }: WidgetProps) {
             )}
           </div>
         )}
+        <button
+          type="button"
+          className="ai-w-collapse-btn"
+          aria-expanded={true}
+          title={en ? 'Collapse card' : '收起'}
+          onClick={() => setExpanded(false)}
+        >
+          <span>{en ? 'Hide' : '收起'}</span>
+        </button>
       </header>
       <ul className="ai-w-list">
-        {visible.map((item, idx) => {
+        {displayed.map((item, idx) => {
           const id = str(item, 'id') || String(idx)
           const name = str(item, 'name', 'id')
           const state = str(item, 'state', 'status') || 'unknown'
           const uptime = num(item, 'uptime')
           const latency = num(item, 'latencyMs', 'latency')
           const issue = str(item, 'issue', 'reason')
-          const href = safeHref(str(item, 'href') || (str(item, 'id') ? `#/monitors/${str(item, 'id')}` : ''))
+          const href = resolveWidgetHref(
+            str(item, 'href') || (str(item, 'id') ? `#/monitors/${str(item, 'id')}` : ''),
+            widget.deviceId,
+          )
           const beats = Array.isArray(item.beats) ? (item.beats as string[]) : []
           const content = (
             <>
@@ -143,20 +230,28 @@ function ServiceHealthWidget({ widget, onNavigate }: WidgetProps) {
               </div>
               {beats.length > 0 && (
                 <span className="ai-w-beats" aria-hidden="true">
-                  {beats.slice(-16).map((b, i) => (
+                  {beats.slice(-14).map((b, i) => (
                     <i key={i} className={`is-${b || 'empty'}`} />
                   ))}
                 </span>
               )}
               <div className="ai-w-metrics">
-                {uptime !== undefined && (
-                  <span className={`ai-w-pill is-${uptime < 95 ? 'down' : uptime < 99.5 ? 'warn' : 'up'}`}>
-                    {uptime.toFixed(1)}%
+                {state === 'down' ? (
+                  <span className="ai-w-pill is-down">
+                    {uptime !== undefined && uptime < 99.9 ? `${uptime.toFixed(1)}%` : en ? 'Offline' : '离线'}
                   </span>
+                ) : state === 'unknown' ? (
+                  <span className="ai-w-pill is-unknown">{en ? 'Pending' : '等待'}</span>
+                ) : (
+                  uptime !== undefined && (
+                    <span className={`ai-w-pill is-${uptime < 95 ? 'down' : uptime < 99.5 ? 'warn' : 'up'}`}>
+                      {uptime.toFixed(1)}%
+                    </span>
+                  )
                 )}
-                {latency !== undefined && <span className="ai-w-mono">{Math.round(latency)}ms</span>}
+                {latency !== undefined && state !== 'down' && <span className="ai-w-mono">{Math.round(latency)}ms</span>}
               </div>
-              {href && <Glyph name="chevron" size={13} className="ai-w-chev" />}
+              {href && <Glyph name="chevron" size={12} className="ai-w-chev" />}
             </>
           )
           return (
@@ -172,11 +267,26 @@ function ServiceHealthWidget({ widget, onNavigate }: WidgetProps) {
           )
         })}
       </ul>
-      {(more > 0 || boardId) && (
+      {(hiddenCount > 0 || showAll || more > 0 || boardId) && (
         <footer className="ai-w-foot">
-          {more > 0 && <span>{en ? `+${more} more services` : `其余 ${more} 个服务未展开`}</span>}
-          <a href={boardId ? `#/boards/${encodeURIComponent(boardId)}` : '#/'} onClick={onNavigate}>
-            {en ? 'Open dashboard ↗' : '前往面板查看 ↗'}
+          {hiddenCount > 0 ? (
+            <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(true)}>
+              {en ? `Show all ${visible.length} items` : `展开全部 ${visible.length} 项`}
+            </button>
+          ) : showAll && visible.length > INITIAL_ROW_CAP ? (
+            <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(false)}>
+              {en ? 'Show fewer' : '只看前 6 项'}
+            </button>
+          ) : more > 0 ? (
+            <span>{en ? `+${more} more services` : `其余 ${more} 个服务`}</span>
+          ) : null}
+          <a
+            href={
+              resolveWidgetHref(boardId ? `#/boards/${encodeURIComponent(boardId)}` : '#/', widget.deviceId) || '#/'
+            }
+            onClick={onNavigate}
+          >
+            {en ? 'Open board ↗' : '前往面板查看 ↗'}
           </a>
         </footer>
       )}
@@ -186,11 +296,13 @@ function ServiceHealthWidget({ widget, onNavigate }: WidgetProps) {
 
 /* ---------- 2. Process & Port Explorer Widget ---------- */
 
-function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) {
+function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const { guest } = useApp()
   const en = lang === 'en'
   const items = asArray(widget.data.items ?? widget.data.processes ?? widget.data.ports)
+  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const [showAll, setShowAll] = useState(false)
   const [query, setQuery] = useState('')
   const [onlyUnmonitored, setOnlyUnmonitored] = useState(false)
   const [requested, setRequested] = useState<Record<string, boolean>>({})
@@ -215,6 +327,8 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
   }, [items, query, onlyUnmonitored])
 
   const hasMonitoredInfo = items.some((item) => 'monitoredBy' in item)
+  const displayed = showAll || query.trim() ? visible.slice(0, 24) : visible.slice(0, INITIAL_ROW_CAP)
+  const hiddenCount = Math.max(0, Math.min(visible.length, 24) - displayed.length)
 
   const handleAddMonitor = (item: Record<string, unknown>, rowKey: string) => {
     if (!onActionPrompt) return
@@ -232,8 +346,25 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
     setRequested((prev) => ({ ...prev, [rowKey]: true }))
     onActionPrompt(
       en
-        ? `Add local process "${name}" (${details || 'detected'}) as an lgmon monitor using add_monitor after verifying its match condition.`
-        : `请把本机进程「${name}」（${details || '已探测到'}）添加到 lgmon 监控：先确认它的匹配条件与用途，再直接调用 add_monitor 完成添加。`,
+        ? `Add process "${name}" (${details || 'detected'}) as an lgmon monitor using add_monitor after verifying its match condition.`
+        : `请把进程「${name}」（${details || '已探测到'}）添加到 lgmon 监控：先确认它的匹配条件与用途，再直接调用 add_monitor 完成添加。`,
+    )
+  }
+
+  if (!expanded) {
+    const sub = widget.subtitle || (en ? `${items.length} items` : `共 ${items.length} 项`)
+    return (
+      <button type="button" className="ai-w-strip" aria-expanded={false} onClick={() => setExpanded(true)}>
+        <span className="ai-w-strip-ic is-mint">
+          <Glyph name="process" size={12} />
+        </span>
+        <b className="ai-w-strip-title">{widget.title}</b>
+        <span className="ai-w-strip-sub">{sub}</span>
+        <span className="ai-w-strip-act">
+          {en ? 'Expand' : '展开'}
+          <Glyph name="chevron" size={11} />
+        </span>
+      </button>
     )
   }
 
@@ -247,9 +378,19 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
           <b>{widget.title}</b>
           {widget.subtitle && <small>{widget.subtitle}</small>}
         </div>
-        <a className="ai-w-head-link" href="#/explore" onClick={onNavigate}>
-          {en ? 'Explore ↗' : '探索本机 ↗'}
-        </a>
+        {!widget.deviceId && (
+          <a className="ai-w-head-link" href="#/explore" onClick={onNavigate}>
+            {en ? 'Explore ↗' : '探索本机 ↗'}
+          </a>
+        )}
+        <button
+          type="button"
+          className="ai-w-collapse-btn"
+          aria-expanded={true}
+          onClick={() => setExpanded(false)}
+        >
+          <span>{en ? 'Hide' : '收起'}</span>
+        </button>
       </header>
       {(items.length > 4 || hasMonitoredInfo) && (
         <div className="ai-w-toolbar">
@@ -278,7 +419,7 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
         </div>
       )}
       <ul className="ai-w-list">
-        {visible.slice(0, 18).map((item, idx) => {
+        {displayed.map((item, idx) => {
           const name = str(item, 'name', 'process', 'displayName') || `process-${idx}`
           const pid = num(item, 'pid')
           const singlePort = num(item, 'port')
@@ -290,6 +431,9 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
           const cpu = num(item, 'cpuPercent', 'cpu')
           const rss = num(item, 'rss', 'memoryBytes', 'memory')
           const monitoredBy = str(item, 'monitoredBy')
+          const monitoredHref = monitoredBy
+            ? resolveWidgetHref(`#/monitors/${encodeURIComponent(monitoredBy)}`, widget.deviceId)
+            : undefined
           const rowKey = `${name}-${pid ?? ''}-${ports[0] ?? idx}`
           return (
             <li key={rowKey} className="ai-w-row ai-w-proc-row">
@@ -302,12 +446,8 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
                       :{p}
                     </span>
                   ))}
-                  {monitoredBy && (
-                    <a
-                      className="ai-w-tag is-monitored"
-                      href={`#/monitors/${encodeURIComponent(monitoredBy)}`}
-                      onClick={onNavigate}
-                    >
+                  {monitoredBy && monitoredHref && (
+                    <a className="ai-w-tag is-monitored" href={monitoredHref} onClick={onNavigate}>
                       {en ? 'Monitored' : '已监控'}
                     </a>
                   )}
@@ -346,21 +486,39 @@ function ProcessPortWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) 
           <li className="ai-w-empty">{en ? 'No matching processes or ports' : '没有匹配的进程或端口'}</li>
         )}
       </ul>
+      {(hiddenCount > 0 || (showAll && visible.length > INITIAL_ROW_CAP)) && (
+        <footer className="ai-w-foot">
+          {hiddenCount > 0 ? (
+            <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(true)}>
+              {en ? `Show all ${Math.min(visible.length, 24)} items` : `展开全部 ${Math.min(visible.length, 24)} 项`}
+            </button>
+          ) : (
+            <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(false)}>
+              {en ? 'Show fewer' : '只看前 6 项'}
+            </button>
+          )}
+        </footer>
+      )}
     </div>
   )
 }
 
 /* ---------- 3. Alert Triage & Diagnostic Widget ---------- */
 
-function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
+function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
   const { api, guest } = useApp()
   const { lang } = useI18n()
   const en = lang === 'en'
   const items = asArray(widget.data.items ?? widget.data.alerts)
+  const firingCount = items.filter((item) => str(item, 'state') !== 'resolved').length
+  // Keep firing alerts expanded by default; collapse resolved-only history lookups cleanly.
+  const [expanded, setExpanded] = useState(firingCount > 0 || !defaultCollapsed)
   const [acked, setAcked] = useState<Record<string, boolean>>({})
   const [silenced, setSilenced] = useState<Record<string, boolean>>({})
   const [busyId, setBusyId] = useState('')
   const [errMsg, setErrMsg] = useState('')
+
+  const isRemote = !!widget.deviceId
 
   const ackAlert = async (id: string) => {
     setBusyId('ack:' + id)
@@ -395,6 +553,27 @@ function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
     }
   }
 
+  if (!expanded) {
+    return (
+      <button
+        type="button"
+        className={`ai-w-strip${firingCount > 0 ? ' is-warn' : ''}`}
+        aria-expanded={false}
+        onClick={() => setExpanded(true)}
+      >
+        <span className="ai-w-strip-ic is-rose">
+          <Glyph name="bell" size={12} />
+        </span>
+        <b className="ai-w-strip-title">{widget.title}</b>
+        <span className="ai-w-strip-sub">{widget.subtitle || `${items.length}`}</span>
+        <span className="ai-w-strip-act">
+          {en ? 'Expand' : '展开'}
+          <Glyph name="chevron" size={11} />
+        </span>
+      </button>
+    )
+  }
+
   return (
     <div className="ai-w ai-w-alerts" role="region" aria-label={widget.title}>
       <header className="ai-w-head">
@@ -405,9 +584,14 @@ function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
           <b>{widget.title}</b>
           {widget.subtitle && <small>{widget.subtitle}</small>}
         </div>
-        <a className="ai-w-head-link" href="#/alerts" onClick={onNavigate}>
-          {en ? 'All alerts ↗' : '全部告警 ↗'}
-        </a>
+        {!isRemote && (
+          <a className="ai-w-head-link" href="#/alerts" onClick={onNavigate}>
+            {en ? 'All alerts ↗' : '全部告警 ↗'}
+          </a>
+        )}
+        <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
+          <span>{en ? 'Hide' : '收起'}</span>
+        </button>
       </header>
       <ul className="ai-w-list">
         {items.map((item, idx) => {
@@ -433,7 +617,7 @@ function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
               </div>
               <p className="ai-w-alert-sum">{summary}</p>
               <div className="ai-w-alert-acts">
-                {!guest && hasRealID && state === 'firing' && (
+                {!guest && !isRemote && hasRealID && state === 'firing' && (
                   <>
                     <button
                       type="button"
@@ -453,7 +637,7 @@ function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
                     </button>
                   </>
                 )}
-                {hasRealID && (
+                {!isRemote && hasRealID && (
                   <a
                     className="ai-w-head-link"
                     href={`#/alerts/${encodeURIComponent(id)}/diagnostics`}
@@ -478,10 +662,11 @@ function AlertDiagnosticWidget({ widget, onNavigate }: WidgetProps) {
 
 /* ---------- 4. Device Telemetry Widget ---------- */
 
-function DeviceMetricsWidget({ widget, onNavigate }: WidgetProps) {
+function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
   const devices = asArray(widget.data.devices ?? widget.data.items)
+  const [expanded, setExpanded] = useState(!defaultCollapsed)
 
   const readPct = (v: unknown): number | undefined => {
     if (typeof v === 'number' && Number.isFinite(v)) return v
@@ -490,6 +675,32 @@ function DeviceMetricsWidget({ widget, onNavigate }: WidgetProps) {
       return num(o, 'percent', 'usage', 'usedPercent')
     }
     return undefined
+  }
+
+  if (!expanded) {
+    const first = devices[0]
+    const cpu = first ? readPct(first.cpu) : undefined
+    const mem = first ? readPct(first.memory) : undefined
+    const quick = [
+      widget.subtitle,
+      cpu !== undefined ? `CPU ${cpu.toFixed(0)}%` : '',
+      mem !== undefined ? `${en ? 'Mem' : '内存'} ${mem.toFixed(0)}%` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ')
+    return (
+      <button type="button" className="ai-w-strip" aria-expanded={false} onClick={() => setExpanded(true)}>
+        <span className="ai-w-strip-ic is-amber">
+          <Glyph name="computer" size={12} />
+        </span>
+        <b className="ai-w-strip-title">{widget.title}</b>
+        <span className="ai-w-strip-sub">{quick}</span>
+        <span className="ai-w-strip-act">
+          {en ? 'Expand' : '展开'}
+          <Glyph name="chevron" size={11} />
+        </span>
+      </button>
+    )
   }
 
   return (
@@ -502,9 +713,16 @@ function DeviceMetricsWidget({ widget, onNavigate }: WidgetProps) {
           <b>{widget.title}</b>
           {widget.subtitle && <small>{widget.subtitle}</small>}
         </div>
-        <a className="ai-w-head-link" href="#/devices" onClick={onNavigate}>
+        <a
+          className="ai-w-head-link"
+          href={resolveWidgetHref('#/devices', widget.deviceId) || '#/devices'}
+          onClick={onNavigate}
+        >
           {en ? 'Devices ↗' : '设备监控 ↗'}
         </a>
+        <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
+          <span>{en ? 'Hide' : '收起'}</span>
+        </button>
       </header>
       <div className="ai-w-dev-grid">
         {devices.map((dev, idx) => {
@@ -569,15 +787,15 @@ function DeviceMetricsWidget({ widget, onNavigate }: WidgetProps) {
 
 /* ---------- 5. Metric & SQL Query Widget (with SVG Sparkline + CSV/MD Export) ---------- */
 
-function MetricQueryWidget({ widget }: WidgetProps) {
+function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
   const columns = Array.isArray(widget.data.columns) ? widget.data.columns.map(String) : []
   const rows = Array.isArray(widget.data.rows) ? (widget.data.rows as unknown[][]) : []
   const sql = str(widget.data, 'sql')
+  const [expanded, setExpanded] = useState(!defaultCollapsed)
   const [copied, setCopied] = useState<'' | 'csv' | 'md'>('')
 
-  // Auto-detect a numeric series column when >= 3 rows exist so trends render visually.
   const series = useMemo(() => {
     if (columns.length === 0 || rows.length < 3) return null
     for (let col = columns.length - 1; col >= 0; col--) {
@@ -615,6 +833,24 @@ function MetricQueryWidget({ widget }: WidgetProps) {
     })
   }
 
+  if (!expanded) {
+    return (
+      <button type="button" className="ai-w-strip" aria-expanded={false} onClick={() => setExpanded(true)}>
+        <span className="ai-w-strip-ic is-sky">
+          <Glyph name="table" size={12} />
+        </span>
+        <b className="ai-w-strip-title">{widget.title}</b>
+        <span className="ai-w-strip-sub">
+          {widget.subtitle || (en ? `${columns.length} cols · ${rows.length} rows` : `${columns.length} 列 · ${rows.length} 行`)}
+        </span>
+        <span className="ai-w-strip-act">
+          {en ? 'Expand' : '展开'}
+          <Glyph name="chevron" size={11} />
+        </span>
+      </button>
+    )
+  }
+
   return (
     <div className="ai-w ai-w-query" role="region" aria-label={widget.title}>
       <header className="ai-w-head">
@@ -635,6 +871,9 @@ function MetricQueryWidget({ widget }: WidgetProps) {
             </button>
           </div>
         )}
+        <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
+          <span>{en ? 'Hide' : '收起'}</span>
+        </button>
       </header>
       {series && (
         <div className="ai-w-spark-wrap">
@@ -701,7 +940,7 @@ function MetricQueryWidget({ widget }: WidgetProps) {
 function ActionReceiptWidget({ widget, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
-  const href = safeHref(str(widget.data, 'href'))
+  const href = resolveWidgetHref(str(widget.data, 'href'), widget.deviceId)
   const badges = asArray(widget.data.badges)
 
   return (
@@ -730,20 +969,48 @@ function ActionReceiptWidget({ widget, onNavigate }: WidgetProps) {
   )
 }
 
-export function AssistantWidget({ widget, onActionPrompt, onNavigate }: WidgetProps) {
+export function AssistantWidget({ widget, defaultCollapsed = false, onActionPrompt, onNavigate }: WidgetProps) {
   switch (widget.kind) {
     case 'services':
-      return <ServiceHealthWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return (
+        <ServiceHealthWidget
+          widget={widget}
+          defaultCollapsed={defaultCollapsed}
+          onActionPrompt={onActionPrompt}
+          onNavigate={onNavigate}
+        />
+      )
     case 'processes':
-      return <ProcessPortWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return (
+        <ProcessPortWidget
+          widget={widget}
+          defaultCollapsed={defaultCollapsed}
+          onActionPrompt={onActionPrompt}
+          onNavigate={onNavigate}
+        />
+      )
     case 'alerts':
-      return <AlertDiagnosticWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return (
+        <AlertDiagnosticWidget
+          widget={widget}
+          defaultCollapsed={defaultCollapsed}
+          onActionPrompt={onActionPrompt}
+          onNavigate={onNavigate}
+        />
+      )
     case 'devices':
-      return <DeviceMetricsWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return (
+        <DeviceMetricsWidget
+          widget={widget}
+          defaultCollapsed={defaultCollapsed}
+          onActionPrompt={onActionPrompt}
+          onNavigate={onNavigate}
+        />
+      )
     case 'query':
-      return <MetricQueryWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return <MetricQueryWidget widget={widget} defaultCollapsed={defaultCollapsed} onNavigate={onNavigate} />
     case 'receipt':
-      return <ActionReceiptWidget widget={widget} onActionPrompt={onActionPrompt} onNavigate={onNavigate} />
+      return <ActionReceiptWidget widget={widget} onNavigate={onNavigate} />
     default:
       return null
   }

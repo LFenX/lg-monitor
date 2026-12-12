@@ -112,12 +112,13 @@ export const summarySQL =
 export async function readEvents(
   body: ReadableStream<Uint8Array>,
   signal: AbortSignal,
-  receive: (event: string, data: string) => void,
+  receive: (event: string, data: string, id?: string) => void,
 ) {
   const reader = body.getReader(),
     decoder = new TextDecoder()
   let buffer = '',
     name = 'message',
+    eventId = '',
     data: string[] = [],
     size = 0
   const cancel = () => {
@@ -135,11 +136,13 @@ export async function readEvents(
         size += line.length
         if (size > 1024 * 1024) throw new APIError('实时事件过大，正在重新读取快照')
         if (!line) {
-          if (data.length || name === 'reset') receive(name, data.join('\n'))
+          if (data.length || name === 'reset') receive(name, data.join('\n'), eventId || undefined)
           name = 'message'
+          eventId = ''
           data = []
           size = 0
         } else if (line === ': heartbeat') receive('heartbeat', '')
+        else if (line.startsWith('id:')) eventId = line.slice(3).trim()
         else if (line.startsWith('event:')) name = line.slice(6).trimStart()
         else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
       }

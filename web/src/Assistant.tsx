@@ -1,43 +1,43 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { edges, useFrame } from './assistant-window'
 import { suggestions } from './assistant-suggest'
-import { dropChat, keepChat, newChatID, readChats } from './assistant-history'
 import type { SavedChat } from './assistant-history'
 import ReactMarkdown from 'react-markdown'
 import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useGate } from './access'
-import { APIError, readEvents } from './api'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { CopyBox } from './kit'
 import { useApp, useResource } from './state'
-import type { AssistantModelInfo, AssistantStatus } from './types'
+import type { AssistantModelInfo, AssistantStatus, AssistantTarget } from './types'
 import { Icon } from './ui'
 import { AgentTimeline, ApprovalCard, UsageTelemetry } from './AssistantTimeline'
-import { compactTurnForStorage, normalizeTurn } from './assistant-types'
-import type {
-  Ask,
-  Change,
-  CommandItem,
-  CommentaryItem,
-  FileChangeItem,
-  PlanItem,
-  ReasoningItem,
-  TimelineItem,
-  TokenUsage,
-  ToolItem,
-  Turn,
-  WidgetPayload,
-} from './assistant-types'
+import { resolveWidgetHref } from './AssistantWidgets'
+import {
+  answerAssistantConfirm,
+  dropSavedAssistantChat,
+  flushAssistantSession,
+  interjectAssistantMessage,
+  pickSavedAssistantChat,
+  queueAssistantMessage,
+  reattachAssistantRun,
+  removeQueuedAssistantMessage,
+  selectAssistantDevice,
+  sendAssistantMessage,
+  setAssistantEffortChoice,
+  setAssistantModelChoice,
+  setAssistantSandboxChoice,
+  startNewAssistantChat,
+  stopAssistantRun,
+  useAssistantStore,
+} from './assistant-store'
+import type { Change, Turn } from './assistant-types'
 import './assistant.css'
-
-const storageKey = 'lgmon-assistant-turns'
-const chatKey = 'lgmon-assistant-chat'
-const threadKey = 'lgmon-assistant-thread'
 
 type SlashCommand = {
   cmd: string
@@ -103,8 +103,8 @@ const SANDBOX_OPTIONS: {
     id: 'read-only',
     zh: '只读',
     en: 'Read-only',
-    hintZh: '只查看进程、文件与监控数据，不改写本机文件',
-    hintEn: 'Inspect processes, files, and monitors without editing local files',
+    hintZh: '只查看进程、文件与监控数据，不改写目标机文件',
+    hintEn: 'Inspect processes, files, and monitors without editing files',
   },
   {
     id: 'workspace-write',
@@ -117,23 +117,27 @@ const SANDBOX_OPTIONS: {
     id: 'danger-full-access',
     zh: '完全权限',
     en: 'Full access',
-    hintZh: '允许完整本机系统访问（仍遵守危险操作确认策略）',
-    hintEn: 'Full local system access (destructive operations still respect approval policy)',
+    hintZh: '允许完整系统访问（仍遵守危险操作确认策略）',
+    hintEn: 'Full system access (destructive operations still respect approval policy)',
   },
 ]
 
 /*
  * Codex CLI Prompt-Paste Onboarding:
- * The primary flow is copying the tailored prompt and pasting it to the user's local Codex CLI,
- * which binds itself to Bohemia automatically. A 1-click Auto-Detect button is also offered.
+ * If another online computer under the same cloud account already has Codex connected,
+ * also offers a 1-click switch to run Bohemia remotely on that machine immediately.
  */
 function CodexConnectCard({
   status,
+  remoteReadyTargets,
+  onSelectTarget,
   close,
   onSaved,
   onPoll,
 }: {
   status: AssistantStatus
+  remoteReadyTargets: AssistantTarget[]
+  onSelectTarget: (target: AssistantTarget) => void
   close: () => void
   onSaved: () => void
   onPoll: () => void
@@ -150,7 +154,6 @@ function CodexConnectCard({
 
   const codex = status.codex
 
-  // Poll silently every 3s while onboarding is open so pasting the prompt in local Codex unlocks Bohemia automatically.
   useEffect(() => {
     if (guest) return
     const timer = window.setInterval(() => onPoll(), 3000)
@@ -210,11 +213,11 @@ function CodexConnectCard({
         <span className="ai-hello-mark">
           <BohemiaMark size={48} />
         </span>
-        <h2>{en ? 'Owner-only local Codex assistant' : '波西米亚仅限本机负责人使用'}</h2>
+        <h2>{en ? 'Owner-only Codex assistant' : '波西米亚仅限本机负责人使用'}</h2>
         <p>
           {en
-            ? 'Bohemia runs directly on the host machine’s local Codex CLI with process & shell access, so it is disabled for read-only LAN guests.'
-            : '波西米亚直接驱动本机 Codex CLI 并具备本机进程访问能力，为保障主机安全，内网只读访客无法调用。'}
+            ? 'Bohemia runs Codex CLI with process & shell access, so it is disabled for read-only LAN guests.'
+            : '波西米亚直接驱动 Codex CLI 并具备主机进程访问能力，为保障安全，内网只读访客无法调用。'}
         </p>
       </div>
     )
@@ -228,9 +231,37 @@ function CodexConnectCard({
       <h2>{en ? 'Connect Bohemia to your local Codex CLI' : '接入本机 Codex CLI，解锁完整编码助手'}</h2>
       <p>
         {en
-          ? 'Paste the prompt below into your local Codex CLI. Bohemia will inherit your local Codex session, real process inspection, shell execution, and lgmon interactive tools.'
+          ? 'Paste the prompt below into your local Codex CLI. Bohemia inherits your local Codex session, real process inspection, shell execution, and lgmon interactive tools.'
           : '把下面这段接入提示词直接粘贴给本机 Codex，即可在 lgmon 里获得与本机 Codex 完全一致的进程访问、命令执行与交互式监控卡片体验。'}
       </p>
+
+      {remoteReadyTargets.length > 0 && (
+        <div className="ai-remote-banner" role="region" aria-label={en ? 'Remote ready devices' : '已就绪的远端设备'}>
+          <div className="ai-remote-banner-h">
+            <i className="ai-w-dot is-up" aria-hidden="true" />
+            <span>
+              {en
+                ? `${remoteReadyTargets.length} remote device(s) in your account already have Codex ready:`
+                : `同账号下有 ${remoteReadyTargets.length} 台设备已接入 Codex，可直接远程运行：`}
+            </span>
+          </div>
+          <div className="ai-remote-banner-list">
+            {remoteReadyTargets.map((target) => (
+              <button
+                key={target.id}
+                type="button"
+                className="ai-remote-quick-btn"
+                onClick={() => onSelectTarget(target)}
+              >
+                <Glyph name="computer" size={13} />
+                <b>{target.name}</b>
+                {target.model && <small>{target.model}</small>}
+                <Icon name="arrow" size={12} />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <ol className="ai-codex-steps" aria-label={en ? 'Connection status' : '本机 Codex 检测进度'}>
         <li data-done={codex?.installed || undefined}>
@@ -366,41 +397,6 @@ function CodexConnectCard({
   )
 }
 
-/* Turns read back from storage, with whatever was still waiting at the time closed off. */
-function restored(value: unknown): Turn[] {
-  if (!Array.isArray(value)) return []
-  return value
-    .map(normalizeTurn)
-    .filter((item): item is Turn => item !== null)
-    .slice(-30)
-}
-
-function restore(): Turn[] {
-  try {
-    return restored(JSON.parse(sessionStorage.getItem(storageKey) || '[]'))
-  } catch {
-    return []
-  }
-}
-
-function currentChat() {
-  try {
-    const id = sessionStorage.getItem(chatKey)
-    if (id) return id
-  } catch {
-    /* A fresh id below. */
-  }
-  return newChatID()
-}
-
-function currentThread() {
-  try {
-    return sessionStorage.getItem(threadKey) || ''
-  } catch {
-    return ''
-  }
-}
-
 function when(at: number, lang: 'zh' | 'en', t: ReturnType<typeof useI18n>['t']) {
   const locale = lang === 'en' ? 'en-US' : 'zh-CN'
   const date = new Date(at),
@@ -446,6 +442,7 @@ function History({
               <button className="ai-history-pick" onClick={() => pick(chat)}>
                 <span className="ai-history-t">{chat.title || t('aiHistoryUntitled')}</span>
                 <small>
+                  {chat.deviceName ? `${chat.deviceName} · ` : ''}
                   {when(chat.at, lang, t)} · {t('aiHistoryQuestions', { count: chat.turns.length })}
                   {chat.id === current ? ' · ' + t('aiHistoryCurrent') : ''}
                 </small>
@@ -465,39 +462,99 @@ function History({
   )
 }
 
-const markdown: Components = {
-  a: ({ href, children }) => {
-    const inside = typeof href === 'string' && href.startsWith('#/')
-    const safe = inside || (typeof href === 'string' && /^https?:\/\//.test(href))
-    return safe ? (
-      <a
-        href={href}
-        className={inside ? 'ai-link' : undefined}
-        target={inside ? undefined : '_blank'}
-        rel="noreferrer"
-      >
-        {children}
-      </a>
-    ) : (
-      <span>{children}</span>
-    )
-  },
-  table: ({ children }) => (
-    <div className="table-wrap">
-      <table>{children}</table>
-    </div>
-  ),
-  img: () => null,
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node)
+  if (Array.isArray(node)) return node.map(extractNodeText).join('')
+  if (isValidElement<{ children?: ReactNode }>(node)) return extractNodeText(node.props.children)
+  return ''
 }
+
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const { lang: uiLang } = useI18n()
+  const en = uiLang === 'en'
+  const [copied, setCopied] = useState(false)
+  const clean = code.replace(/\n$/, '')
+  const onCopy = () => {
+    void navigator.clipboard?.writeText(clean).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1400)
+    })
+  }
+  return (
+    <div className="ai-code-block">
+      <div className="ai-code-head">
+        <span className="ai-code-lang">{lang || (en ? 'text' : '代码')}</span>
+        <button
+          type="button"
+          className="ai-code-copy"
+          aria-label={en ? 'Copy code' : '复制代码'}
+          onClick={onCopy}
+        >
+          <Glyph name={copied ? 'check' : 'copy'} size={11} />
+          <span>{copied ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}</span>
+        </button>
+      </div>
+      <pre className="ai-code-pre">
+        <code>{clean}</code>
+      </pre>
+    </div>
+  )
+}
+
+function makeMarkdownComponents(deviceId?: string): Components {
+  return {
+    a: ({ href, children }) => {
+      const inside = typeof href === 'string' && href.startsWith('#/')
+      const safe = inside || (typeof href === 'string' && /^https?:\/\//.test(href))
+      const resolved = inside ? resolveWidgetHref(href, deviceId) || href : href
+      return safe ? (
+        <a
+          href={resolved}
+          className={inside ? 'ai-link' : undefined}
+          target={inside ? undefined : '_blank'}
+          rel="noreferrer"
+        >
+          {children}
+        </a>
+      ) : (
+        <span>{children}</span>
+      )
+    },
+    pre: ({ children }) => {
+      let lang = ''
+      let code = ''
+      const child = Array.isArray(children) ? children[0] : children
+      if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
+        const match = /language-([\w#+.-]+)/i.exec(child.props.className || '')
+        if (match) lang = match[1].toLowerCase()
+        code = extractNodeText(child.props.children)
+      } else {
+        code = extractNodeText(children)
+      }
+      return <CodeBlock lang={lang} code={code} />
+    },
+    table: ({ children }) => (
+      <div className="table-wrap">
+        <table>{children}</table>
+      </div>
+    ),
+    img: () => null,
+  }
+}
+const defaultMarkdown = makeMarkdownComponents()
 const plugins = [remarkGfm]
 
-function Reply({ text }: { text: string }) {
+const Reply = memo(function Reply({ text, deviceId }: { text: string; deviceId?: string }) {
+  const components = useMemo(
+    () => (deviceId ? makeMarkdownComponents(deviceId) : defaultMarkdown),
+    [deviceId],
+  )
   return (
-    <ReactMarkdown remarkPlugins={plugins} skipHtml components={markdown}>
+    <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>
       {text}
     </ReactMarkdown>
   )
-}
+})
 
 function clock(at: number) {
   return at
@@ -505,11 +562,12 @@ function clock(at: number) {
     : ''
 }
 
-function Changes({ changes }: { changes: Change[] }) {
+function Changes({ changes, deviceId }: { changes: Change[]; deviceId?: string }) {
   if (!changes.length) return null
   return (
     <div className="ai-changes">
       {changes.map((change) => {
+        const href = resolveWidgetHref(change.href, deviceId)
         const body = (
           <>
             <span className="ai-ch-ic">
@@ -519,11 +577,11 @@ function Changes({ changes }: { changes: Change[] }) {
               {change.label}
               {change.subject && <b>{change.subject}</b>}
             </span>
-            {change.href && <Icon name="arrow" size={14} />}
+            {href && <Icon name="arrow" size={14} />}
           </>
         )
-        return change.href ? (
-          <a key={change.id} className="ai-change" href={change.href}>
+        return href ? (
+          <a key={change.id} className="ai-change" href={href}>
             {body}
           </a>
         ) : (
@@ -536,22 +594,125 @@ function Changes({ changes }: { changes: Change[] }) {
   )
 }
 
-/* Upsert a TimelineItem in place by (kind, id) while preserving chronological order. */
-function upsertItem<T extends TimelineItem>(
-  items: TimelineItem[],
-  kind: T['kind'],
-  id: string,
-  updater: (prev: T | undefined) => T,
-): TimelineItem[] {
-  const next = [...items]
-  const idx = next.findIndex((it) => it.kind === kind && it.id === id)
-  if (idx >= 0) {
-    next[idx] = updater(next[idx] as T)
-  } else {
-    next.push(updater(undefined))
-  }
-  return next
-}
+/* Memoized turn view so high-frequency token streaming in Turn N never re-renders Turns 1..N-1. */
+const TurnSection = memo(function TurnSection({
+  turn,
+  index,
+  last,
+  live,
+  pause,
+  busy,
+  copied,
+  supersededKinds,
+  onActionPrompt,
+  onNavigate,
+  onAnswerConfirm,
+  onRetry,
+  onCopy,
+}: {
+  turn: Turn
+  index: number
+  last: boolean
+  live: boolean
+  pause: boolean
+  busy: boolean
+  copied: boolean
+  supersededKinds?: Set<string>
+  onActionPrompt: (prompt: string) => void
+  onNavigate?: () => void
+  onAnswerConfirm: (askId: string, approve: boolean, scope?: 'once' | 'session') => void
+  onRetry: (index: number, question: string) => void
+  onCopy: (index: number, text: string) => void
+}) {
+  const { t } = useI18n()
+  const turnDeviceId = turn.deviceId || turn.meta?.remoteDeviceId
+
+  // Avoid double-stacking a green Change row when an equivalent receipt widget ("r-<id>") is already rendered.
+  const visibleChanges = useMemo(() => {
+    if (!turn.changes.length) return turn.changes
+    const receiptIds = new Set<string>()
+    for (const item of turn.items) {
+      if (item.kind === 'widget' && item.widget.kind === 'receipt') {
+        receiptIds.add(item.widget.id)
+        if (item.widget.id.startsWith('r-')) receiptIds.add(item.widget.id.slice(2))
+      }
+    }
+    if (receiptIds.size === 0) return turn.changes
+    return turn.changes.filter((c) => !receiptIds.has(c.id))
+  }, [turn.changes, turn.items])
+
+  return (
+    <section className="ai-turn" aria-busy={live}>
+      {pause && clock(turn.at) && (
+        <div className="ai-when">
+          <span>{clock(turn.at)}</span>
+        </div>
+      )}
+      <div className="ai-q">
+        <span>{turn.question}</span>
+      </div>
+      <div className="ai-a">
+        <AgentTimeline
+          turn={turn}
+          live={live}
+          supersededKinds={supersededKinds}
+          onActionPrompt={onActionPrompt}
+          onNavigate={onNavigate}
+        />
+        {turn.asks.map((ask) => (
+          <ApprovalCard
+            key={ask.id}
+            ask={ask}
+            answer={(approve, scope) => onAnswerConfirm(ask.id, approve, scope)}
+          />
+        ))}
+        {turn.answer && (
+          <div className="ai-text">
+            <Reply text={turn.answer} deviceId={turnDeviceId} />
+            {live && <i className="ai-caret" />}
+          </div>
+        )}
+        <Changes changes={visibleChanges} deviceId={turnDeviceId} />
+        {turn.error && (
+          <div className="ai-error" role="alert">
+            <Icon name="alert" size={16} />
+            <span>{turn.error}</span>
+            {last && !busy && turn.error !== t('aiStopped') && (
+              <button onClick={() => onRetry(index, turn.question)}>{t('aiRetry')}</button>
+            )}
+          </div>
+        )}
+        {!live && (turn.answer || turn.usage) && !turn.error && (
+          <div className="ai-acts">
+            {turn.answer && (
+              <button
+                type="button"
+                className="icon-button"
+                title={copied ? t('copied') : t('copy')}
+                aria-label={t('aiCopyAnswer')}
+                onClick={() => onCopy(index, turn.answer)}
+              >
+                <Icon name={copied ? 'check' : 'copy'} size={15} />
+              </button>
+            )}
+            {last && !busy && (
+              <button
+                type="button"
+                className="icon-button"
+                title={t('aiRegenerate')}
+                aria-label={t('aiRegenerate')}
+                onClick={() => onRetry(index, turn.question)}
+              >
+                <Icon name="refresh" size={15} />
+              </button>
+            )}
+            <UsageTelemetry usage={turn.usage} meta={turn.meta} ms={turn.ms} />
+          </div>
+        )}
+      </div>
+    </section>
+  )
+})
 
 export function Assistant({
   close,
@@ -567,8 +728,20 @@ export function Assistant({
   const { lang, t } = useI18n()
   const en = lang === 'en'
   const frame = useFrame()
+
+  const store = useAssistantStore()
+  const { turns, chatId: chat, threadId, deviceId, deviceName, busy, queue, chats, modelChoice, effortChoice, sandboxChoice } = store
+
   const [wsSideOpen, setWsSideOpen] = useState(false)
   const [round, setRound] = useState(0)
+  const [history, setHistory] = useState(false)
+  const [input, setInput] = useState('')
+  const [scrolled, setScrolled] = useState(false)
+  const [showJumpBottom, setShowJumpBottom] = useState(false)
+  const [copied, setCopied] = useState(-1)
+  const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'sandbox'>('')
+  const [slashIdx, setSlashIdx] = useState(0)
+
   const starters = useMemo(
     () => suggestions({ monitors, boardList, lan, remoteBoards, page: location.hash || '#/', lang, guest }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -578,42 +751,33 @@ export function Assistant({
     (signal) => api.request<AssistantStatus>('/assistant', { signal }),
     [api, version],
   )
-  const [turns, setTurns] = useState<Turn[]>(restore),
-    [chat, setChat] = useState(currentChat),
-    [threadId, setThreadId] = useState(currentThread),
-    [chats, setChats] = useState(() => readChats<Turn>()),
-    [history, setHistory] = useState(false),
-    [input, setInput] = useState(''),
-    [busy, setBusy] = useState(false),
-    [scrolled, setScrolled] = useState(false),
-    [copied, setCopied] = useState(-1)
 
-  // Live per-conversation Codex controls (model, reasoning effort, sandbox mode)
-  const [modelChoice, setModelChoice] = useState('')
-  const [effortChoice, setEffortChoice] = useState('')
-  const [sandboxChoice, setSandboxChoice] = useState<'' | 'read-only' | 'workspace-write' | 'danger-full-access'>('')
-  const [openMenu, setOpenMenu] = useState<'' | 'model' | 'sandbox'>('')
-  const [slashIdx, setSlashIdx] = useState(0)
+  const list = useRef<HTMLDivElement>(null)
+  const flow = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const controlsRef = useRef<HTMLDivElement>(null)
+  const latestTurnsRef = useRef(turns)
+  latestTurnsRef.current = turns
 
-  const [queue, setQueue] = useState<string[]>([])
-  const interject = useRef(''),
-    latest = useRef<Turn[]>([]),
-    threadRef = useRef(threadId)
+  // Reattach after F5 reload (store.activeRunId) or join an active run from another tab when empty.
   useEffect(() => {
-    latest.current = turns
-  })
+    if (guest) return
+    if (store.activeRunId) {
+      void reattachAssistantRun(api, store.activeRunId)
+    } else if (!store.busy && turns.length === 0 && status.value?.activeRunId) {
+      void reattachAssistantRun(api, status.value.activeRunId, { activeOnly: true })
+    }
+  }, [api, guest, store.activeRunId, store.busy, turns.length, status.value?.activeRunId])
+
+  // Keep Device Picker targets fresh when opened (and every 30s while open).
   useEffect(() => {
-    threadRef.current = threadId
-  }, [threadId])
-
-  const pending = useRef<AbortController | null>(null),
-    list = useRef<HTMLDivElement>(null),
-    flow = useRef<HTMLDivElement>(null),
-    stick = useRef(true),
-    field = useRef<HTMLTextAreaElement>(null),
-    controlsRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => () => pending.current?.abort(), [])
+    if (openMenu !== 'device' || guest) return
+    status.reload()
+    const timer = window.setInterval(() => status.reload(), 30_000)
+    return () => window.clearInterval(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openMenu, guest])
 
   // Dismiss composer popovers when clicking outside.
   useEffect(() => {
@@ -627,33 +791,77 @@ export function Assistant({
     return () => window.removeEventListener('mousedown', onDown)
   }, [openMenu])
 
-  useEffect(() => {
-    try {
-      const done = turns
-        .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
-        .map(compactTurnForStorage)
-      sessionStorage.setItem(storageKey, JSON.stringify(done))
-      sessionStorage.setItem(chatKey, chat)
-      sessionStorage.setItem(threadKey, threadId)
-    } catch {
-      /* Storage full or blocked. */
+  // Build available target devices (local first + all cloud peers reported by backend).
+  const targets: AssistantTarget[] = useMemo(() => {
+    const val = status.value
+    if (!val) return []
+    if (val.targets && val.targets.length > 0) return val.targets
+    return [
+      {
+        id: '',
+        name: en ? 'This computer' : '本机',
+        local: true,
+        online: true,
+        codexReady: !!val.configured,
+        codexVersion: val.codex?.version,
+        model: val.model,
+        models: val.models,
+        account: val.codex?.account,
+        sandbox: val.codex?.sandbox,
+        reasoningEffort: val.codex?.reasoningEffort,
+        problem: val.problem,
+      },
+    ]
+  }, [status.value, en])
+
+  const activeTarget = useMemo(() => {
+    if (!targets.length) return undefined
+    return targets.find((item) => item.id === deviceId) || targets[0]
+  }, [targets, deviceId])
+
+  const isRemoteTarget = !!activeTarget && !activeTarget.local && activeTarget.id !== ''
+  const remoteReadyTargets = useMemo(
+    () => targets.filter((item) => !item.local && item.codexReady),
+    [targets],
+  )
+  const canChat = !guest && !!activeTarget?.codexReady
+
+  const activeModel = modelChoice || activeTarget?.model || status.value?.model || ''
+  const activeEffort = effortChoice || activeTarget?.reasoningEffort || status.value?.codex?.reasoningEffort || ''
+  const activeSandbox = (sandboxChoice || activeTarget?.sandbox || status.value?.codex?.sandbox || 'workspace-write') as
+    | 'read-only'
+    | 'workspace-write'
+    | 'danger-full-access'
+
+  const catalog: AssistantModelInfo[] = useMemo(() => {
+    if (isRemoteTarget) {
+      return (activeTarget?.models || []).map((id) => ({ id, displayName: id }))
     }
-  }, [turns, chat, threadId])
+    if (status.value?.modelCatalog?.length) return status.value.modelCatalog
+    return (status.value?.models || []).map((id) => ({ id, displayName: id }))
+  }, [isRemoteTarget, activeTarget, status.value])
+
+  const selectedModelInfo = catalog.find((m) => m.id === activeModel)
+  const availableEfforts = selectedModelInfo?.efforts?.length
+    ? selectedModelInfo.efforts
+    : ['low', 'medium', 'high', 'xhigh']
+
+  const slashMatches = useMemo(() => {
+    if (!canChat || !input.startsWith('/') || /\s/.test(input)) return []
+    const needle = input.toLowerCase()
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
+  }, [canChat, input])
 
   useEffect(() => {
-    if (busy) return
-    const done = turns
-      .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
-      .map(compactTurnForStorage)
-    if (done.length) setChats(keepChat(chat, done, threadId || undefined))
-  }, [turns, chat, threadId, busy])
+    setSlashIdx(0)
+  }, [slashMatches.length])
 
   useLayoutEffect(() => {
     const element = list.current,
       inner = flow.current
     if (!element || !inner) return
     const follow = () => {
-      if (latest.current.length > 0 && stick.current) element.scrollTop = element.scrollHeight
+      if (latestTurnsRef.current.length > 0 && stick.current) element.scrollTop = element.scrollHeight
     }
     follow()
     if (typeof ResizeObserver === 'undefined') return
@@ -661,35 +869,6 @@ export function Assistant({
     observer.observe(inner)
     return () => observer.disconnect()
   }, [])
-
-  const configured = !!status.value?.configured && !guest
-  const activeModel = modelChoice || status.value?.model || ''
-  const activeEffort = effortChoice || status.value?.codex?.reasoningEffort || ''
-  const activeSandbox = (sandboxChoice || status.value?.codex?.sandbox || 'workspace-write') as
-    | 'read-only'
-    | 'workspace-write'
-    | 'danger-full-access'
-
-  const catalog: AssistantModelInfo[] = useMemo(() => {
-    if (status.value?.modelCatalog?.length) return status.value.modelCatalog
-    return (status.value?.models || []).map((id) => ({ id, displayName: id }))
-  }, [status.value])
-
-  const selectedModelInfo = catalog.find((m) => m.id === activeModel)
-  const availableEfforts = selectedModelInfo?.efforts?.length
-    ? selectedModelInfo.efforts
-    : ['low', 'medium', 'high', 'xhigh']
-
-  // Slash command filtering when user types `/...`
-  const slashMatches = useMemo(() => {
-    if (!configured || !input.startsWith('/') || /\s/.test(input)) return []
-    const needle = input.toLowerCase()
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
-  }, [configured, input])
-
-  useEffect(() => {
-    setSlashIdx(0)
-  }, [slashMatches.length])
 
   useEffect(() => {
     if (!list.current) return
@@ -700,7 +879,7 @@ export function Assistant({
       stick.current = true
       list.current.scrollTop = list.current.scrollHeight
     }
-  }, [turns.length, configured])
+  }, [turns.length, canChat])
 
   useLayoutEffect(() => {
     const element = field.current
@@ -710,12 +889,13 @@ export function Assistant({
   }, [input])
 
   useEffect(() => {
-    if (isPage) return
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !document.querySelector('dialog[open]')) {
-        if (openMenu) setOpenMenu('')
-        else close()
+      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return
+      if (openMenu) {
+        setOpenMenu('')
+        return
       }
+      if (!isPage && !busy) close()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -737,459 +917,158 @@ export function Assistant({
     return () => window.removeEventListener('lgmon-ask', take)
   }, [])
 
-  const update = (change: (last: Turn) => Turn) =>
-    setTurns((current) => [...current.slice(0, -1), change(current[current.length - 1])])
+  const sendOpts = useMemo(
+    () => ({
+      model: activeModel || undefined,
+      effort: activeEffort || undefined,
+      sandbox: activeSandbox,
+      deviceId: activeTarget?.id || '',
+      deviceName: activeTarget?.name || deviceName || '',
+      stoppedText: t('aiStopped'),
+      noReplyText: t('aiNoReply'),
+      connectFailedText: t('aiConnectFailed'),
+    }),
+    [activeModel, activeEffort, activeSandbox, activeTarget, deviceName, t],
+  )
 
-  const setAsk = (id: string, change: Partial<Ask>) =>
-    setTurns((current) =>
-      current.map((turn) =>
-        turn.asks.some((ask) => ask.id === id)
-          ? { ...turn, asks: turn.asks.map((ask) => (ask.id === id ? { ...ask, ...change } : ask)) }
-          : turn,
-      ),
-    )
-
-  const answerConfirm = async (id: string, approve: boolean, scope?: 'once' | 'session') => {
-    setAsk(id, { state: 'sending', problem: undefined })
-    try {
-      const payload: Record<string, unknown> = { id, approve }
-      if (scope) payload.scope = scope
-      await api.request('/assistant/confirm', { method: 'POST', body: JSON.stringify(payload) })
-      setAsk(id, { state: approve ? 'approved' : 'declined', scope })
-    } catch (err) {
-      setAsk(id, { state: 'waiting', problem: err instanceof Error ? err.message : '没有发出去，请再点一次' })
-    }
-  }
-
-  const send = async (text: string, earlier: Turn[] = latest.current) => {
-    let question = text.trim()
-    if (!question || pending.current) return
-    // Expand exact slash command on submit
-    const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === question.toLowerCase())
-    if (exactSlash) {
-      question = en ? exactSlash.promptEn : exactSlash.promptZh
-    }
-    const historyMsgs = earlier
-      .filter((turn) => turn.answer && !turn.error)
-      .slice(-8)
-      .flatMap((turn) => [
-        { role: 'user', text: turn.question },
-        { role: 'assistant', text: turn.answer },
-      ])
-    const started = Date.now()
-    setTurns([
-      ...earlier,
-      {
-        question,
-        answer: '',
-        items: [],
-        changes: [],
-        asks: [],
-        meta: {
-          model: activeModel || undefined,
-          effort: activeEffort || undefined,
-          sandbox: activeSandbox,
-        },
-        at: started,
-      },
-    ])
-    setInput('')
-    setOpenMenu('')
-    setBusy(true)
-    const controller = new AbortController()
-    pending.current = controller
-    try {
-      const body: Record<string, unknown> = {
-        messages: [...historyMsgs, { role: 'user', text: question }],
-        page: { path: location.hash || '#/', title: document.title },
+  const send = useCallback(
+    (text: string, earlier?: Turn[]) => {
+      let question = text.trim()
+      if (!question) return
+      const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === question.toLowerCase())
+      if (exactSlash) {
+        question = en ? exactSlash.promptEn : exactSlash.promptZh
       }
-      if (threadRef.current && earlier.length > 0) body.threadId = threadRef.current
-      if (modelChoice) body.model = modelChoice
-      if (effortChoice) body.reasoningEffort = effortChoice
-      if (sandboxChoice) body.sandbox = sandboxChoice
-
-      const response = await api.fetcher('/api/v1/assistant/chat', {
-        method: 'POST',
-        signal: controller.signal,
-        redirect: 'error',
-        cache: 'no-store',
-        credentials: 'omit',
-        headers: { Authorization: 'Bearer ' + api.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-      if (!response.ok || !response.body) {
-        let message = '波西米亚暂时不可用（HTTP ' + response.status + '）'
-        try {
-          const value = await response.json()
-          if (typeof value?.error?.message === 'string') message = value.error.message
-        } catch {
-          /* Status line is enough. */
-        }
-        throw new APIError(message, response.status)
-      }
-
-      await readEvents(response.body, controller.signal, (event, raw) => {
-        let data: Record<string, unknown> = {}
-        try {
-          data = JSON.parse(raw)
-        } catch {
-          return
-        }
-        const s = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : undefined)
-        const n = (k: string) => (typeof data[k] === 'number' ? (data[k] as number) : undefined)
-
-        if (event === 'meta') {
-          const tid = s('threadId')
-          if (tid) setThreadId(tid)
-          update((last) => ({
-            ...last,
-            meta: {
-              ...last.meta,
-              threadId: tid || last.meta?.threadId,
-              version: s('version') || last.meta?.version,
-              model: s('model') || last.meta?.model,
-              effort: s('effort') || last.meta?.effort,
-              sandbox: s('sandbox') || last.meta?.sandbox,
-            },
-          }))
-          return
-        }
-
-        if (event === 'text' && s('delta') !== undefined) {
-          update((last) => ({ ...last, answer: last.answer + s('delta')! }))
-          return
-        }
-
-        if (event === 'reasoning') {
-          const id = s('id') || 'reasoning-0'
-          const delta = s('delta') || ''
-          const full = s('text') || ''
-          const state = (s('state') as ReasoningItem['state']) || 'running'
-          update((last) => ({
-            ...last,
-            items: upsertItem<ReasoningItem>(last.items, 'reasoning', id, (prev) => ({
-              kind: 'reasoning',
-              id,
-              text: full || (prev?.text || '') + delta,
-              state,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'commentary') {
-          const id = s('id') || 'commentary-0'
-          const delta = s('delta') || ''
-          const full = s('text') || ''
-          const state = (s('state') as 'running' | 'done') || 'running'
-          update((last) => ({
-            ...last,
-            items: upsertItem<CommentaryItem>(last.items, 'commentary', id, (prev) => ({
-              kind: 'commentary',
-              id,
-              text: full || (prev?.text || '') + delta,
-              state,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'command' && s('id')) {
-          const id = s('id')!
-          const delta = s('outputDelta') || ''
-          const fullOut = s('output')
-          const state = (s('state') as CommandItem['state']) || 'running'
-          update((last) => ({
-            ...last,
-            items: upsertItem<CommandItem>(last.items, 'command', id, (prev) => ({
-              kind: 'command',
-              id,
-              command: s('command') || prev?.command || '',
-              displayCommand: s('displayCommand') || prev?.displayCommand || s('command') || '',
-              actionKind: s('actionKind') || prev?.actionKind,
-              cwd: s('cwd') || prev?.cwd,
-              output: fullOut !== undefined ? fullOut : (prev?.output || '') + delta,
-              exitCode: n('exitCode') !== undefined ? n('exitCode') : prev?.exitCode,
-              durationMs: n('durationMs') !== undefined ? n('durationMs') : prev?.durationMs,
-              state,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'file_change' && s('id')) {
-          const id = s('id')!
-          const changes = Array.isArray(data.changes) ? (data.changes as FileChangeItem['changes']) : []
-          const state = (s('state') as FileChangeItem['state']) || 'done'
-          update((last) => ({
-            ...last,
-            items: upsertItem<FileChangeItem>(last.items, 'file_change', id, (prev) => ({
-              kind: 'file_change',
-              id,
-              changes: changes.length ? changes : prev?.changes || [],
-              state,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'plan') {
-          const steps = Array.isArray(data.steps) ? (data.steps as PlanItem['steps']) : []
-          if (!steps.length) return
-          update((last) => ({
-            ...last,
-            items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', () => ({
-              kind: 'plan',
-              id: 'active-plan',
-              explanation: s('explanation'),
-              steps,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'tool' && s('id')) {
-          const id = s('id')!
-          update((last) => ({
-            ...last,
-            items: upsertItem<ToolItem>(last.items, 'tool', id, (prev) => ({
-              kind: 'tool',
-              id,
-              name: s('name') || prev?.name || '',
-              label: s('label') || s('name') || prev?.label || '',
-              detail: s('detail') ?? prev?.detail,
-              args: s('arguments') ?? s('args') ?? prev?.args,
-              output: s('output') ?? prev?.output,
-              durationMs: n('durationMs') ?? prev?.durationMs,
-              change: data.change === true || prev?.change,
-              server: s('server') ?? prev?.server,
-              state: (s('state') as ToolItem['state']) || prev?.state || 'running',
-            })),
-          }))
-          return
-        }
-
-        if (event === 'widget' && s('kind')) {
-          const widget: WidgetPayload = {
-            id: s('id') || 'w-' + Date.now(),
-            kind: s('kind') as WidgetPayload['kind'],
-            title: s('title') || '',
-            subtitle: s('subtitle'),
-            data: (data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : {}),
-          }
-          update((last) => ({
-            ...last,
-            items: upsertItem(last.items, 'widget', widget.id, () => ({
-              kind: 'widget',
-              id: widget.id,
-              widget,
-            })),
-          }))
-          return
-        }
-
-        if (event === 'confirm' && s('id')) {
-          update((last) => ({
-            ...last,
-            asks: [
-              ...last.asks,
-              {
-                id: s('id')!,
-                kind: (s('kind') as Ask['kind']) || 'tool',
-                label: s('label') || '',
-                subject: s('subject'),
-                consequence: s('consequence'),
-                command: s('command'),
-                cwd: s('cwd'),
-                allowSession: data.allowSession === true,
-                state: 'waiting',
-              },
-            ],
-          }))
-          return
-        }
-
-        if (event === 'confirmed' && s('id')) {
-          update((last) => ({
-            ...last,
-            asks: last.asks.map((ask) =>
-              ask.id === s('id')
-                ? {
-                    ...ask,
-                    state: data.approved ? 'approved' : 'declined',
-                    scope: (s('scope') as Ask['scope']) || ask.scope,
-                  }
-                : ask,
-            ),
-          }))
-          return
-        }
-
-        if (event === 'change' && s('id')) {
-          update((last) => ({
-            ...last,
-            changes: [
-              ...last.changes,
-              { id: s('id')!, label: s('label') || '', subject: s('subject'), href: s('href') },
-            ],
-          }))
-          return
-        }
-
-        if (event === 'usage') {
-          const usage: TokenUsage = {
-            inputTokens: n('inputTokens') || 0,
-            cachedInputTokens: n('cachedInputTokens') || 0,
-            outputTokens: n('outputTokens') || 0,
-            reasoningTokens: n('reasoningTokens') || 0,
-            totalTokens: n('totalTokens') || 0,
-            contextWindow: n('contextWindow'),
-          }
-          update((last) => ({ ...last, usage }))
-          return
-        }
-
-        if (event === 'error') {
-          update((last) => ({ ...last, error: s('message') || '波西米亚出错了' }))
-          return
-        }
-
-        if (event === 'navigate' && /^#\/[\w./:-]*$/.test(s('hash') || '')) {
-          window.location.hash = s('hash')!
-        }
-      })
-    } catch (err) {
-      if (!controller.signal.aborted)
-        update((last) => ({ ...last, error: err instanceof Error ? err.message : t('aiConnectFailed') }))
-    } finally {
-      if (pending.current === controller) pending.current = null
-      setBusy(false)
-      const next = interject.current
-      interject.current = ''
-      if (next) setQueue((value) => [next, ...value])
-      update((last) => ({
-        ...last,
-        ms: Date.now() - started,
-        items: last.items.map((item) => {
-          if (item.kind === 'reasoning' || item.kind === 'commentary') {
-            return { ...item, state: 'done' as const }
-          }
-          if (item.kind === 'command' || item.kind === 'file_change' || item.kind === 'tool') {
-            return item.state === 'running' ? { ...item, state: 'failed' as const } : item
-          }
-          return item
-        }),
-        asks: last.asks.map((ask) =>
-          ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' } : ask,
-        ),
-        error:
-          last.error ||
-          (last.answer || last.changes.length || last.items.some((i) => i.kind === 'widget')
-            ? undefined
-            : controller.signal.aborted
-              ? t('aiStopped')
-              : t('aiNoReply')),
-      }))
-    }
-  }
-
-  useEffect(() => {
-    if (busy || !queue.length || !configured) return
-    const [next, ...rest] = queue
-    setQueue(rest)
-    void send(next)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [busy, queue, configured])
+      setInput('')
+      setOpenMenu('')
+      void sendAssistantMessage(api, question, { ...sendOpts, earlier })
+    },
+    [api, en, sendOpts],
+  )
 
   const submit = (later: boolean) => {
     const text = input.trim()
     if (!text) return
-    if (!busy) return void send(text)
+    if (!busy) return send(text)
     setInput('')
-    if (later) setQueue((value) => [...value, text])
-    else {
-      interject.current = text
-      pending.current?.abort()
+    setOpenMenu('')
+    if (later) {
+      queueAssistantMessage(text)
+    } else {
+      interjectAssistantMessage(api, text, sendOpts)
     }
   }
 
-  const triggerPrompt = (prompt: string) => {
-    if (!configured) return
-    if (!busy) void send(prompt)
-    else setQueue((value) => [...value, prompt])
-  }
+  const triggerPrompt = useCallback(
+    (prompt: string) => {
+      if (!canChat) return
+      if (!busy) send(prompt)
+      else queueAssistantMessage(prompt)
+    },
+    [canChat, busy, send],
+  )
 
-  useEffect(() => {
-    if (!draft || status.loading) return
-    setDraft('')
-    if (configured) void send(draft)
-    else setInput(draft)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [draft, configured, status.loading])
+  const handleAnswerConfirm = useCallback(
+    (askId: string, approve: boolean, scope?: 'once' | 'session') => {
+      void answerAssistantConfirm(api, askId, approve, scope)
+    },
+    [api],
+  )
 
-  const subtitle = status.value
-    ? configured
-      ? `Codex${status.value.codex?.version ? ' ' + status.value.codex.version : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
-      : guest
-        ? t('bohemiaReadOnly')
-        : en
-          ? 'Local Codex CLI · Not connected'
-          : '本机 Codex CLI · 待接入'
-    : t('loading')
+  const handleRetryTurn = useCallback(
+    (idx: number, question: string) => {
+      send(question, latestTurnsRef.current.slice(0, idx))
+    },
+    [send],
+  )
 
-  const copy = (index: number, text: string) => {
+  const copy = useCallback((index: number, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(index)
       setTimeout(() => setCopied(-1), 1400)
     })
-  }
+  }, [])
 
-  const flushSession = () => {
-    try {
-      const done = latest.current
-        .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
-        .map(compactTurnForStorage)
-      sessionStorage.setItem(storageKey, JSON.stringify(done))
-      sessionStorage.setItem(chatKey, chat)
-      sessionStorage.setItem(threadKey, threadRef.current)
-      if (done.length) keepChat(chat, done, threadRef.current || undefined)
-    } catch {
-      /* Ignore storage refusal. */
+  const remoteStarters = useMemo(() => {
+    if (!isRemoteTarget || !activeTarget) return null
+    const host = activeTarget.name
+    return en
+      ? [
+          { kind: 'Health', tone: 'sky', text: `Check all services on ${host} and highlight any outages or high latency.` },
+          { kind: 'Procs', tone: 'mint', text: `Inspect the top 10 CPU/memory processes and listening ports on ${host}.` },
+          { kind: 'Alerts', tone: 'rose', text: `List firing alerts on ${host}, diagnose root causes, and suggest fixes.` },
+          { kind: 'Devices', tone: 'yellow', text: `Inspect CPU, memory, and disk usage on ${host} for bottlenecks.` },
+        ]
+      : [
+          { kind: '现状', tone: 'sky', text: `检查「${host}」上所有服务的实时状态，重点列出异常和慢响应项。` },
+          { kind: '进程', tone: 'mint', text: `查看「${host}」当前 CPU 和内存占用最高的前 10 个进程及监听端口。` },
+          { kind: '排查', tone: 'rose', text: `排查「${host}」当前触发中的告警和异常服务，分析根因并给出修复方案。` },
+          { kind: '资源', tone: 'yellow', text: `检查「${host}」的 CPU、内存、Swap 和磁盘使用率，看看有没有瓶颈。` },
+        ]
+  }, [isRemoteTarget, activeTarget, en])
+  const displayedStarters = remoteStarters || starters
+
+  useEffect(() => {
+    if (!draft || status.loading) return
+    setDraft('')
+    if (canChat) send(draft)
+    else setInput(draft)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, canChat, status.loading])
+
+  // Track which auto-widget kinds appear again in later turns so older turns auto-collapse duplicates.
+  const supersededByTurn = useMemo(() => {
+    const seenLater = new Set<string>()
+    const result: Set<string>[] = new Array(turns.length)
+    for (let i = turns.length - 1; i >= 0; i--) {
+      result[i] = new Set(seenLater)
+      for (const item of turns[i].items) {
+        if (item.kind === 'widget' && item.widget.kind !== 'receipt') {
+          seenLater.add(item.widget.kind)
+        }
+      }
     }
+    return result
+  }, [turns])
+
+  const subtitle = status.value
+    ? canChat
+      ? isRemoteTarget
+        ? `${en ? 'Remote' : '远端执行'} · ${activeTarget?.name} · ${activeModel || (en ? 'default' : '默认模型')}`
+        : `Codex${activeTarget?.codexVersion ? ' ' + activeTarget.codexVersion : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
+      : guest
+        ? t('bohemiaReadOnly')
+        : isRemoteTarget
+          ? `${activeTarget?.name} · ${activeTarget?.problem || (en ? 'Unavailable' : '不可用')}`
+          : en
+            ? 'Local Codex CLI · Not connected'
+            : '本机 Codex CLI · 待接入'
+    : t('loading')
+
+  const handleSelectDevice = (target: AssistantTarget) => {
+    selectAssistantDevice(target.id, target.name, api)
+    setOpenMenu('')
   }
 
   const startNewChat = () => {
-    pending.current?.abort()
-    setQueue([])
-    setTurns([])
-    setChat(newChatID())
-    setThreadId('')
+    startNewAssistantChat(api)
     setHistory(false)
     setWsSideOpen(false)
     field.current?.focus()
   }
 
   const pickSavedChat = (saved: SavedChat<Turn>) => {
-    pending.current?.abort()
-    setQueue([])
-    setTurns(restored(saved.turns))
-    setChat(saved.id)
-    setThreadId(saved.threadId || '')
+    pickSavedAssistantChat(saved, api)
     setHistory(false)
     setWsSideOpen(false)
   }
 
   const dropSavedChat = (id: string) => {
-    setChats(dropChat<Turn>(id))
-    if (id === chat) {
-      pending.current?.abort()
-      setTurns([])
-      setChat(newChatID())
-      setThreadId('')
-    }
+    dropSavedAssistantChat(id, api)
   }
 
   const currentSandboxInfo = SANDBOX_OPTIONS.find((o) => o.id === activeSandbox) || SANDBOX_OPTIONS[1]
+  const showDeviceSwitcher = !guest && targets.length > 0
 
   const streamContent = (
     <>
@@ -1198,50 +1077,100 @@ export function Assistant({
         ref={list}
         onScroll={(event) => {
           const element = event.currentTarget
-          stick.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48
+          const gap = element.scrollHeight - element.scrollTop - element.clientHeight
+          stick.current = gap < 48
           setScrolled(element.scrollTop > 4)
+          setShowJumpBottom(latestTurnsRef.current.length > 0 && gap > 120)
         }}
       >
         <div className="ai-flow" ref={flow}>
-          {status.value && !configured ? (
-            <CodexConnectCard
-              status={status.value}
-              close={close}
-              onSaved={status.reload}
-              onPoll={status.reload}
-            />
+          {status.value && !canChat && !turns.length ? (
+            isRemoteTarget ? (
+              <div className="ai-hello ai-hello-setup">
+                <span className="ai-hello-mark">
+                  <BohemiaMark size={46} />
+                </span>
+                <h2>
+                  {en ? `${activeTarget?.name} is not ready for remote Bohemia` : `「${activeTarget?.name}」当前无法执行远端波西米亚`}
+                </h2>
+                <p>{activeTarget?.problem || (en ? 'Connect Codex CLI on that computer first.' : '请先在该设备上接入本机 Codex CLI 并保持在线。')}</p>
+                <div className="ai-remote-banner-list" style={{ marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="ai-remote-quick-btn"
+                    onClick={() => handleSelectDevice(targets[0])}
+                  >
+                    <Glyph name="computer" size={13} />
+                    <b>{en ? 'Back to this computer' : '切回本机'}</b>
+                  </button>
+                  {remoteReadyTargets.map((target) => (
+                    <button
+                      key={target.id}
+                      type="button"
+                      className="ai-remote-quick-btn"
+                      onClick={() => handleSelectDevice(target)}
+                    >
+                      <Glyph name="computer" size={13} />
+                      <b>{target.name}</b>
+                      {target.model && <small>{target.model}</small>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <CodexConnectCard
+                status={status.value}
+                remoteReadyTargets={remoteReadyTargets}
+                onSelectTarget={handleSelectDevice}
+                close={close}
+                onSaved={status.reload}
+                onPoll={status.reload}
+              />
+            )
           ) : !turns.length ? (
             <div className="ai-hello">
               <span className="ai-hello-mark">
                 <BohemiaMark size={54} />
               </span>
-              <h2>{t('aiHelloTitle')}</h2>
+              <h2>
+                {isRemoteTarget
+                  ? en
+                    ? `Running Bohemia on ${activeTarget?.name}`
+                    : `正在连向「${activeTarget?.name}」的波西米亚`
+                  : t('aiHelloTitle')}
+              </h2>
               <p>
-                {en
-                  ? 'Powered by your local Codex CLI: inspect real processes & listening ports, run shell diagnostics, render interactive lgmon cards, and add or manage monitors directly.'
-                  : '由本机 Codex CLI 直接驱动：可实时查看本机进程与监听端口、执行诊断命令、在对话里渲染交互式监控卡片，并直接为你添加或管理服务。'}
+                {isRemoteTarget
+                  ? en
+                    ? `Prompts sent here execute on ${activeTarget?.name} via its local Codex CLI — inspect remote processes, diagnose outages, and repair services right from this screen.`
+                    : `在这里发出的指令将由「${activeTarget?.name}」上的 Codex CLI 执行：可实时排查那台机器的进程、端口和日志，经你确认后直接修复远端服务。`
+                  : en
+                    ? 'Powered by your local Codex CLI: inspect real processes & listening ports, run shell diagnostics, render interactive lgmon cards, and add or manage monitors directly.'
+                    : '由本机 Codex CLI 直接驱动：可实时查看本机进程与监听端口、执行诊断命令、在对话里渲染交互式监控卡片，并直接为你添加或管理服务。'}
               </p>
               <div className="ai-starters" aria-label={t('aiStartersAria')}>
-                {starters.map((item) => (
+                {displayedStarters.map((item) => (
                   <button
                     key={item.text}
                     className={'st-' + item.tone}
-                    disabled={!configured}
-                    onClick={() => void send(item.text)}
+                    disabled={!canChat}
+                    onClick={() => send(item.text)}
                   >
                     <span className="ai-st-k">{item.kind}</span>
                     <span className="ai-st-t">{item.text}</span>
                   </button>
                 ))}
               </div>
-              <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
-                <Icon name="refresh" size={13} />
-                {t('aiReroll')}
-              </button>
+              {!isRemoteTarget && (
+                <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
+                  <Icon name="refresh" size={13} />
+                  {t('aiReroll')}
+                </button>
+              )}
               <p className="ai-note">
                 {en
-                  ? 'Tip: type / for quick commands (/ps, /ports, /health, /alerts, /devices, /add). Destructive or privileged actions always ask for approval first.'
-                  : '小技巧：输入 / 可唤起快捷命令（/ps、/ports、/health、/alerts、/devices、/add）；删除或高权限命令执行前都会先请你确认。'}
+                  ? 'Tip: type / for quick commands — conversations keep running in the background while you browse.'
+                  : '小技巧：输入 / 唤起快捷命令；切页看看板时波西米亚会在后台持续运行。'}
               </p>
             </div>
           ) : (
@@ -1251,76 +1180,22 @@ export function Assistant({
               const before = turns[index - 1]
               const pause = !before || turn.at - before.at > 30 * 60 * 1000
               return (
-                <section className="ai-turn" key={index} aria-busy={live}>
-                  {pause && clock(turn.at) && (
-                    <div className="ai-when">
-                      <span>{clock(turn.at)}</span>
-                    </div>
-                  )}
-                  <div className="ai-q">
-                    <span>{turn.question}</span>
-                  </div>
-                  <div className="ai-a">
-                    <AgentTimeline
-                      turn={turn}
-                      live={live}
-                      onActionPrompt={triggerPrompt}
-                      onNavigate={isPage ? undefined : close}
-                    />
-                    {turn.asks.map((ask) => (
-                      <ApprovalCard
-                        key={ask.id}
-                        ask={ask}
-                        answer={(approve, scope) => void answerConfirm(ask.id, approve, scope)}
-                      />
-                    ))}
-                    {turn.answer && (
-                      <div className="ai-text">
-                        <Reply text={turn.answer} />
-                        {live && <i className="ai-caret" />}
-                      </div>
-                    )}
-                    <Changes changes={turn.changes} />
-                    {turn.error && (
-                      <div className="ai-error" role="alert">
-                        <Icon name="alert" size={16} />
-                        <span>{turn.error}</span>
-                        {last && !busy && turn.error !== t('aiStopped') && (
-                          <button onClick={() => void send(turn.question, turns.slice(0, -1))}>
-                            {t('aiRetry')}
-                          </button>
-                        )}
-                      </div>
-                    )}
-                    {!live && (turn.answer || turn.usage) && !turn.error && (
-                      <div className="ai-acts">
-                        {turn.answer && (
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title={copied === index ? t('copied') : t('copy')}
-                            aria-label={t('aiCopyAnswer')}
-                            onClick={() => copy(index, turn.answer)}
-                          >
-                            <Icon name={copied === index ? 'check' : 'copy'} size={15} />
-                          </button>
-                        )}
-                        {last && !busy && (
-                          <button
-                            type="button"
-                            className="icon-button"
-                            title={t('aiRegenerate')}
-                            aria-label={t('aiRegenerate')}
-                            onClick={() => void send(turn.question, turns.slice(0, -1))}
-                          >
-                            <Icon name="refresh" size={15} />
-                          </button>
-                        )}
-                        <UsageTelemetry usage={turn.usage} meta={turn.meta} ms={turn.ms} />
-                      </div>
-                    )}
-                  </div>
-                </section>
+                <TurnSection
+                  key={turn.at || index}
+                  turn={turn}
+                  index={index}
+                  last={last}
+                  live={live}
+                  pause={pause}
+                  busy={busy}
+                  copied={copied === index}
+                  supersededKinds={supersededByTurn[index]}
+                  onActionPrompt={triggerPrompt}
+                  onNavigate={isPage ? undefined : close}
+                  onAnswerConfirm={handleAnswerConfirm}
+                  onRetry={handleRetryTurn}
+                  onCopy={copy}
+                />
               )
             })
           )}
@@ -1328,6 +1203,20 @@ export function Assistant({
       </div>
 
       <div className="ai-bottom">
+        {showJumpBottom && (
+          <button
+            type="button"
+            className={`ai-jump-bottom${busy ? ' is-live' : ''}`}
+            onClick={() => {
+              stick.current = true
+              setShowJumpBottom(false)
+              list.current?.scrollTo({ top: list.current.scrollHeight, behavior: 'smooth' })
+            }}
+          >
+            <Glyph name="chevron" size={11} className="ai-jump-chev" />
+            <span>{busy ? (en ? 'Follow live output' : '回到底部看实时输出') : en ? 'Jump to latest' : '回到最新'}</span>
+          </button>
+        )}
         {queue.length > 0 && (
           <ul className="ai-queue" aria-label={t('aiQueueAria')}>
             {queue.map((item, index) => (
@@ -1335,7 +1224,7 @@ export function Assistant({
                 <span>{item}</span>
                 <button
                   aria-label={t('aiRemoveQueue')}
-                  onClick={() => setQueue((value) => value.filter((_, at) => at !== index))}
+                  onClick={() => removeQueuedAssistantMessage(index)}
                 >
                   <Icon name="close" size={12} />
                 </button>
@@ -1355,8 +1244,7 @@ export function Assistant({
                     onMouseEnter={() => setSlashIdx(idx)}
                     onClick={() => {
                       const expanded = en ? item.promptEn : item.promptZh
-                      setInput('')
-                      void send(expanded)
+                      send(expanded)
                     }}
                   >
                     <code>{item.cmd}</code>
@@ -1367,7 +1255,52 @@ export function Assistant({
             </ul>
           )}
 
-          {openMenu === 'model' && configured && (
+          {openMenu === 'device' && showDeviceSwitcher && (
+            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Choose target device' : '选择执行设备'}>
+              <div className="ai-ctrl-pop-sec">
+                <small>{en ? 'Run Bohemia on device' : '选择波西米亚运行设备'}</small>
+                <div className="ai-ctrl-model-list">
+                  {targets.map((target) => {
+                    const selected = activeTarget?.id === target.id
+                    const stateText = target.codexReady
+                      ? `${en ? 'Codex ready' : 'Codex 就绪'}${target.model ? ` · ${target.model}` : ''}`
+                      : target.online
+                        ? target.problem || (en ? 'Codex not connected' : '未接入 Codex')
+                        : en
+                          ? 'Offline'
+                          : '离线'
+                    return (
+                      <button
+                        key={target.id || 'local'}
+                        type="button"
+                        className="ai-dev-opt"
+                        aria-pressed={selected}
+                        disabled={!target.local && !target.codexReady}
+                        onClick={() => handleSelectDevice(target)}
+                      >
+                        <div className="ai-dev-opt-top">
+                          <i
+                            className={`ai-w-dot is-${target.codexReady ? 'up' : target.online ? 'unknown' : 'down'}`}
+                            aria-hidden="true"
+                          />
+                          <b>
+                            {target.name}
+                            {target.local && (
+                              <em className="ai-dev-self-tag">{en ? 'This PC' : '本机'}</em>
+                            )}
+                          </b>
+                          {target.os && <small className="ai-dev-os">{target.os}</small>}
+                        </div>
+                        <span>{stateText}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {openMenu === 'model' && canChat && (
             <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Model & effort' : '选择 Codex 模型与推理强度'}>
               <div className="ai-ctrl-pop-sec">
                 <small>{en ? 'Reasoning Effort' : '推理强度'}</small>
@@ -1375,7 +1308,7 @@ export function Assistant({
                   <button
                     type="button"
                     aria-pressed={effortChoice === ''}
-                    onClick={() => setEffortChoice('')}
+                    onClick={() => setAssistantEffortChoice('')}
                   >
                     {en ? 'Auto' : '默认'}
                   </button>
@@ -1384,7 +1317,7 @@ export function Assistant({
                       key={eff}
                       type="button"
                       aria-pressed={effortChoice === eff}
-                      onClick={() => setEffortChoice(eff)}
+                      onClick={() => setAssistantEffortChoice(eff)}
                     >
                       {eff}
                     </button>
@@ -1398,12 +1331,12 @@ export function Assistant({
                     type="button"
                     aria-pressed={modelChoice === ''}
                     onClick={() => {
-                      setModelChoice('')
+                      setAssistantModelChoice('')
                       setOpenMenu('')
                     }}
                   >
                     <b>{en ? 'Default' : '跟随默认'}</b>
-                    <span>{status.value?.model || 'Codex default'}</span>
+                    <span>{activeTarget?.model || status.value?.model || 'Codex default'}</span>
                   </button>
                   {catalog.map((m) => (
                     <button
@@ -1411,7 +1344,7 @@ export function Assistant({
                       type="button"
                       aria-pressed={activeModel === m.id && modelChoice !== ''}
                       onClick={() => {
-                        setModelChoice(m.id)
+                        setAssistantModelChoice(m.id)
                         setOpenMenu('')
                       }}
                     >
@@ -1424,10 +1357,10 @@ export function Assistant({
             </div>
           )}
 
-          {openMenu === 'sandbox' && configured && (
+          {openMenu === 'sandbox' && canChat && (
             <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
               <div className="ai-ctrl-pop-sec">
-                <small>{en ? 'Execution Sandbox' : '本机执行权限档位'}</small>
+                <small>{en ? 'Execution Sandbox' : '执行权限档位'}</small>
                 <div className="ai-ctrl-model-list">
                   {SANDBOX_OPTIONS.map((opt) => (
                     <button
@@ -1435,7 +1368,7 @@ export function Assistant({
                       type="button"
                       aria-pressed={activeSandbox === opt.id}
                       onClick={() => {
-                        setSandboxChoice(opt.id)
+                        setAssistantSandboxChoice(opt.id)
                         setOpenMenu('')
                       }}
                     >
@@ -1461,23 +1394,27 @@ export function Assistant({
                 rows={1}
                 value={input}
                 maxLength={16000}
-                disabled={!configured}
+                disabled={!canChat}
                 placeholder={
-                  configured
+                  canChat
                     ? busy
                       ? t('aiPlaceholderBusy')
                       : turns.length
                         ? t('aiPlaceholderFollow')
-                        : en
-                          ? 'Inspect local processes, debug services, or type / for commands…'
-                          : '查本机进程/端口、排查服务或输入 / 唤起快捷命令…'
+                        : isRemoteTarget
+                          ? en
+                            ? `Query or fix services on ${activeTarget?.name}, or type / for commands…`
+                            : `向「${activeTarget?.name}」下达排查或修复指令，或输入 / …`
+                          : en
+                            ? 'Inspect local processes, debug services, or type / for commands…'
+                            : '查本机进程/端口、排查服务或输入 / 唤起快捷命令…'
                     : guest
                       ? en
-                        ? 'Owner-only local Codex mode'
+                        ? 'Owner-only Codex mode'
                         : '仅本机负责人可用'
                       : en
-                        ? 'Connect local Codex CLI above to start'
-                        : '先在上方接入本机 Codex CLI'
+                        ? 'Connect Codex CLI above or switch to a ready device'
+                        : '先在上方接入 Codex CLI，或左下角切换至已就绪设备'
                 }
                 aria-label={t('aiInputAria')}
                 onChange={(event) => setInput(event.target.value)}
@@ -1501,8 +1438,7 @@ export function Assistant({
                         if (event.key === 'Tab') {
                           setInput(expanded)
                         } else {
-                          setInput('')
-                          void send(expanded)
+                          send(expanded)
                         }
                       }
                       return
@@ -1520,7 +1456,7 @@ export function Assistant({
                   className="ai-send stop"
                   aria-label={t('aiStop')}
                   title={t('aiStop')}
-                  onClick={() => pending.current?.abort()}
+                  onClick={() => stopAssistantRun(api)}
                 >
                   <Icon name="stop" size={14} />
                 </button>
@@ -1529,50 +1465,75 @@ export function Assistant({
                   className="ai-send"
                   aria-label={t('aiSend')}
                   title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
-                  disabled={!configured || !input.trim()}
+                  disabled={!canChat || !input.trim()}
                 >
                   <Icon name="send" size={16} />
                 </button>
               )}
             </div>
 
-            {configured && (
+            {(canChat || showDeviceSwitcher) && (
               <div className="ai-ctrl-bar">
-                <button
-                  type="button"
-                  className="ai-ctrl-chip"
-                  aria-expanded={openMenu === 'model'}
-                  onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
-                >
-                  <Glyph name="sparkle" size={11} />
-                  <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
-                  {activeEffort && <em>{activeEffort}</em>}
-                  <Glyph name="chevron" size={10} />
-                </button>
-                <button
-                  type="button"
-                  className={`ai-ctrl-chip${activeSandbox === 'danger-full-access' ? ' is-warn' : ''}`}
-                  aria-expanded={openMenu === 'sandbox'}
-                  onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
-                >
-                  <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={11} />
-                  <span>{en ? currentSandboxInfo.en : currentSandboxInfo.zh}</span>
-                  <Glyph name="chevron" size={10} />
-                </button>
-                <button
-                  type="button"
-                  className="ai-ctrl-chip is-slash"
-                  title={en ? 'Quick commands' : '快捷命令'}
-                  onClick={() => {
-                    setInput('/')
-                    field.current?.focus()
-                  }}
-                >
-                  <span>/ {en ? 'Commands' : '命令'}</span>
-                </button>
+                {showDeviceSwitcher && (
+                  <button
+                    type="button"
+                    className={`ai-ctrl-chip ai-ctrl-device${isRemoteTarget ? ' is-remote' : ''}`}
+                    aria-expanded={openMenu === 'device'}
+                    title={en ? 'Choose target device' : '选择执行设备'}
+                    onClick={() => setOpenMenu((m) => (m === 'device' ? '' : 'device'))}
+                  >
+                    <i
+                      className={`ai-ctrl-dot is-${activeTarget?.codexReady ? 'up' : 'off'}`}
+                      aria-hidden="true"
+                    />
+                    <Glyph name="computer" size={11} />
+                    <span>{activeTarget?.local ? (en ? 'This PC' : '本机') : activeTarget?.name || (en ? 'This PC' : '本机')}</span>
+                    <Glyph name="chevron" size={10} />
+                  </button>
+                )}
+                {canChat && (
+                  <>
+                    <button
+                      type="button"
+                      className="ai-ctrl-chip"
+                      aria-expanded={openMenu === 'model'}
+                      onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
+                    >
+                      <Glyph name="sparkle" size={11} />
+                      <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
+                      {activeEffort && <em>{activeEffort}</em>}
+                      <Glyph name="chevron" size={10} />
+                    </button>
+                    <button
+                      type="button"
+                      className={`ai-ctrl-chip${activeSandbox === 'danger-full-access' ? ' is-warn' : ''}`}
+                      aria-expanded={openMenu === 'sandbox'}
+                      onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
+                    >
+                      <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={11} />
+                      <span>{en ? currentSandboxInfo.en : currentSandboxInfo.zh}</span>
+                      <Glyph name="chevron" size={10} />
+                    </button>
+                    <button
+                      type="button"
+                      className="ai-ctrl-chip is-slash"
+                      title={en ? 'Quick commands' : '快捷命令'}
+                      onClick={() => {
+                        setInput('/')
+                        field.current?.focus()
+                      }}
+                    >
+                      <span>/ {en ? 'Commands' : '命令'}</span>
+                    </button>
+                  </>
+                )}
                 {threadId && (
-                  <span className="ai-ctrl-thread" title={`Codex thread ${threadId}`}>
-                    {en ? 'Thread linked' : '上下文已续接'}
+                  <span
+                    className="ai-ctrl-thread"
+                    title={en ? `Codex thread linked (${threadId})` : `Codex 上下文已续接 (${threadId})`}
+                  >
+                    <i aria-hidden="true" />
+                    <span>{en ? 'Linked' : '已续接'}</span>
                   </span>
                 )}
               </div>
@@ -1624,16 +1585,22 @@ export function Assistant({
               <ul>
                 {chats.map((item) => (
                   <li key={item.id} aria-current={item.id === chat ? 'true' : undefined}>
-                    <button type="button" className="ai-history-pick" onClick={() => pickSavedChat(item)}>
+                    <button
+                      type="button"
+                      className="ai-history-pick"
+                      aria-label={item.title || t('aiHistoryUntitled')}
+                      onClick={() => pickSavedChat(item)}
+                    >
                       <span className="ai-history-t">{item.title || t('aiHistoryUntitled')}</span>
                       <small>
+                        {item.deviceName ? `${item.deviceName} · ` : ''}
                         {when(item.at, lang, t)} · {t('aiHistoryQuestions', { count: item.turns.length })}
                       </small>
                     </button>
                     <button
                       type="button"
                       className="icon-button ai-ws-drop"
-                      aria-label={item.title || t('aiHistoryUntitled')}
+                      aria-label={en ? 'Delete conversation' : '删除对话'}
                       title={en ? 'Delete conversation' : '删除对话'}
                       onClick={() => dropSavedChat(item.id)}
                     >
@@ -1646,22 +1613,34 @@ export function Assistant({
           </div>
           <div className="ai-ws-foot">
             {!guest && (
-              <a className="ai-ws-status" href="#/settings/assistant">
-                <i className="ai-ws-dot" data-ready={configured || undefined} aria-hidden="true" />
+              <a
+                className="ai-ws-status"
+                href="#/settings/assistant"
+                title={
+                  isRemoteTarget
+                    ? `${activeTarget?.name} · ${activeModel || 'default'}`
+                    : status.value?.codex?.account || undefined
+                }
+              >
+                <i className="ai-ws-dot" data-ready={canChat || undefined} aria-hidden="true" />
                 <span>
                   <b>
-                    {configured
-                      ? activeModel || `Codex ${status.value?.codex?.version || 'CLI'}`
-                      : en
-                        ? 'Connect local Codex'
-                        : '待接入本机 Codex'}
+                    {isRemoteTarget
+                      ? `${activeTarget?.name}`
+                      : canChat
+                        ? activeModel || `Codex ${status.value?.codex?.version || 'CLI'}`
+                        : en
+                          ? 'Connect local Codex'
+                          : '待接入本机 Codex'}
                   </b>
                   <small>
-                    {configured
-                      ? `${status.value?.codex?.account || 'Codex CLI'} · ${ragHint}`
-                      : en
-                        ? 'Paste prompt to local Codex'
-                        : '粘贴提示词给本机 Codex'}
+                    {isRemoteTarget
+                      ? `${en ? 'Remote Codex' : '远端 Codex'} · ${activeModel || 'default'}`
+                      : canChat
+                        ? `${status.value?.codex?.account || 'Codex CLI'} · ${ragHint}`
+                        : en
+                          ? 'Paste prompt to local Codex'
+                          : '粘贴提示词给本机 Codex'}
                   </small>
                 </span>
                 <Icon name="settings" size={14} />
@@ -1672,7 +1651,7 @@ export function Assistant({
                 type="button"
                 className="ai-ws-float-btn"
                 onClick={() => {
-                  flushSession()
+                  flushAssistantSession()
                   onSwitchToPanel()
                 }}
               >
@@ -1696,9 +1675,17 @@ export function Assistant({
             </button>
             <BohemiaMark size={28} think={busy} />
             <div className="ai-head-t">
-              <b>{t('bohemia')}</b>
+              <div className="ai-head-title-row">
+                <b>{t('bohemia')}</b>
+                {isRemoteTarget && (
+                  <span className="ai-head-remote-pill">
+                    <Glyph name="computer" size={11} />
+                    {activeTarget?.name}
+                  </span>
+                )}
+              </div>
               <span className="ai-head-sub">
-                {guest ? t('bohemiaReadOnly') : configured ? `${subtitle} · ${ragHint}` : subtitle}
+                {guest ? t('bohemiaReadOnly') : canChat && !isRemoteTarget ? `${subtitle} · ${ragHint}` : subtitle}
               </span>
             </div>
             <div className="ai-head-r">
@@ -1720,7 +1707,7 @@ export function Assistant({
                   title={en ? 'Return to board with floating popup' : '收起为右下角浮窗'}
                   aria-label={en ? 'Floating mode' : '收为浮窗'}
                   onClick={() => {
-                    flushSession()
+                    flushAssistantSession()
                     onSwitchToPanel()
                   }}
                 >
@@ -1777,7 +1764,15 @@ export function Assistant({
         >
           <BohemiaMark size={30} think={busy} />
           <div className="ai-head-t">
-            <b>{t('bohemia')}</b>
+            <div className="ai-head-title-row">
+              <b>{t('bohemia')}</b>
+              {isRemoteTarget && (
+                <span className="ai-head-remote-pill">
+                  <Glyph name="computer" size={10} />
+                  {activeTarget?.name}
+                </span>
+              )}
+            </div>
             <span className="ai-head-sub">{guest ? t('bohemiaReadOnly') : subtitle}</span>
           </div>
           <div className="ai-head-r">
@@ -1806,7 +1801,7 @@ export function Assistant({
               title={en ? 'Open full-page chat workspace' : '切换为页面对话模式'}
               aria-label={en ? 'Page mode' : '页面模式'}
               onClick={() => {
-                flushSession()
+                flushAssistantSession()
                 close()
               }}
             >

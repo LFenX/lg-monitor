@@ -9,6 +9,8 @@ export type WidgetKind = 'services' | 'processes' | 'alerts' | 'devices' | 'quer
 export type WidgetPayload = {
   id: string
   kind: WidgetKind
+  source?: 'auto' | 'explicit'
+  deviceId?: string
   title: string
   subtitle?: string
   data: Record<string, unknown>
@@ -72,6 +74,7 @@ export type ToolItem = {
   name: string
   label: string
   detail?: string
+  stat?: string
   args?: string
   output?: string
   durationMs?: number
@@ -110,6 +113,7 @@ export type Ask = {
   consequence?: string
   command?: string
   cwd?: string
+  remoteDeviceName?: string
   allowSession?: boolean
   scope?: 'once' | 'session'
   state: 'waiting' | 'sending' | 'approved' | 'declined' | 'expired'
@@ -132,6 +136,9 @@ export type TurnMeta = {
   effort?: string
   sandbox?: string
   approvalPolicy?: string
+  remoteDeviceId?: string
+  remoteDeviceName?: string
+  jobId?: string
 }
 
 export type Turn = {
@@ -142,6 +149,8 @@ export type Turn = {
   asks: Ask[]
   usage?: TokenUsage
   meta?: TurnMeta
+  deviceId?: string
+  deviceName?: string
   error?: string
   at: number
   ms?: number
@@ -188,6 +197,8 @@ export function normalizeTurn(raw: unknown): Turn | null {
     asks,
     usage: value.usage as TokenUsage | undefined,
     meta: value.meta as TurnMeta | undefined,
+    deviceId: typeof value.deviceId === 'string' ? value.deviceId : undefined,
+    deviceName: typeof value.deviceName === 'string' ? value.deviceName : undefined,
     error: typeof value.error === 'string' ? value.error : undefined,
     at: typeof value.at === 'number' ? value.at : 0,
     ms: typeof value.ms === 'number' ? value.ms : undefined,

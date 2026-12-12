@@ -5,7 +5,15 @@
  * Each window keeps working on its own conversation; all of them land here, newest first, five at most.
  */
 
-export type SavedChat<T> = { id: string; title: string; at: number; threadId?: string; turns: T[] }
+export type SavedChat<T> = {
+  id: string
+  title: string
+  at: number
+  threadId?: string
+  deviceId?: string
+  deviceName?: string
+  turns: T[]
+}
 
 const key = 'lgmon-assistant-chats'
 export const keptChats = 5
@@ -49,12 +57,19 @@ export function keepChat<T extends { question: string; at: number }>(
   id: string,
   turns: T[],
   threadId?: string,
+  deviceId?: string,
+  deviceName?: string,
 ): SavedChat<T>[] {
   const others = readChats<T>().filter((chat) => chat.id !== id)
   if (!turns.length) return write(others)
   const title = turns[0].question.replace(/\s+/g, ' ').trim().slice(0, 60)
   const at = turns[turns.length - 1].at || Date.now()
-  return write([{ id, title, at, threadId, turns: turns.slice(-keptTurns) }, ...others].slice(0, keptChats))
+  return write(
+    [{ id, title, at, threadId, deviceId: deviceId || undefined, deviceName: deviceName || undefined, turns: turns.slice(-keptTurns) }, ...others].slice(
+      0,
+      keptChats,
+    ),
+  )
 }
 
 export function dropChat<T>(id: string): SavedChat<T>[] {

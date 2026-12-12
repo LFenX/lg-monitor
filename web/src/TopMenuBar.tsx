@@ -3,6 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import { useAssistantIndicator } from './assistant-store'
 import { BohemiaMark } from './bohemia'
 import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
@@ -409,6 +410,7 @@ export function TopMenuBar({
 }) {
   const { lang, setLang, t } = useI18n()
   const en = lang === 'en'
+  const aiIndicator = useAssistantIndicator()
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null)
   const [compactLevel, setCompactLevel] = useState(0)
@@ -552,13 +554,30 @@ export function TopMenuBar({
           </button>
           <button
             type="button"
-            className="lm-btn ghost small icon"
+            className="lm-btn ghost small icon lm-mb-bohemia"
             aria-pressed={assistant}
+            data-busy={aiIndicator.busy ? 'true' : undefined}
+            data-waiting={aiIndicator.pendingApprovalCount > 0 ? 'true' : undefined}
             onClick={onToggleAssistant}
-            title={t('bohemiaTitle')}
+            title={
+              aiIndicator.pendingApprovalCount > 0
+                ? en
+                  ? 'Bohemia is waiting for your approval'
+                  : '波西米亚正在等待你的确认'
+                : aiIndicator.busy
+                  ? en
+                    ? 'Bohemia is running in the background'
+                    : '波西米亚正在后台执行中'
+                  : t('bohemiaTitle')
+            }
             aria-label={t('bohemia')}
           >
-            <BohemiaMark size={18} />
+            <BohemiaMark size={18} think={aiIndicator.busy} />
+            {aiIndicator.pendingApprovalCount > 0 ? (
+              <i className="lm-mb-bohemia-dot is-warn" aria-hidden="true" />
+            ) : aiIndicator.busy ? (
+              <i className="lm-mb-bohemia-dot is-busy" aria-hidden="true" />
+            ) : null}
           </button>
         </div>
         {customChrome && (
@@ -637,16 +656,34 @@ export function TopMenuBar({
               </div>
             )
           }
+          const bohemiaBusy = page.bohemia && (aiIndicator.busy || aiIndicator.pendingApprovalCount > 0)
+          const bohemiaTitle = page.bohemia
+            ? aiIndicator.pendingApprovalCount > 0
+              ? en
+                ? `Bohemia needs ${aiIndicator.pendingApprovalCount} confirmation(s)`
+                : `波西米亚有 ${aiIndicator.pendingApprovalCount} 项操作待确认`
+              : aiIndicator.busy
+                ? en
+                  ? 'Bohemia is running in the background'
+                  : '波西米亚正在后台处理中…'
+                : undefined
+            : undefined
           return (
             <a
               key={page.href}
               href={page.href}
               className="lm-mb-item"
               aria-current={page.match ? 'page' : undefined}
+              title={bohemiaTitle}
             >
-              {page.bohemia ? <BohemiaMark size={15} /> : <Glyph name={page.glyph} size={15} />}
+              {page.bohemia ? <BohemiaMark size={15} think={aiIndicator.busy} /> : <Glyph name={page.glyph} size={15} />}
               <span>{page.label}</span>
-              {page.count ? (
+              {bohemiaBusy ? (
+                <i
+                  className={`lm-mb-nav-dot${aiIndicator.pendingApprovalCount > 0 ? ' is-warn' : ' is-busy'}`}
+                  aria-hidden="true"
+                />
+              ) : page.count ? (
                 <span className={'lm-mb-badge ' + (page.href === '#/alerts' ? 'is-bad' : 'is-accent')}>
                   {page.count > 99 ? '99+' : page.count}
                 </span>
@@ -745,11 +782,28 @@ export function TopMenuBar({
             type="button"
             className="lm-btn ghost small icon lm-mb-bohemia"
             aria-pressed={assistant}
+            data-busy={aiIndicator.busy ? 'true' : undefined}
+            data-waiting={aiIndicator.pendingApprovalCount > 0 ? 'true' : undefined}
             onClick={onToggleAssistant}
-            title={t('bohemiaTitle')}
+            title={
+              aiIndicator.pendingApprovalCount > 0
+                ? en
+                  ? 'Bohemia is waiting for your approval'
+                  : '波西米亚正在等待你的确认'
+                : aiIndicator.busy
+                  ? en
+                    ? 'Bohemia is running in the background'
+                    : '波西米亚正在后台执行中'
+                  : t('bohemiaTitle')
+            }
             aria-label={t('bohemia')}
           >
-            <BohemiaMark size={18} />
+            <BohemiaMark size={18} think={aiIndicator.busy} />
+            {aiIndicator.pendingApprovalCount > 0 ? (
+              <i className="lm-mb-bohemia-dot is-warn" aria-hidden="true" />
+            ) : aiIndicator.busy ? (
+              <i className="lm-mb-bohemia-dot is-busy" aria-hidden="true" />
+            ) : null}
           </button>
         </div>
       </div>

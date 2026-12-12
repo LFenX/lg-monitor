@@ -508,7 +508,11 @@ it('handles both Codex session-scoped command approvals and live inline alert ac
   fireEvent.click(within(card).getByRole('button', { name: '本次对话允许' }))
   expect(await screen.findByText('已查清端口并更新服务。')).toBeVisible()
   expect(decisions[0]).toEqual({ id: 'cmd-app-1', approve: true, scope: 'session' })
-  expect(within(card).getByText('已允许（本次对话）')).toBeVisible()
+  // Once answered and finished, the approval card auto-collapses into the Codex execution trace instead of bloating the chat.
+  expect(screen.queryByRole('group', { name: '需要你确认：执行本机命令' })).not.toBeInTheDocument()
+  const foldBtn = screen.getByRole('button', { name: /1 次确认/ })
+  fireEvent.click(foldBtn)
+  expect(screen.getByText('已允许（本次对话）')).toBeVisible()
 
   // Live inline Ack button inside the AlertDiagnosticWidget works directly!
   const alertCard = await screen.findByRole('region', { name: '告警状态与快捷处置' })
@@ -689,4 +693,346 @@ it('supports full-page AssistantPage workspace with sidebar history, model switc
   fireEvent.click(screen.getByRole('button', { name: '收为浮窗' }))
   expect(openPanel).toHaveBeenCalledTimes(1)
   expect(sessionStorage.getItem('lgmon-assistant-turns')).toContain('全屏回复内容')
+})
+
+const sseEncoder = new TextEncoder()
+const sseChunk = (name: string, data: unknown, id?: string) =>
+  sseEncoder.encode((id ? 'id: ' + id + '\n' : '') + 'event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n')
+
+it('keeps Bohemia running when Assistant unmounts mid-turn and resumes seamlessly on remount', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  let pushRest: (() => void) | undefined
+  let aborted = false
+  let chatCalls = 0
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      chatCalls++
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true
+      })
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(sseChunk('run', { runId: 'run-persist-1', deviceId: '' }))
+            controller.enqueue(
+              sseChunk('reasoning', {
+                id: 'r-1',
+                delta: '**核对 EchoLoop 服务状态**\n检查所有监控项与端口。',
+                state: 'running',
+              }),
+            )
+            pushRest = () => {
+              controller.enqueue(sseChunk('reasoning', { id: 'r-1', text: '**核对 EchoLoop 服务状态**\n检查所有监控项与端口。', state: 'done' }))
+              controller.enqueue(sseChunk('text', { delta: '切走页面期间已在后台完整执行完毕。' }))
+              controller.enqueue(sseChunk('done', { ok: true }))
+              controller.close()
+            }
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  const first = render(<AssistantPage openPanel={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '帮我检查 EchoLoop' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  // Codex-style reasoning summary headline appears live while thinking.
+  expect(await screen.findByText(/核对 EchoLoop 服务状态/)).toBeVisible()
+
+  // Simulate navigating away from #/assistant (component unmounts mid-stream!).
+  first.unmount()
+  expect(aborted).toBe(false)
+
+  // Stream finishes while user is browsing another page.
+  pushRest?.()
+
+  // User returns to #/assistant: sees the completed answer with zero duplicate queries!
+  render(<AssistantPage openPanel={() => {}} />)
+  expect(await screen.findByText('切走页面期间已在后台完整执行完毕。')).toBeVisible()
+  expect(chatCalls).toBe(1)
+})
+
+it('switches to a remote Codex-ready device even when local Codex is unconfigured and rewrites widget links', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  const bodies: Record<string, unknown>[] = []
+  const remoteStatus = {
+    ...status,
+    configured: false,
+    codex: { ...status.codex, connected: false },
+    targets: [
+      { id: '', name: '主力 Mac', local: true, os: 'darwin', online: true, codexReady: false, problem: '未接入本机 Codex' },
+      {
+        id: 'dev-win-office',
+        name: '公司 Win',
+        local: false,
+        os: 'windows',
+        online: true,
+        codexReady: true,
+        codexVersion: '0.177.1',
+        model: 'gpt-5.3-codex',
+        models: ['gpt-5.3-codex'],
+      },
+    ],
+  }
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/assistant')) return Response.json(remoteStatus)
+      bodies.push(JSON.parse(String(init?.body)))
+      return stream([
+        ['run', { runId: 'run-remote-1', deviceId: 'dev-win-office' }],
+        ['meta', { remoteDeviceId: 'dev-win-office', remoteDeviceName: '公司 Win', model: 'gpt-5.3-codex' }],
+        [
+          'widget',
+          {
+            id: 'w-auto-svc',
+            kind: 'services',
+            source: 'auto',
+            deviceId: 'dev-win-office',
+            title: '服务实时状态',
+            subtitle: '共 2 项 · 正常 1 · 异常 1',
+            data: {
+              items: [
+                { id: 'echoloop', name: 'EchoLoop API', state: 'down', issue: '连接被拒绝', href: '#/monitors/echoloop' },
+                { id: 'pg', name: 'PostgreSQL', state: 'up', uptime: 100, href: '#/monitors/pg' },
+              ],
+            },
+          },
+        ],
+        ['text', { delta: '已检查公司 Win 的服务状态。' }],
+        ['done', { ok: true }],
+      ])
+    }) as unknown as typeof fetch,
+  )
+
+  render(<AssistantPage openPanel={() => {}} />)
+  // Quick-switch banner inside onboarding lets user jump straight to ready remote device!
+  const quickBtn = await screen.findByRole('button', { name: /公司 Win/ })
+  fireEvent.click(quickBtn)
+
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '检查远端 EchoLoop 服务' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  expect(await screen.findByText('已检查公司 Win 的服务状态。')).toBeVisible()
+  expect(bodies[0]).toMatchObject({ deviceId: 'dev-win-office' })
+
+  // Auto-lookup widget defaults to a compact 1-line summary strip, NOT an expanded table!
+  const strip = screen.getByRole('button', { name: /服务实时状态/ })
+  expect(strip).toHaveAttribute('aria-expanded', 'false')
+  expect(within(strip).getByText(/EchoLoop API/)).toBeVisible()
+  expect(screen.queryByRole('link', { name: /EchoLoop API/ })).not.toBeInTheDocument()
+
+  // Clicking expands on demand, and links point to #/cloud/dev-win-office/monitors/...
+  fireEvent.click(strip)
+  const link = screen.getByRole('link', { name: /EchoLoop API/ })
+  expect(link).toHaveAttribute('href', '#/cloud/dev-win-office/monitors/echoloop')
+})
+
+it('folds long multi-line approval scripts behind an inspect toggle without duplicating the command', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  const longScript = Array.from({ length: 12 }, (_, i) => `$line${i} = Get-Process | Select-Object -First ${i + 1}`).join('\n')
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(
+              sseChunk('confirm', {
+                id: 'long-cmd-1',
+                kind: 'command',
+                label: '执行本机命令',
+                subject: longScript,
+                command: longScript,
+                cwd: 'C:\\Users\\Administrator',
+                consequence: '允许只读核对本机进程与端口配置吗？',
+                allowSession: true,
+              }),
+            )
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  render(<Assistant close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '核对进程' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  const card = await screen.findByRole('group', { name: '需要你确认：执行本机命令' })
+  // Reason is shown prominently; full 12-line script is collapsed behind toggle and NOT duplicated in title.
+  expect(within(card).getByText('允许只读核对本机进程与端口配置吗？')).toBeVisible()
+  expect(within(card).queryByText(/\$line11/)).not.toBeInTheDocument()
+  const inspectBtn = within(card).getByRole('button', { name: /查看完整命令（12 行）/ })
+  fireEvent.click(inspectBtn)
+  expect(within(card).getByText(/\$line11/)).toBeVisible()
+})
+
+it('renders inline code in rail commentary, Codex code blocks with copy, accurate offline badges, and deduplicates receipt changes', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      const target = String(url)
+      if (target.endsWith('/assistant')) return Response.json(readyStatus)
+      if (target.endsWith('/assistant/runs/active/events')) return new Response('', { status: 404 })
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(sseChunk('commentary', { id: 'cm1', text: '我先调 `list_monitors` 核对状态。', state: 'done' }))
+            controller.enqueue(
+              sseChunk('tool', {
+                id: 't1',
+                name: 'list_monitors',
+                label: '看服务列表',
+                output: '[{"id":"down-svc"},{"id":"ok-svc"}]',
+                durationMs: 4,
+                state: 'done',
+              }),
+            )
+            controller.enqueue(
+              sseChunk('widget', {
+                id: 'w-t1',
+                kind: 'services',
+                source: 'explicit',
+                title: '服务实时状态',
+                subtitle: '共 2 项 · 正常 1 · 异常 1',
+                data: {
+                  items: [
+                    { id: 'down-svc', name: '离线服务', state: 'down', uptime: 100.0, latencyMs: 5 },
+                    { id: 'ok-svc', name: '健康服务', state: 'up', uptime: 99.9, latencyMs: 12 },
+                  ],
+                },
+              }),
+            )
+            controller.enqueue(
+              sseChunk('widget', {
+                id: 'r-chg1',
+                kind: 'receipt',
+                title: '已添加监控',
+                data: {
+                  action: 'add_monitor',
+                  badges: [{ label: '服务', value: '新服务' }],
+                  href: '#/monitors/new',
+                },
+              }),
+            )
+            controller.enqueue(sseChunk('change', { id: 'chg1', label: '已添加监控', subject: '新服务', href: '#/monitors/new' }))
+            controller.enqueue(
+              sseChunk('text', {
+                delta: '可以用下面命令检查端口：\n\n```powershell\nGet-NetTCPConnection -LocalPort 3000\n```\n',
+              }),
+            )
+            controller.enqueue(sseChunk('done', { ok: true }))
+            controller.close()
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  render(<Assistant close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '检查状态' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  // Code block renders language header + Copy button.
+  expect(await screen.findByText('powershell')).toBeVisible()
+  expect(screen.getByRole('button', { name: '复制代码' })).toBeVisible()
+
+  // Offline service row shows "离线", NOT green "100.0%".
+  const downLink = screen.getByRole('link', { name: /离线服务/ })
+  expect(within(downLink).getByText('离线')).toBeVisible()
+  expect(within(downLink).queryByText('100.0%')).not.toBeInTheDocument()
+
+  // Expanding collapsed trace shows styled inline code (no raw backticks) and tool stat "2 项".
+  const summaryBtn = screen.getByRole('button', { name: /查了 1 项/ })
+  fireEvent.click(summaryBtn)
+  expect(screen.getByText('list_monitors').tagName).toBe('CODE')
+  expect(screen.getByText('2 项')).toBeVisible()
+
+  // Duplicate Change card matching receipt r-chg1 is suppressed.
+  expect(screen.getAllByText(/新服务/)).toHaveLength(1)
+})
+
+it('never replays a completed run onto an existing turn even when GET /assistant cached its activeRunId', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  let replayCalls = 0
+  let started = false
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      const target = String(url)
+      if (target.endsWith('/assistant')) {
+        // Return activeRunId once the turn has started (simulating returning to #/assistant mid-turn).
+        return Response.json(started ? { ...readyStatus, activeRunId: 'run_dup1' } : readyStatus)
+      }
+      if (target.includes('/assistant/runs/run_dup1/events')) {
+        replayCalls++
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              c.enqueue(sseChunk('run', { runId: 'run_dup1' }, '1'))
+              c.enqueue(sseChunk('text', { delta: '唯一回答内容。' }, '2'))
+              c.enqueue(sseChunk('done', { ok: true }, '3'))
+              c.close()
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }
+      started = true
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            streamCtrl = c
+            c.enqueue(sseChunk('run', { runId: 'run_dup1' }, '1'))
+            c.enqueue(sseChunk('text', { delta: '唯一回答内容。' }, '2'))
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  const first = render(<Assistant close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '检查一次' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  await screen.findByText('唯一回答内容。')
+
+  // Unmount (simulate leaving to Settings) and remount (GET /assistant now returns activeRunId: run_dup1).
+  first.unmount()
+  render(<Assistant close={() => {}} />)
+  await new Promise((r) => setTimeout(r, 30))
+
+  // Complete the in-flight stream: the cached activeRunId must NOT trigger any replay loop!
+  streamCtrl!.enqueue(sseChunk('done', { ok: true }, '3'))
+  streamCtrl!.close()
+
+  await new Promise((r) => setTimeout(r, 80))
+  expect(replayCalls).toBe(0)
+  expect(screen.getAllByText('唯一回答内容。')).toHaveLength(1)
 })
