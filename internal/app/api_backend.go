@@ -22,6 +22,7 @@ import (
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/cloud"
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/feishu"
@@ -120,8 +121,9 @@ type APIBackendOptions struct {
 	PortNotice func() *api.GuidePorts
 	// Events publishes live SSE updates immediately on API mutations (such as notification pause/resume).
 	Events interface{ Publish(string, any) error }
-	// DeepSeekURL and DashScopeURL replace the official endpoints in tests.
-	DeepSeekURL, DashScopeURL string
+	// Codex replaces the native local Codex CLI runtime in tests; DashScopeURL replaces optional Bailian in tests.
+	Codex        codex.Runtime
+	DashScopeURL string
 }
 
 type APIBackend struct {
@@ -139,7 +141,7 @@ type APIBackend struct {
 	docs               docChoices
 	// background tracks work started for later, such as building 波西米亚's index, so a shutdown can wait for it.
 	background       sync.WaitGroup
-	models           assistantModels
+	codexProbe       codexProbeCache
 	storage          storageState
 	autoClean        autoCleanTracker
 	outboxCompactMu  sync.Mutex
@@ -190,6 +192,9 @@ func NewAPIBackend(opts APIBackendOptions) (*APIBackend, error) {
 		opts.NewJSONWebhook = func(endpoint, secret []byte) (notify.JSONWebhookClient, error) {
 			return notify.NewJSONWebhookClient(endpoint, secret, notify.JSONWebhookOptions{Now: now, Version: version})
 		}
+	}
+	if opts.Codex == nil {
+		opts.Codex = codex.NewNativeRuntime()
 	}
 	backend := &APIBackend{options: opts, tests: make(map[string]time.Time), processTests: make(map[string]time.Time), serviceSwitchTests: make(map[string]time.Time)}
 	backend.loadAgentSeen()

@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"os"
@@ -11,13 +12,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/secrets"
 )
 
+type fakeCLICodexRuntime struct {
+	probe codex.ProbeResult
+}
+
+func (f fakeCLICodexRuntime) Probe(context.Context, codex.LaunchConfig) (codex.ProbeResult, error) {
+	return f.probe, nil
+}
+func (f fakeCLICodexRuntime) RunTurn(context.Context, codex.TurnRequest, codex.Callbacks) error {
+	return nil
+}
+
 func runAssistantCLI(t *testing.T, store *memorySecrets, home, input string, args ...string) (string, error) {
 	t.Helper()
-	command := newAssistantCommand(func(string, *slog.Logger) (secrets.Store, error) { return store, nil })
+	rt := fakeCLICodexRuntime{probe: codex.ProbeResult{
+		Installed:    true,
+		LoggedIn:     true,
+		Account:      "ChatGPT (prolite)",
+		Version:      "0.177.1",
+		BinaryPath:   "/fake/codex",
+		CodexHome:    "/fake/.codex",
+		DefaultModel: "gpt-5.3-codex",
+		Models:       []codex.ModelInfo{{ID: "gpt-5.3-codex"}},
+	}}
+	command := newAssistantCommandWithRuntime(func(string, *slog.Logger) (secrets.Store, error) { return store, nil }, rt)
 	command.PersistentFlags().String("home", home, "test home")
 	var output bytes.Buffer
 	command.SetOut(&output)
@@ -28,60 +51,79 @@ func runAssistantCLI(t *testing.T, store *memorySecrets, home, input string, arg
 	return output.String(), err
 }
 
-func TestAssistantSetSavesBothKeysAndKeepsOtherSettings(t *testing.T) {
-	const deepseek, dashscope = "FAKE-deepseek-key-for-cli-test", "FAKE-dashscope-key-for-cli-test"
+func TestAssistantConnectStatusAndSetOptionalDashScope(t *testing.T) {
+	const dashscope = "FAKE-dashscope-key-for-cli-test"
 	home := t.TempDir()
 	path := filepath.Join(home, "config", "settings.yaml")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// An older file that still names another vendor loads, and saving drops the retired fields.
-	if err := os.WriteFile(path, []byte("# keep me\npublicBaseUrl: http://127.0.0.1:7444\nassistant:\n  provider: anthropic\n  model: claude-opus-5-5\n"), 0o600); err != nil {
+	// Legacy DeepSeek / vendor fields parse safely and are dropped when saving.
+	if err := os.WriteFile(path, []byte("# keep me\npublicBaseUrl: http://127.0.0.1:7444\nassistant:\n  provider: deepseek\n  model: deepseek-chat\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	store := &memorySecrets{values: map[string][]byte{}}
-	output, err := runAssistantCLI(t, store, home, deepseek+"\r\n"+dashscope+"\r\n", "set", "--region", "singapore", "--json")
-	if err != nil || strings.Contains(output, deepseek) || strings.Contains(output, dashscope) {
-		t.Fatalf("assistant set = %q, %v", output, err)
+
+	// Connect with --skip-probe binds local Codex CLI settings cleanly.
+	out, err := runAssistantCLI(t, store, home, "", "connect", "--skip-probe", "--codex-path", "/fake/codex", "--codex-home", "/fake/.codex", "--model", "gpt-5.3-codex", "--effort", "high", "--sandbox", "workspace-write", "--approval", "on-request", "--json")
+	if err != nil {
+		t.Fatalf("assistant connect = %q, %v", out, err)
 	}
-	var result struct {
+	var connected struct {
+		OK              bool   `json:"ok"`
+		Connected       bool   `json:"connected"`
+		CodexPath       string `json:"codexPath"`
+		CodexHome       string `json:"codexHome"`
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoningEffort"`
+		Sandbox         string `json:"sandbox"`
+		ApprovalPolicy  string `json:"approvalPolicy"`
+	}
+	if err := json.Unmarshal([]byte(out), &connected); err != nil || !connected.OK || !connected.Connected || connected.CodexPath != "/fake/codex" || connected.Model != "gpt-5.3-codex" || connected.ReasoningEffort != "high" {
+		t.Fatalf("connect result = %+v, %v (%s)", connected, err, out)
+	}
+
+	// Status reports current local Codex binding and optional Bailian key state.
+	statusOut, err := runAssistantCLI(t, store, home, "", "status", "--json")
+	if err != nil || !strings.Contains(statusOut, `"connected":true`) || !strings.Contains(statusOut, `"configured":true`) || !strings.Contains(statusOut, `"dashscopeKey":false`) {
+		t.Fatalf("assistant status = %q, %v", statusOut, err)
+	}
+
+	// Optional Bailian key can be saved via `assistant set --key dashscope`.
+	setOut, err := runAssistantCLI(t, store, home, dashscope+"\r\n", "set", "--region", "singapore", "--key", "dashscope", "--json")
+	if err != nil || strings.Contains(setOut, dashscope) {
+		t.Fatalf("assistant set = %q, %v", setOut, err)
+	}
+	var setRes struct {
 		OK             bool   `json:"ok"`
-		Model          string `json:"model"`
 		Region         string `json:"region"`
 		EmbeddingModel string `json:"embeddingModel"`
-		DeepSeekKey    bool   `json:"deepseekKey"`
 		DashScopeKey   bool   `json:"dashscopeKey"`
 	}
-	if err := json.Unmarshal([]byte(output), &result); err != nil || !result.OK || result.Model != config.DefaultDeepSeekModel || result.Region != "singapore" || result.EmbeddingModel != config.DefaultEmbeddingModel || !result.DeepSeekKey || !result.DashScopeKey {
-		t.Fatalf("result = %+v, %v (%s)", result, err, output)
+	if err := json.Unmarshal([]byte(setOut), &setRes); err != nil || !setRes.OK || setRes.Region != "singapore" || setRes.EmbeddingModel != config.DefaultEmbeddingModel || !setRes.DashScopeKey {
+		t.Fatalf("set result = %+v, %v (%s)", setRes, err, setOut)
 	}
-	if string(store.values[config.DeepSeekKeyRef]) != deepseek || string(store.values[config.DashScopeKeyRef]) != dashscope {
+	if string(store.values[config.DashScopeKeyRef]) != dashscope {
 		t.Fatalf("keys stored under %v", store.values)
 	}
+
+	// Retired `--key deepseek` and invalid values are rejected without modifying saved settings.
+	if _, err := runAssistantCLI(t, store, home, "x\r\n", "set", "--key", "deepseek", "--json"); err == nil {
+		t.Fatal("retired --key deepseek was accepted")
+	}
+	if _, err := runAssistantCLI(t, store, home, "\r\n", "set", "--key", "dashscope", "--json"); err == nil {
+		t.Fatal("empty dashscope key was accepted")
+	}
+	if _, err := runAssistantCLI(t, store, home, "", "set", "--region", "mars", "--key", "none", "--json"); err == nil {
+		t.Fatal("unknown region accepted")
+	}
+
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	settings, err := config.ParseSettings(data)
-	if err != nil || settings.Assistant.Region != "singapore" || settings.Assistant.Provider != "" || strings.Contains(string(data), "claude") || !strings.Contains(string(data), "# keep me") || !strings.Contains(string(data), "publicBaseUrl") {
+	if err != nil || !settings.Assistant.Connected || settings.Assistant.Model != "gpt-5.3-codex" || settings.Assistant.Region != "singapore" || settings.Assistant.Provider != "" || strings.Contains(string(data), "deepseek") || !strings.Contains(string(data), "# keep me") || !strings.Contains(string(data), "publicBaseUrl") {
 		t.Fatalf("settings.yaml = %s, %v", data, err)
-	}
-
-	// Changing only a model reads no key; a blank line keeps the saved key.
-	if _, err := runAssistantCLI(t, store, home, "", "set", "--model", "deepseek-reasoner", "--key", "none", "--json"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := runAssistantCLI(t, store, home, "\r\n", "set", "--key", "deepseek", "--json"); err == nil {
-		t.Fatal("an empty key for a single requested key was accepted")
-	}
-	if string(store.values[config.DeepSeekKeyRef]) != deepseek {
-		t.Fatal("a blank line replaced the saved key")
-	}
-	if _, err := runAssistantCLI(t, store, home, "", "set", "--region", "mars", "--key", "none", "--json"); err == nil {
-		t.Fatal("unknown region accepted")
-	}
-	data, _ = os.ReadFile(path)
-	if settings, err := config.ParseSettings(data); err != nil || settings.Assistant.Model != "deepseek-reasoner" || settings.Assistant.Region != "singapore" {
-		t.Fatalf("failed set changed settings: %s, %v", data, err)
 	}
 }

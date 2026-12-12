@@ -14,8 +14,8 @@ import (
 	"unicode/utf8"
 )
 
-// assistantSlots bounds concurrent conversations, because every turn spends the owner's model quota.
-var assistantSlots = make(chan struct{}, 2)
+// assistantSlots bounds concurrent local Codex conversations so one machine is not overwhelmed.
+var assistantSlots = make(chan struct{}, 3)
 
 func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Request) {
 	if s.options.Assistant == nil {
@@ -35,9 +35,35 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 		writeError(w, 400, "invalid_request", "page.path 最多 300 个字符，page.title 最多 200 个字符")
 		return
 	}
+	if utf8.RuneCountInString(input.ThreadID) > 128 || strings.ContainsAny(input.ThreadID, " \t\r\n") {
+		writeError(w, 400, "invalid_request", "threadId 格式无效")
+		return
+	}
+	if utf8.RuneCountInString(input.Model) > 200 || strings.ContainsAny(input.Model, " \t\r\n") {
+		writeError(w, 400, "invalid_request", "model 格式无效")
+		return
+	}
+	switch input.ReasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
+	default:
+		writeError(w, 400, "invalid_request", "reasoningEffort 无效")
+		return
+	}
+	switch input.Sandbox {
+	case "", "read-only", "workspace-write", "danger-full-access":
+	default:
+		writeError(w, 400, "invalid_request", "sandbox 无效")
+		return
+	}
+	switch input.ApprovalPolicy {
+	case "", "on-request", "untrusted", "never":
+	default:
+		writeError(w, 400, "invalid_request", "approvalPolicy 无效")
+		return
+	}
 	for _, message := range input.Messages {
-		if (message.Role != "user" && message.Role != "assistant") || strings.TrimSpace(message.Text) == "" || utf8.RuneCountInString(message.Text) > 8000 {
-			writeError(w, 400, "invalid_request", "每条消息的 role 必须是 user 或 assistant，text 为 1～8000 个字符")
+		if (message.Role != "user" && message.Role != "assistant") || strings.TrimSpace(message.Text) == "" || utf8.RuneCountInString(message.Text) > 32000 {
+			writeError(w, 400, "invalid_request", "每条消息的 role 必须是 user 或 assistant，text 为 1～32000 个字符")
 			return
 		}
 	}
@@ -50,7 +76,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 	case assistantSlots <- struct{}{}:
 		defer func() { <-assistantSlots }()
 	default:
-		writeError(w, 429, "assistant_busy", "AI 助手正在回答其他问题，请稍后再试")
+		writeError(w, 429, "assistant_busy", "波西米亚正在处理其他对话，请稍后再试")
 		return
 	}
 	tools, err := s.assistantToolbox(r)
@@ -58,9 +84,8 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 		s.failure(w, AssistantChat, err)
 		return
 	}
-	// Waiting for the person to approve a step counts toward this limit too; a thorough look through a board's
-	// services and their dependencies takes a few minutes of tool calls on its own.
-	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
+	// Waiting for the person to approve a command or tool step counts toward this limit too.
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
 	defer cancel()
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -82,7 +107,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 		return nil
 	}
 	if err := s.options.Assistant(ctx, input, tools, emit); err != nil {
-		message := "AI 助手暂时无法回答，请检查服务日志"
+		message := "波西米亚暂时无法回答，请检查本机 Codex CLI 与服务日志"
 		var fault *Fault
 		if errors.As(err, &fault) {
 			message = fault.Message

@@ -260,7 +260,7 @@ func (b *APIBackend) UsageSnapshot() license.UsageSnapshot {
 	if seenAgent {
 		add("agent_mcp")
 	}
-	if b.secret(context.Background(), config.DeepSeekKeyRef) != "" {
+	if cfg.Settings.Assistant.Connected {
 		add("bohemia")
 	}
 	if cfg.Settings.LAN.Visible {

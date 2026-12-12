@@ -9,7 +9,6 @@ import (
 	"io"
 	"log/slog"
 	"net"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -386,55 +385,29 @@ func pairLAN(t *testing.T, owner, viewer *teamFixture, board string) store.LANOu
 	return sent
 }
 
-func TestLANModelShareLetsAPairedColleagueUseTheOwnersKey(t *testing.T) {
+func TestLANAssistantIsLocalOnlyAndNeverForwardsCodex(t *testing.T) {
 	port := freeUDPPort(t)
 	owner, viewer := newLANFixture(t, "虚构负责人", true, port), newLANFixture(t, "虚构查看者", false, port)
 	owner.f.samples(t)
 	owner.f.request(t, "POST", "/api/v1/boards", "config", `{"name":"虚构面板"}`, 200)
 	pairLAN(t, owner, viewer, "main")
-	chat := &fakeDeepSeek{calls: `{"choices":[{"delta":{"content":"同事的模型在回答。"},"finish_reason":"stop"}]}`}
-	deepseek := httptest.NewServer(chat)
-	t.Cleanup(deepseek.Close)
-	owner.f.backend.options.DeepSeekURL = deepseek.URL
-	owner.f.vault.values[config.DeepSeekKeyRef] = []byte("FAKE_DEEPSEEK_KEY")
-	if status := lanJSON[api.AssistantStatus](t, viewer, "GET", "/api/v1/assistant", "read", "", 200); status.Configured || status.SharedBy != nil {
-		t.Fatalf("before sharing: %+v", status)
+	owner.f.backend.options.Codex = &fakeCodexRuntime{probe: defaultFakeProbe()}
+	owner.f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"auto_detect"}`, 200)
+	if model, ok := owner.f.backend.ModelOffer(context.Background()); ok || model != "" {
+		t.Fatalf("local Codex CLI must not be forwarded over LAN: model=%q ok=%v", model, ok)
 	}
+	if status := lanJSON[api.AssistantStatus](t, viewer, "GET", "/api/v1/assistant", "read", "", 200); status.Configured {
+		t.Fatalf("viewer unexpectedly inherited owner's local Codex: %+v", status)
+	}
+	// Even if a legacy model share flag is toggled, viewer never executes owner's local Codex CLI.
 	shares := lanJSON[[]api.ModelShareItem](t, owner, "GET", "/api/v1/assistant/shares", "read", "", 200)
-	if len(shares) != 1 || shares[0].Name != "虚构查看者" || shares[0].Shared {
+	if len(shares) != 1 {
 		t.Fatalf("shares=%+v", shares)
 	}
-	owner.f.request(t, "PUT", "/api/v1/assistant/shares/"+shares[0].MemberID, "read", `{"shared":true}`, 403)
-	owner.f.request(t, "PUT", "/api/v1/assistant/shares/nobody", "config", `{"shared":true}`, 404)
-	if item := lanJSON[api.ModelShareItem](t, owner, "PUT", "/api/v1/assistant/shares/"+shares[0].MemberID, "config", `{"shared":true}`, 200); !item.Shared {
-		t.Fatalf("share=%+v", item)
-	}
+	lanJSON[api.ModelShareItem](t, owner, "PUT", "/api/v1/assistant/shares/"+shares[0].MemberID, "config", `{"shared":true}`, 200)
 	viewer.clock.Add(61_000)
-	status := lanJSON[api.AssistantStatus](t, viewer, "GET", "/api/v1/assistant", "read", "", 200)
-	if !status.Configured || status.SharedBy == nil || status.SharedBy.Name != "虚构负责人" || status.SharedBy.Model == "" || status.DeepSeekKey {
-		t.Fatalf("shared status: %+v", status)
-	}
-	// The colleague talks to 波西米亚 with no key of their own; the owner's lgmon adds the key on the way out.
-	ask := httptest.NewRequest("POST", "http://127.0.0.1:7444/api/v1/assistant/chat", strings.NewReader(`{"messages":[{"role":"user","text":"你好"}]}`))
-	ask.RemoteAddr = "192.0.2.5:1234"
-	ask.Header.Set("Authorization", "Bearer fake-read")
-	recorder := httptest.NewRecorder()
-	viewer.f.server.ServeHTTP(recorder, ask)
-	answer := recorder.Body.String()
-	if !strings.Contains(answer, "同事的模型在回答") {
-		t.Fatal(answer)
-	}
-	chat.mu.Lock()
-	keys := slices.Clone(chat.keys)
-	chat.mu.Unlock()
-	if len(keys) == 0 || slices.ContainsFunc(keys, func(key string) bool { return key != "Bearer FAKE_DEEPSEEK_KEY" }) || viewer.f.vault.values[config.DeepSeekKeyRef] != nil {
-		t.Fatalf("keys seen by DeepSeek: %v", keys)
-	}
-	// Taking the share back ends it with the next look.
-	lanJSON[api.ModelShareItem](t, owner, "PUT", "/api/v1/assistant/shares/"+shares[0].MemberID, "config", `{"shared":false}`, 200)
-	viewer.clock.Add(61_000)
-	if status := lanJSON[api.AssistantStatus](t, viewer, "GET", "/api/v1/assistant", "read", "", 200); status.Configured || status.SharedBy != nil {
-		t.Fatalf("after taking it back: %+v", status)
+	if status := lanJSON[api.AssistantStatus](t, viewer, "GET", "/api/v1/assistant", "read", "", 200); status.Configured {
+		t.Fatalf("after share toggle, local Codex must still not be forwarded: %+v", status)
 	}
 }
 

@@ -3,12 +3,10 @@
 package app
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,21 +14,36 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/config"
 )
 
 const (
-	// assistantRounds bounds how many times one question may go back to the model after tool calls. Sorting out a
-	// board's dependencies took 8 rounds of looking things up before the first change, so the bound is wide; the
-	// turn's time limit and the context budget keep a runaway in check.
-	assistantRounds = 40
-	// assistantResultLimit keeps a single tool result from crowding out the conversation.
+	// assistantResultLimit keeps a single dynamic tool output from overflowing context.
 	assistantResultLimit = 48 * 1024
 	assistantName        = "波西米亚"
+	codexProbeCacheTTL   = 90 * time.Second
 )
 
-func (b *APIBackend) assistantSetup() string {
-	return fmt.Sprintf("& %s assistant set --home %s", quotePowerShell(b.options.Executable), quotePowerShell(b.options.Home))
+// directCodexTools lists the high-frequency lgmon tools exposed directly as Codex dynamicTools.
+// Remaining specialized MCP tools stay reachable via lgmon_list_tools + lgmon_call to keep prompt size lean.
+var directCodexTools = map[string]bool{
+	"explore": true, "list_processes": true, "test_target_match": true,
+	"list_boards": true, "get_board": true, "create_board": true, "update_board": true, "delete_board": true,
+	"add_monitor": true, "list_monitors": true, "get_monitor": true, "edit_monitor": true, "remove_monitor": true,
+	"get_monitor_doc": true, "put_monitor_doc": true,
+	"list_devices": true, "get_device_alerts": true, "put_device_alerts": true,
+	"list_alerts": true, "get_alert_diagnostics": true, "ack_alert": true, "silence": true, "delete_silence": true,
+	"get_target_history": true, "get_metrics_history": true, "get_schema": true, "query_sql": true,
+	"list_collectors": true, "list_dashboards": true, "create_dashboard": true, "put_dashboard": true,
+	"list_service_operations": true, "restart_service": true,
+}
+
+type codexProbeCache struct {
+	mu     sync.Mutex
+	key    string
+	at     time.Time
+	result codex.ProbeResult
 }
 
 func (b *APIBackend) secret(ctx context.Context, names ...string) string {
@@ -45,132 +58,210 @@ func (b *APIBackend) secret(ctx context.Context, names ...string) string {
 	return ""
 }
 
-// assistantTarget is DeepSeek with the saved key, or why it cannot be used yet.
-func (b *APIBackend) assistantTarget(ctx context.Context, settings config.AssistantSettings) (assistantTarget, error) {
-	target := assistantTarget{baseURL: firstOf(b.options.DeepSeekURL, config.DeepSeekURL), model: settings.EffectiveModel(), key: b.secret(ctx, config.DeepSeekKeyRef)}
-	if target.key == "" {
-		// Without a key of its own, 波西米亚 may talk through a colleague who shares theirs.
-		if shared := b.sharedModel(ctx); shared != nil {
-			return assistantTarget{baseURL: shared.Address + "/team/v1/assistant", model: shared.Model, shared: shared,
-				client: &http.Client{Timeout: 4 * time.Minute, Transport: &http.Transport{TLSClientConfig: shared.Config, Proxy: nil, IdleConnTimeout: time.Minute}}}, nil
-		}
-		return target, &api.Fault{Status: 409, Code: "assistant_not_configured", Message: assistantName + "还没有 DeepSeek 的 API Key。到“设置 → " + assistantName + "”粘贴密钥，或让 Agent 帮你配置。"}
+func (b *APIBackend) clearSecret(ctx context.Context, names ...string) error {
+	type deleter interface {
+		Delete(context.Context, string) error
 	}
-	return target, nil
+	for _, name := range names {
+		if d, ok := b.options.Secrets.(deleter); ok {
+			if err := d.Delete(ctx, name); err != nil {
+				return err
+			}
+		} else {
+			// Fallback for stores without Delete: overwrite with whitespace so b.secret() reads empty.
+			_ = b.options.Secrets.Set(ctx, name, []byte(" "))
+		}
+	}
+	return nil
 }
 
 func (b *APIBackend) dashScope(ctx context.Context, settings config.AssistantSettings) (dashScope, error) {
-	client := dashScope{base: firstOf(b.options.DashScopeURL, settings.DashScopeURL()), key: b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef), embedding: settings.EffectiveEmbeddingModel(), rerank: settings.EffectiveRerankModel(), client: &http.Client{Timeout: time.Minute}}
+	client := dashScope{
+		base:      firstOf(b.options.DashScopeURL, settings.DashScopeURL()),
+		key:       b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef),
+		embedding: settings.EffectiveEmbeddingModel(),
+		rerank:    settings.EffectiveRerankModel(),
+		client:    &http.Client{Timeout: time.Minute},
+	}
 	if client.key == "" {
-		return client, &api.Fault{Status: 409, Code: "assistant_not_configured", Message: assistantName + "还没有百炼的 API Key（向量模型和 rerank 用）。"}
+		return client, &api.Fault{Status: 409, Code: "assistant_not_configured", Message: "尚未配置选配的百炼 API Key。"}
 	}
 	return client, nil
 }
 
-// deepSeekModels lists the models this DeepSeek account may use; it also proves the key works.
-func deepSeekModels(ctx context.Context, base, key string) ([]string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/models", nil)
-	if err != nil {
-		return nil, err
+func (b *APIBackend) launchConfig(settings config.AssistantSettings) codex.LaunchConfig {
+	return codex.LaunchConfig{
+		BinaryPath: strings.TrimSpace(settings.CodexPath),
+		CodexHome:  strings.TrimSpace(settings.CodexHome),
+		WorkDir:    strings.TrimSpace(settings.WorkDir),
+		Proxy:      strings.TrimSpace(settings.Proxy),
 	}
-	request.Header.Set("Authorization", "Bearer "+key)
-	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
-	if err != nil {
-		return nil, networkFailure(err)
-	}
-	defer response.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(response.Body, 1<<20))
-	if response.StatusCode >= 300 {
-		return nil, statusFailure(response.StatusCode, fmt.Errorf("HTTP %d: %s", response.StatusCode, strings.TrimSpace(string(payload[:min(len(payload), 400)]))))
-	}
-	var list struct {
-		Data []struct {
-			ID string `json:"id"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(payload, &list); err != nil {
-		return nil, &api.Fault{Status: 502, Code: "assistant_upstream", Message: "DeepSeek 返回的模型列表无法识别", Cause: err}
-	}
-	models := []string{}
-	for _, item := range list.Data {
-		if item.ID != "" {
-			models = append(models, item.ID)
-		}
-	}
-	slices.Sort(models)
-	return models, nil
 }
 
-// assistantModels remembers the account's model list for a while; the settings page and agents read it often.
-type assistantModels struct {
-	mu     sync.Mutex
-	at     time.Time
-	key    string
-	models []string
-}
+func (b *APIBackend) probeCodexCached(ctx context.Context, settings config.AssistantSettings, force bool) codex.ProbeResult {
+	cfg := b.launchConfig(settings)
+	cacheKey := cfg.BinaryPath + "|" + cfg.CodexHome + "|" + cfg.WorkDir + "|" + cfg.Proxy
+	b.codexProbe.mu.Lock()
+	now := b.options.Now()
+	if !force && b.codexProbe.key == cacheKey && !b.codexProbe.at.IsZero() && now.Sub(b.codexProbe.at) < codexProbeCacheTTL {
+		cached := b.codexProbe.result
+		b.codexProbe.mu.Unlock()
+		return cached
+	}
+	b.codexProbe.mu.Unlock()
 
-func (b *APIBackend) knownModels(ctx context.Context, key string) []string {
-	b.models.mu.Lock()
-	defer b.models.mu.Unlock()
-	if key == "" {
-		return nil
-	}
-	if b.models.key == key && time.Since(b.models.at) < 10*time.Minute {
-		return b.models.models
-	}
-	lookup, cancel := context.WithTimeout(ctx, 8*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	models, err := deepSeekModels(lookup, firstOf(b.options.DeepSeekURL, config.DeepSeekURL), key)
+	result, err := b.options.Codex.Probe(probeCtx, cfg)
 	if err != nil {
-		return b.models.models
+		result.Problem = err.Error()
 	}
-	b.models.at, b.models.key, b.models.models = time.Now(), key, models
-	return models
+	b.codexProbe.mu.Lock()
+	b.codexProbe.key = cacheKey
+	b.codexProbe.at = b.options.Now()
+	b.codexProbe.result = result
+	b.codexProbe.mu.Unlock()
+	return result
+}
+
+func (b *APIBackend) invalidateCodexProbe() {
+	b.codexProbe.mu.Lock()
+	b.codexProbe.at = time.Time{}
+	b.codexProbe.mu.Unlock()
 }
 
 func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) api.AssistantStatus {
 	settings := cfg.Settings.Assistant
-	deepseek := b.secret(ctx, config.DeepSeekKeyRef)
+	probe := b.probeCodexCached(ctx, settings, false)
+
+	models := make([]string, 0, len(probe.Models))
+	catalog := make([]api.AssistantModelInfo, 0, len(probe.Models))
+	for _, m := range probe.Models {
+		models = append(models, m.ID)
+		catalog = append(catalog, api.AssistantModelInfo{
+			ID:            m.ID,
+			DisplayName:   m.DisplayName,
+			Description:   m.Description,
+			DefaultEffort: m.DefaultEffort,
+			Efforts:       m.Efforts,
+			IsDefault:     m.IsDefault,
+		})
+	}
+	activeModel := settings.EffectiveModel()
+	if activeModel == "" {
+		activeModel = probe.DefaultModel
+	}
+	connected := settings.Connected || settings.CodexPath != "" || settings.CodexHome != ""
+	ready := connected && probe.Installed && probe.LoggedIn
+
+	connectCmd := b.assistantConnectCommand()
+	codexInfo := api.CodexStatus{
+		Connected:       connected,
+		Installed:       probe.Installed,
+		LoggedIn:        probe.LoggedIn,
+		AuthMode:        probe.AuthMode,
+		Account:         probe.Account,
+		Version:         probe.Version,
+		Path:            firstOf(settings.CodexPath, probe.BinaryPath),
+		CodexHome:       firstOf(settings.CodexHome, probe.CodexHome),
+		WorkDir:         firstOf(settings.WorkDir, codex.DiscoverWorkDir(settings.WorkDir, firstOf(settings.CodexHome, probe.CodexHome))),
+		Sandbox:         settings.EffectiveSandbox(),
+		ApprovalPolicy:  settings.EffectiveApprovalPolicy(),
+		ReasoningEffort: settings.EffectiveReasoningEffort(),
+		Proxy:           settings.Proxy,
+		ConnectPrompt:   b.codexConnectPrompt(),
+		ConnectCommand:  connectCmd,
+		Problem:         probe.Problem,
+	}
+
 	status := api.AssistantStatus{
-		Name: assistantName, Model: settings.EffectiveModel(), Region: settings.EffectiveRegion(),
-		EmbeddingModel: settings.EffectiveEmbeddingModel(), RerankModel: settings.EffectiveRerankModel(),
-		DeepSeekKey: deepseek != "", DashScopeKey: b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef) != "",
-		Models: b.knownModels(ctx, deepseek), Docs: b.helpIndexed(settings), Setup: b.assistantSetup(),
+		Name:           assistantName,
+		Engine:         "codex",
+		Configured:     ready,
+		Codex:          codexInfo,
+		Model:          activeModel,
+		Models:         models,
+		ModelCatalog:   catalog,
+		DashScopeKey:   b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef) != "",
+		Region:         settings.EffectiveRegion(),
+		EmbeddingModel: settings.EffectiveEmbeddingModel(),
+		RerankModel:    settings.EffectiveRerankModel(),
+		Docs:           b.helpIndexed(settings),
+		Setup:          connectCmd,
 	}
-	if status.Models == nil {
-		status.Models = []string{}
-	}
-	status.Configured = status.DeepSeekKey
-	if !status.DeepSeekKey {
-		if shared := b.sharedModel(ctx); shared != nil {
-			// A colleague's model answers; without 百炼 here the library is searched by keywords.
-			share := shared.AssistantShare
-			status.SharedBy, status.Model, status.Configured = &share, shared.Model, true
-			return status
+	if !ready {
+		switch {
+		case !connected:
+			status.Problem = "请将接入提示词粘贴给本机 Codex 完成接入，或点击“自动检测并接入本机 Codex”。"
+		case !probe.Installed:
+			status.Problem = firstOf(probe.Problem, "未在本机找到 Codex CLI，请重新粘贴接入提示词或检查 Codex 路径。")
+		case !probe.LoggedIn:
+			status.Problem = firstOf(probe.Problem, "本机 Codex CLI 尚未登录，请在本机终端运行 codex login 登录后重试。")
 		}
-	}
-	if !status.DeepSeekKey {
-		status.Problem = "只需要粘贴 DeepSeek 的 API Key 即可开始对话（阿里云百炼密钥可选，用于增强文档语义检索）。"
 	}
 	return status
 }
 
-// configureAssistant checks each part with one small request before anything is saved, so a wrong key or
-// model is reported here rather than in the middle of a conversation. Keys are only ever written.
+// configureAssistant binds or updates local Codex CLI settings and/or optional Bailian vector retrieval settings.
 func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config, r api.Request) (any, error) {
 	var input api.AssistantConfigInput
 	if err := api.DecodeBody(r.Body, &input); err != nil {
 		return nil, err
 	}
-	deepseekKey, dashscopeKey := strings.TrimSpace(input.DeepSeekKey), strings.TrimSpace(input.DashScopeKey)
-	input.DeepSeekKey, input.DashScopeKey = "", ""
+	dashscopeKey := strings.TrimSpace(input.DashScopeKey)
+	input.DashScopeKey = ""
+
 	settings := cfg.Settings.Assistant
-	if settings.Provider != "" && settings.Provider != "deepseek" {
+	if settings.Provider != "" || config.IsLegacyModel(settings.Model) {
 		settings.Model = ""
 	}
 	settings.Provider, settings.BaseURL, settings.KeyRef = "", "", ""
+
+	switch input.Action {
+	case "disconnect":
+		settings.Connected = false
+		settings.CodexPath = ""
+		settings.CodexHome = ""
+		if _, err := b.options.Editor.Update(ctx, "settings.yaml", func(old []byte) ([]byte, error) {
+			return config.SetAssistant(old, settings)
+		}); err != nil {
+			return nil, err
+		}
+		b.invalidateCodexProbe()
+		return b.assistantStatus(ctx, b.options.Config.Snapshot()), nil
+	case "clear_dashscope":
+		if err := b.clearSecret(ctx, config.DashScopeKeyRef, config.QwenKeyRef); err != nil {
+			return nil, &api.Fault{Status: 500, Code: "secret_save_failed", Message: "清除百炼密钥失败", Cause: err}
+		}
+		return b.assistantStatus(ctx, b.options.Config.Snapshot()), nil
+	}
+
+	if input.Connected != nil {
+		settings.Connected = *input.Connected
+	}
+	if input.CodexPath != nil {
+		settings.CodexPath = strings.TrimSpace(*input.CodexPath)
+	}
+	if input.CodexHome != nil {
+		settings.CodexHome = strings.TrimSpace(*input.CodexHome)
+	}
+	if input.WorkDir != nil {
+		settings.WorkDir = strings.TrimSpace(*input.WorkDir)
+	}
 	if input.Model != nil {
 		settings.Model = strings.TrimSpace(*input.Model)
+	}
+	if input.ReasoningEffort != nil {
+		settings.ReasoningEffort = strings.TrimSpace(*input.ReasoningEffort)
+	}
+	if input.Sandbox != nil {
+		settings.Sandbox = strings.TrimSpace(*input.Sandbox)
+	}
+	if input.ApprovalPolicy != nil {
+		settings.ApprovalPolicy = strings.TrimSpace(*input.ApprovalPolicy)
+	}
+	if input.Proxy != nil {
+		settings.Proxy = strings.TrimSpace(*input.Proxy)
 	}
 	if input.Region != nil {
 		settings.Region = strings.TrimSpace(*input.Region)
@@ -181,59 +272,70 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 	if input.RerankModel != nil {
 		settings.RerankModel = strings.TrimSpace(*input.RerankModel)
 	}
+
 	if err := settings.Check(); err != nil {
 		return nil, invalidAPI(err.Error())
 	}
-	probe, cancel := context.WithTimeout(ctx, 40*time.Second)
-	defer cancel()
-	failed := func(part string, err error) error {
-		var fault *api.Fault
-		if errors.As(err, &fault) {
-			return &api.Fault{Status: 400, Code: fault.Code, Message: "没有保存：" + part + "：" + fault.Message}
+
+	codexTouched := input.Action == "auto_detect" || input.Action == "test" || input.Connected != nil ||
+		input.CodexPath != nil || input.CodexHome != nil || input.WorkDir != nil || input.Model != nil ||
+		input.ReasoningEffort != nil || input.Sandbox != nil || input.ApprovalPolicy != nil || input.Proxy != nil
+
+	if codexTouched {
+		probe := b.probeCodexCached(ctx, settings, true)
+		if !probe.Installed {
+			return nil, &api.Fault{Status: 400, Code: "codex_not_found", Message: "没有保存：" + firstOf(probe.Problem, "未在本机找到可用的 Codex CLI")}
 		}
-		return invalidAPI("没有保存：" + part + "：连接失败")
+		if !probe.LoggedIn {
+			return nil, &api.Fault{Status: 400, Code: "codex_not_logged_in", Message: "没有保存：" + firstOf(probe.Problem, "本机 Codex CLI 尚未登录，请先运行 codex login")}
+		}
+		if settings.CodexPath == "" && probe.BinaryPath != "" {
+			settings.CodexPath = probe.BinaryPath
+		}
+		if settings.CodexHome == "" && probe.CodexHome != "" {
+			settings.CodexHome = probe.CodexHome
+		}
+		if input.Action == "auto_detect" || input.Connected == nil && (input.CodexPath != nil || input.CodexHome != nil) {
+			settings.Connected = true
+		}
+		if input.Action == "test" {
+			return b.assistantStatus(ctx, b.options.Config.Snapshot()), nil
+		}
 	}
-	// DeepSeek: the model list proves the key, and the chosen model must be on it.
-	chatChanged := deepseekKey != "" || input.Model != nil
-	if chatChanged {
-		key := firstOf(deepseekKey, b.secret(ctx, config.DeepSeekKeyRef))
-		if key == "" {
-			return nil, invalidAPI("请先粘贴 DeepSeek 的 API Key")
-		}
-		models, err := deepSeekModels(probe, firstOf(b.options.DeepSeekURL, config.DeepSeekURL), key)
-		if err != nil {
-			return nil, failed("DeepSeek", err)
-		}
-		if settings.Model != "" && len(models) > 0 && !slices.Contains(models, settings.Model) {
-			return nil, invalidAPI("没有保存：DeepSeek 账号里没有模型 " + settings.Model + "，可选：" + strings.Join(models, "、"))
-		}
-		if settings.Model == "" && len(models) > 0 && !slices.Contains(models, config.DefaultDeepSeekModel) {
-			settings.Model = models[0]
-		}
-		b.models.mu.Lock()
-		b.models.at, b.models.key, b.models.models = time.Now(), key, models
-		b.models.mu.Unlock()
-	}
-	// 百炼: one embedding and one tiny rerank prove the key, the region and both models.
+
+	// Optional 百炼 (DashScope): validate only when vector fields or DashScope key were submitted.
 	searchChanged := dashscopeKey != "" || input.Region != nil || input.EmbeddingModel != nil || input.RerankModel != nil
 	if searchChanged {
-		client := dashScope{base: firstOf(b.options.DashScopeURL, settings.DashScopeURL()), key: firstOf(dashscopeKey, b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef)), embedding: settings.EffectiveEmbeddingModel(), rerank: settings.EffectiveRerankModel(), client: &http.Client{Timeout: 30 * time.Second}}
-		if client.key == "" {
-			return nil, invalidAPI("请先粘贴百炼的 API Key")
+		probeCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		defer cancel()
+		failed := func(part string, err error) error {
+			var fault *api.Fault
+			if errors.As(err, &fault) {
+				return &api.Fault{Status: 400, Code: fault.Code, Message: "没有保存：" + part + "：" + fault.Message}
+			}
+			return invalidAPI("没有保存：" + part + "：连接失败")
 		}
-		if _, err := client.embed(probe, []string{"lgmon"}); err != nil {
+		client := dashScope{
+			base:      firstOf(b.options.DashScopeURL, settings.DashScopeURL()),
+			key:       firstOf(dashscopeKey, b.secret(ctx, config.DashScopeKeyRef, config.QwenKeyRef)),
+			embedding: settings.EffectiveEmbeddingModel(),
+			rerank:    settings.EffectiveRerankModel(),
+			client:    &http.Client{Timeout: 30 * time.Second},
+		}
+		if client.key == "" {
+			return nil, invalidAPI("请先粘贴选配的百炼 API Key")
+		}
+		if _, err := client.embed(probeCtx, []string{"lgmon"}); err != nil {
 			return nil, failed("百炼向量模型", err)
 		}
-		if _, err := client.rerankScores(probe, "lgmon", []string{"lgmon 是监控工具", "天气不错"}); err != nil {
+		if _, err := client.rerankScores(probeCtx, "lgmon", []string{"lgmon 是监控工具", "天气不错"}); err != nil {
 			return nil, failed("百炼 rerank 模型", err)
 		}
 	}
-	for ref, key := range map[string]string{config.DeepSeekKeyRef: deepseekKey, config.DashScopeKeyRef: dashscopeKey} {
-		if key == "" {
-			continue
-		}
-		if err := b.options.Secrets.Set(ctx, ref, []byte(key)); err != nil {
-			return nil, &api.Fault{Status: 500, Code: "secret_save_failed", Message: "加密保存 API Key 失败，请检查服务日志", Cause: err}
+
+	if dashscopeKey != "" {
+		if err := b.options.Secrets.Set(ctx, config.DashScopeKeyRef, []byte(dashscopeKey)); err != nil {
+			return nil, &api.Fault{Status: 500, Code: "secret_save_failed", Message: "加密保存百炼 API Key 失败，请检查服务日志", Cause: err}
 		}
 	}
 	if _, err := b.options.Editor.Update(ctx, "settings.yaml", func(old []byte) ([]byte, error) {
@@ -241,8 +343,10 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 	}); err != nil {
 		return nil, err
 	}
-	// Once 百炼 works, the guides and every service card are embedded in the background, before the first question.
-	b.refreshKnowledge()
+	b.invalidateCodexProbe()
+	if searchChanged {
+		b.refreshKnowledge()
+	}
 	return b.assistantStatus(ctx, b.options.Config.Snapshot()), nil
 }
 
@@ -259,11 +363,10 @@ type assistantTool struct {
 	name, description, label string
 	properties               map[string]any
 	required                 []string
-	// schema, when set, is a complete MCP input schema used instead of properties and required.
-	schema map[string]any
-	// mcp tools run through the toolbox; the rest run here.
-	mcp, readOnly, confirm bool
-	run                    func(ctx context.Context, cfg *config.Config, input map[string]any) (any, error)
+	schema                   map[string]any
+	mcp, readOnly, confirm   bool
+	direct                   bool
+	run                      func(ctx context.Context, cfg *config.Config, input map[string]any) (any, error)
 }
 
 func text(input map[string]any, name string) string {
@@ -271,11 +374,13 @@ func text(input map[string]any, name string) string {
 	return strings.TrimSpace(value)
 }
 
-// assistantTools is lgmon's own guide search followed by every MCP tool the page's session may offer 波西米亚.
-func (b *APIBackend) assistantTools(toolbox api.AssistantToolbox) []assistantTool {
+func (b *APIBackend) assistantTools(toolbox api.AssistantToolbox, turn *assistantTurn) []assistantTool {
 	tools := []assistantTool{
-		{name: "search_help", label: assistantLabel("search_help"), readOnly: true, description: "在知识库里查找：lgmon 自己的使用说明（怎么添加监控、子服务和面板是什么、告警为什么要等 1 分钟、飞书和内网共享怎么用等），这里每个服务的资料（说明、角色、监控方式、访问入口、依赖谁、谁依赖它），以及服务文档（部署、启动、排障）。按意思和关键词一起检索。用户问 lgmon 本身怎么用、问某个服务是做什么的、怎么部署或排障时先调用，按返回的段落回答，引用时说出处。",
-			properties: map[string]any{"q": map[string]any{"type": "string", "description": "用户的问题，原样或稍加整理"}}, required: []string{"q"},
+		{
+			name: "search_help", label: assistantLabel("search_help"), readOnly: true, direct: true,
+			description: "在 lgmon 知识库里查找使用说明、服务资料和服务文档（未配置选配百炼时按关键词查找，配置后自动融合向量语义检索）。",
+			properties:  map[string]any{"q": map[string]any{"type": "string", "description": "问题或关键词"}},
+			required:    []string{"q"},
 			run: func(ctx context.Context, cfg *config.Config, input map[string]any) (any, error) {
 				query := text(input, "q")
 				if query == "" {
@@ -293,193 +398,519 @@ func (b *APIBackend) assistantTools(toolbox api.AssistantToolbox) []assistantToo
 					result["note"] = "说明里没有找到相关内容；照实告诉用户，不要编造功能。"
 				}
 				return result, nil
-			}},
-	}
-	tools = append(tools, assistantTool{name: "knowledge_docs", label: assistantLabel("knowledge_docs"), description: "设置哪些服务文档纳入向量检索（默认不纳入，只按关键词检索）。对方回答了要不要向量化文档后调用：all=true 全部、all=false 全部不要，或用 docs 逐个指定（服务 ID → true/false）。之后文档改动时只重新向量化改了的段落。",
-		properties: map[string]any{
-			"all":  map[string]any{"type": "boolean", "description": "true 全部纳入，false 全部不纳入；逐个指定时省略"},
-			"docs": map[string]any{"type": "object", "description": "服务 ID 到 true/false", "additionalProperties": map[string]any{"type": "boolean"}},
+			},
 		},
-		run: func(ctx context.Context, cfg *config.Config, input map[string]any) (any, error) {
-			var all *bool
-			if value, ok := input["all"].(bool); ok {
-				all = &value
-			}
-			choices := map[string]bool{}
-			if docs, ok := input["docs"].(map[string]any); ok {
-				for id, value := range docs {
-					if on, ok := value.(bool); ok {
-						if _, exists := cfg.Docs[id]; !exists {
-							return nil, invalidAPI("服务 " + id + " 没有文档")
-						}
-						choices[id] = on
-					}
-				}
-			}
-			if err := b.setDocumentChoices(choices, all); err != nil {
-				return nil, err
-			}
-			b.refreshKnowledge()
-			return b.knowledgeState(ctx, b.options.Config.Snapshot()), nil
-		}})
-	if toolbox == nil {
-		return tools
+		turn.openPage(),
+		turn.renderWidgetTool(),
 	}
-	for _, tool := range toolbox.Tools() {
-		tools = append(tools, assistantTool{name: tool.Name, description: tool.Description, label: assistantLabel(tool.Name), schema: tool.Schema, mcp: true, readOnly: tool.ReadOnly, confirm: tool.Confirm})
+
+	if toolbox != nil {
+		for _, tool := range toolbox.Tools() {
+			tools = append(tools, assistantTool{
+				name: tool.Name, description: tool.Description, label: assistantLabel(tool.Name),
+				schema: tool.Schema, mcp: true, readOnly: tool.ReadOnly, confirm: tool.Confirm,
+				direct: directCodexTools[tool.Name],
+			})
+		}
+		tools = append(tools,
+			assistantTool{
+				name: "lgmon_list_tools", label: assistantLabel("lgmon_list_tools"), readOnly: true, direct: true,
+				description: "搜索 lgmon 的其他扩展 MCP 工具（如飞书、内网共享、团队、归档、批处理任务、卡片模板、自定义视图等），返回工具名、说明和参数 Schema。",
+				properties:  map[string]any{"q": map[string]any{"type": "string", "description": "可选关键词，例如 feishu、lan、team、archive、job、template"}},
+				run: func(_ context.Context, _ *config.Config, input map[string]any) (any, error) {
+					q := strings.ToLower(text(input, "q"))
+					out := []map[string]any{}
+					for _, t := range turn.tools {
+						if !t.mcp || t.direct {
+							continue
+						}
+						if q != "" && !strings.Contains(strings.ToLower(t.name+" "+t.description+" "+t.label), q) {
+							continue
+						}
+						out = append(out, map[string]any{
+							"name": t.name, "label": t.label, "description": t.description, "schema": t.schema,
+						})
+					}
+					return map[string]any{"tools": out, "count": len(out)}, nil
+				},
+			},
+			assistantTool{
+				name: "lgmon_call", label: assistantLabel("lgmon_call"), readOnly: false, direct: true,
+				description: "调用通过 lgmon_list_tools 查到的任意 lgmon 扩展工具。",
+				properties: map[string]any{
+					"tool":      map[string]any{"type": "string", "description": "工具名"},
+					"arguments": map[string]any{"type": "object", "description": "传给该工具的参数对象"},
+				},
+				required: []string{"tool"},
+				run: func(ctx context.Context, _ *config.Config, input map[string]any) (any, error) {
+					name := text(input, "tool")
+					if name == "" || name == "lgmon_call" || name == "lgmon_list_tools" {
+						return nil, invalidAPI("请提供有效的扩展工具名")
+					}
+					rawArgs, _ := json.Marshal(input["arguments"])
+					if len(rawArgs) == 0 || string(rawArgs) == "null" {
+						rawArgs = []byte("{}")
+					}
+					out, failed := turn.callByName(ctx, "meta-"+name, name, rawArgs)
+					if failed {
+						return nil, &api.Fault{Status: 400, Code: "tool_failed", Message: out}
+					}
+					var decoded any
+					if json.Unmarshal([]byte(out), &decoded) == nil {
+						return decoded, nil
+					}
+					return map[string]string{"output": out}, nil
+				},
+			},
+		)
 	}
 	return tools
 }
 
-// assistantTurn is what one question knows: its tools, the names on screen, and how to report progress.
+// assistantTurn tracks one Codex-backed Bohemia conversation turn.
 type assistantTurn struct {
-	backend  *APIBackend
-	tools    []assistantTool
-	toolbox  api.AssistantToolbox
-	emit     func(string, any) error
-	monitors map[string]string
-	boards   map[string]string
+	backend         *APIBackend
+	tools           []assistantTool
+	toolbox         api.AssistantToolbox
+	emit            func(string, any) error
+	monitors        map[string]string
+	boards          map[string]string
+	sessionApproved map[string]bool
+	mu              sync.Mutex
 }
 
-// AssistantChat answers one question. 波西米亚 reads and changes existing services through the MCP tools bound to
-// the asking page's session; steps that delete, revoke or reach outside wait for the person to approve them.
+// AssistantChat executes a turn via the local Codex CLI, streaming coding-agent steps, live terminal output,
+// dynamic lgmon tool calls, interactive approvals, and bespoke lgmon visual widgets over SSE.
 func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput, toolbox api.AssistantToolbox, emit func(string, any) error) error {
 	if err := b.licensed(api.AssistantChat); err != nil {
 		return err
 	}
 	cfg := b.options.Config.Snapshot()
-	target, err := b.assistantTarget(ctx, cfg.Settings.Assistant)
-	if err != nil {
-		return err
+	// Security: Read-only LAN guests must never execute local Codex CLI or local host commands.
+	if guestScopeFor(ctx, cfg) != nil {
+		return &api.Fault{
+			Status:  403,
+			Code:    "guest_codex_forbidden",
+			Message: "内网只读访客模式下无法使用本机 Codex CLI 驱动的波西米亚（可在本机使用或解锁内网完全访问权限）。",
+		}
 	}
-	// 百炼 (DashScope) is optional: when unset, searchHelp falls back cleanly to built-in keyword search.
-	turn := &assistantTurn{backend: b, toolbox: toolbox, emit: emit, tools: b.assistantTools(toolbox), monitors: map[string]string{}, boards: map[string]string{}}
+
+	settings := cfg.Settings.Assistant
+	connected := settings.Connected || settings.CodexPath != "" || settings.CodexHome != ""
+	if !connected {
+		return &api.Fault{
+			Status:  409,
+			Code:    "assistant_not_configured",
+			Message: assistantName + "还没有接入本机 Codex CLI。请复制接入提示词粘贴给本机 Codex，或在“设置 → " + assistantName + "”点击自动检测接入。",
+		}
+	}
+
+	turn := &assistantTurn{
+		backend:         b,
+		toolbox:         toolbox,
+		emit:            emit,
+		monitors:        map[string]string{},
+		boards:          map[string]string{},
+		sessionApproved: map[string]bool{},
+	}
+	turn.tools = b.assistantTools(toolbox, turn)
+
 	monitors, _ := b.monitors(ctx, cfg)
-	var system string
-	if share := guestScopeFor(ctx, cfg); share != nil {
-		for _, m := range monitors {
-			if share.visible[m.ID] {
-				turn.monitors[m.ID] = m.Name
-			}
-		}
-		for _, board := range cfg.Boards {
-			if share.boards[board.ID] != nil {
-				turn.boards[board.ID] = board.Name
-			}
-		}
-		turn.tools = slices.DeleteFunc(turn.tools, func(t assistantTool) bool {
-			switch t.name {
-			case "list_monitors", "get_monitor", "get_monitor_doc", "list_boards", "get_board", "list_alerts", "list_job_days", "get_job_day":
-				return !t.mcp || !t.readOnly
-			}
-			return true
-		})
-		system = assistantPersona + "\\n当前是内网只读访客，只能查询已授权的面板和服务。"
-	} else {
-		boards, _ := b.boardList(ctx, cfg)
-		for _, m := range monitors {
-			turn.monitors[m.ID] = m.Name
-		}
-		for _, board := range boards {
-			turn.boards[board.ID] = board.Name
-		}
-		system = assistantPersona + b.assistantSituation(ctx, cfg, input.Page, monitors, boards)
+	boards, _ := b.boardList(ctx, cfg)
+	for _, m := range monitors {
+		turn.monitors[m.ID] = m.Name
 	}
-	turn.tools = append(turn.tools, turn.openPage())
-	session := newChatSession(target, system, turn.tools, input.Messages)
-	say := func(text string) error { return emit("text", map[string]string{"delta": text}) }
-	for round := 0; round < assistantRounds; round++ {
-		stop, calls, err := session.Next(ctx, say)
-		if err != nil {
+	for _, board := range boards {
+		turn.boards[board.ID] = board.Name
+	}
+
+	system := assistantPersona + b.assistantSituation(ctx, cfg, input.Page, monitors, boards)
+	dynamicTools := make([]codex.DynamicTool, 0, len(turn.tools))
+	for _, tool := range turn.tools {
+		if !tool.direct {
+			continue
+		}
+		schema := tool.schema
+		if schema == nil {
+			req := tool.required
+			if req == nil {
+				req = []string{}
+			}
+			schema = map[string]any{"type": "object", "properties": tool.properties, "required": req}
+		}
+		dynamicTools = append(dynamicTools, codex.DynamicTool{
+			Name:        tool.name,
+			Description: tool.description,
+			InputSchema: schema,
+		})
+	}
+
+	lastUserText := strings.TrimSpace(input.Messages[len(input.Messages)-1].Text)
+	fallbackPrompt := buildTranscriptPrompt(input.Messages)
+	prompt := lastUserText
+	if input.ThreadID == "" && len(input.Messages) > 1 {
+		prompt = fallbackPrompt
+	}
+
+	model := firstOf(strings.TrimSpace(input.Model), settings.EffectiveModel())
+	effort := firstOf(strings.TrimSpace(input.ReasoningEffort), settings.EffectiveReasoningEffort())
+	sandbox := firstOf(strings.TrimSpace(input.Sandbox), settings.EffectiveSandbox())
+	approval := firstOf(strings.TrimSpace(input.ApprovalPolicy), settings.EffectiveApprovalPolicy())
+
+	req := codex.TurnRequest{
+		Launch:                b.launchConfig(settings),
+		ThreadID:              strings.TrimSpace(input.ThreadID),
+		FallbackPrompt:        fallbackPrompt,
+		Prompt:                prompt,
+		DeveloperInstructions: system,
+		Model:                 model,
+		ReasoningEffort:       effort,
+		Sandbox:               sandbox,
+		ApprovalPolicy:        approval,
+		DynamicTools:          dynamicTools,
+	}
+
+	callbacks := codex.Callbacks{
+		OnThreadReady: func(threadID, version, resolvedModel string) error {
+			return emit("meta", map[string]any{
+				"threadId":       threadID,
+				"codexVersion":   version,
+				"model":          firstOf(resolvedModel, model),
+				"effort":         effort,
+				"sandbox":        sandbox,
+				"approvalPolicy": approval,
+			})
+		},
+		OnReasoning: func(id, delta, fullText, state string) error {
+			payload := map[string]any{"id": id, "state": state}
+			if delta != "" {
+				payload["delta"] = delta
+			}
+			if fullText != "" {
+				payload["text"] = fullText
+			}
+			return emit("reasoning", payload)
+		},
+		OnCommentary: func(id, delta, fullText, state string) error {
+			payload := map[string]any{"id": id, "state": state}
+			if delta != "" {
+				payload["delta"] = delta
+			}
+			if fullText != "" {
+				payload["text"] = fullText
+			}
+			return emit("commentary", payload)
+		},
+		OnTextDelta: func(id, delta string) error {
+			return emit("text", map[string]any{"id": id, "delta": delta})
+		},
+		OnCommand: func(ev codex.CommandEvent) error {
+			payload := map[string]any{
+				"id":             ev.ID,
+				"command":        ev.Command,
+				"displayCommand": ev.DisplayCommand,
+				"actionKind":     ev.ActionKind,
+				"cwd":            ev.Cwd,
+				"state":          ev.State,
+			}
+			if ev.OutputDelta != "" {
+				payload["outputDelta"] = ev.OutputDelta
+			}
+			if ev.Output != "" {
+				out := ev.Output
+				if len(out) > 16*1024 {
+					out = out[:16*1024] + "\n…（输出过长已截断）"
+				}
+				payload["output"] = out
+			}
+			if ev.ExitCode != nil {
+				payload["exitCode"] = *ev.ExitCode
+			}
+			if ev.DurationMs > 0 {
+				payload["durationMs"] = ev.DurationMs
+			}
+			return emit("command", payload)
+		},
+		OnFileChange: func(ev codex.FileChangeEvent) error {
+			return emit("file_change", map[string]any{
+				"id":      ev.ID,
+				"changes": ev.Changes,
+				"state":   ev.State,
+			})
+		},
+		OnPlan: func(ev codex.PlanEvent) error {
+			return emit("plan", ev)
+		},
+		OnMCPTool: func(ev codex.MCPToolEvent) error {
+			detail := ev.Server
+			if detail != "" {
+				detail += " / " + ev.Tool
+			} else {
+				detail = ev.Tool
+			}
+			payload := map[string]any{
+				"id":     ev.ID,
+				"name":   ev.Tool,
+				"label":  assistantLabel(ev.Tool),
+				"detail": detail,
+				"state":  ev.State,
+				"source": "mcp",
+			}
+			if ev.Arguments != "" && ev.Arguments != "{}" {
+				payload["arguments"] = ev.Arguments
+			}
+			if ev.Output != "" {
+				out := ev.Output
+				if len(out) > 4096 {
+					out = out[:4096] + "…"
+				}
+				payload["output"] = out
+			}
+			if ev.DurationMs > 0 {
+				payload["durationMs"] = ev.DurationMs
+			}
+			return emit("tool", payload)
+		},
+		OnWebSearch: func(id, query, state string) error {
+			return emit("tool", map[string]any{
+				"id":     id,
+				"name":   "web_search",
+				"label":  "网页检索",
+				"detail": query,
+				"state":  state,
+				"source": "web",
+			})
+		},
+		OnTokenUsage: func(usage codex.TokenUsage) error {
+			return emit("usage", usage)
+		},
+		OnDynamicToolCall: func(toolCtx context.Context, callID, name string, args json.RawMessage) codex.DynamicToolResult {
+			output, failed := turn.callByName(toolCtx, callID, name, args)
+			return codex.DynamicToolResult{Output: output, Success: !failed}
+		},
+		OnApproval: func(appCtx context.Context, req codex.ApprovalRequest) codex.ApprovalResponse {
+			if toolbox == nil {
+				return codex.ApprovalResponse{Approved: false}
+			}
+			id, wait := toolbox.Approval()
+			consequence := req.Reason
+			if consequence == "" {
+				switch req.Kind {
+				case "command":
+					consequence = "将在本机执行这条命令，可读取或修改本机状态。"
+				case "file_change":
+					consequence = "将修改本机磁盘上的文件内容。"
+				default:
+					consequence = "Codex 请求扩大当前回合的本机访问权限。"
+				}
+			}
+			_ = emit("confirm", map[string]any{
+				"id":           id,
+				"call":         req.CallID,
+				"kind":         req.Kind,
+				"name":         req.Kind,
+				"label":        firstOf(req.Summary, "确认本机操作"),
+				"subject":      firstOf(req.Command, req.Cwd),
+				"command":      req.Command,
+				"cwd":          req.Cwd,
+				"consequence":  consequence,
+				"allowSession": true,
+			})
+			ans := wait(appCtx)
+			_ = emit("confirmed", map[string]any{"id": id, "approved": ans.Approved, "scope": ans.Scope})
+			return codex.ApprovalResponse{Approved: ans.Approved, Scope: ans.Scope}
+		},
+	}
+
+	if err := b.options.Codex.RunTurn(ctx, req, callbacks); err != nil {
+		if errors.Is(err, context.Canceled) {
 			return err
 		}
-		switch stop {
-		case stopRefusal:
-			return say("\n\n这个问题我没法回答，换一种问法试试。")
-		case stopLength:
-			return say("\n\n（回答太长，被截断了。可以让我只说其中一部分。）")
-		case stopEnd:
-			return nil
+		var fault *api.Fault
+		if errors.As(err, &fault) {
+			return fault
 		}
-		results := make([]chatResult, 0, len(calls))
-		for _, call := range calls {
-			output, failed := turn.call(ctx, call)
-			results = append(results, chatResult{ID: call.ID, Name: call.Name, Output: output, Failed: failed})
-		}
-		session.AddResults(results)
-	}
-	// Out of rounds: one last answer without tools says what was found, what was changed and what is left.
-	if _, err := session.Final(ctx, say, assistantWrapUp); err != nil {
-		return say("\n\n（这次能做的步数用完了，还没做完的部分可以让我接着做。）")
+		return &api.Fault{Status: 502, Code: "codex_turn_failed", Message: err.Error(), Cause: err}
 	}
 	return nil
 }
 
-const assistantWrapUp = "这次能做的步数已经用完。不要再调用工具：直接告诉对方已经查清的、已经改好的，以及还没做完的具体是哪几项；对方说一句“接着做”你就能从这里继续。"
+func buildTranscriptPrompt(messages []api.AssistantMessage) string {
+	if len(messages) == 0 {
+		return ""
+	}
+	if len(messages) == 1 {
+		return strings.TrimSpace(messages[0].Text)
+	}
+	var out strings.Builder
+	out.WriteString("以下是之前几轮对话的上下文摘要，请基于此继续回答最后一条用户消息：\n\n")
+	for _, m := range messages[:len(messages)-1] {
+		role := "用户"
+		if m.Role == "assistant" {
+			role = "波西米亚"
+		}
+		body := strings.TrimSpace(m.Text)
+		if len(body) > 1500 {
+			body = body[:1500] + "…"
+		}
+		out.WriteString(role + "：" + body + "\n\n")
+	}
+	out.WriteString("最新用户消息：\n" + strings.TrimSpace(messages[len(messages)-1].Text))
+	return out.String()
+}
 
-// openPage moves the asking page to another of lgmon's pages; the page follows the navigate event.
 func (t *assistantTurn) openPage() assistantTool {
-	return assistantTool{name: "open_page", label: assistantLabel("open_page"), readOnly: true,
-		description: "把对方正在看的 lgmon 网页切到另一页。对方说带我去、打开、跳到、导航到某一页时调用，例如访问权限是 #/settings/access。page 只能用说明里列出的站内地址；面板和服务要用现在的 ID。切过去以后用一句话说到了哪里。",
-		properties:  map[string]any{"page": map[string]any{"type": "string", "description": "站内地址，例如 #/settings/access、#/boards/<面板ID>、#/monitors/<服务ID>"}},
+	return assistantTool{
+		name: "open_page", label: assistantLabel("open_page"), readOnly: true, direct: true,
+		description: "把用户正在看的 lgmon 界面直接切换到另一页，例如 #/devices、#/alerts、#/explore、#/settings/assistant、#/boards/<面板ID>、#/monitors/<服务ID>。",
+		properties:  map[string]any{"page": map[string]any{"type": "string", "description": "站内地址"}},
 		required:    []string{"page"},
 		run: func(_ context.Context, _ *config.Config, input map[string]any) (any, error) {
 			hash, name, ok := sitePage(text(input, "page"), t.monitors, t.boards)
 			if !ok {
-				return nil, invalidAPI("没有这个页面：" + text(input, "page") + "。只能用说明里列出的站内地址，面板和服务用现在的 ID。")
+				return nil, invalidAPI("没有这个页面：" + text(input, "page") + "。只能使用合法的站内地址。")
 			}
 			if err := t.emit("navigate", map[string]string{"hash": hash}); err != nil {
 				return nil, err
 			}
 			return map[string]string{"opened": name, "page": hash}, nil
-		}}
+		},
+	}
 }
 
-func (t *assistantTurn) call(ctx context.Context, call chatCall) (string, bool) {
+func (t *assistantTurn) renderWidgetTool() assistantTool {
+	return assistantTool{
+		name: "render_ui_widget", label: assistantLabel("render_ui_widget"), readOnly: true, direct: true,
+		description: "在波西米亚对话里渲染一块 lgmon 专属交互式可视化 UI 卡片。kind 可选：processes（本机进程与端口实时表，支持一键加入监控）、services（服务健康心跳卡）、alerts（可交互确认/静音告警卡）、devices（设备 CPU/内存/磁盘遥测卡）、query（带折线图与 CSV 导出的数据表）、receipt（变更回执卡）。",
+		properties: map[string]any{
+			"kind":     map[string]any{"type": "string", "enum": []string{"processes", "services", "alerts", "devices", "query", "receipt"}},
+			"title":    map[string]any{"type": "string", "description": "卡片标题"},
+			"subtitle": map[string]any{"type": "string", "description": "可选副标题或统计摘要"},
+			"data":     map[string]any{"type": "object", "description": "结构化数据对象，如 processes 传 {items:[{name,pid,port,cpuPercent,rss,monitoredBy}]}；services 传 {items:[{id,name,state,uptime,latencyMs,issue,href}]}；query 传 {columns,rows}"},
+		},
+		required: []string{"kind", "title", "data"},
+		run: func(_ context.Context, _ *config.Config, input map[string]any) (any, error) {
+			kind := text(input, "kind")
+			switch kind {
+			case "processes", "services", "alerts", "devices", "query", "receipt":
+			default:
+				return nil, invalidAPI("不支持的卡片类型：" + kind)
+			}
+			title := firstOf(text(input, "title"), "可视化视图")
+			subtitle := text(input, "subtitle")
+			data, ok := input["data"].(map[string]any)
+			if !ok {
+				return nil, invalidAPI("data 必须是 JSON 对象")
+			}
+			w := assistantWidget{
+				ID:       "custom-" + fmt.Sprint(t.backend.options.Now().UnixNano()),
+				Kind:     kind,
+				Title:    title,
+				Subtitle: subtitle,
+				Data:     data,
+			}
+			if err := t.emit("widget", w); err != nil {
+				return nil, err
+			}
+			return map[string]any{"rendered": true, "kind": kind, "title": title}, nil
+		},
+	}
+}
+
+func (t *assistantTurn) callByName(ctx context.Context, callID, name string, rawArgs json.RawMessage) (string, bool) {
 	var chosen *assistantTool
 	for index := range t.tools {
-		if t.tools[index].name == call.Name {
+		if t.tools[index].name == name {
 			chosen = &t.tools[index]
+			break
 		}
 	}
 	if chosen == nil {
-		return "没有名为 " + call.Name + " 的工具", true
+		return "没有名为 " + name + " 的工具", true
 	}
 	input := map[string]any{}
-	raw := strings.TrimSpace(string(call.Input))
-	if raw == "" {
+	raw := strings.TrimSpace(string(rawArgs))
+	if raw == "" || raw == "null" {
 		raw = "{}"
 	}
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
 		return "工具参数不是有效的 JSON 对象", true
 	}
 	subject, href := assistantSubject(chosen.name, input, t.monitors, t.boards)
-	report := func(state string) {
-		_ = t.emit("tool", map[string]any{"id": call.ID, "name": chosen.name, "label": chosen.label, "detail": subject, "state": state, "change": !chosen.readOnly})
+	started := t.backend.options.Now()
+	report := func(state string, out string) {
+		payload := map[string]any{
+			"id":     callID,
+			"name":   chosen.name,
+			"label":  chosen.label,
+			"detail": subject,
+			"state":  state,
+			"change": !chosen.readOnly,
+			"source": "lgmon",
+		}
+		if raw != "{}" {
+			argPreview := raw
+			if len(argPreview) > 1024 {
+				argPreview = argPreview[:1024] + "…"
+			}
+			payload["arguments"] = argPreview
+		}
+		if out != "" {
+			preview := out
+			if len(preview) > 4096 {
+				preview = preview[:4096] + "…"
+			}
+			payload["output"] = preview
+		}
+		if state != "running" {
+			if d := t.backend.options.Now().Sub(started).Milliseconds(); d >= 0 {
+				payload["durationMs"] = d
+			}
+		}
+		_ = t.emit("tool", payload)
 	}
-	if chosen.confirm {
-		id, wait := t.toolbox.Approval()
-		_ = t.emit("confirm", map[string]any{"id": id, "call": call.ID, "name": chosen.name, "label": chosen.label, "subject": subject,
-			"consequence": assistantConsequences[chosen.name], "arguments": input})
-		approved := wait(ctx)
-		_ = t.emit("confirmed", map[string]any{"id": id, "approved": approved})
-		if !approved {
-			report("declined")
-			return "用户没有同意，这一步没有执行。不要再次尝试，除非用户明确要求。", true
+
+	if chosen.confirm && t.toolbox != nil {
+		t.mu.Lock()
+		alreadyAllowed := t.sessionApproved[chosen.name]
+		t.mu.Unlock()
+		if !alreadyAllowed {
+			id, wait := t.toolbox.Approval()
+			_ = t.emit("confirm", map[string]any{
+				"id":           id,
+				"call":         callID,
+				"kind":         "tool",
+				"name":         chosen.name,
+				"label":        chosen.label,
+				"subject":      subject,
+				"consequence":  assistantConsequences[chosen.name],
+				"arguments":    input,
+				"allowSession": true,
+			})
+			ans := wait(ctx)
+			_ = t.emit("confirmed", map[string]any{"id": id, "approved": ans.Approved, "scope": ans.Scope})
+			if !ans.Approved {
+				report("declined", "")
+				return "用户没有同意，这一步没有执行。不要再次尝试，除非用户明确要求。", true
+			}
+			if ans.Scope == "session" {
+				t.mu.Lock()
+				t.sessionApproved[chosen.name] = true
+				t.mu.Unlock()
+			}
 		}
 	}
-	report("running")
+
+	report("running", "")
 	toolCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
+
 	var output string
 	failed := false
 	if chosen.mcp {
 		output, failed = t.toolbox.Call(toolCtx, chosen.name, json.RawMessage(raw))
 	} else {
 		cfg := t.backend.options.Config.Snapshot()
-		if guestScopeFor(toolCtx, cfg) != nil && chosen.name != "open_page" {
-			return "此内容未向内网访客开放", true
-		}
 		value, err := chosen.run(toolCtx, cfg, input)
 		if err != nil {
 			failed, output = true, "查询失败"
@@ -494,85 +925,31 @@ func (t *assistantTurn) call(ctx context.Context, call chatCall) (string, bool) 
 		}
 	}
 	if failed {
-		report("failed")
+		report("failed", output)
 		return output, true
 	}
-	report("done")
-	if !chosen.readOnly {
-		_ = t.emit("change", map[string]any{"id": call.ID, "name": chosen.name, "label": chosen.label, "subject": subject, "href": href})
+	report("done", output)
+	if !chosen.readOnly && chosen.name != "lgmon_call" {
+		_ = t.emit("change", map[string]any{"id": callID, "name": chosen.name, "label": chosen.label, "subject": subject, "href": href})
+	}
+	if widget := buildAutoWidget(callID, chosen.name, input, output); widget != nil {
+		_ = t.emit("widget", widget)
 	}
 	if len(output) > assistantResultLimit {
-		// Say so explicitly; a silently clipped result reads as complete data.
 		return "结果超过了一次能读取的大小，没有返回任何内容。请用 q、state、limit、LIMIT 或更短的时间范围缩小查询后重试。", true
 	}
 	return output, false
 }
 
-// sharedModel is a colleague's model this computer may use, if it is paired with one who shares it.
-func (b *APIBackend) sharedModel(ctx context.Context) *SharedModel {
-	if b.options.Teams == nil {
-		return nil
-	}
-	shared, err := b.options.Teams.SharedModel(ctx)
-	if err != nil {
-		return nil
-	}
-	return shared
+// ModelOffer and ForwardChat are retained to satisfy the LANAssistant interface cleanly;
+// local Codex CLI execution is never forwarded across LAN peers.
+func (b *APIBackend) ModelOffer(_ context.Context) (string, bool) {
+	return "", false
 }
 
-// ModelOffer and ForwardChat are this computer's side of sharing its model: only with its own key, and always
-// with the model chosen here, whatever the request names.
-func (b *APIBackend) ModelOffer(ctx context.Context) (string, bool) {
-	settings := b.options.Config.Snapshot().Settings.Assistant
-	return settings.EffectiveModel(), b.secret(ctx, config.DeepSeekKeyRef) != ""
+func (b *APIBackend) ForwardChat(_ context.Context, _ []byte, _ http.ResponseWriter) error {
+	return &api.Fault{Status: 404, Code: "assistant_not_shared", Message: "波西米亚已切换为本机 Codex CLI 模式，不再通过内网共享云端模型"}
 }
 
-func (b *APIBackend) ForwardChat(ctx context.Context, body []byte, w http.ResponseWriter) error {
-	settings := b.options.Config.Snapshot().Settings.Assistant
-	key := b.secret(ctx, config.DeepSeekKeyRef)
-	if key == "" {
-		return &api.Fault{Status: 404, Code: "assistant_not_shared", Message: "对方还没有配置自己的模型"}
-	}
-	var request map[string]any
-	if err := json.Unmarshal(body, &request); err != nil {
-		return invalidAPI("模型请求格式无效")
-	}
-	request["model"] = settings.EffectiveModel()
-	data, err := json.Marshal(request)
-	if err != nil {
-		return err
-	}
-	outgoing, err := http.NewRequestWithContext(ctx, http.MethodPost, firstOf(b.options.DeepSeekURL, config.DeepSeekURL)+"/chat/completions", bytes.NewReader(data))
-	if err != nil {
-		return err
-	}
-	outgoing.Header.Set("Content-Type", "application/json")
-	outgoing.Header.Set("Accept", "text/event-stream")
-	outgoing.Header.Set("Authorization", "Bearer "+key)
-	response, err := (&http.Client{Timeout: 4 * time.Minute}).Do(outgoing)
-	if err != nil {
-		return &api.Fault{Status: 502, Code: "assistant_unavailable", Message: "对方连不上 DeepSeek"}
-	}
-	defer response.Body.Close()
-	if content := response.Header.Get("Content-Type"); content != "" {
-		w.Header().Set("Content-Type", content)
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(response.StatusCode)
-	flusher, _ := w.(http.Flusher)
-	buffer := make([]byte, 16*1024)
-	for {
-		n, readErr := response.Body.Read(buffer)
-		if n > 0 {
-			if _, err := w.Write(buffer[:n]); err != nil {
-				return nil
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-		}
-		if readErr != nil {
-			return nil
-		}
-	}
-}
+// Ensure slices import stays used when needed.
+var _ = slices.Contains[[]string, string]

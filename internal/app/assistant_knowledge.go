@@ -228,7 +228,7 @@ func (d dashScope) post(ctx context.Context, path string, body any, out any) err
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	response, err := d.client.Do(request)
 	if err != nil {
-		return networkFailure(err)
+		return dashScopeNetworkFailure(err)
 	}
 	defer response.Body.Close()
 	payload, _ := io.ReadAll(io.LimitReader(response.Body, 8<<20))
@@ -236,6 +236,16 @@ func (d dashScope) post(ctx context.Context, path string, body any, out any) err
 		return dashScopeFailure(response.StatusCode, payload)
 	}
 	return json.Unmarshal(payload, out)
+}
+
+func dashScopeNetworkFailure(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return &api.Fault{Status: 504, Code: "dashscope_timeout", Message: "连接百炼超时，已自动回退关键词检索", Cause: err}
+	}
+	if errors.Is(err, context.Canceled) {
+		return err
+	}
+	return &api.Fault{Status: 502, Code: "dashscope_unreachable", Message: "连接不上百炼，请检查网络或代理", Cause: err}
 }
 
 func dashScopeFailure(status int, payload []byte) error {

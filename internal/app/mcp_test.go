@@ -239,7 +239,7 @@ func TestMCPAllDefinedToolsUseRealHTTPBackend(t *testing.T) {
 				called[name] = true
 				return mcpCall(t, session, name, arguments, true)
 			})
-			if assistant := call("get_assistant", map[string]any{}); !strings.Contains(assistant, `"deepseekKey":false`) || strings.Contains(assistant, "FAKE") {
+			if assistant := call("get_assistant", map[string]any{}); !strings.Contains(assistant, `"engine":"codex"`) || !strings.Contains(assistant, `"dashscopeKey":false`) || strings.Contains(assistant, "FAKE") {
 				t.Fatal(assistant)
 			}
 			called["configure_assistant"] = true
@@ -297,9 +297,9 @@ func TestMCPEssentialCreatesNamedBoardAndAddsMonitorWithoutManualSetup(t *testin
 	if !found {
 		t.Fatal("created monitor did not appear in the agent-created board")
 	}
-	// The default tool set can also help configure 波西米亚; it reports keys only as saved or not.
+	// The default tool set can also help configure 波西米亚; it reports local Codex status and never echoes secrets.
 	var assistant api.AssistantStatus
-	if err := json.Unmarshal([]byte(mcpCall(t, session, "get_assistant", map[string]any{}, false)), &assistant); err != nil || assistant.Configured || assistant.DeepSeekKey || assistant.Name != "波西米亚" {
+	if err := json.Unmarshal([]byte(mcpCall(t, session, "get_assistant", map[string]any{}, false)), &assistant); err != nil || assistant.Configured || assistant.Engine != "codex" || assistant.DashScopeKey || assistant.Name != "波西米亚" {
 		t.Fatalf("assistant status=%+v %v", assistant, err)
 	}
 	if refused := mcpCall(t, session, "configure_assistant", map[string]any{"region": "mars"}, true); !strings.Contains(refused, "region") {

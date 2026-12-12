@@ -14,11 +14,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// AssistantWithout lists MCP tools 波西米亚 does not get. Adding a service needs someone who can look around the
-// computer, so that stays with agents; put_config replaces whole files; the assistant's own keys never go through chat.
+// AssistantWithout lists MCP tools 波西米亚 does not receive during chat.
+// Now powered by local Codex CLI, 波西米亚 can inspect local processes/ports and add monitors directly;
+// only whole-file raw config overwrites and its own engine configuration stay outside chat turns.
 var AssistantWithout = []string{
-	"start_here", "add_monitor", "test_target_match", "preview_service_switch_import", "import_service_switch",
-	"put_config", "get_assistant", "configure_assistant",
+	"start_here", "put_config", "get_assistant", "configure_assistant",
 }
 
 // AssistantConfirm lists tools that delete, revoke, reach outside this computer or interrupt a service:
@@ -31,7 +31,7 @@ var AssistantConfirm = []string{
 }
 
 // assistantApprovalWait bounds how long a proposed step waits for the person before it counts as declined.
-const assistantApprovalWait = 3 * time.Minute
+const assistantApprovalWait = 5 * time.Minute
 
 // AssistantTool is an MCP tool as 波西米亚 is offered it.
 type AssistantTool struct {
@@ -40,13 +40,19 @@ type AssistantTool struct {
 	ReadOnly, Confirm bool
 }
 
+// AssistantApprovalResult captures the person's response to a confirmation card.
+type AssistantApprovalResult struct {
+	Approved bool
+	Scope    string // "once" (default) or "session"
+}
+
 // AssistantToolbox runs MCP tools for one assistant turn with the asking page's own credentials.
 type AssistantToolbox interface {
 	Tools() []AssistantTool
 	// Call returns the tool's JSON result, or its error, the way an MCP client would see it.
 	Call(ctx context.Context, name string, arguments json.RawMessage) (output string, failed bool)
 	// Approval registers a step the person must confirm; wait blocks until they answer, the time runs out or ctx ends.
-	Approval() (id string, wait func(ctx context.Context) bool)
+	Approval() (id string, wait func(ctx context.Context) AssistantApprovalResult)
 }
 
 type assistantToolbox struct {
@@ -98,23 +104,23 @@ func (t *assistantToolbox) Call(ctx context.Context, name string, arguments json
 	return string(data), true
 }
 
-func (t *assistantToolbox) Approval() (string, func(context.Context) bool) {
+func (t *assistantToolbox) Approval() (string, func(context.Context) AssistantApprovalResult) {
 	random := make([]byte, 16)
 	_, _ = rand.Read(random)
 	id := hex.EncodeToString(random)
-	answer := make(chan bool, 1)
+	answer := make(chan AssistantApprovalResult, 1)
 	t.server.approvals.Store(id, answer)
-	return id, func(ctx context.Context) bool {
+	return id, func(ctx context.Context) AssistantApprovalResult {
 		defer t.server.approvals.Delete(id)
 		timer := time.NewTimer(assistantApprovalWait)
 		defer timer.Stop()
 		select {
-		case approved := <-answer:
-			return approved
+		case result := <-answer:
+			return result
 		case <-timer.C:
-			return false
+			return AssistantApprovalResult{}
 		case <-ctx.Done():
-			return false
+			return AssistantApprovalResult{}
 		}
 	}
 }
@@ -123,6 +129,7 @@ func (t *assistantToolbox) Approval() (string, func(context.Context) bool) {
 type AssistantDecision struct {
 	ID      string `json:"id" jsonschema:"minLength=1,maxLength=64" jsonschema_description:"confirm 事件里的 id。"`
 	Approve bool   `json:"approve" jsonschema_description:"true 执行，false 不执行。"`
+	Scope   string `json:"scope,omitempty" jsonschema:"enum=,enum=once,enum=session" jsonschema_description:"可选范围：once（仅本次，默认）或 session（本次对话同类操作直接放行）。"`
 }
 
 func (s *Server) assistantDecide(w http.ResponseWriter, request Request) {
@@ -136,8 +143,12 @@ func (s *Server) assistantDecide(w http.ResponseWriter, request Request) {
 		writeError(w, 404, "approval_expired", "这一步已经过期或已经回答过了，请让波西米亚重新提出")
 		return
 	}
+	scope := input.Scope
+	if scope == "" {
+		scope = "once"
+	}
 	select {
-	case value.(chan bool) <- input.Approve:
+	case value.(chan AssistantApprovalResult) <- AssistantApprovalResult{Approved: input.Approve, Scope: scope}:
 		writeJSON(w, 200, Confirmation{OK: true, Message: "已收到"})
 	default:
 		writeError(w, 409, "approval_answered", "这一步已经回答过了")

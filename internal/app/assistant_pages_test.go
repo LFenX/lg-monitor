@@ -41,8 +41,8 @@ func TestBohemiaOpensOnlyRealPagesAndSaysWhere(t *testing.T) {
 	if strings.Join(events, ",") != "navigate:#/settings/access" {
 		t.Fatalf("events=%v", events)
 	}
-	// It knows the pages, and the kinds of keys apart.
-	for _, known := range []string{"#/settings/access", "open_page", "内测管理", "连点三下", "assistant set", "localAccess: config"} {
+	// It knows the pages, interactive UI tools, and the kinds of keys apart.
+	for _, known := range []string{"#/settings/access", "open_page", "render_ui_widget", "内测管理", "连点三下", "assistant connect", "localAccess: config"} {
 		if !strings.Contains(assistantPersona, known) {
 			t.Fatalf("persona lacks %q", known)
 		}

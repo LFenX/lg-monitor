@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -22,6 +21,7 @@ import (
 	"github.com/LFenX/lg-monitor/docs"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/blueprint"
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/pipeline"
@@ -247,58 +247,65 @@ func TestAddMonitorCreatesDesktopChannelWhenNoneExists(t *testing.T) {
 	}
 }
 
-type fakeDeepSeek struct {
-	mu     sync.Mutex
-	bodies []map[string]any
-	keys   []string
-	models []string
-	// calls, when set, replaces the tool calls of the first round.
-	calls string
-	// endless keeps asking for another look until it is told to stop calling tools.
-	endless bool
+type fakeCodexRuntime struct {
+	mu       sync.Mutex
+	probe    codex.ProbeResult
+	probeErr error
+	requests []codex.TurnRequest
+	onTurn   func(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error
 }
 
-// ServeHTTP plays DeepSeek: a model list, then a conversation that first looks something up and then answers.
-func (m *fakeDeepSeek) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	m.mu.Lock()
-	m.keys = append(m.keys, r.Header.Get("Authorization"))
-	m.mu.Unlock()
-	if r.Header.Get("Authorization") != "Bearer FAKE_DEEPSEEK_KEY" {
-		http.Error(w, `{"error":{"message":"invalid key"}}`, 401)
-		return
+func defaultFakeProbe() codex.ProbeResult {
+	return codex.ProbeResult{
+		Installed:     true,
+		LoggedIn:      true,
+		AuthMode:      "chatgpt",
+		Account:       "ChatGPT (prolite)",
+		Version:       "0.177.1",
+		BinaryPath:    "/fake/codex",
+		CodexHome:     "/fake/.codex",
+		DefaultModel:  "gpt-5.3-codex",
+		DefaultEffort: "medium",
+		Models: []codex.ModelInfo{
+			{ID: "gpt-5.3-codex", DisplayName: "GPT-5.3 Codex", DefaultEffort: "medium", Efforts: []string{"low", "medium", "high"}, IsDefault: true},
+			{ID: "gpt-6.3-astra", DisplayName: "GPT-6.3 Astra", DefaultEffort: "high", Efforts: []string{"low", "medium", "high", "xhigh"}},
+		},
 	}
-	if r.URL.Path == "/models" {
-		list := []map[string]string{}
-		for _, id := range m.models {
-			list = append(list, map[string]string{"id": id})
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"data": list})
-		return
+}
+
+func (f *fakeCodexRuntime) Probe(_ context.Context, _ codex.LaunchConfig) (codex.ProbeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.probeErr != nil {
+		return codex.ProbeResult{}, f.probeErr
 	}
-	var body map[string]any
-	data, _ := io.ReadAll(r.Body)
-	_ = json.Unmarshal(data, &body)
-	m.mu.Lock()
-	m.bodies = append(m.bodies, body)
-	m.mu.Unlock()
-	encoded, _ := json.Marshal(body["messages"])
-	w.Header().Set("Content-Type", "text/event-stream")
-	send := func(value string) { fmt.Fprintf(w, "data: %s\n\n", value) }
-	if m.endless && body["tool_choice"] != "none" {
-		send(fmt.Sprintf(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_%d","function":{"name":"list_monitors","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, len(m.bodies)))
-	} else if m.endless {
-		send(`{"choices":[{"delta":{"content":"查清了三条，改好了两条，还剩一条没改。"},"finish_reason":"stop"}]}`)
-	} else if !strings.Contains(string(encoded), `"role":"tool"`) && m.calls != "" {
-		send(m.calls)
-	} else if !strings.Contains(string(encoded), `"role":"tool"`) {
-		// Arguments arrive in pieces, as DeepSeek streams them.
-		send(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_status","function":{"name":"list_monitors","arguments":"{}"}},{"index":1,"id":"call_help","function":{"name":"search_help","arguments":"{\"q\":"}}]}}]}`)
-		send(`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"\"卡片样式\"}"}}]},"finish_reason":"tool_calls"}]}`)
-	} else {
-		send(`{"choices":[{"delta":{"content":"web 正常运行。"},"finish_reason":null}]}`)
-		send(`{"choices":[{"delta":{"content":"卡片有六种样式。"},"finish_reason":"stop"}]}`)
+	return f.probe, nil
+}
+
+func (f *fakeCodexRuntime) RunTurn(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error {
+	f.mu.Lock()
+	f.requests = append(f.requests, req)
+	fn := f.onTurn
+	f.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req, cb)
 	}
-	fmt.Fprint(w, "data: [DONE]\n\n")
+	if cb.OnThreadReady != nil {
+		_ = cb.OnThreadReady("thr-fake-1", "0.177.1", req.Model)
+	}
+	if cb.OnTextDelta != nil {
+		_ = cb.OnTextDelta("ans-1", "波西米亚已就绪。")
+	}
+	return nil
+}
+
+func (f *fakeCodexRuntime) lastRequest() codex.TurnRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) == 0 {
+		return codex.TurnRequest{}
+	}
+	return f.requests[len(f.requests)-1]
 }
 
 type fakeDashScope struct {
@@ -373,22 +380,21 @@ func readEvents(t *testing.T, body string) map[string][]string {
 	return events
 }
 
-func TestAssistantConfiguresDeepSeekAndBailianAndAnswersFromDataAndGuides(t *testing.T) {
+func TestAssistantConfiguresLocalCodexAndOptionalBailianAndStreamsCodingAgentTrace(t *testing.T) {
 	f := newAPIFixture(t)
 	f.samples(t)
-	chat := &fakeDeepSeek{models: []string{"deepseek-chat", "deepseek-reasoner"}}
-	deepseek := httptest.NewServer(chat)
-	t.Cleanup(deepseek.Close)
+	rt := &fakeCodexRuntime{probe: defaultFakeProbe()}
 	search := &fakeDashScope{}
 	dashscope := httptest.NewServer(search)
 	t.Cleanup(dashscope.Close)
-	f.backend.options.DeepSeekURL, f.backend.options.DashScopeURL = deepseek.URL, dashscope.URL
+	f.backend.options.Codex = rt
+	f.backend.options.DashScopeURL = dashscope.URL
 
+	// Before connecting, status advertises engine=codex, copy-paste prompt, and CLI command.
 	var status api.AssistantStatus
-	if err := json.Unmarshal(f.request(t, "GET", "/api/v1/assistant", "read", "", 200).Body.Bytes(), &status); err != nil || status.Configured || status.DeepSeekKey || status.DashScopeKey || !strings.Contains(status.Problem, "DeepSeek") || !strings.Contains(status.Setup, "assistant set") {
+	if err := json.Unmarshal(f.request(t, "GET", "/api/v1/assistant", "read", "", 200).Body.Bytes(), &status); err != nil || status.Configured || status.Engine != "codex" || status.DashScopeKey || !strings.Contains(status.Problem, "Codex") || !strings.Contains(status.Codex.ConnectPrompt, "assistant connect") || !strings.Contains(status.Codex.ConnectCommand, "assistant connect") {
 		t.Fatalf("first status=%+v %v", status, err)
 	}
-	// Asking before both keys exist explains what is missing.
 	ask := func(question string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("POST", "http://127.0.0.1:7444/api/v1/assistant/chat", strings.NewReader(`{"messages":[{"role":"user","text":"`+question+`"}],"page":{"path":"#/boards/main","title":"面板"}}`))
 		r.RemoteAddr = "192.0.2.5:1234"
@@ -397,46 +403,56 @@ func TestAssistantConfiguresDeepSeekAndBailianAndAnswersFromDataAndGuides(t *tes
 		f.server.ServeHTTP(w, r)
 		return w
 	}
-	if refused := ask("hi"); !strings.Contains(refused.Body.String(), "event: error") || !strings.Contains(refused.Body.String(), "DeepSeek") {
+	if refused := ask("hi"); !strings.Contains(refused.Body.String(), "event: error") || !strings.Contains(refused.Body.String(), "Codex") {
 		t.Fatal(refused.Body.String())
 	}
-	// Keys are write-only and need config, which the person's own page and an agent's token both have.
-	f.request(t, "PUT", "/api/v1/assistant", "read", `{"deepseekKey":"FAKE_DEEPSEEK_KEY"}`, 403)
-	// A rejected key, a model the account lacks or a broken 百炼 key saves nothing.
-	if bad := f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_WRONG"}`, 400); !strings.Contains(bad.Body.String(), "没有保存") {
-		t.Fatal(bad.Body.String())
-	}
-	if bad := f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY","model":"deepseek-moon"}`, 400); !strings.Contains(bad.Body.String(), "deepseek-chat") {
-		t.Fatal(bad.Body.String())
-	}
+	// Configuration requires config scope; broken Bailian key saves nothing.
+	f.request(t, "PUT", "/api/v1/assistant", "read", `{"action":"auto_detect"}`, 403)
 	if bad := f.request(t, "PUT", "/api/v1/assistant", "config", `{"dashscopeKey":"FAKE_WRONG"}`, 400); !strings.Contains(bad.Body.String(), "百炼") {
 		t.Fatal(bad.Body.String())
 	}
-	if f.vault.values[config.DeepSeekKeyRef] != nil || f.vault.values[config.DashScopeKeyRef] != nil {
+	if f.vault.values[config.DashScopeKeyRef] != nil {
 		t.Fatal("a failed check saved a key")
 	}
-	// DeepSeek alone is enough to start chatting; 百炼 is optional and search_help falls back to keywords.
-	var dsOnly api.AssistantStatus
-	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY"}`, 200).Body.Bytes(), &dsOnly); err != nil || !dsOnly.Configured || !dsOnly.DeepSeekKey || dsOnly.DashScopeKey {
-		t.Fatalf("deepseek-only status=%+v %v", dsOnly, err)
+
+	// Auto-detect binds local Codex CLI immediately without needing Bailian.
+	var codexOnly api.AssistantStatus
+	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"auto_detect"}`, 200).Body.Bytes(), &codexOnly); err != nil || !codexOnly.Configured || !codexOnly.Codex.Connected || !codexOnly.Codex.LoggedIn || codexOnly.DashScopeKey || codexOnly.Model != "gpt-5.3-codex" || len(codexOnly.ModelCatalog) != 2 {
+		t.Fatalf("codex-only status=%+v %v", codexOnly, err)
 	}
-	if kw := ask("web 现在怎么样？"); kw.Code != 200 || !strings.Contains(kw.Body.String(), "event: done") {
-		t.Fatalf("deepseek-only chat failed: status=%d body=%s", kw.Code, kw.Body.String())
-	}
-	chat.mu.Lock()
-	chat.bodies = nil
-	chat.mu.Unlock()
-	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY","model":"deepseek-reasoner","dashscopeKey":"FAKE_DASHSCOPE_KEY","region":"singapore"}`, 200).Body.Bytes(), &status); err != nil || !status.Configured || status.Model != "deepseek-reasoner" || status.Region != "singapore" || len(status.Models) != 2 {
+
+	// Optional Bailian can be added later and validated.
+	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"model":"gpt-6.3-astra","reasoningEffort":"high","dashscopeKey":"FAKE_DASHSCOPE_KEY","region":"singapore"}`, 200).Body.Bytes(), &status); err != nil || !status.Configured || status.Model != "gpt-6.3-astra" || status.Codex.ReasoningEffort != "high" || status.Region != "singapore" || !status.DashScopeKey {
 		t.Fatalf("configured status=%+v %v", status, err)
 	}
 	saved := string(f.files.MapFS["settings.yaml"].Data)
-	if string(f.vault.values[config.DeepSeekKeyRef]) != "FAKE_DEEPSEEK_KEY" || string(f.vault.values[config.DashScopeKeyRef]) != "FAKE_DASHSCOPE_KEY" || !strings.Contains(saved, "model: deepseek-reasoner") || !strings.Contains(saved, "region: singapore") {
+	if string(f.vault.values[config.DashScopeKeyRef]) != "FAKE_DASHSCOPE_KEY" || !strings.Contains(saved, "connected: true") || !strings.Contains(saved, "model: gpt-6.3-astra") || !strings.Contains(saved, "region: singapore") {
 		t.Fatalf("saved settings=%s vault=%v", saved, f.vault.values)
 	}
 	for _, leak := range []string{saved, f.logs.String(), f.request(t, "GET", "/api/v1/assistant", "read", "", 200).Body.String()} {
-		if strings.Contains(leak, "FAKE_DEEPSEEK_KEY") || strings.Contains(leak, "FAKE_DASHSCOPE_KEY") {
+		if strings.Contains(leak, "FAKE_DASHSCOPE_KEY") {
 			t.Fatal("an API key left the secret store")
 		}
+	}
+
+	// Stream a full Coding Agent turn with plan, reasoning, commentary, shell command, dynamic tools, widgets, and usage.
+	var listRes, helpRes, widgetRes codex.DynamicToolResult
+	rt.onTurn = func(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error {
+		_ = cb.OnThreadReady("thr-101", "0.177.1", req.Model)
+		_ = cb.OnPlan(codex.PlanEvent{Explanation: "Inspect processes and guides", Steps: []codex.PlanStep{{Step: "Inspect services", Status: "inProgress"}}})
+		_ = cb.OnReasoning("rs-1", "Checking local service status and guides.", "", "running")
+		_ = cb.OnReasoning("rs-1", "", "Checking local service status and guides.", "done")
+		_ = cb.OnCommentary("cm-1", "我先查一下本机进程和监控状态。", "", "done")
+		code := 0
+		_ = cb.OnCommand(codex.CommandEvent{ID: "cmd-1", Command: "Get-Process", DisplayCommand: "Get-Process", ActionKind: "shell", OutputDelta: "PID 1234 web.exe\n", State: "running"})
+		_ = cb.OnCommand(codex.CommandEvent{ID: "cmd-1", Command: "Get-Process", DisplayCommand: "Get-Process", ActionKind: "shell", Output: "PID 1234 web.exe\n", ExitCode: &code, DurationMs: 85, State: "done"})
+		listRes = cb.OnDynamicToolCall(ctx, "c-list", "list_monitors", json.RawMessage(`{}`))
+		helpRes = cb.OnDynamicToolCall(ctx, "c-help", "search_help", json.RawMessage(`{"q":"卡片样式"}`))
+		widgetRes = cb.OnDynamicToolCall(ctx, "c-widget", "render_ui_widget", json.RawMessage(`{"kind":"processes","title":"本机实时进程","data":{"processes":[{"pid":1234,"name":"web.exe","ports":[8080],"cpu":1.5,"memoryBytes":41943040}]}}`))
+		_ = cb.OnTokenUsage(codex.TokenUsage{InputTokens: 1000, OutputTokens: 200, TotalTokens: 1200, ContextWindow: 200000})
+		_ = cb.OnTextDelta("ans-1", "web 正常运行。")
+		_ = cb.OnTextDelta("ans-1", "卡片有六种样式。")
+		return nil
 	}
 
 	w := ask("web 现在怎么样？卡片样式有哪些？")
@@ -448,45 +464,51 @@ func TestAssistantConfiguresDeepSeekAndBailianAndAnswersFromDataAndGuides(t *tes
 	if !strings.Contains(text, "web 正常运行") || !strings.Contains(text, "卡片有六种样式") || len(events["done"]) != 1 {
 		t.Fatalf("events=%v", events)
 	}
-	tools := strings.Join(events["tool"], "\n")
-	if !strings.Contains(tools, `"name":"search_help"`) || !strings.Contains(tools, "查 lgmon 的说明") || strings.Count(tools, `"state":"done"`) != 2 {
-		t.Fatalf("tool events=%s", tools)
-	}
-	chat.mu.Lock()
-	first, _ := json.Marshal(chat.bodies[0])
-	followUp, _ := json.Marshal(chat.bodies[1]["messages"])
-	chat.mu.Unlock()
-	if !strings.Contains(string(first), `"model":"deepseek-reasoner"`) || !strings.Contains(string(first), "波西米亚") {
-		t.Fatal("conversation did not use the chosen model and persona:", string(first))
-	}
-	// It knows where the person is and how things stand before it calls anything.
-	for _, known := range []string{"用户正在看：面板", "#/boards/main", "现在的情况", "web｜", "不要让他“去面板看看”"} {
-		if !strings.Contains(string(first), known) {
-			t.Fatalf("system prompt lacks %q: %s", known, first)
+	for _, ev := range []string{"meta", "plan", "reasoning", "commentary", "command", "tool", "widget", "usage"} {
+		if len(events[ev]) == 0 {
+			t.Fatalf("missing SSE event %q in %v", ev, events)
 		}
 	}
-	// It gets the agents' MCP tools for existing services, but nothing that adds a service or rewrites config files.
-	for _, offered := range []string{"edit_monitor", "update_board", "remove_monitor", "list_alerts", "invite_team_member"} {
-		if !strings.Contains(string(first), `"name":"`+offered+`"`) {
+	widgets := strings.Join(events["widget"], "\n")
+	if !strings.Contains(widgets, `"kind":"services"`) || !strings.Contains(widgets, `"kind":"processes"`) {
+		t.Fatalf("widgets=%s", widgets)
+	}
+	if !listRes.Success || !strings.Contains(listRes.Output, `"id":"web"`) || !helpRes.Success || !strings.Contains(helpRes.Output, "卡片样式") || !widgetRes.Success {
+		t.Fatalf("tool results list=%+v help=%+v widget=%+v", listRes, helpRes, widgetRes)
+	}
+
+	req := rt.lastRequest()
+	if req.Model != "gpt-6.3-astra" || req.ReasoningEffort != "high" || !strings.Contains(req.DeveloperInstructions, "波西米亚") {
+		t.Fatalf("turn request=%+v", req)
+	}
+	for _, known := range []string{"用户正在看：面板", "#/boards/main", "现在的情况", "web｜"} {
+		if !strings.Contains(req.DeveloperInstructions, known) {
+			t.Fatalf("instructions lack %q", known)
+		}
+	}
+	// Offered dynamic tools now include add_monitor and render_ui_widget, while excluding put_config/configure_assistant.
+	offeredNames := map[string]bool{}
+	for _, dt := range req.DynamicTools {
+		offeredNames[dt.Name] = true
+	}
+	for _, offered := range []string{"add_monitor", "edit_monitor", "update_board", "remove_monitor", "list_alerts", "render_ui_widget", "open_page", "search_help", "lgmon_list_tools", "lgmon_call"} {
+		if !offeredNames[offered] {
 			t.Fatalf("assistant was not offered %s", offered)
 		}
 	}
-	for _, forbidden := range []string{"add_monitor", "put_config", "configure_assistant", "test_target_match", "import_service_switch", "start_here"} {
-		if strings.Contains(string(first), `"name":"`+forbidden+`"`) {
+	for _, forbidden := range []string{"put_config", "configure_assistant", "start_here"} {
+		if offeredNames[forbidden] {
 			t.Fatalf("assistant was offered %s", forbidden)
 		}
 	}
-	// The guides were embedded, the closest passages reranked, and the answer is grounded in the card-style guide.
-	if !strings.Contains(string(followUp), `\"id\":\"web\"`) || !strings.Contains(string(followUp), "卡片样式") || !strings.Contains(string(followUp), "网页使用说明") {
-		t.Fatal("tool results did not carry data and guide passages:", string(followUp))
-	}
+
+	// Bailian index is reused across searches and falls back to keywords when unavailable.
 	search.mu.Lock()
 	embedded, reranks := search.embedded, search.reranks
 	search.mu.Unlock()
 	if embedded < 50 || reranks < 2 {
 		t.Fatalf("embedded=%d reranks=%d", embedded, reranks)
 	}
-	// A second question reuses the index and only embeds the question.
 	hits, note, err := f.backend.searchHelp(context.Background(), f.manager.Snapshot(), "内网共享怎么申请")
 	if err != nil || note != "" || len(hits) == 0 {
 		t.Fatalf("hits=%v note=%q err=%v", hits, note, err)
@@ -498,10 +520,19 @@ func TestAssistantConfiguresDeepSeekAndBailianAndAnswersFromDataAndGuides(t *tes
 	if again != 1 {
 		t.Fatalf("the index was rebuilt: %d new embeddings", again)
 	}
-	// When 百炼 is unavailable the guides are still searched by keywords, and the note says so.
 	hits, note, err = f.backend.searchHelp(context.Background(), f.manager.Snapshot(), "内网共享 配对码")
 	if err != nil || !strings.Contains(note, "关键词") || len(hits) == 0 || !strings.Contains(hits[0].Text+hits[0].Section, "配对码") {
 		t.Fatalf("fallback hits=%v note=%q err=%v", hits, note, err)
+	}
+
+	// Clear optional DashScope key and disconnect Codex cleanly.
+	var cleared api.AssistantStatus
+	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"clear_dashscope"}`, 200).Body.Bytes(), &cleared); err != nil || cleared.DashScopeKey || !cleared.Configured {
+		t.Fatalf("after clear_dashscope: %+v %v", cleared, err)
+	}
+	var disconnected api.AssistantStatus
+	if err := json.Unmarshal(f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"disconnect"}`, 200).Body.Bytes(), &disconnected); err != nil || disconnected.Configured || disconnected.Codex.Connected {
+		t.Fatalf("after disconnect: %+v %v", disconnected, err)
 	}
 	f.request(t, "POST", "/api/v1/assistant/chat", "read", `{"messages":[{"role":"assistant","text":"只有助手"}]}`, 400)
 }
@@ -549,29 +580,24 @@ func streamChat(t *testing.T, base, token, question string, decide func(card map
 	return events
 }
 
-func TestAssistantChangesExistingServicesAndAsksBeforeDeleting(t *testing.T) {
+func TestAssistantChangesExistingServicesAndApprovesDestructiveAndCodexActions(t *testing.T) {
 	f := newAPIFixture(t)
 	f.samples(t)
-	chat := &fakeDeepSeek{models: []string{"deepseek-chat"}}
-	deepseek := httptest.NewServer(chat)
-	t.Cleanup(deepseek.Close)
-	dashscope := httptest.NewServer(&fakeDashScope{})
-	t.Cleanup(dashscope.Close)
-	f.backend.options.DeepSeekURL, f.backend.options.DashScopeURL = deepseek.URL, dashscope.URL
-	f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY","dashscopeKey":"FAKE_DASHSCOPE_KEY"}`, 200)
+	rt := &fakeCodexRuntime{probe: defaultFakeProbe()}
+	f.backend.options.Codex = rt
+	f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"auto_detect"}`, 200)
 	server := httptest.NewServer(f.server)
 	t.Cleanup(server.Close)
-	toolResult := func() string {
-		chat.mu.Lock()
-		defer chat.mu.Unlock()
-		encoded, _ := json.Marshal(chat.bodies[len(chat.bodies)-1]["messages"])
-		return string(encoded)
-	}
 
-	// A rename runs straight away with the page's own permission and leaves a change card.
-	chat.mu.Lock()
-	chat.calls = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_rename","function":{"name":"edit_monitor","arguments":"{\"id\":\"web\",\"name\":\"官网\"}"}}]},"finish_reason":"tool_calls"}]}`
-	chat.mu.Unlock()
+	var lastToolRes codex.DynamicToolResult
+	var lastApproval codex.ApprovalResponse
+
+	// 1. A rename runs straight away with the page's own permission and leaves a change + receipt widget.
+	rt.onTurn = func(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error {
+		lastToolRes = cb.OnDynamicToolCall(ctx, "c-rename", "edit_monitor", json.RawMessage(`{"id":"web","name":"官网"}`))
+		_ = cb.OnTextDelta("ans-1", "已改名。")
+		return nil
+	}
 	events := streamChat(t, server.URL, "fake-config", "把 web 改名叫官网", func(map[string]any) bool { t.Fatal("a rename asked for confirmation"); return false })
 	if len(events["change"]) != 1 || !strings.Contains(events["change"][0], "官网") || !strings.Contains(events["change"][0], "#/monitors/web") || len(events["done"]) != 1 {
 		t.Fatalf("rename events=%v", events)
@@ -579,25 +605,45 @@ func TestAssistantChangesExistingServicesAndAsksBeforeDeleting(t *testing.T) {
 	if name := f.manager.Snapshot().Targets[0].Name; name != "官网" {
 		t.Fatalf("target name=%q", name)
 	}
-	// The same rename from a read-only page is refused by the API, not by the assistant's good manners.
+	// 2. The same rename from a read-only page is refused by the API.
 	events = streamChat(t, server.URL, "fake-read", "把 web 改名叫官网", func(map[string]any) bool { return true })
-	if len(events["change"]) != 0 || !strings.Contains(strings.Join(events["tool"], ""), `"state":"failed"`) || !strings.Contains(toolResult(), "insufficient_scope") {
-		t.Fatalf("read-only rename events=%v result=%s", events, toolResult())
+	if len(events["change"]) != 0 || lastToolRes.Success || !strings.Contains(lastToolRes.Output, "insufficient_scope") {
+		t.Fatalf("read-only rename events=%v result=%+v", events, lastToolRes)
 	}
 
-	// Deleting waits for the person: declined, nothing happens and the model is told so.
-	chat.mu.Lock()
-	chat.calls = `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_remove","function":{"name":"remove_monitor","arguments":"{\"id\":\"web\"}"}}]},"finish_reason":"tool_calls"}]}`
-	chat.mu.Unlock()
+	// 3. Codex interactive command approval waits for the person (and forwards scope).
+	rt.onTurn = func(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error {
+		lastApproval = cb.OnApproval(ctx, codex.ApprovalRequest{
+			Kind:    "command",
+			CallID:  "cmd-approve-1",
+			Command: "Get-NetTCPConnection -State Listen",
+			Cwd:     `D:\work`,
+			Reason:  "检查监听端口",
+		})
+		_ = cb.OnTextDelta("ans-1", "端口检查完成。")
+		return nil
+	}
+	var cmdCard map[string]any
+	events = streamChat(t, server.URL, "fake-config", "查监听端口", func(value map[string]any) bool { cmdCard = value; return true })
+	if cmdCard == nil || cmdCard["kind"] != "command" || !lastApproval.Approved || len(events["confirmed"]) != 1 {
+		t.Fatalf("command approval card=%v resp=%+v events=%v", cmdCard, lastApproval, events)
+	}
+
+	// 4. Deleting waits for the person: declined, nothing happens and Codex is told so.
+	rt.onTurn = func(ctx context.Context, req codex.TurnRequest, cb codex.Callbacks) error {
+		lastToolRes = cb.OnDynamicToolCall(ctx, "c-remove", "remove_monitor", json.RawMessage(`{"id":"web"}`))
+		_ = cb.OnTextDelta("ans-1", "已按你的要求取消删除。")
+		return nil
+	}
 	var card map[string]any
 	events = streamChat(t, server.URL, "fake-config", "删掉官网", func(value map[string]any) bool { card = value; return false })
 	if card == nil || card["label"] != "删除服务" || card["subject"] != "官网" || !strings.Contains(card["consequence"].(string), "告警规则") {
 		t.Fatalf("confirmation card=%v", card)
 	}
-	if len(f.manager.Snapshot().Targets) == 0 || len(events["change"]) != 0 || !strings.Contains(toolResult(), "用户没有同意") {
-		t.Fatalf("declined delete ran: events=%v", events)
+	if len(f.manager.Snapshot().Targets) == 0 || len(events["change"]) != 0 || !strings.Contains(lastToolRes.Output, "用户没有同意") {
+		t.Fatalf("declined delete ran: events=%v res=%+v", events, lastToolRes)
 	}
-	// Approved, it runs through the same API an agent would use.
+	// 5. Approved, it runs through the same API an agent would use.
 	events = streamChat(t, server.URL, "fake-config", "删掉官网", func(map[string]any) bool { return true })
 	for _, target := range f.manager.Snapshot().Targets {
 		if target.ID == "web" {
@@ -607,9 +653,9 @@ func TestAssistantChangesExistingServicesAndAsksBeforeDeleting(t *testing.T) {
 	if len(events["change"]) != 1 || strings.Contains(events["change"][0], "#/monitors/web") {
 		t.Fatalf("delete change=%v", events["change"])
 	}
-	// An answer for a step nobody is waiting on is refused.
+	// 6. An answer for a step nobody is waiting on is refused.
 	f.request(t, "POST", "/api/v1/assistant/confirm", "config", `{"id":"fake-step","approve":true}`, 404)
-	// Tool calls from 波西米亚 do not count as an agent connecting.
+	// 7. Tool calls from 波西米亚 do not count as an external MCP agent connecting.
 	var guide api.Guide
 	if err := json.Unmarshal(f.request(t, "GET", "/api/v1/guide", "read", "", 200).Body.Bytes(), &guide); err != nil || guide.State.AgentSeenAt != 0 {
 		t.Fatalf("assistant counted as an agent: %+v %v", guide.State, err)
@@ -716,60 +762,28 @@ func TestAssistantLibraryCoversServicesAndOnlyChosenDocuments(t *testing.T) {
 	}
 }
 
-func TestAssistantKeepsLookingAndSaysWhatIsLeftWhenOutOfSteps(t *testing.T) {
+func TestAssistantBlocksLANGuestFromRunningLocalCodex(t *testing.T) {
 	f := newAPIFixture(t)
 	f.samples(t)
-	chat := &fakeDeepSeek{models: []string{"deepseek-chat"}, endless: true}
-	deepseek := httptest.NewServer(chat)
-	t.Cleanup(deepseek.Close)
-	dashscope := httptest.NewServer(&fakeDashScope{})
-	t.Cleanup(dashscope.Close)
-	f.backend.options.DeepSeekURL, f.backend.options.DashScopeURL = deepseek.URL, dashscope.URL
-	f.request(t, "PUT", "/api/v1/assistant", "config", `{"deepseekKey":"FAKE_DEEPSEEK_KEY","dashscopeKey":"FAKE_DASHSCOPE_KEY"}`, 200)
-	server := httptest.NewServer(f.server)
-	t.Cleanup(server.Close)
-	events := streamChat(t, server.URL, "fake-read", "把面板的依赖关系全部核对一遍", func(map[string]any) bool { return false })
-	text := strings.Join(events["text"], "")
-	// Sorting out a whole board takes many rounds; it is not cut off after a handful.
-	if strings.Count(strings.Join(events["tool"], "\n"), `"state":"done"`) != assistantRounds || len(events["done"]) != 1 {
-		t.Fatalf("rounds=%d events=%v", strings.Count(strings.Join(events["tool"], "\n"), `"state":"done"`), events["done"])
+	rt := &fakeCodexRuntime{probe: defaultFakeProbe()}
+	f.backend.options.Codex = rt
+	f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"auto_detect"}`, 200)
+	// Enable LAN guest read-only web access in settings.yaml.
+	raw := string(f.files.MapFS["settings.yaml"].Data) + "\nlan:\n  web: true\n"
+	f.files.MapFS["settings.yaml"] = &fstest.MapFile{Data: []byte(raw)}
+	if err := f.manager.Reload(); err != nil {
+		t.Fatal(err)
 	}
-	// Out of rounds, the model itself says what is done and what is left, with no more tool calls.
-	if !strings.Contains(text, "还剩一条没改") || strings.Contains(text, "要查的东西太多") {
-		t.Fatalf("text=%q", text)
-	}
-	chat.mu.Lock()
-	last := chat.bodies[len(chat.bodies)-1]
-	chat.mu.Unlock()
-	encoded, _ := json.Marshal(last["messages"])
-	if last["tool_choice"] != "none" || !strings.Contains(string(encoded), "不要再调用工具") {
-		t.Fatalf("final request=%v", last["tool_choice"])
-	}
-}
 
-func TestALongInvestigationLeavesOutItsOldestResults(t *testing.T) {
-	session := newOpenAISession(assistantTarget{}, "系统", nil, nil)
-	big := strings.Repeat("数", 40*1024)
-	for index := 0; index < 20; index++ {
-		session.AddResults([]chatResult{{ID: fmt.Sprint(index), Output: big}})
+	// A remote LAN guest without a token cannot run the owner's local Codex CLI.
+	r := httptest.NewRequest("POST", "http://10.0.0.5:7444/api/v1/assistant/chat", strings.NewReader(`{"messages":[{"role":"user","text":"列出所有进程"}]}`))
+	r.RemoteAddr = "10.0.0.99:55555"
+	w := httptest.NewRecorder()
+	f.server.ServeHTTP(w, r)
+	if w.Code != 403 && !strings.Contains(w.Body.String(), "guest_codex_forbidden") && !strings.Contains(w.Body.String(), "本机") {
+		t.Fatalf("expected guest block, got status=%d body=%s", w.Code, w.Body.String())
 	}
-	session.compact()
-	total, dropped := 0, 0
-	for index, message := range session.messages {
-		if message.Role != "tool" {
-			continue
-		}
-		total += len(*message.Content)
-		if *message.Content == assistantDropped {
-			dropped++
-		} else if index < len(session.messages)-assistantKeptResults {
-			// Whatever is still whole is the newest stretch.
-			if *session.messages[index+1].Content == assistantDropped {
-				t.Fatal("an older result was kept while a newer one was dropped")
-			}
-		}
-	}
-	if total > assistantContextBudget+assistantKeptResults*len(big) || dropped == 0 || *session.messages[len(session.messages)-1].Content != big {
-		t.Fatalf("total=%d dropped=%d", total, dropped)
+	if len(rt.requests) != 0 {
+		t.Fatalf("local Codex was invoked by a LAN guest: %d calls", len(rt.requests))
 	}
 }

@@ -256,25 +256,55 @@ type DashboardResult struct {
 	URL     string `json:"url" jsonschema_description:"把这个地址交给用户，在浏览器打开查看。"`
 }
 
-// AssistantStatus is what 波西米亚 needs and has; keys are reported only as saved or not.
-type AssistantStatus struct {
-	Name           string   `json:"name"`
-	Configured     bool     `json:"configured" jsonschema_description:"DeepSeek 和百炼的密钥都已保存，可以提问。"`
-	DeepSeekKey    bool     `json:"deepseekKey" jsonschema_description:"已保存 DeepSeek 的 API Key。"`
-	Model          string   `json:"model" jsonschema_description:"DeepSeek 对话模型。"`
-	Models         []string `json:"models" jsonschema_description:"这个 DeepSeek 账号可用的模型；没有密钥或读不到时为空。"`
-	DashScopeKey   bool     `json:"dashscopeKey" jsonschema_description:"已保存百炼的 API Key。"`
-	Region         string   `json:"region" jsonschema:"enum=beijing,enum=singapore"`
-	EmbeddingModel string   `json:"embeddingModel"`
-	RerankModel    string   `json:"rerankModel"`
-	Docs           int      `json:"docs" jsonschema_description:"已建好向量索引的说明段落数；0 表示第一次需要查说明时再建。"`
-	Problem        string   `json:"problem,omitempty" jsonschema_description:"还不能用时差什么。"`
-	// SharedBy is set when this computer has no DeepSeek key and talks through a colleague's shared model.
-	SharedBy *AssistantShare `json:"sharedBy,omitempty" jsonschema_description:"正在用哪位同事共享的模型：昵称、头像和模型。"`
-	Setup    string          `json:"setup" jsonschema_description:"也可以在监控器电脑上运行这条命令配置（按提示粘贴密钥，输入不显示）。"`
+// AssistantModelInfo describes one model exposed by the local Codex CLI.
+type AssistantModelInfo struct {
+	ID            string   `json:"id"`
+	DisplayName   string   `json:"displayName,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	DefaultEffort string   `json:"defaultEffort,omitempty"`
+	Efforts       []string `json:"efforts,omitempty"`
+	IsDefault     bool     `json:"isDefault,omitempty"`
 }
 
-// AssistantShare names a colleague whose model 波西米亚 uses here.
+// CodexStatus describes the local Codex CLI bridge powering 波西米亚.
+type CodexStatus struct {
+	Connected       bool   `json:"connected" jsonschema_description:"是否已完成接入配置。"`
+	Installed       bool   `json:"installed" jsonschema_description:"本机是否检测到可用的 Codex CLI。"`
+	LoggedIn        bool   `json:"loggedIn" jsonschema_description:"本机 Codex 是否已登录可用账号。"`
+	AuthMode        string `json:"authMode,omitempty" jsonschema_description:"Codex 鉴权方式，例如 chatgpt 或 apiKey。"`
+	Account         string `json:"account,omitempty" jsonschema_description:"当前 Codex 登录账号或套餐信息。"`
+	Version         string `json:"version,omitempty" jsonschema_description:"本机 Codex CLI 版本号。"`
+	Path            string `json:"path,omitempty" jsonschema_description:"当前使用的 Codex 可执行文件路径。"`
+	CodexHome       string `json:"codexHome,omitempty" jsonschema_description:"Codex 配置与登录目录（CODEX_HOME）。"`
+	WorkDir         string `json:"workDir,omitempty" jsonschema_description:"Codex 默认工作目录。"`
+	Sandbox         string `json:"sandbox" jsonschema:"enum=read-only,enum=workspace-write,enum=danger-full-access"`
+	ApprovalPolicy  string `json:"approvalPolicy" jsonschema:"enum=on-request,enum=untrusted,enum=never"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	Proxy           string `json:"proxy,omitempty"`
+	ConnectPrompt   string `json:"connectPrompt" jsonschema_description:"粘贴给本机 Codex 即可自动完成接入的完整提示词。"`
+	ConnectCommand  string `json:"connectCommand" jsonschema_description:"在本机终端手动完成接入的命令。"`
+	Problem         string `json:"problem,omitempty" jsonschema_description:"本机 Codex 尚未就绪时的原因。"`
+}
+
+// AssistantStatus is what 波西米亚 needs and has; optional vector keys are reported only as saved or not.
+type AssistantStatus struct {
+	Name           string               `json:"name"`
+	Engine         string               `json:"engine" jsonschema_description:"波西米亚当前引擎，固定为 codex。"`
+	Configured     bool                 `json:"configured" jsonschema_description:"本机 Codex CLI 已接入并就绪，可以开始对话。"`
+	Codex          CodexStatus          `json:"codex"`
+	Model          string               `json:"model" jsonschema_description:"当前使用的 Codex 模型（空字符串表示跟随本机 Codex 默认模型）。"`
+	Models         []string             `json:"models" jsonschema_description:"本机 Codex 可用的模型 ID 列表。"`
+	ModelCatalog   []AssistantModelInfo `json:"modelCatalog,omitempty" jsonschema_description:"本机 Codex 模型详情与支持的推理强度。"`
+	DashScopeKey   bool                 `json:"dashscopeKey" jsonschema_description:"是否已保存选配的百炼 API Key（用于向量语义检索）。"`
+	Region         string               `json:"region" jsonschema:"enum=beijing,enum=singapore"`
+	EmbeddingModel string               `json:"embeddingModel"`
+	RerankModel    string               `json:"rerankModel"`
+	Docs           int                  `json:"docs" jsonschema_description:"已建好向量索引的说明段落数；未配置选配百炼时为 0，自动按关键词查找。"`
+	Problem        string               `json:"problem,omitempty" jsonschema_description:"还不能用时差什么。"`
+	Setup          string               `json:"setup" jsonschema_description:"在本机终端完成接入的命令。"`
+}
+
+// AssistantShare is retained for wire compatibility with older LAN peers.
 type AssistantShare struct {
 	Name   string `json:"name"`
 	Avatar string `json:"avatar,omitempty"`
@@ -286,7 +316,7 @@ type AssistantKnowledge struct {
 	Asked           bool           `json:"asked" jsonschema_description:"是否已经问过本人要不要向量化服务文档。"`
 	Guides          int            `json:"guides" jsonschema_description:"lgmon 使用说明的段落数。"`
 	GuidesIndexed   int            `json:"guidesIndexed"`
-	Services        int            `json:"services" jsonschema_description:"服务资料（每个服务一段）的段落数，配置好百炼后自动向量化。"`
+	Services        int            `json:"services" jsonschema_description:"服务资料（每个服务一段）的段落数，选配百炼后自动向量化。"`
 	ServicesIndexed int            `json:"servicesIndexed"`
 	Docs            []KnowledgeDoc `json:"docs"`
 }
@@ -305,18 +335,26 @@ type AssistantKnowledgeInput struct {
 	Docs map[string]bool `json:"docs,omitempty" jsonschema_description:"服务 ID 到 true/false。"`
 }
 
-// AssistantConfigInput changes only what it names; each part is checked with a small request before saving.
+// AssistantConfigInput updates local Codex CLI binding and/or optional Bailian vector model settings.
 type AssistantConfigInput struct {
-	DeepSeekKey    string  `json:"deepseekKey,omitempty" jsonschema:"writeOnly=true,maxLength=8192" jsonschema_description:"DeepSeek 的 API Key；省略时沿用已保存的。只写不读。"`
-	Model          *string `json:"model,omitempty" jsonschema:"maxLength=200" jsonschema_description:"DeepSeek 对话模型，须在账号的模型列表里；空字符串表示默认。"`
-	DashScopeKey   string  `json:"dashscopeKey,omitempty" jsonschema:"writeOnly=true,maxLength=8192" jsonschema_description:"百炼的 API Key；省略时沿用已保存的。只写不读。"`
-	Region         *string `json:"region,omitempty" jsonschema:"enum=beijing,enum=singapore,enum=" jsonschema_description:"百炼地域。"`
-	EmbeddingModel *string `json:"embeddingModel,omitempty" jsonschema:"maxLength=200" jsonschema_description:"百炼向量模型；空字符串表示默认。"`
-	RerankModel    *string `json:"rerankModel,omitempty" jsonschema:"maxLength=200" jsonschema_description:"百炼 rerank 模型；空字符串表示默认。"`
+	Action          string  `json:"action,omitempty" jsonschema:"enum=,enum=auto_detect,enum=test,enum=disconnect,enum=clear_dashscope" jsonschema_description:"可选快捷动作：auto_detect 自动探测并接入本机 Codex；test 仅测试连接；disconnect 断开接入；clear_dashscope 清除选配的百炼密钥。"`
+	Connected       *bool   `json:"connected,omitempty" jsonschema_description:"是否标记本机 Codex 已接入。"`
+	CodexPath       *string `json:"codexPath,omitempty" jsonschema:"maxLength=1024" jsonschema_description:"本机 codex 可执行文件路径；空字符串表示自动探测。"`
+	CodexHome       *string `json:"codexHome,omitempty" jsonschema:"maxLength=1024" jsonschema_description:"本机 Codex 目录（CODEX_HOME，如 ~/.codex）。"`
+	WorkDir         *string `json:"workDir,omitempty" jsonschema:"maxLength=1024" jsonschema_description:"Codex 默认工作目录。"`
+	Model           *string `json:"model,omitempty" jsonschema:"maxLength=200" jsonschema_description:"Codex 对话模型；空字符串表示沿用本机 Codex 默认模型。"`
+	ReasoningEffort *string `json:"reasoningEffort,omitempty" jsonschema:"enum=,enum=none,enum=minimal,enum=low,enum=medium,enum=high,enum=xhigh,enum=max,enum=ultra,enum=persistent" jsonschema_description:"Codex 推理强度；空字符串沿用默认。"`
+	Sandbox         *string `json:"sandbox,omitempty" jsonschema:"enum=,enum=read-only,enum=workspace-write,enum=danger-full-access" jsonschema_description:"Codex 沙箱权限策略。"`
+	ApprovalPolicy  *string `json:"approvalPolicy,omitempty" jsonschema:"enum=,enum=on-request,enum=untrusted,enum=never" jsonschema_description:"Codex 敏感命令确认策略。"`
+	Proxy           *string `json:"proxy,omitempty" jsonschema:"maxLength=500" jsonschema_description:"可选代理地址（http:// 或 https://）。"`
+	DashScopeKey    string  `json:"dashscopeKey,omitempty" jsonschema:"writeOnly=true,maxLength=8192" jsonschema_description:"选配的百炼 API Key（增强文档向量检索）；省略时沿用已保存的。只写不读。"`
+	Region          *string `json:"region,omitempty" jsonschema:"enum=beijing,enum=singapore,enum=" jsonschema_description:"百炼地域（选配）。"`
+	EmbeddingModel  *string `json:"embeddingModel,omitempty" jsonschema:"maxLength=200" jsonschema_description:"百炼向量模型（选配）；空字符串表示默认。"`
+	RerankModel     *string `json:"rerankModel,omitempty" jsonschema:"maxLength=200" jsonschema_description:"百炼 rerank 模型（选配）；空字符串表示默认。"`
 }
 type AssistantMessage struct {
 	Role string `json:"role" jsonschema:"enum=user,enum=assistant"`
-	Text string `json:"text" jsonschema:"maxLength=8000"`
+	Text string `json:"text" jsonschema:"maxLength=32000"`
 }
 
 // MonitorEdit changes what a person sees of a monitor without touching what it checks.
@@ -330,8 +368,13 @@ type MonitorEdit struct {
 }
 
 type AssistantInput struct {
-	Messages []AssistantMessage `json:"messages" jsonschema:"minItems=1,maxItems=40"`
-	Page     *AssistantPage     `json:"page,omitempty" jsonschema_description:"提问时用户正在看的网页，让波西米亚知道人在哪里。"`
+	Messages        []AssistantMessage `json:"messages" jsonschema:"minItems=1,maxItems=40"`
+	Page            *AssistantPage     `json:"page,omitempty" jsonschema_description:"提问时用户正在看的网页，让波西米亚知道人在哪里。"`
+	ThreadID        string             `json:"threadId,omitempty" jsonschema:"maxLength=128" jsonschema_description:"可选 Codex 线程 ID；传入时在原线程继续多轮对话。"`
+	Model           string             `json:"model,omitempty" jsonschema:"maxLength=200" jsonschema_description:"本次对话临时覆盖的 Codex 模型。"`
+	ReasoningEffort string             `json:"reasoningEffort,omitempty" jsonschema:"enum=,enum=none,enum=minimal,enum=low,enum=medium,enum=high,enum=xhigh,enum=max,enum=ultra,enum=persistent"`
+	Sandbox         string             `json:"sandbox,omitempty" jsonschema:"enum=,enum=read-only,enum=workspace-write,enum=danger-full-access"`
+	ApprovalPolicy  string             `json:"approvalPolicy,omitempty" jsonschema:"enum=,enum=on-request,enum=untrusted,enum=never"`
 }
 
 // AssistantPage is where in the web panel the question was asked.
@@ -352,11 +395,11 @@ func agentRoutes() []Route {
 		{CreateDashboard, "POST", "/api/v1/dashboards", "按模板创建面板", ScopeConfig, blueprint.TemplateInput{}, DashboardResult{}, nil},
 		{PutDashboard, "PUT", "/api/v1/dashboards/{id}", "校验并保存完整的声明式面板定义", ScopeConfig, config.Dashboard{}, DashboardResult{}, nil},
 		{DeleteDashboard, "DELETE", "/api/v1/dashboards/{id}", "删除声明式面板", ScopeConfig, nil, Confirmation{}, nil},
-		{GetAssistant, "GET", "/api/v1/assistant", "波西米亚（面板内助手）的配置情况：两把密钥是否已保存、模型、地域和还差什么", ScopeRead, nil, AssistantStatus{}, nil},
-		{ConfigureAssistant, "PUT", "/api/v1/assistant", "配置波西米亚：DeepSeek 与百炼的密钥和模型；每部分先用一次小请求验证再保存，密钥只写不读", ScopeConfig, AssistantConfigInput{}, AssistantStatus{}, nil},
+		{GetAssistant, "GET", "/api/v1/assistant", "波西米亚（本机 Codex CLI 助手）的接入状态、可用模型、选配向量模型状态和接入提示词", ScopeRead, nil, AssistantStatus{}, nil},
+		{ConfigureAssistant, "PUT", "/api/v1/assistant", "配置或接入波西米亚：绑定本机 Codex CLI（路径、目录、模型、权限策略）及选配百炼向量模型", ScopeConfig, AssistantConfigInput{}, AssistantStatus{}, nil},
 		{GetKnowledge, "GET", "/api/v1/assistant/knowledge", "波西米亚的知识库：使用说明、服务资料和服务文档各有多少段、已向量化多少；每篇文档是否纳入向量检索", ScopeRead, nil, AssistantKnowledge{}, nil},
 		{PutKnowledge, "PUT", "/api/v1/assistant/knowledge", "选择哪些服务文档纳入向量检索（默认只按关键词检索）；改动后只重新向量化改了的段落", ScopeConfig, AssistantKnowledgeInput{}, AssistantKnowledge{}, nil},
-		{AssistantChat, "POST", "/api/v1/assistant/chat", "与波西米亚对话；SSE 返回 text、tool、change、confirm、done 或 error 事件。它用 MCP 的工具查看和修改已有的服务（不能添加新服务），权限与发起请求的会话相同", ScopeRead, AssistantInput{}, "", nil},
+		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机 Codex CLI 与波西米亚对话；SSE 返回 meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、usage、navigate、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
 		{ListAgents, "GET", "/api/v1/agents", "接入过的 Agent（Claude Code、Codex、Cursor 等）：现在连着的在前，最近 24 小时断开的在后", ScopeRead, nil, []AgentSession{}, nil},
 		{AgentPresence, "POST", "/api/v1/agents/presence", "lgmon mcp 为它服务的 Agent 报到：连上、仍连着或断开；身份来自请求头，不由 Agent 调用", ScopeRead, AgentPresenceInput{}, Confirmation{}, nil},
 		{AssistantConfirmStep, "POST", "/api/v1/assistant/confirm", "回答波西米亚在对话里提出、需要本人确认的一步（confirm 事件）；同意后它才执行", ScopeRead, AssistantDecision{}, Confirmation{}, nil},

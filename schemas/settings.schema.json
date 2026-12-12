@@ -4,10 +4,70 @@
   "$defs": {
     "AssistantSettings": {
       "properties": {
+        "connected": {
+          "type": "boolean",
+          "description": "是否已完成本机 Codex CLI 接入。"
+        },
+        "codexPath": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "本机 codex 可执行文件路径；留空时自动探测。"
+        },
+        "codexHome": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Codex 配置与登录目录（CODEX_HOME，通常为 ~/.codex）；留空时自动探测。"
+        },
+        "workDir": {
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Codex 执行命令时的默认工作目录；留空时使用用户主目录或 lgmon 目录。"
+        },
         "model": {
           "type": "string",
           "maxLength": 200,
-          "description": "DeepSeek 对话模型，省略时用 deepseek-chat；可用的模型以 DeepSeek 账号里列出的为准。"
+          "description": "Codex 对话模型；省略时沿用本机 Codex 的默认模型。"
+        },
+        "reasoningEffort": {
+          "type": "string",
+          "enum": [
+            "",
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra",
+            "persistent"
+          ],
+          "description": "Codex 推理强度：留空沿用默认，可选 none、minimal、low、medium、high、xhigh、max、ultra、persistent。"
+        },
+        "sandbox": {
+          "type": "string",
+          "enum": [
+            "",
+            "read-only",
+            "workspace-write",
+            "danger-full-access"
+          ],
+          "description": "Codex 本机沙箱策略：read-only、workspace-write（默认）或 danger-full-access。"
+        },
+        "approvalPolicy": {
+          "type": "string",
+          "enum": [
+            "",
+            "on-request",
+            "untrusted",
+            "never"
+          ],
+          "description": "Codex 执行敏感本机命令时的确认策略：on-request（默认，在对话中弹窗确认）、untrusted 或 never。"
+        },
+        "proxy": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "可选代理地址（http:// 或 https://），供系统服务模式下启动本机 Codex 时继承代理。"
         },
         "region": {
           "type": "string",
@@ -15,29 +75,29 @@
             "beijing",
             "singapore"
           ],
-          "description": "百炼地域：beijing（默认，国内）或 singapore（国际）。"
+          "description": "百炼地域（选配）：beijing（默认，国内）或 singapore（国际）。"
         },
         "embeddingModel": {
           "type": "string",
           "maxLength": 200,
-          "description": "百炼向量模型，省略时用 qwen3.7-text-embedding。"
+          "description": "百炼向量模型（选配），省略时用 qwen3.7-text-embedding。"
         },
         "rerankModel": {
           "type": "string",
           "maxLength": 200,
-          "description": "百炼 rerank 模型，省略时用 qwen3.7-text-rerank。"
+          "description": "百炼 rerank 模型（选配），省略时用 qwen3.7-text-rerank。"
         },
         "provider": {
           "type": "string",
-          "description": "旧版字段，已不再使用：现在对话固定用 DeepSeek。"
+          "description": "旧版字段，已停用。"
         },
         "baseUrl": {
           "type": "string",
-          "description": "旧版字段，已不再使用。"
+          "description": "旧版字段，已停用。"
         },
         "keyRef": {
           "type": "string",
-          "description": "旧版字段，已不再使用。"
+          "description": "旧版字段，已停用。"
         }
       },
       "additionalProperties": false,

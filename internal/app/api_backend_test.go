@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/feishu"
@@ -201,7 +202,7 @@ func newAPIFixtureWithProcessSource(t *testing.T, now time.Time, httpNow func() 
 	if len(collectors) > 0 {
 		collectorSource = collectors[0]
 	}
-	backend, err := NewAPIBackend(APIBackendOptions{Config: f.manager, Editor: editor, Read: f.view, SQL: f.sqlView, Write: f.db, Collectors: collectorSource, Processes: processes, Now: func() time.Time { return f.now }, TestNow: httpNow, Secrets: f.vault, Toast: f.toast, NewJSONWebhook: func(endpoint, secret []byte) (notify.JSONWebhookClient, error) {
+	backend, err := NewAPIBackend(APIBackendOptions{Config: f.manager, Editor: editor, Read: f.view, SQL: f.sqlView, Write: f.db, Collectors: collectorSource, Processes: processes, Codex: &fakeCodexRuntime{probe: codex.ProbeResult{Installed: false, Problem: "测试环境未检测到本机 Codex CLI"}}, Now: func() time.Time { return f.now }, TestNow: httpNow, Secrets: f.vault, Toast: f.toast, NewJSONWebhook: func(endpoint, secret []byte) (notify.JSONWebhookClient, error) {
 		if f.jsonFactory == nil {
 			return nil, fmt.Errorf("unexpected JSON Webhook call")
 		}

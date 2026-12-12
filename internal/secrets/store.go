@@ -180,6 +180,32 @@ func (s *FileStore) Get(ctx context.Context, name string) ([]byte, error) {
 	return plain, nil
 }
 
+func (s *FileStore) Delete(ctx context.Context, name string) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("删除密钥已取消：%w", err)
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.load()
+	if err != nil {
+		return err
+	}
+	if _, exists := file.Values[name]; !exists {
+		return nil
+	}
+	delete(file.Values, name)
+	if err := s.save(file); err != nil {
+		s.logger.Error("Secret delete persistence failed", "error", err)
+		return err
+	}
+	s.logger.Info("Secret deleted")
+	return nil
+}
+
 func (s *FileStore) List(ctx context.Context) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("列出密钥已取消：%w", err)
