@@ -22,18 +22,15 @@ type Context = {
 }
 
 const skillsZH: Suggestion[] = [
-  { kind: '现状', tone: 'sky', text: '现在整体情况怎么样？有没有需要我处理的？' },
-  { kind: '排查', tone: 'rose', text: '最近 7 天哪个服务出过问题？持续了多久，为什么？' },
+  { kind: '本机进程', tone: 'sky', text: '看看这台电脑上占用 CPU/内存最高的前 10 个进程和监听端口，做成进程卡片' },
+  { kind: '自动接入', tone: 'mint', text: '扫描本机正在监听的端口，找出还没加入监控的服务并推荐监控配置' },
+  { kind: '现状', tone: 'sky', text: '现在整体服务健康状况怎么样？有没有需要我处理的异常或告警？' },
+  { kind: '设备遥测', tone: 'yellow', text: '检查本机 CPU、内存、Swap 和磁盘使用率，看看有没有资源瓶颈' },
+  { kind: '排查', tone: 'rose', text: '最近 7 天哪个服务出过问题？结合日志和指标帮我分析原因' },
   { kind: '总结', tone: 'sky', text: '把最近 24 小时的异常整理成一段可以直接发给同事的说明' },
-  { kind: '稳定性', tone: 'rose', text: '这周哪个服务最不稳定？和上周比怎么样？' },
   { kind: '维护', tone: 'yellow', text: '今晚 22 点到 23 点要维护，先把相关的告警静音' },
   { kind: '整理', tone: 'mint', text: '新建一个“网站”面板，把所有网站类的服务放进去' },
-  { kind: '样式', tone: 'mint', text: '把第一个面板的卡片都换成可用率环' },
-  { kind: '说明', tone: 'mint', text: '给还没有说明的服务各补一句它是做什么的' },
   { kind: '告警', tone: 'yellow', text: '正在触发的告警有哪些？处理过的帮我确认掉' },
-  { kind: '内网', tone: 'sky', text: '谁能看我的面板？分别能看哪个？' },
-  { kind: '内网', tone: 'sky', text: '内网里有哪些面板我还没申请？帮我都申请一下' },
-  { kind: '账户', tone: 'yellow', text: '帮我把头像随机换一个' },
   { kind: '用法', tone: 'yellow', text: 'lgmon 的关系图怎么看？哪些关系最值得写上？' },
 ]
 
@@ -46,7 +43,10 @@ const skillsGuestZH: Suggestion[] = [
 ]
 
 const skillsEN: Suggestion[] = [
-  { kind: 'Status', tone: 'sky', text: 'How is everything looking right now? Does anything need attention?' },
+  { kind: 'Processes', tone: 'sky', text: 'Inspect the top 10 CPU/memory processes and listening ports on this machine as a live process card' },
+  { kind: 'Discover', tone: 'mint', text: 'Scan listening ports on this machine and find services not monitored by lgmon yet' },
+  { kind: 'Status', tone: 'sky', text: 'How is overall service health right now? Does anything need attention?' },
+  { kind: 'Telemetry', tone: 'yellow', text: 'Check CPU, memory, swap, and disk metrics on this machine for bottlenecks' },
   {
     kind: 'Debug',
     tone: 'rose',
@@ -57,26 +57,12 @@ const skillsEN: Suggestion[] = [
     tone: 'sky',
     text: 'Summarize the last 24 hours of incidents so I can share it with my team',
   },
-  { kind: 'Uptime', tone: 'rose', text: 'Which service was least stable this week compared to last week?' },
-  {
-    kind: 'Silence',
-    tone: 'yellow',
-    text: 'Silence related alerts tonight from 22:00 to 23:00 for maintenance',
-  },
-  { kind: 'Boards', tone: 'mint', text: 'Create a "Websites" board and put all web services in it' },
-  { kind: 'Style', tone: 'mint', text: 'Switch all cards on the first board to the uptime ring style' },
-  {
-    kind: 'Notes',
-    tone: 'mint',
-    text: 'Add a short description to every service that does not have one yet',
-  },
   {
     kind: 'Alerts',
     tone: 'yellow',
     text: 'Which alerts are firing right now? Acknowledge the ones already handled',
   },
-  { kind: 'LAN', tone: 'sky', text: 'Who can view my boards, and which boards can they see?' },
-  { kind: 'Profile', tone: 'yellow', text: 'Shuffle my avatar to a random built-in one' },
+  { kind: 'Boards', tone: 'mint', text: 'Create a "Websites" board and put all web services in it' },
   { kind: 'Guide', tone: 'yellow', text: 'How do I read the dependency map in lgmon?' },
 ]
 

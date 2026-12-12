@@ -3,28 +3,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
-import { AgentCard } from './AgentCard'
 import { Glyph } from './glyphs'
-import { CopyButton, useAgentSetup } from './parts'
+import { CopyBox } from './kit'
 import { Group, Row } from './settings-rows'
-import { KnowledgeSettings, ShareSettings } from './assistant-library'
-import { Avatar } from './avatar'
+import { KnowledgeSettings } from './assistant-library'
 import { useApp, useResource } from './state'
-import type { AssistantStatus } from './types'
+import type { AssistantModelInfo, AssistantStatus } from './types'
 import './assistant.css'
 
 /*
- * Where 波西米亚 gets its models: DeepSeek (required) writes the answers; 阿里云百炼 (optional) adds vector
- * embedding + rerank search over lgmon's guides. Keys are verified with a small live check before saving.
+ * 波西米亚 Settings:
+ *   1. Local Codex CLI (primary engine) — paste prompt to local Codex or 1-click auto-detect;
+ *      pick model, reasoning effort, sandbox, approval policy, and optional advanced paths/proxy.
+ *   2. Alibaba Bailian (strictly optional) — vector embedding + rerank for semantic doc search;
+ *      built-in keyword search works out of the box when omitted.
  */
-
-export const assistantPrompt =
-  '请用 lgmon 的 MCP 工具帮我配置面板里的助手“波西米亚”：先调用 get_assistant 看当前状态。' +
-  '只需要 DeepSeek 的 API Key 就能开始对话；阿里云百炼的 API Key 为可选项（向量模型和 rerank，用来增强文档语义检索，不填则按关键词检索）。' +
-  '告诉我去哪里创建密钥；我把密钥发给你后，用 configure_assistant 保存并让它验证，不要把密钥写进文件、日志或聊天记录以外的地方。' +
-  '保存后再调用一次 get_assistant 确认已就绪。'
-
-type Part = 'deepseek' | 'dashscope' | 'both'
 
 function State({ ready, text }: { ready: boolean; text: string }) {
   return (
@@ -37,89 +30,150 @@ function State({ ready, text }: { ready: boolean; text: string }) {
 export function AssistantSettings({ open }: { open: () => void }) {
   const { api } = useApp()
   const gate = useGate()
-  const setup = useAgentSetup('all')
   const status = useResource((signal) => api.request<AssistantStatus>('/assistant', { signal }), [api])
-  // A monitor from before 波西米亚 answers without these fields; treat that as unavailable rather than crash.
-  const value = status.value && Array.isArray(status.value.models) ? status.value : undefined
-  const [deepseekKey, setDeepseekKey] = useState(''),
-    [model, setModel] = useState(''),
-    [dashscopeKey, setDashscopeKey] = useState(''),
-    [region, setRegion] = useState<'beijing' | 'singapore'>('beijing'),
-    [embedding, setEmbedding] = useState(''),
-    [rerank, setRerank] = useState(''),
-    [showDS, setShowDS] = useState(false),
-    [showBL, setShowBL] = useState(false),
-    [busy, setBusy] = useState<Part | ''>(''),
-    [result, setResult] = useState<{ part: Part; ok: boolean; text: string } | null>(null),
-    [modelsShown, setModelsShown] = useState(false),
-    [commandShown, setCommandShown] = useState(false)
+  const value = status.value && status.value.codex ? status.value : undefined
+
+  const [model, setModel] = useState('')
+  const [effort, setEffort] = useState('')
+  const [sandbox, setSandbox] = useState<'read-only' | 'workspace-write' | 'danger-full-access'>('workspace-write')
+  const [approval, setApproval] = useState<'on-request' | 'untrusted' | 'never'>('on-request')
+  const [codexPath, setCodexPath] = useState('')
+  const [codexHome, setCodexHome] = useState('')
+  const [workDir, setWorkDir] = useState('')
+  const [proxy, setProxy] = useState('')
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [showPrompt, setShowPrompt] = useState(false)
+  const [copiedPrompt, setCopiedPrompt] = useState(false)
+
+  // Optional Bailian vector search state
+  const [dashscopeKey, setDashscopeKey] = useState('')
+  const [region, setRegion] = useState<'beijing' | 'singapore'>('beijing')
+  const [embedding, setEmbedding] = useState('')
+  const [rerank, setRerank] = useState('')
+  const [showBL, setShowBL] = useState(false)
+  const [modelsShown, setModelsShown] = useState(false)
+
+  const [busy, setBusy] = useState<'' | 'detect' | 'codex' | 'disconnect' | 'dashscope' | 'clear_bl'>('')
+  const [result, setResult] = useState<{ part: 'codex' | 'dashscope'; ok: boolean; text: string } | null>(null)
+
   const filled = useRef(false)
   useEffect(() => {
     if (!value || filled.current) return
     filled.current = true
-    setModel(value.model)
-    setRegion(value.region)
-    setEmbedding(value.embeddingModel)
-    setRerank(value.rerankModel)
+    setModel(value.model || '')
+    setEffort(value.codex.reasoningEffort || '')
+    setSandbox(value.codex.sandbox || 'workspace-write')
+    setApproval(value.codex.approvalPolicy || 'on-request')
+    setCodexPath(value.codex.path || '')
+    setCodexHome(value.codex.codexHome || '')
+    setWorkDir(value.codex.workDir || '')
+    setProxy(value.codex.proxy || '')
+    setRegion(value.region || 'beijing')
+    setEmbedding(value.embeddingModel || '')
+    setRerank(value.rerankModel || '')
   }, [value])
-  const save = (part: Part) =>
+
+  // Auto-poll while not yet connected so pasting the prompt to local Codex updates settings automatically.
+  useEffect(() => {
+    if (!value || value.configured) return
+    const timer = window.setInterval(() => status.reload(), 3000)
+    return () => window.clearInterval(timer)
+  }, [value?.configured, status.reload])
+
+  const runCodexAction = (
+    kind: 'detect' | 'codex' | 'disconnect',
+    body: Record<string, unknown>,
+    successText: (next: AssistantStatus) => string,
+  ) =>
     gate('config', '配置波西米亚', () => {
-      const body: Record<string, string> =
-        part === 'deepseek'
-          ? { model: model.trim() }
-          : part === 'dashscope'
-            ? { region, embeddingModel: embedding.trim(), rerankModel: rerank.trim() }
-            : {
-                model: model.trim(),
-                region,
-                embeddingModel: embedding.trim(),
-                rerankModel: rerank.trim(),
-              }
-      if ((part === 'deepseek' || part === 'both') && deepseekKey.trim())
-        body.deepseekKey = deepseekKey.trim()
-      if ((part === 'dashscope' || part === 'both') && dashscopeKey.trim())
-        body.dashscopeKey = dashscopeKey.trim()
-      setBusy(part)
+      setBusy(kind)
       setResult(null)
       api
         .request<AssistantStatus>('/assistant', { method: 'PUT', body: JSON.stringify(body) })
         .then((next) => {
-          setResult({
-            part,
-            ok: true,
-            text:
-              part === 'deepseek'
-                ? '已连通 DeepSeek · ' +
-                  next.model +
-                  (next.models.length ? '（账号可用 ' + next.models.length + ' 个模型）' : '')
-                : part === 'dashscope'
-                  ? '已连通百炼 · 向量模型和 rerank 都能用'
-                  : '已同时连通 DeepSeek 与百炼，现在可以开始对话',
-          })
-          if (part === 'deepseek' || part === 'both') setDeepseekKey('')
-          if (part === 'dashscope' || part === 'both') setDashscopeKey('')
+          setResult({ part: 'codex', ok: true, text: successText(next) })
+          setModel(next.model || '')
+          setEffort(next.codex.reasoningEffort || '')
+          setSandbox(next.codex.sandbox || 'workspace-write')
+          setApproval(next.codex.approvalPolicy || 'on-request')
+          setCodexPath(next.codex.path || '')
+          setCodexHome(next.codex.codexHome || '')
+          setWorkDir(next.codex.workDir || '')
+          setProxy(next.codex.proxy || '')
           status.reload()
         })
         .catch((err: unknown) =>
-          setResult({ part, ok: false, text: err instanceof Error ? err.message : '保存失败' }),
+          setResult({ part: 'codex', ok: false, text: err instanceof Error ? err.message : '保存失败' }),
         )
         .finally(() => setBusy(''))
     })
-  if (!value)
+
+  const saveBailian = () =>
+    gate('config', '配置百炼向量模型（选配）', () => {
+      const body: Record<string, unknown> = {
+        region,
+        embeddingModel: embedding.trim(),
+        rerankModel: rerank.trim(),
+      }
+      if (dashscopeKey.trim()) body.dashscopeKey = dashscopeKey.trim()
+      setBusy('dashscope')
+      setResult(null)
+      api
+        .request<AssistantStatus>('/assistant', { method: 'PUT', body: JSON.stringify(body) })
+        .then(() => {
+          setDashscopeKey('')
+          setResult({ part: 'dashscope', ok: true, text: '已连通阿里云百炼 · 向量语义检索与 Rerank 已启用' })
+          status.reload()
+        })
+        .catch((err: unknown) =>
+          setResult({ part: 'dashscope', ok: false, text: err instanceof Error ? err.message : '百炼验证失败' }),
+        )
+        .finally(() => setBusy(''))
+    })
+
+  const clearBailian = () =>
+    gate('config', '清除百炼密钥', () => {
+      setBusy('clear_bl')
+      setResult(null)
+      api
+        .request<AssistantStatus>('/assistant', {
+          method: 'PUT',
+          body: JSON.stringify({ action: 'clear_dashscope' }),
+        })
+        .then(() => {
+          setDashscopeKey('')
+          setResult({ part: 'dashscope', ok: true, text: '已清除百炼密钥，已切回内置关键词检索' })
+          status.reload()
+        })
+        .catch((err: unknown) =>
+          setResult({ part: 'dashscope', ok: false, text: err instanceof Error ? err.message : '清除失败' }),
+        )
+        .finally(() => setBusy(''))
+    })
+
+  if (!value) {
     return (
       <p className="lm-muted lm-small">
         {status.error ||
-          (status.value ? '这个监控器版本还不支持波西米亚，请升级后再配置。' : '正在读取波西米亚的设置…')}
+          (status.value ? '这个监控器版本还不支持本机 Codex 版波西米亚，请升级后再配置。' : '正在读取波西米亚的设置…')}
       </p>
     )
-  const models = value.models.length ? value.models : [value.model]
-  const bothPasted = deepseekKey.trim() !== '' && dashscopeKey.trim() !== ''
-  const note = (part: Part) =>
-    result?.part === part && (
-      <p className={result.ok ? 'lm-ai-ok' : 'lm-error'} role={result.ok ? 'status' : 'alert'}>
-        {result.text}
-      </p>
-    )
+  }
+
+  const codex = value.codex
+  const catalog: AssistantModelInfo[] = value.modelCatalog?.length
+    ? value.modelCatalog
+    : (value.models || []).map((id) => ({ id, displayName: id }))
+  const activeInfo = catalog.find((m) => m.id === model)
+  const effortChoices = activeInfo?.efforts?.length ? activeInfo.efforts : ['low', 'medium', 'high', 'xhigh']
+
+  const copyPrompt = () => {
+    void navigator.clipboard?.writeText(codex.connectPrompt || '').then(() => {
+      setCopiedPrompt(true)
+      setTimeout(() => setCopiedPrompt(false), 3000)
+    })
+  }
+
   return (
     <>
       <div className="set-card ai-set-hero" data-ready={value.configured || undefined}>
@@ -128,17 +182,17 @@ export function AssistantSettings({ open }: { open: () => void }) {
           <div className="ai-set-hero-copy">
             <b>
               {value.configured
-                ? `波西米亚已就绪 · ${value.model}`
-                : '只需 1 步：粘贴 DeepSeek API Key 即可开聊'}
+                ? `波西米亚已接入本机 Codex CLI${codex.version ? ' v' + codex.version : ''}`
+                : '将提示词粘贴给本机 Codex，即可一键接入波西米亚'}
             </b>
             <small>
               {value.configured
-                ? value.dashscopeKey
-                  ? `已开启百炼语义检索${value.docs > 0 ? `（${value.docs} 段说明）` : ''}，支持页面全屏与浮窗两种模式。`
-                  : value.sharedBy
-                    ? `当前使用 ${value.sharedBy.name} 共享的模型，按关键词查找文档。`
-                    : '当前使用内置关键词检索文档；需要更准的语义检索时再补充下方百炼密钥即可。'
-                : '阿里云百炼为可选项，不填也能正常提问、查告警和执行工具。'}
+                ? `${codex.account ? codex.account + ' · ' : ''}模型 ${value.model || 'Codex 默认'} · ${
+                    value.dashscopeKey
+                      ? `已开启百炼语义检索${value.docs > 0 ? `（${value.docs} 段说明）` : ''}`
+                      : '当前使用内置关键词检索（百炼为选配）'
+                  }`
+                : '直接复用本机 Codex 账号与完整本机进程访问能力，无需配置 DeepSeek API Key；百炼向量模型为选配项。'}
             </small>
           </div>
         </div>
@@ -153,94 +207,286 @@ export function AssistantSettings({ open }: { open: () => void }) {
         </div>
       </div>
 
-      <div className="set-card set-model" aria-label="DeepSeek">
+      {/* Primary Card: Local Codex CLI */}
+      <div className="set-card set-model" aria-label="本机 Codex CLI">
         <div className="set-row set-row-head">
           <span className="set-row-t">
             <b>
-              DeepSeek <em className="ai-qs-tag is-req">必填</em>
+              本机 Codex CLI <em className="ai-qs-tag is-req">核心引擎</em>
             </b>
-            <small>核心对话模型 · 填好即可使用</small>
+            <small>
+              通过本机 <code>codex app-server</code> 直接驱动，支持实时进程查看、终端命令、文件改动与 lgmon 交互卡片
+            </small>
           </span>
-          <State ready={value.deepseekKey} text={value.deepseekKey ? '密钥已保存' : '还没有密钥'} />
+          <State
+            ready={value.configured}
+            text={
+              value.configured
+                ? `已连通${codex.version ? ' v' + codex.version : ''}`
+                : codex.installed
+                  ? '已检测到 · 待接入'
+                  : '未接入'
+            }
+          />
         </div>
+
+        <div className="ai-set-codex-box">
+          <div className="ai-set-codex-bar">
+            <button type="button" className="set-btn primary" onClick={copyPrompt}>
+              <Glyph name={copiedPrompt ? 'check' : 'copy'} size={14} />
+              <span>
+                {copiedPrompt ? '已复制提示词，去本机 Codex 粘贴即可' : '复制接入提示词，粘贴给本机 Codex'}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="set-btn"
+              disabled={busy !== ''}
+              onClick={() =>
+                runCodexAction(
+                  'detect',
+                  { action: 'auto_detect' },
+                  (next) =>
+                    `已自动探测并连通本机 Codex CLI${next.codex.version ? ' v' + next.codex.version : ''}${
+                      next.codex.account ? ' · ' + next.codex.account : ''
+                    }`,
+                )
+              }
+            >
+              <Glyph name="bolt" size={14} />
+              <span>{busy === 'detect' ? '正在探测本机 Codex…' : '一键自动检测并接入'}</span>
+            </button>
+            <button
+              type="button"
+              className="ai-codex-peek"
+              aria-expanded={showPrompt}
+              onClick={() => setShowPrompt((v) => !v)}
+            >
+              {showPrompt ? '收起提示词' : '预览提示词'}
+            </button>
+          </div>
+          {showPrompt && <pre className="ai-codex-prompt-box">{codex.connectPrompt}</pre>}
+          {(codex.path || codex.account || codex.problem) && (
+            <div className="ai-set-codex-facts">
+              {codex.account && (
+                <span>
+                  账号：<b>{codex.account}</b>
+                </span>
+              )}
+              {codex.path && (
+                <span title={codex.path}>
+                  程序：<code>{codex.path}</code>
+                </span>
+              )}
+              {!value.configured && codex.problem && <span className="lm-error">{codex.problem}</span>}
+            </div>
+          )}
+        </div>
+
         <form
           onSubmit={(event) => {
             event.preventDefault()
-            save('deepseek')
+            runCodexAction(
+              'codex',
+              {
+                connected: true,
+                model: model.trim(),
+                reasoningEffort: effort.trim(),
+                sandbox,
+                approvalPolicy: approval,
+                codexPath: codexPath.trim(),
+                codexHome: codexHome.trim(),
+                workDir: workDir.trim(),
+                proxy: proxy.trim(),
+              },
+              (next) =>
+                `已验证并保存 Codex 配置 · 模型 ${next.model || 'Codex 默认'} · 权限 ${next.codex.sandbox}`,
+            )
           }}
         >
-          <div className="lm-field">
-            <label htmlFor="ai-set-ds-key">API Key</label>
-            <div className="ai-key-wrap">
-              <input
-                id="ai-set-ds-key"
-                className="lm-input"
-                type={showDS ? 'text' : 'password'}
-                autoComplete="off"
-                spellCheck={false}
-                value={deepseekKey}
-                onChange={(event) => setDeepseekKey(event.target.value)}
-                placeholder={value.deepseekKey ? '已保存；要换时粘贴新的' : '粘贴以 sk- 开头的密钥'}
-              />
+          <label className="lm-field">
+            默认模型
+            <select className="lm-input" value={model} onChange={(event) => setModel(event.target.value)}>
+              <option value="">跟随本机 Codex 默认模型</option>
+              {catalog.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.displayName && item.displayName !== item.id
+                    ? `${item.displayName} (${item.id})`
+                    : item.id}
+                </option>
+              ))}
+              {model && !catalog.some((m) => m.id === model) && <option value={model}>{model}</option>}
+            </select>
+          </label>
+
+          <div className="lm-field ai-set-field-full">
+            <span>推理强度（Reasoning Effort）</span>
+            <div className="ai-set-pills" role="group" aria-label="推理强度">
+              <button type="button" aria-pressed={effort === ''} onClick={() => setEffort('')}>
+                默认
+              </button>
+              {effortChoices.map((eff) => (
+                <button key={eff} type="button" aria-pressed={effort === eff} onClick={() => setEffort(eff)}>
+                  {eff}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="lm-field ai-set-field-full">
+            <span>本机执行权限（Sandbox）</span>
+            <div className="ai-set-pills" role="group" aria-label="本机执行权限">
               <button
                 type="button"
-                className="ai-key-eye"
-                aria-label={showDS ? '隐藏 DeepSeek 密钥' : '显示 DeepSeek 密钥'}
-                aria-pressed={showDS}
-                onClick={() => setShowDS((v) => !v)}
+                aria-pressed={sandbox === 'read-only'}
+                onClick={() => setSandbox('read-only')}
               >
-                <Glyph name="eye" size={15} />
+                只读查看
+              </button>
+              <button
+                type="button"
+                aria-pressed={sandbox === 'workspace-write'}
+                onClick={() => setSandbox('workspace-write')}
+              >
+                协作读写（推荐）
+              </button>
+              <button
+                type="button"
+                aria-pressed={sandbox === 'danger-full-access'}
+                onClick={() => setSandbox('danger-full-access')}
+              >
+                完全权限
               </button>
             </div>
           </div>
-          <label className="lm-field">
-            模型
-            <select className="lm-input" value={model} onChange={(event) => setModel(event.target.value)}>
-              {models.map((item) => (
-                <option key={item} value={item}>
-                  {item}
-                </option>
-              ))}
-            </select>
-          </label>
+
+          <div className="lm-field ai-set-field-full">
+            <span>敏感命令确认策略（Approval）</span>
+            <div className="ai-set-pills" role="group" aria-label="敏感命令确认策略">
+              <button
+                type="button"
+                aria-pressed={approval === 'on-request'}
+                onClick={() => setApproval('on-request')}
+              >
+                按需确认（推荐）
+              </button>
+              <button
+                type="button"
+                aria-pressed={approval === 'untrusted'}
+                onClick={() => setApproval('untrusted')}
+              >
+                非只读均确认
+              </button>
+              <button
+                type="button"
+                aria-pressed={approval === 'never'}
+                onClick={() => setApproval('never')}
+              >
+                自动放行
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="set-fold-link"
+            aria-expanded={showAdvanced}
+            onClick={() => setShowAdvanced((v) => !v)}
+          >
+            {showAdvanced ? '收起高级路径与代理设置' : '高级路径与代理设置（一般自动探测即可）'}
+          </button>
+
+          {showAdvanced && (
+            <div className="set-model-extra">
+              <label className="lm-field">
+                Codex 可执行文件路径（留空自动探测）
+                <input
+                  className="lm-input"
+                  value={codexPath}
+                  onChange={(event) => setCodexPath(event.target.value)}
+                  placeholder="留空自动优先匹配最新版 codex.exe / codex"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="lm-field">
+                CODEX_HOME 目录（留空默认 ~/.codex）
+                <input
+                  className="lm-input"
+                  value={codexHome}
+                  onChange={(event) => setCodexHome(event.target.value)}
+                  placeholder="例如 C:\Users\你的用户名\.codex"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="lm-field">
+                默认工作目录
+                <input
+                  className="lm-input"
+                  value={workDir}
+                  onChange={(event) => setWorkDir(event.target.value)}
+                  placeholder="留空默认用户主目录"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="lm-field">
+                代理地址（可选，留空继承环境变量 HTTPS_PROXY）
+                <input
+                  className="lm-input"
+                  value={proxy}
+                  onChange={(event) => setProxy(event.target.value)}
+                  placeholder="http://127.0.0.1:7890"
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+          )}
+
           <div className="set-form-foot">
-            <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">
-              在 DeepSeek 开放平台创建密钥 ↗
-            </a>
-            <button
-              className="set-btn primary"
-              disabled={busy !== '' || (!value.deepseekKey && !deepseekKey.trim())}
-            >
-              {busy === 'deepseek' ? '正在测试…' : '保存并测试'}
+            {codex.connected ? (
+              <button
+                type="button"
+                className="set-btn"
+                disabled={busy !== ''}
+                onClick={() =>
+                  runCodexAction('disconnect', { action: 'disconnect' }, () => '已断开本机 Codex 接入')
+                }
+              >
+                {busy === 'disconnect' ? '正在断开…' : '断开接入'}
+              </button>
+            ) : (
+              <span className="lm-muted lm-small">测试通过后才会写入配置</span>
+            )}
+            <button className="set-btn primary" disabled={busy !== ''}>
+              {busy === 'codex' ? '正在验证并保存…' : '保存并测试连接'}
             </button>
           </div>
-          {!value.models.length && value.deepseekKey && (
-            <p className="lm-muted lm-small" style={{ margin: 0 }}>
-              暂时读不到账号的模型列表，先用默认的 {value.model}。
+          {result?.part === 'codex' && (
+            <p className={result.ok ? 'lm-ai-ok' : 'lm-error'} role={result.ok ? 'status' : 'alert'}>
+              {result.text}
             </p>
           )}
-          {note('deepseek')}
         </form>
       </div>
 
-      <div className="set-card set-model" aria-label="百炼">
+      {/* Secondary Card: Strictly Optional Bailian Vector Model */}
+      <div className="set-card set-model" aria-label="阿里云百炼向量模型">
         <div className="set-row set-row-head">
           <span className="set-row-t">
             <b>
-              阿里云百炼 <em className="ai-qs-tag">可选</em>
+              阿里云百炼向量模型 <em className="ai-qs-tag">选配</em>
             </b>
-            <small>增强文档语义检索（向量 + rerank）；不填则自动按关键词检索</small>
+            <small>可选增强：为服务文档与使用指南提供语义向量检索 + Rerank；不配置时自动使用内置关键词检索</small>
           </span>
-          <State ready={value.dashscopeKey} text={value.dashscopeKey ? '密钥已保存' : '未配置（可选）'} />
+          <State ready={value.dashscopeKey} text={value.dashscopeKey ? '密钥已保存' : '未配置（选配）'} />
         </div>
         <form
           onSubmit={(event) => {
             event.preventDefault()
-            save('dashscope')
+            saveBailian()
           }}
         >
           <div className="lm-field">
-            <label htmlFor="ai-set-bl-key">API Key</label>
+            <label htmlFor="ai-set-bl-key">百炼 API Key（选配）</label>
             <div className="ai-key-wrap">
               <input
                 id="ai-set-bl-key"
@@ -250,7 +496,9 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 spellCheck={false}
                 value={dashscopeKey}
                 onChange={(event) => setDashscopeKey(event.target.value)}
-                placeholder={value.dashscopeKey ? '已保存；要换时粘贴新的' : '粘贴百炼控制台里的 API Key（可留空）'}
+                placeholder={
+                  value.dashscopeKey ? '已保存；要更换时粘贴新的 Key' : '可留空；需要语义检索时粘贴百炼 API Key'
+                }
               />
               <button
                 type="button"
@@ -264,21 +512,15 @@ export function AssistantSettings({ open }: { open: () => void }) {
             </div>
           </div>
           <div className="lm-field">
-            地域
+            <span>地域</span>
             <div className="lm-seg" role="group" aria-label="百炼地域">
-              <button
-                type="button"
-                title="国内站：dashscope.aliyuncs.com"
-                aria-pressed={region === 'beijing'}
-                onClick={() => setRegion('beijing')}
-              >
+              <button type="button" aria-pressed={region === 'beijing'} onClick={() => setRegion('beijing')}>
                 北京
               </button>
               <button
                 type="button"
                 aria-pressed={region === 'singapore'}
                 onClick={() => setRegion('singapore')}
-                title="国际站：dashscope-intl.aliyuncs.com"
               >
                 新加坡
               </button>
@@ -286,102 +528,70 @@ export function AssistantSettings({ open }: { open: () => void }) {
           </div>
           <button
             type="button"
-            className="set-more set-wide"
+            className="set-fold-link"
             aria-expanded={modelsShown}
-            onClick={() => setModelsShown((shown) => !shown)}
+            onClick={() => setModelsShown((v) => !v)}
           >
-            模型：{value.embeddingModel} · {value.rerankModel}（
-            {modelsShown ? '收起' : '一般不用改，点这里修改'}）
+            {modelsShown ? '收起向量与 Rerank 模型名' : '查看或修改向量模型名（一般不用改）'}
           </button>
-          <label className="lm-field" hidden={!modelsShown}>
-            向量模型
-            <input
-              className="lm-input"
-              value={embedding}
-              onChange={(event) => setEmbedding(event.target.value)}
-            />
-          </label>
-          <label className="lm-field" hidden={!modelsShown}>
-            rerank 模型
-            <input className="lm-input" value={rerank} onChange={(event) => setRerank(event.target.value)} />
-          </label>
+          {modelsShown && (
+            <div className="set-model-extra">
+              <label className="lm-field">
+                向量模型
+                <input
+                  className="lm-input"
+                  value={embedding}
+                  onChange={(event) => setEmbedding(event.target.value)}
+                  spellCheck={false}
+                />
+              </label>
+              <label className="lm-field">
+                重排模型（Rerank）
+                <input
+                  className="lm-input"
+                  value={rerank}
+                  onChange={(event) => setRerank(event.target.value)}
+                  spellCheck={false}
+                />
+              </label>
+            </div>
+          )}
           <div className="set-form-foot">
             <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noreferrer">
-              在百炼控制台创建密钥 ↗
+              阿里云百炼控制台 ↗
             </a>
-            <button
-              className="set-btn primary"
-              disabled={busy !== '' || (!value.dashscopeKey && !dashscopeKey.trim())}
-            >
-              {busy === 'dashscope' ? '正在测试…' : '保存并测试'}
-            </button>
+            <div className="ai-set-bl-acts">
+              {value.dashscopeKey && (
+                <button
+                  type="button"
+                  className="set-btn"
+                  disabled={busy !== ''}
+                  onClick={clearBailian}
+                >
+                  {busy === 'clear_bl' ? '清除中…' : '清除百炼密钥'}
+                </button>
+              )}
+              <button
+                className="set-btn primary"
+                disabled={busy !== '' || (!value.dashscopeKey && !dashscopeKey.trim())}
+              >
+                {busy === 'dashscope' ? '正在测试…' : '保存并测试'}
+              </button>
+            </div>
           </div>
-          {value.docs > 0 && (
-            <p className="lm-muted lm-small" style={{ margin: 0 }}>
-              已为 {value.docs} 段说明建好索引。
+          {result?.part === 'dashscope' && (
+            <p className={result.ok ? 'lm-ai-ok' : 'lm-error'} role={result.ok ? 'status' : 'alert'}>
+              {result.text}
             </p>
           )}
-          {note('dashscope')}
         </form>
       </div>
 
-      {(bothPasted || result?.part === 'both') && (
-        <div className="set-card ai-set-both">
-          <span>{bothPasted ? '已同时填入两把密钥，可一次完成验证与保存。' : ''}</span>
-          {bothPasted && (
-            <button
-              type="button"
-              className="set-btn primary"
-              disabled={busy !== ''}
-              onClick={() => save('both')}
-            >
-              {busy === 'both' ? '正在同时测试…' : '一次保存并测试两项'}
-            </button>
-          )}
-          {note('both')}
-        </div>
-      )}
-
-      {value.sharedBy && (
-        <p className="ai-shared-note">
-          <Avatar value={value.sharedBy.avatar} seed={value.sharedBy.name} size={22} />
-          现在用的是 {value.sharedBy.name} 共享的模型（{value.sharedBy.model}）。配好自己的密钥后改用自己的。
-        </p>
-      )}
       <KnowledgeSettings />
-      <ShareSettings own={value.deepseekKey} />
-      <AgentCard
-        quiet
-        status={false}
-        title="让 Agent 帮我配置"
-        lead="它会告诉你去哪里创建密钥，你发给它后由它保存并测试。密钥只在保存时经过，不会被读出来。"
-        text={setup + assistantPrompt}
-      />
-      <Group title="其他方式">
-        <Row title="在命令行里配置" hint="在这台电脑的 PowerShell 里运行，按提示粘贴密钥，输入不显示。">
-          <button
-            className="set-btn"
-            aria-expanded={commandShown}
-            onClick={() => setCommandShown((shown) => !shown)}
-          >
-            {commandShown ? '收起命令' : '显示命令'}
-          </button>
-        </Row>
-        <div className="set-code" hidden={!commandShown}>
-          <code>{value.setup}</code>
-          <CopyButton text={value.setup} />
-        </div>
-        <Row
-          title={value.configured ? '问波西米亚' : '打开波西米亚'}
-          hint={value.configured ? '已就绪，按 Ctrl J 开浮窗，或进入全屏对话页。' : '粘贴 DeepSeek API Key 后就能提问。'}
-        >
-          <a className="set-btn" href="#/assistant">
-            页面模式
-          </a>
-          <button className="set-btn" onClick={open}>
-            <BohemiaMark size={16} />
-            打开
-          </button>
+
+      <Group title="命令行接入" note="也可以直接在本机终端运行下面这条命令完成 Codex 绑定与状态验证。">
+        <Row title="终端接入命令" hint="自动探测本机 Codex 路径、登录态与代理并写入配置">
+          <CopyBox text={codex.connectCommand || value.setup} />
         </Row>
       </Group>
     </>

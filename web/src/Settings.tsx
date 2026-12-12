@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { askAccess, scopeName, useGate } from './access'
 import {
   ACCENT_PRESETS,
@@ -449,9 +449,12 @@ export function Settings({
     access: { label: t('paneAccess'), lead: t('paneAccessLead') },
   }
   const pane = panes.find((item) => item.id === section) || panes[0]
-  // Each group starts at the top, like a page of its own.
+  const navRef = useRef<HTMLElement>(null)
+  // Each group starts at the top, like a page of its own; keep active mobile tab scrolled into view.
   useEffect(() => {
     window.scrollTo?.({ top: 0 })
+    const active = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]')
+    active?.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }, [pane.id])
   return (
     <div className="lm-page lm-settings">
@@ -461,7 +464,7 @@ export function Settings({
         </div>
       </header>
       <div className="set-layout">
-        <nav className="set-nav" aria-label="设置分组">
+        <nav className="set-nav" ref={navRef} aria-label="设置分组">
           {panes.map((item) => (
             <a
               key={item.id}

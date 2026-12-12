@@ -631,14 +631,14 @@ test('synced cloud device board header and full-page Bohemia workspace lay out c
   expect(headerGeom.freshRightOfMeta).toBe(true)
   expect(headerGeom.osAligned).toBe(true)
 
-  // Full-page Bohemia workspace (#/assistant) with inline 1-step DeepSeek API key setup.
+  // Full-page Bohemia workspace (#/assistant) with local Codex CLI prompt-paste onboarding.
   await page.goto('/#/assistant')
   await expect(page.locator('.ai-workspace')).toBeVisible()
   await expect(page.getByRole('complementary', { name: '最近的对话' })).toBeVisible()
-  await expect(page.getByLabel(/DeepSeek API Key/)).toBeVisible()
-  await expect(page.getByRole('button', { name: '验证并开始对话' })).toBeVisible()
+  await expect(page.getByRole('button', { name: /复制接入提示词，粘贴给本机 Codex/ })).toBeVisible()
+  await expect(page.getByRole('button', { name: /一键自动检测并接入/ })).toBeVisible()
   await expect(page.getByRole('button', { name: '收为浮窗' })).toBeVisible()
-  // Unconfigured setup card stays scrolled to the top so the DeepSeek API key input is immediately visible.
+  // Unconfigured onboarding card stays scrolled to the top so the primary Codex connect CTA is immediately visible.
   const scrollTop = await page.evaluate(() => document.querySelector('.ai-workspace .ai-scroll')?.scrollTop ?? -1)
   expect(scrollTop).toBe(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

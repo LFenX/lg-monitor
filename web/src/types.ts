@@ -589,12 +589,40 @@ export type BoardTemplate = {
   layout: { type: string; width: number }[]
   example: string
 }
+export type AssistantModelInfo = {
+  id: string
+  displayName?: string
+  description?: string
+  defaultEffort?: string
+  efforts?: string[]
+  isDefault?: boolean
+}
+export type CodexStatus = {
+  connected: boolean
+  installed: boolean
+  loggedIn: boolean
+  authMode?: string
+  account?: string
+  version?: string
+  path?: string
+  codexHome?: string
+  workDir?: string
+  sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
+  approvalPolicy: 'on-request' | 'untrusted' | 'never'
+  reasoningEffort?: string
+  proxy?: string
+  connectPrompt: string
+  connectCommand: string
+  problem?: string
+}
 export type AssistantStatus = {
   name: string
+  engine?: string
   configured: boolean
-  deepseekKey: boolean
+  codex: CodexStatus
   model: string
   models: string[]
+  modelCatalog?: AssistantModelInfo[]
   dashscopeKey: boolean
   region: 'beijing' | 'singapore'
   embeddingModel: string
@@ -602,8 +630,6 @@ export type AssistantStatus = {
   docs: number
   problem?: string
   setup: string
-  /* A colleague's model in use here, when this computer has no DeepSeek key of its own. */
-  sharedBy?: { name: string; avatar?: string; model: string }
 }
 /* This computer's account: the nickname and avatar other people see instead of the computer's name. */
 export type Profile = { nickname: string; avatar: string; createdAt: number; updatedAt: number }

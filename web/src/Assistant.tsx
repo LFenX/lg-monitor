@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { edges, useFrame } from './assistant-window'
 import { suggestions } from './assistant-suggest'
 import { dropChat, keepChat, newChatID, readChats } from './assistant-history'
@@ -10,310 +10,369 @@ import type { Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useGate } from './access'
 import { APIError, readEvents } from './api'
-import { assistantPrompt } from './AssistantSettings'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
-import { Avatar } from './avatar'
 import { CopyBox } from './kit'
-import { AgentCard } from './AgentCard'
-import { useAgentSetup } from './parts'
 import { useApp, useResource } from './state'
-import type { AssistantStatus } from './types'
+import type { AssistantModelInfo, AssistantStatus } from './types'
 import { Icon } from './ui'
+import { AgentTimeline, ApprovalCard, UsageTelemetry } from './AssistantTimeline'
+import { compactTurnForStorage, normalizeTurn } from './assistant-types'
+import type {
+  Ask,
+  Change,
+  CommandItem,
+  CommentaryItem,
+  FileChangeItem,
+  PlanItem,
+  ReasoningItem,
+  TimelineItem,
+  TokenUsage,
+  ToolItem,
+  Turn,
+  WidgetPayload,
+} from './assistant-types'
 import './assistant.css'
-
-type Step = {
-  id: string
-  label: string
-  detail?: string
-  state: 'running' | 'done' | 'failed' | 'declined'
-  change?: boolean
-}
-type Change = { id: string; label: string; subject?: string; href?: string }
-type Ask = {
-  id: string
-  label: string
-  subject?: string
-  consequence?: string
-  state: 'waiting' | 'sending' | 'approved' | 'declined' | 'expired'
-  problem?: string
-}
-type Turn = {
-  question: string
-  answer: string
-  steps: Step[]
-  changes: Change[]
-  asks: Ask[]
-  error?: string
-  at: number
-  ms?: number
-}
 
 const storageKey = 'lgmon-assistant-turns'
 const chatKey = 'lgmon-assistant-chat'
+const threadKey = 'lgmon-assistant-thread'
 
-/* Streamlined inline key setup: paste DeepSeek key directly and start chatting; 百炼 is optional. */
-function SetupCard({
+type SlashCommand = {
+  cmd: string
+  labelZh: string
+  labelEn: string
+  promptZh: string
+  promptEn: string
+}
+
+const SLASH_COMMANDS: SlashCommand[] = [
+  {
+    cmd: '/ps',
+    labelZh: '实时高占用进程与端口（进程卡片）',
+    labelEn: 'Top live processes & ports widget',
+    promptZh: '查看这台电脑当前 CPU 和内存占用最高的前 12 个进程及监听端口，并输出进程可视化卡片。',
+    promptEn: 'Inspect the top 12 CPU/memory processes and listening ports on this machine and render a process widget.',
+  },
+  {
+    cmd: '/ports',
+    labelZh: '扫描监听端口并识别未监控服务',
+    labelEn: 'Scan listening ports & unmonitored services',
+    promptZh: '扫描本机所有监听端口，找出还没有加入 lgmon 监控的服务并给出推荐监控项。',
+    promptEn: 'Scan all listening ports on this machine and highlight services not yet monitored in lgmon.',
+  },
+  {
+    cmd: '/health',
+    labelZh: '所有已监控服务健康体检',
+    labelEn: 'Health summary of all monitored services',
+    promptZh: '检查 lgmon 中所有已监控服务的实时健康状况、可用率与异常原因。',
+    promptEn: 'Check live health, uptime, and any issues across all monitored services.',
+  },
+  {
+    cmd: '/alerts',
+    labelZh: '当前触发告警与快捷处置卡',
+    labelEn: 'Firing alerts with triage actions',
+    promptZh: '列出当前触发中的告警，分析可能根因，并提供快捷确认/静音处置卡片。',
+    promptEn: 'List firing alerts, analyze probable root causes, and show an alert triage widget.',
+  },
+  {
+    cmd: '/devices',
+    labelZh: '设备 CPU / 内存 / 磁盘遥测',
+    labelEn: 'Device CPU / memory / disk telemetry',
+    promptZh: '查看本机及各采集设备的 CPU、内存、Swap 和磁盘使用率，检查是否存在瓶颈。',
+    promptEn: 'Inspect CPU, memory, swap, and disk telemetry across devices and flag bottlenecks.',
+  },
+  {
+    cmd: '/add',
+    labelZh: '发现本机服务并添加监控',
+    labelEn: 'Discover local service and add monitor',
+    promptZh: '请先探索这台电脑上正在监听的端口和进程，列出尚未监控的服务，等我确认或帮你挑选后直接调用 add_monitor 添加监控。',
+    promptEn: 'Explore listening ports and processes on this computer, list unmonitored services, and help add them via add_monitor.',
+  },
+]
+
+const SANDBOX_OPTIONS: {
+  id: 'read-only' | 'workspace-write' | 'danger-full-access'
+  zh: string
+  en: string
+  hintZh: string
+  hintEn: string
+}[] = [
+  {
+    id: 'read-only',
+    zh: '只读',
+    en: 'Read-only',
+    hintZh: '只查看进程、文件与监控数据，不改写本机文件',
+    hintEn: 'Inspect processes, files, and monitors without editing local files',
+  },
+  {
+    id: 'workspace-write',
+    zh: '协作',
+    en: 'Workspace',
+    hintZh: '默认档位：可读进程与工作区读写，敏感命令先确认',
+    hintEn: 'Default: inspect processes and write workspace with approvals',
+  },
+  {
+    id: 'danger-full-access',
+    zh: '完全权限',
+    en: 'Full access',
+    hintZh: '允许完整本机系统访问（仍遵守危险操作确认策略）',
+    hintEn: 'Full local system access (destructive operations still respect approval policy)',
+  },
+]
+
+/*
+ * Codex CLI Prompt-Paste Onboarding:
+ * The primary flow is copying the tailored prompt and pasting it to the user's local Codex CLI,
+ * which binds itself to Bohemia automatically. A 1-click Auto-Detect button is also offered.
+ */
+function CodexConnectCard({
   status,
   close,
   onSaved,
+  onPoll,
 }: {
   status: AssistantStatus
   close: () => void
   onSaved: () => void
+  onPoll: () => void
 }) {
   const { api, guest } = useApp()
-  const { lang, t } = useI18n()
+  const { lang } = useI18n()
   const en = lang === 'en'
   const gate = useGate()
-  const setup = useAgentSetup('all')
-  const [deepseekKey, setDeepseekKey] = useState('')
-  const [dashscopeKey, setDashscopeKey] = useState('')
-  const [region, setRegion] = useState<'beijing' | 'singapore'>(status.region || 'beijing')
-  const [showMore, setShowMore] = useState(status.deepseekKey && !status.dashscopeKey)
-  const [showDS, setShowDS] = useState(false)
-  const [showBL, setShowBL] = useState(false)
-  const [saving, setSaving] = useState(false)
+  const [copiedPrompt, setCopiedPrompt] = useState(false)
+  const [showPrompt, setShowPrompt] = useState(false)
+  const [showManual, setShowManual] = useState(false)
+  const [detecting, setDetecting] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
 
-  const submitQuick = () => {
-    const ds = deepseekKey.trim()
-    const bl = dashscopeKey.trim()
-    if (!ds && !bl) return
-    gate('config', '配置波西米亚', () => {
-      const body: Record<string, string> = {}
-      if (ds) body.deepseekKey = ds
-      if (bl) {
-        body.dashscopeKey = bl
-        body.region = region
-      }
-      setSaving(true)
+  const codex = status.codex
+
+  // Poll silently every 3s while onboarding is open so pasting the prompt in local Codex unlocks Bohemia automatically.
+  useEffect(() => {
+    if (guest) return
+    const timer = window.setInterval(() => onPoll(), 3000)
+    return () => window.clearInterval(timer)
+  }, [guest, onPoll])
+
+  const copyPrompt = () => {
+    const prompt = codex?.connectPrompt || ''
+    if (!prompt) return
+    void navigator.clipboard?.writeText(prompt).then(() => {
+      setCopiedPrompt(true)
+      setFeedback({
+        ok: true,
+        text: en
+          ? 'Prompt copied! Paste it into your local Codex CLI — this page unlocks automatically once connected.'
+          : '接入提示词已复制！请直接粘贴发给本机 Codex，接入完成后本页会自动解锁。',
+      })
+      setTimeout(() => setCopiedPrompt(false), 3500)
+    })
+  }
+
+  const autoDetect = () =>
+    gate('config', '接入本机 Codex CLI', () => {
+      setDetecting(true)
       setFeedback(null)
       api
-        .request<AssistantStatus>('/assistant', { method: 'PUT', body: JSON.stringify(body) })
-        .then(() => {
-          setDeepseekKey('')
-          setDashscopeKey('')
+        .request<AssistantStatus>('/assistant', {
+          method: 'PUT',
+          body: JSON.stringify({ action: 'auto_detect' }),
+        })
+        .then((next) => {
           setFeedback({
             ok: true,
-            text: en ? 'Connected and ready to chat.' : '已验证并保存，可以开始对话了。',
+            text: en
+              ? `Connected local Codex ${next.codex?.version || ''} — ready to chat.`
+              : `已自动接入本机 Codex CLI${next.codex?.version ? ' v' + next.codex.version : ''}，可以开始对话了！`,
           })
           onSaved()
         })
         .catch((err: unknown) =>
           setFeedback({
             ok: false,
-            text: err instanceof Error ? err.message : en ? 'Save failed' : '保存失败，请检查密钥',
+            text:
+              err instanceof Error
+                ? err.message
+                : en
+                  ? 'Could not auto-detect Codex CLI. Paste the prompt to local Codex instead.'
+                  : '自动探测未就绪，建议直接复制上方提示词粘贴给本机 Codex 完成接入。',
           }),
         )
-        .finally(() => setSaving(false))
+        .finally(() => setDetecting(false))
     })
+
+  if (guest) {
+    return (
+      <div className="ai-hello ai-hello-setup">
+        <span className="ai-hello-mark">
+          <BohemiaMark size={48} />
+        </span>
+        <h2>{en ? 'Owner-only local Codex assistant' : '波西米亚仅限本机负责人使用'}</h2>
+        <p>
+          {en
+            ? 'Bohemia runs directly on the host machine’s local Codex CLI with process & shell access, so it is disabled for read-only LAN guests.'
+            : '波西米亚直接驱动本机 Codex CLI 并具备本机进程访问能力，为保障主机安全，内网只读访客无法调用。'}
+        </p>
+      </div>
+    )
   }
 
   return (
-    <div className="ai-hello ai-hello-setup">
+    <div className="ai-hello ai-hello-setup ai-codex-onboard">
       <span className="ai-hello-mark">
-        <BohemiaMark size={48} />
+        <BohemiaMark size={46} />
       </span>
-      <h2>{t('aiSetupTitle')}</h2>
+      <h2>{en ? 'Connect Bohemia to your local Codex CLI' : '接入本机 Codex CLI，解锁完整编码助手'}</h2>
       <p>
         {en
-          ? 'Paste your DeepSeek API key to start chatting immediately. Alibaba Bailian is optional for semantic doc search.'
-          : '只需粘贴 DeepSeek 的 API Key 即可立刻开聊；阿里云百炼为可选项，用于增强文档语义检索。'}
+          ? 'Paste the prompt below into your local Codex CLI. Bohemia will inherit your local Codex session, real process inspection, shell execution, and lgmon interactive tools.'
+          : '把下面这段接入提示词直接粘贴给本机 Codex，即可在 lgmon 里获得与本机 Codex 完全一致的进程访问、命令执行与交互式监控卡片体验。'}
       </p>
 
-      {!guest && (
-        <form
-          className="ai-quick-setup"
-          aria-label={en ? 'Quick API key setup' : '快速填入密钥'}
-          onSubmit={(event) => {
-            event.preventDefault()
-            submitQuick()
-          }}
-        >
-          {!status.deepseekKey && (
-            <div className="ai-qs-field">
-              <div className="ai-qs-head">
-                <label htmlFor="ai-qs-ds">
-                  DeepSeek API Key <em className="ai-qs-tag is-req">{en ? 'Required' : '必填'}</em>
-                </label>
-                <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">
-                  {en ? 'Get key ↗' : '去获取密钥 ↗'}
-                </a>
-              </div>
-              <div className="ai-key-wrap">
-                <input
-                  id="ai-qs-ds"
-                  className="lm-input"
-                  type={showDS ? 'text' : 'password'}
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={deepseekKey}
-                  onChange={(event) => setDeepseekKey(event.target.value)}
-                  placeholder={en ? 'Paste sk-... key' : '粘贴以 sk- 开头的 DeepSeek API Key'}
-                />
-                <button
-                  type="button"
-                  className="ai-key-eye"
-                  aria-label={showDS ? (en ? 'Hide key' : '隐藏密钥') : en ? 'Show key' : '显示密钥'}
-                  aria-pressed={showDS}
-                  onClick={() => setShowDS((v) => !v)}
-                >
-                  <Glyph name="eye" size={15} />
-                </button>
-              </div>
-            </div>
-          )}
-
-          {!status.dashscopeKey && (
-            <div className="ai-qs-opt">
-              {!status.deepseekKey && (
-                <button
-                  type="button"
-                  className="ai-qs-toggle"
-                  aria-expanded={showMore}
-                  onClick={() => setShowMore((v) => !v)}
-                >
-                  <Glyph name="chevron" size={12} />
-                  <span>
-                    {en
-                      ? 'Optional: add Bailian key for vector doc search'
-                      : '可选：同时填写阿里云百炼密钥（增强文档语义检索）'}
-                  </span>
-                </button>
-              )}
-              {showMore && (
-                <div className="ai-qs-field">
-                  <div className="ai-qs-head">
-                    <label htmlFor="ai-qs-bl">
-                      {en ? 'Bailian API Key' : '阿里云百炼 API Key'}{' '}
-                      <em className="ai-qs-tag">{en ? 'Optional' : '可选'}</em>
-                    </label>
-                    <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noreferrer">
-                      {en ? 'Get key ↗' : '去获取密钥 ↗'}
-                    </a>
-                  </div>
-                  <div className="ai-key-wrap">
-                    <input
-                      id="ai-qs-bl"
-                      className="lm-input"
-                      type={showBL ? 'text' : 'password'}
-                      autoComplete="off"
-                      spellCheck={false}
-                      value={dashscopeKey}
-                      onChange={(event) => setDashscopeKey(event.target.value)}
-                      placeholder={en ? 'Paste DashScope API Key' : '粘贴百炼控制台的 API Key（可留空）'}
-                    />
-                    <button
-                      type="button"
-                      className="ai-key-eye"
-                      aria-label={showBL ? (en ? 'Hide key' : '隐藏密钥') : en ? 'Show key' : '显示密钥'}
-                      aria-pressed={showBL}
-                      onClick={() => setShowBL((v) => !v)}
-                    >
-                      <Glyph name="eye" size={15} />
-                    </button>
-                  </div>
-                  <div className="ai-qs-region">
-                    <span>{en ? 'Region' : '地域'}</span>
-                    <div className="lm-seg" role="group" aria-label={en ? 'Bailian region' : '百炼地域'}>
-                      <button
-                        type="button"
-                        aria-pressed={region === 'beijing'}
-                        onClick={() => setRegion('beijing')}
-                      >
-                        {en ? 'Beijing' : '北京'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={region === 'singapore'}
-                        onClick={() => setRegion('singapore')}
-                      >
-                        {en ? 'Singapore' : '新加坡'}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {feedback && (
-            <p className={feedback.ok ? 'lm-ai-ok' : 'lm-error'} role={feedback.ok ? 'status' : 'alert'}>
-              {feedback.text}
-            </p>
-          )}
-
-          <button
-            type="submit"
-            className="ai-qs-submit"
-            disabled={saving || (!deepseekKey.trim() && !dashscopeKey.trim())}
-          >
-            {saving
-              ? en
-                ? 'Testing & saving…'
-                : '正在验证并保存…'
-              : en
-                ? 'Verify & Start Chatting'
-                : '验证并开始对话'}
-          </button>
-        </form>
-      )}
-
-      <ol className="ai-setup">
-        <li data-done={status.deepseekKey || undefined}>
-          <b>{t('aiDeepseekKey')}</b>
+      <ol className="ai-codex-steps" aria-label={en ? 'Connection status' : '本机 Codex 检测进度'}>
+        <li data-done={codex?.installed || undefined}>
+          <b>{en ? 'Local Codex CLI' : '本机 Codex CLI'}</b>
           <span>
-            {status.deepseekKey ? t('aiKeySaved') : `${t('aiDeepseekHint')} · ${en ? 'Required' : '必填'}`}
+            {codex?.installed
+              ? `${en ? 'Detected' : '已检测到'}${codex.version ? ' v' + codex.version : ''}`
+              : en
+                ? 'Waiting for local Codex'
+                : '尚未自动发现（可由本机 Codex 自动上报）'}
           </span>
         </li>
-        <li data-done={status.dashscopeKey || undefined}>
-          <b>{t('aiDashscopeKey')}</b>
+        <li data-done={codex?.loggedIn || undefined}>
+          <b>{en ? 'Codex Login' : 'Codex 账号登录'}</b>
           <span>
-            {status.dashscopeKey ? t('aiKeySaved') : `${t('aiDashscopeHint')} · ${en ? 'Optional' : '可选'}`}
+            {codex?.loggedIn
+              ? codex.account || (en ? 'Signed in' : '已登录')
+              : en
+                ? 'Run codex login if needed'
+                : '等待本机 Codex 登录态'}
+          </span>
+        </li>
+        <li data-done={codex?.connected || undefined} data-waiting={!codex?.connected || undefined}>
+          <b>{en ? 'Bind to Bohemia' : '绑定到波西米亚'}</b>
+          <span>
+            {codex?.connected
+              ? en
+                ? 'Bound'
+                : '已绑定'
+              : en
+                ? 'Listening for connection…'
+                : '等待粘贴提示词或一键接入…'}
           </span>
         </li>
       </ol>
-      {/* The panel would cover the form it points to, so it steps aside. */}
-      <a className="ai-resume is-subtle" href="#/settings/assistant" onClick={close}>
-        <Icon name="settings" size={15} />
-        <span className="ai-resume-t">
-          <b>{t('aiGoSettings')}</b>
-        </span>
-        <small>{t('aiSettingsPath')}</small>
-      </a>
-      <AgentCard
-        quiet
-        art={false}
-        status={false}
-        title={t('aiSetupAgentTitle')}
-        lead={t('aiSetupAgentLead')}
-        text={setup + assistantPrompt}
-      />
-      <p className="ai-or">{t('aiSetupPsOr')}</p>
-      <CopyBox text={status.setup} />
+
+      <div className="ai-codex-hero" role="region" aria-label={en ? 'Paste prompt to Codex' : '粘贴提示词给本机 Codex'}>
+        <div className="ai-codex-hero-head">
+          <span className="ai-codex-badge">
+            <Glyph name="sparkle" size={12} />
+            {en ? 'Recommended · 1-step setup' : '推荐方式 · 粘贴即接入'}
+          </span>
+          <button
+            type="button"
+            className="ai-codex-peek"
+            aria-expanded={showPrompt}
+            onClick={() => setShowPrompt((v) => !v)}
+          >
+            {showPrompt ? (en ? 'Hide prompt' : '收起提示词') : en ? 'Preview prompt' : '查看提示词'}
+          </button>
+        </div>
+
+        <p className="ai-codex-hero-desc">
+          {en
+            ? 'Copy this prompt and send it to your local Codex CLI (terminal or Codex Desktop). It will detect your exact binary, CODEX_HOME, and bind lgmon automatically.'
+            : '点击复制后，直接粘贴发给你本机的 Codex（终端或桌面端）。它会自动定位当前生效的 Codex 路径与配置目录并完成绑定，无需手动填写任何 API Key。'}
+        </p>
+
+        {showPrompt && (
+          <pre className="ai-codex-prompt-box">{codex?.connectPrompt || status.setup}</pre>
+        )}
+
+        <div className="ai-codex-actions">
+          <button type="button" className="ai-qs-submit ai-codex-copy-btn" onClick={copyPrompt}>
+            <Glyph name={copiedPrompt ? 'check' : 'copy'} size={15} />
+            <span>
+              {copiedPrompt
+                ? en
+                  ? 'Copied! Paste to your local Codex'
+                  : '已复制！去本机 Codex 粘贴发送即可'
+                : en
+                  ? 'Copy prompt for local Codex'
+                  : '复制接入提示词，粘贴给本机 Codex'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="ai-codex-auto-btn"
+            disabled={detecting}
+            onClick={autoDetect}
+          >
+            <Glyph name="bolt" size={14} />
+            <span>
+              {detecting
+                ? en
+                  ? 'Detecting local Codex…'
+                  : '正在探测本机 Codex…'
+                : en
+                  ? 'Or auto-detect & connect now'
+                  : '或直接一键自动检测并接入'}
+            </span>
+          </button>
+        </div>
+
+        {feedback && (
+          <p className={feedback.ok ? 'lm-ai-ok' : 'lm-error'} role={feedback.ok ? 'status' : 'alert'}>
+            {feedback.text}
+          </p>
+        )}
+      </div>
+
+      <p className="ai-codex-opt-note">
+        {en
+          ? 'No DeepSeek key required. Alibaba Bailian vector search is strictly optional (built-in keyword search works out of the box).'
+          : '已移除 DeepSeek 链路，无需云端 API Key；阿里云百炼向量模型为选配，不配置也能正常对话和访问本机进程。'}
+      </p>
+
+      <div className="ai-codex-more">
+        <button
+          type="button"
+          className="ai-qs-toggle"
+          aria-expanded={showManual}
+          onClick={() => setShowManual((v) => !v)}
+        >
+          <Glyph name="chevron" size={12} />
+          <span>{en ? 'Manual terminal command & advanced settings' : '手动终端命令或高级路径设置'}</span>
+        </button>
+        {showManual && (
+          <div className="ai-codex-manual">
+            <CopyBox text={codex?.connectCommand || status.setup} />
+            <a className="ai-resume is-subtle" href="#/settings/assistant" onClick={close}>
+              <Icon name="settings" size={15} />
+              <span className="ai-resume-t">
+                <b>{en ? 'Open Bohemia Settings' : '前往设置 → 波西米亚'}</b>
+              </span>
+              <small>{en ? 'Paths, sandbox & optional Bailian' : '路径、权限与选配百炼'}</small>
+            </a>
+          </div>
+        )}
+      </div>
     </div>
   )
 }
 
 /* Turns read back from storage, with whatever was still waiting at the time closed off. */
 function restored(value: unknown): Turn[] {
-  return Array.isArray(value)
-    ? value
-        .filter((item) => item && typeof item.question === 'string' && typeof item.answer === 'string')
-        .map((item) => ({
-          ...item,
-          steps: Array.isArray(item.steps) ? item.steps : [],
-          changes: Array.isArray(item.changes) ? item.changes : [],
-          // A card still waiting when the page closed can no longer be answered.
-          asks: (Array.isArray(item.asks) ? item.asks : []).map((ask: Ask) =>
-            ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' } : ask,
-          ),
-          at: item.at || 0,
-        }))
-        .slice(-30)
-    : []
+  if (!Array.isArray(value)) return []
+  return value
+    .map(normalizeTurn)
+    .filter((item): item is Turn => item !== null)
+    .slice(-30)
 }
 
 function restore(): Turn[] {
@@ -334,6 +393,14 @@ function currentChat() {
   return newChatID()
 }
 
+function currentThread() {
+  try {
+    return sessionStorage.getItem(threadKey) || ''
+  } catch {
+    return ''
+  }
+}
+
 function when(at: number, lang: 'zh' | 'en', t: ReturnType<typeof useI18n>['t']) {
   const locale = lang === 'en' ? 'en-US' : 'zh-CN'
   const date = new Date(at),
@@ -345,7 +412,6 @@ function when(at: number, lang: 'zh' | 'en', t: ReturnType<typeof useI18n>['t'])
   return date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' }) + ' ' + time
 }
 
-/* The last conversations, newest first; one click picks one up where it stopped. */
 function History({
   chats,
   current,
@@ -399,10 +465,6 @@ function History({
   )
 }
 
-/*
- * Defined once: components made anew on each render are new element types to React, which then rebuilds every
- * table and link of the answer whenever the panel renders, while text streams in and after.
- */
 const markdown: Components = {
   a: ({ href, children }) => {
     const inside = typeof href === 'string' && href.startsWith('#/')
@@ -443,134 +505,6 @@ function clock(at: number) {
     : ''
 }
 
-function seconds(ms: number, t: ReturnType<typeof useI18n>['t']) {
-  const n = ms < 10_000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000))
-  return t('aiSec', { n })
-}
-
-/* While it works: one line per step, the current one shimmering. Afterwards: one quiet line that opens. */
-function Steps({ turn, live }: { turn: Turn; live: boolean }) {
-  const { t } = useI18n()
-  const [open, setOpen] = useState(false)
-  if (!turn.steps.length) {
-    return live && !turn.answer ? (
-      <div className="ai-trace">
-        <div className="ai-tr now">
-          <BohemiaMark size={14} think />
-          <span className="ai-shimmer">
-            {turn.asks.some((ask) => ask.state === 'waiting') ? t('aiWaitingConfirm') : t('aiThinking')}
-          </span>
-        </div>
-      </div>
-    ) : null
-  }
-  const line = (step: Step) => (
-    <div className="ai-tr" key={step.id} data-state={step.state}>
-      <Icon
-        name={
-          step.state === 'failed' || step.state === 'declined'
-            ? 'alert'
-            : step.state === 'running'
-              ? 'search'
-              : 'check'
-        }
-        size={13}
-      />
-      <span className={step.state === 'running' ? 'ai-shimmer' : undefined}>
-        {step.state === 'declined'
-          ? t('aiDeclinedPrefix')
-          : step.state === 'failed'
-            ? t('aiFailedPrefix')
-            : ''}
-        {step.label}
-        {step.detail && <q>{step.detail}</q>}
-      </span>
-    </div>
-  )
-  if (live) return <div className="ai-trace">{turn.steps.map(line)}</div>
-  const looked = turn.steps.filter((step) => !step.change).length
-  const changed = turn.steps.filter((step) => step.change && step.state === 'done').length
-  // A step that failed is said on the folded line, not only inside it; a declined one has its own card.
-  const missed = turn.steps.filter((step) => step.state === 'failed').length
-  const summary = [
-    looked ? t('aiCheckedCount', { count: looked }) : '',
-    changed ? t('aiChangedCount', { count: changed }) : '',
-    missed ? t('aiFailedCount', { count: missed }) : '',
-    turn.ms ? seconds(turn.ms, t) : '',
-  ].filter(Boolean)
-  return (
-    <div className={'ai-fold' + (open ? ' open' : '')} data-warn={missed || undefined}>
-      <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open}>
-        <Icon name="sparkles" size={13} />
-        <span>
-          {summary.map((part, index) => (
-            <Fragment key={part}>
-              {index > 0 && <i aria-hidden="true">·</i>}
-              {part}
-            </Fragment>
-          ))}
-        </span>
-        <Icon name="chevron" size={13} />
-      </button>
-      {open && <div className="ai-trace">{turn.steps.map(line)}</div>}
-    </div>
-  )
-}
-
-/* A step that deletes, revokes or reaches outside: the person decides here. */
-function AskCard({ ask, answer }: { ask: Ask; answer: (approve: boolean) => void }) {
-  const { t } = useI18n()
-  const settled = ask.state === 'approved' || ask.state === 'declined' || ask.state === 'expired'
-  return (
-    <div
-      className="ai-ask"
-      data-state={ask.state}
-      role="group"
-      aria-label={t('aiConfirmNeeded', { label: ask.label })}
-    >
-      <div className="ai-ask-h">
-        <span className="ai-ask-ic">
-          <Icon name={ask.label.startsWith('删除') ? 'trash' : 'shield'} size={15} />
-        </span>
-        <span>
-          <b>{ask.label}</b>
-          {ask.subject && <q>{ask.subject}</q>}
-        </span>
-      </div>
-      {ask.consequence && <p>{ask.consequence}</p>}
-      {ask.problem && <p className="ai-ask-problem">{ask.problem}</p>}
-      {settled ? (
-        <div className="ai-ask-done">
-          {ask.state === 'approved'
-            ? t('aiConfirmed')
-            : ask.state === 'declined'
-              ? t('aiDeclined')
-              : t('aiExpired')}
-        </div>
-      ) : (
-        <div className="ai-ask-b">
-          <button
-            type="button"
-            className="ai-ask-no"
-            disabled={ask.state === 'sending'}
-            onClick={() => answer(false)}
-          >
-            {t('cancel')}
-          </button>
-          <button
-            type="button"
-            className="ai-ask-yes"
-            disabled={ask.state === 'sending'}
-            onClick={() => answer(true)}
-          >
-            {t('aiConfirmAction', { label: ask.label })}
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
 function Changes({ changes }: { changes: Change[] }) {
   if (!changes.length) return null
   return (
@@ -602,6 +536,23 @@ function Changes({ changes }: { changes: Change[] }) {
   )
 }
 
+/* Upsert a TimelineItem in place by (kind, id) while preserving chronological order. */
+function upsertItem<T extends TimelineItem>(
+  items: TimelineItem[],
+  kind: T['kind'],
+  id: string,
+  updater: (prev: T | undefined) => T,
+): TimelineItem[] {
+  const next = [...items]
+  const idx = next.findIndex((it) => it.kind === kind && it.id === id)
+  if (idx >= 0) {
+    next[idx] = updater(next[idx] as T)
+  } else {
+    next.push(updater(undefined))
+  }
+  return next
+}
+
 export function Assistant({
   close,
   mode = 'panel',
@@ -617,54 +568,86 @@ export function Assistant({
   const en = lang === 'en'
   const frame = useFrame()
   const [wsSideOpen, setWsSideOpen] = useState(false)
-  // Starters are chosen when the panel opens and on "换一批"; they do not reshuffle while someone reads them.
   const [round, setRound] = useState(0)
   const starters = useMemo(
     () => suggestions({ monitors, boardList, lan, remoteBoards, page: location.hash || '#/', lang, guest }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [round, monitors.length > 0, lang, guest],
   )
-  // Re-read on every snapshot refresh, so a key saved from the terminal shows up without reloading.
   const status = useResource(
     (signal) => api.request<AssistantStatus>('/assistant', { signal }),
     [api, version],
   )
   const [turns, setTurns] = useState<Turn[]>(restore),
     [chat, setChat] = useState(currentChat),
+    [threadId, setThreadId] = useState(currentThread),
     [chats, setChats] = useState(() => readChats<Turn>()),
     [history, setHistory] = useState(false),
     [input, setInput] = useState(''),
     [busy, setBusy] = useState(false),
     [scrolled, setScrolled] = useState(false),
     [copied, setCopied] = useState(-1)
-  // Enter while an answer is coming stops it and asks the new question at once; Ctrl+Enter queues it for after.
+
+  // Live per-conversation Codex controls (model, reasoning effort, sandbox mode)
+  const [modelChoice, setModelChoice] = useState('')
+  const [effortChoice, setEffortChoice] = useState('')
+  const [sandboxChoice, setSandboxChoice] = useState<'' | 'read-only' | 'workspace-write' | 'danger-full-access'>('')
+  const [openMenu, setOpenMenu] = useState<'' | 'model' | 'sandbox'>('')
+  const [slashIdx, setSlashIdx] = useState(0)
+
   const [queue, setQueue] = useState<string[]>([])
   const interject = useRef(''),
-    latest = useRef<Turn[]>([])
+    latest = useRef<Turn[]>([]),
+    threadRef = useRef(threadId)
   useEffect(() => {
     latest.current = turns
   })
+  useEffect(() => {
+    threadRef.current = threadId
+  }, [threadId])
+
   const pending = useRef<AbortController | null>(null),
     list = useRef<HTMLDivElement>(null),
     flow = useRef<HTMLDivElement>(null),
     stick = useRef(true),
-    field = useRef<HTMLTextAreaElement>(null)
+    field = useRef<HTMLTextAreaElement>(null),
+    controlsRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => () => pending.current?.abort(), [])
+
+  // Dismiss composer popovers when clicking outside.
+  useEffect(() => {
+    if (!openMenu) return
+    const onDown = (e: MouseEvent) => {
+      if (controlsRef.current && !controlsRef.current.contains(e.target as Node)) {
+        setOpenMenu('')
+      }
+    }
+    window.addEventListener('mousedown', onDown)
+    return () => window.removeEventListener('mousedown', onDown)
+  }, [openMenu])
+
   useEffect(() => {
     try {
-      sessionStorage.setItem(storageKey, JSON.stringify(turns.filter((turn) => turn.answer || turn.error)))
+      const done = turns
+        .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
+        .map(compactTurnForStorage)
+      sessionStorage.setItem(storageKey, JSON.stringify(done))
       sessionStorage.setItem(chatKey, chat)
+      sessionStorage.setItem(threadKey, threadId)
     } catch {
-      /* The conversation simply starts over on the next visit. */
+      /* Storage full or blocked. */
     }
-  }, [turns, chat])
-  // The finished conversation joins the last five once an answer is complete, not on every streamed word.
+  }, [turns, chat, threadId])
+
   useEffect(() => {
     if (busy) return
-    const done = turns.filter((turn) => turn.answer || turn.error)
-    if (done.length) setChats(keepChat(chat, done))
-  }, [turns, chat, busy])
-  // Follows the answer down as it grows during a conversation; keep setup / welcome pinned to top.
+    const done = turns
+      .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
+      .map(compactTurnForStorage)
+    if (done.length) setChats(keepChat(chat, done, threadId || undefined))
+  }, [turns, chat, threadId, busy])
+
   useLayoutEffect(() => {
     const element = list.current,
       inner = flow.current
@@ -678,7 +661,36 @@ export function Assistant({
     observer.observe(inner)
     return () => observer.disconnect()
   }, [])
-  const configured = status.value?.configured
+
+  const configured = !!status.value?.configured && !guest
+  const activeModel = modelChoice || status.value?.model || ''
+  const activeEffort = effortChoice || status.value?.codex?.reasoningEffort || ''
+  const activeSandbox = (sandboxChoice || status.value?.codex?.sandbox || 'workspace-write') as
+    | 'read-only'
+    | 'workspace-write'
+    | 'danger-full-access'
+
+  const catalog: AssistantModelInfo[] = useMemo(() => {
+    if (status.value?.modelCatalog?.length) return status.value.modelCatalog
+    return (status.value?.models || []).map((id) => ({ id, displayName: id }))
+  }, [status.value])
+
+  const selectedModelInfo = catalog.find((m) => m.id === activeModel)
+  const availableEfforts = selectedModelInfo?.efforts?.length
+    ? selectedModelInfo.efforts
+    : ['low', 'medium', 'high', 'xhigh']
+
+  // Slash command filtering when user types `/...`
+  const slashMatches = useMemo(() => {
+    if (!configured || !input.startsWith('/') || /\s/.test(input)) return []
+    const needle = input.toLowerCase()
+    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
+  }, [configured, input])
+
+  useEffect(() => {
+    setSlashIdx(0)
+  }, [slashMatches.length])
+
   useEffect(() => {
     if (!list.current) return
     if (turns.length === 0) {
@@ -689,23 +701,28 @@ export function Assistant({
       list.current.scrollTop = list.current.scrollHeight
     }
   }, [turns.length, configured])
+
   useLayoutEffect(() => {
     const element = field.current
     if (!element) return
     element.style.height = 'auto'
     element.style.height = Math.min(132, element.scrollHeight) + 'px'
   }, [input])
+
   useEffect(() => {
     if (isPage) return
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy && !document.querySelector('dialog[open]')) close()
+      if (event.key === 'Escape' && !busy && !document.querySelector('dialog[open]')) {
+        if (openMenu) setOpenMenu('')
+        else close()
+      }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [isPage, busy, close])
+  }, [isPage, busy, openMenu, close])
+
   const [draft, setDraft] = useState('')
   useEffect(() => {
-    // The search palette leaves a question here when the user picks "ask AI".
     const take = () => {
       try {
         const value = sessionStorage.getItem('lgmon-assistant-draft') || ''
@@ -719,8 +736,10 @@ export function Assistant({
     window.addEventListener('lgmon-ask', take)
     return () => window.removeEventListener('lgmon-ask', take)
   }, [])
+
   const update = (change: (last: Turn) => Turn) =>
     setTurns((current) => [...current.slice(0, -1), change(current[current.length - 1])])
+
   const setAsk = (id: string, change: Partial<Ask>) =>
     setTurns((current) =>
       current.map((turn) =>
@@ -729,19 +748,28 @@ export function Assistant({
           : turn,
       ),
     )
-  const answer = async (id: string, approve: boolean) => {
+
+  const answerConfirm = async (id: string, approve: boolean, scope?: 'once' | 'session') => {
     setAsk(id, { state: 'sending', problem: undefined })
     try {
-      await api.request('/assistant/confirm', { method: 'POST', body: JSON.stringify({ id, approve }) })
-      setAsk(id, { state: approve ? 'approved' : 'declined' })
+      const payload: Record<string, unknown> = { id, approve }
+      if (scope) payload.scope = scope
+      await api.request('/assistant/confirm', { method: 'POST', body: JSON.stringify(payload) })
+      setAsk(id, { state: approve ? 'approved' : 'declined', scope })
     } catch (err) {
       setAsk(id, { state: 'waiting', problem: err instanceof Error ? err.message : '没有发出去，请再点一次' })
     }
   }
+
   const send = async (text: string, earlier: Turn[] = latest.current) => {
-    const question = text.trim()
+    let question = text.trim()
     if (!question || pending.current) return
-    const history = earlier
+    // Expand exact slash command on submit
+    const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === question.toLowerCase())
+    if (exactSlash) {
+      question = en ? exactSlash.promptEn : exactSlash.promptZh
+    }
+    const historyMsgs = earlier
       .filter((turn) => turn.answer && !turn.error)
       .slice(-8)
       .flatMap((turn) => [
@@ -749,12 +777,37 @@ export function Assistant({
         { role: 'assistant', text: turn.answer },
       ])
     const started = Date.now()
-    setTurns([...earlier, { question, answer: '', steps: [], changes: [], asks: [], at: started }])
+    setTurns([
+      ...earlier,
+      {
+        question,
+        answer: '',
+        items: [],
+        changes: [],
+        asks: [],
+        meta: {
+          model: activeModel || undefined,
+          effort: activeEffort || undefined,
+          sandbox: activeSandbox,
+        },
+        at: started,
+      },
+    ])
     setInput('')
+    setOpenMenu('')
     setBusy(true)
     const controller = new AbortController()
     pending.current = controller
     try {
+      const body: Record<string, unknown> = {
+        messages: [...historyMsgs, { role: 'user', text: question }],
+        page: { path: location.hash || '#/', title: document.title },
+      }
+      if (threadRef.current && earlier.length > 0) body.threadId = threadRef.current
+      if (modelChoice) body.model = modelChoice
+      if (effortChoice) body.reasoningEffort = effortChoice
+      if (sandboxChoice) body.sandbox = sandboxChoice
+
       const response = await api.fetcher('/api/v1/assistant/chat', {
         method: 'POST',
         signal: controller.signal,
@@ -762,10 +815,7 @@ export function Assistant({
         cache: 'no-store',
         credentials: 'omit',
         headers: { Authorization: 'Bearer ' + api.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: [...history, { role: 'user', text: question }],
-          page: { path: location.hash || '#/', title: document.title },
-        }),
+        body: JSON.stringify(body),
       })
       if (!response.ok || !response.body) {
         let message = '波西米亚暂时不可用（HTTP ' + response.status + '）'
@@ -773,10 +823,11 @@ export function Assistant({
           const value = await response.json()
           if (typeof value?.error?.message === 'string') message = value.error.message
         } catch {
-          /* The status line is enough. */
+          /* Status line is enough. */
         }
         throw new APIError(message, response.status)
       }
+
       await readEvents(response.body, controller.signal, (event, raw) => {
         let data: Record<string, unknown> = {}
         try {
@@ -784,57 +835,228 @@ export function Assistant({
         } catch {
           return
         }
-        const str = (key: string) => (typeof data[key] === 'string' ? (data[key] as string) : undefined)
-        if (event === 'text' && str('delta') !== undefined)
-          update((last) => ({ ...last, answer: last.answer + str('delta') }))
-        if (event === 'tool' && str('id'))
-          update((last) => {
-            const steps = [...last.steps]
-            const step: Step = {
-              id: str('id')!,
-              label: str('label') || str('name') || '',
-              detail: str('detail'),
-              state: str('state') as Step['state'],
-              change: data.change === true,
-            }
-            const index = steps.findIndex((item) => item.id === step.id)
-            if (index >= 0) steps[index] = step
-            else steps.push(step)
-            return { ...last, steps }
-          })
-        if (event === 'confirm' && str('id'))
+        const s = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : undefined)
+        const n = (k: string) => (typeof data[k] === 'number' ? (data[k] as number) : undefined)
+
+        if (event === 'meta') {
+          const tid = s('threadId')
+          if (tid) setThreadId(tid)
+          update((last) => ({
+            ...last,
+            meta: {
+              ...last.meta,
+              threadId: tid || last.meta?.threadId,
+              version: s('version') || last.meta?.version,
+              model: s('model') || last.meta?.model,
+              effort: s('effort') || last.meta?.effort,
+              sandbox: s('sandbox') || last.meta?.sandbox,
+            },
+          }))
+          return
+        }
+
+        if (event === 'text' && s('delta') !== undefined) {
+          update((last) => ({ ...last, answer: last.answer + s('delta')! }))
+          return
+        }
+
+        if (event === 'reasoning') {
+          const id = s('id') || 'reasoning-0'
+          const delta = s('delta') || ''
+          const full = s('text') || ''
+          const state = (s('state') as ReasoningItem['state']) || 'running'
+          update((last) => ({
+            ...last,
+            items: upsertItem<ReasoningItem>(last.items, 'reasoning', id, (prev) => ({
+              kind: 'reasoning',
+              id,
+              text: full || (prev?.text || '') + delta,
+              state,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'commentary') {
+          const id = s('id') || 'commentary-0'
+          const delta = s('delta') || ''
+          const full = s('text') || ''
+          const state = (s('state') as 'running' | 'done') || 'running'
+          update((last) => ({
+            ...last,
+            items: upsertItem<CommentaryItem>(last.items, 'commentary', id, (prev) => ({
+              kind: 'commentary',
+              id,
+              text: full || (prev?.text || '') + delta,
+              state,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'command' && s('id')) {
+          const id = s('id')!
+          const delta = s('outputDelta') || ''
+          const fullOut = s('output')
+          const state = (s('state') as CommandItem['state']) || 'running'
+          update((last) => ({
+            ...last,
+            items: upsertItem<CommandItem>(last.items, 'command', id, (prev) => ({
+              kind: 'command',
+              id,
+              command: s('command') || prev?.command || '',
+              displayCommand: s('displayCommand') || prev?.displayCommand || s('command') || '',
+              actionKind: s('actionKind') || prev?.actionKind,
+              cwd: s('cwd') || prev?.cwd,
+              output: fullOut !== undefined ? fullOut : (prev?.output || '') + delta,
+              exitCode: n('exitCode') !== undefined ? n('exitCode') : prev?.exitCode,
+              durationMs: n('durationMs') !== undefined ? n('durationMs') : prev?.durationMs,
+              state,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'file_change' && s('id')) {
+          const id = s('id')!
+          const changes = Array.isArray(data.changes) ? (data.changes as FileChangeItem['changes']) : []
+          const state = (s('state') as FileChangeItem['state']) || 'done'
+          update((last) => ({
+            ...last,
+            items: upsertItem<FileChangeItem>(last.items, 'file_change', id, (prev) => ({
+              kind: 'file_change',
+              id,
+              changes: changes.length ? changes : prev?.changes || [],
+              state,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'plan') {
+          const steps = Array.isArray(data.steps) ? (data.steps as PlanItem['steps']) : []
+          if (!steps.length) return
+          update((last) => ({
+            ...last,
+            items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', () => ({
+              kind: 'plan',
+              id: 'active-plan',
+              explanation: s('explanation'),
+              steps,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'tool' && s('id')) {
+          const id = s('id')!
+          update((last) => ({
+            ...last,
+            items: upsertItem<ToolItem>(last.items, 'tool', id, (prev) => ({
+              kind: 'tool',
+              id,
+              name: s('name') || prev?.name || '',
+              label: s('label') || s('name') || prev?.label || '',
+              detail: s('detail') ?? prev?.detail,
+              args: s('arguments') ?? s('args') ?? prev?.args,
+              output: s('output') ?? prev?.output,
+              durationMs: n('durationMs') ?? prev?.durationMs,
+              change: data.change === true || prev?.change,
+              server: s('server') ?? prev?.server,
+              state: (s('state') as ToolItem['state']) || prev?.state || 'running',
+            })),
+          }))
+          return
+        }
+
+        if (event === 'widget' && s('kind')) {
+          const widget: WidgetPayload = {
+            id: s('id') || 'w-' + Date.now(),
+            kind: s('kind') as WidgetPayload['kind'],
+            title: s('title') || '',
+            subtitle: s('subtitle'),
+            data: (data.data && typeof data.data === 'object' ? (data.data as Record<string, unknown>) : {}),
+          }
+          update((last) => ({
+            ...last,
+            items: upsertItem(last.items, 'widget', widget.id, () => ({
+              kind: 'widget',
+              id: widget.id,
+              widget,
+            })),
+          }))
+          return
+        }
+
+        if (event === 'confirm' && s('id')) {
           update((last) => ({
             ...last,
             asks: [
               ...last.asks,
               {
-                id: str('id')!,
-                label: str('label') || '',
-                subject: str('subject'),
-                consequence: str('consequence'),
+                id: s('id')!,
+                kind: (s('kind') as Ask['kind']) || 'tool',
+                label: s('label') || '',
+                subject: s('subject'),
+                consequence: s('consequence'),
+                command: s('command'),
+                cwd: s('cwd'),
+                allowSession: data.allowSession === true,
                 state: 'waiting',
               },
             ],
           }))
-        if (event === 'confirmed' && str('id'))
+          return
+        }
+
+        if (event === 'confirmed' && s('id')) {
           update((last) => ({
             ...last,
             asks: last.asks.map((ask) =>
-              ask.id === str('id') ? { ...ask, state: data.approved ? 'approved' : 'declined' } : ask,
+              ask.id === s('id')
+                ? {
+                    ...ask,
+                    state: data.approved ? 'approved' : 'declined',
+                    scope: (s('scope') as Ask['scope']) || ask.scope,
+                  }
+                : ask,
             ),
           }))
-        if (event === 'change' && str('id'))
+          return
+        }
+
+        if (event === 'change' && s('id')) {
           update((last) => ({
             ...last,
             changes: [
               ...last.changes,
-              { id: str('id')!, label: str('label') || '', subject: str('subject'), href: str('href') },
+              { id: s('id')!, label: s('label') || '', subject: s('subject'), href: s('href') },
             ],
           }))
-        if (event === 'error') update((last) => ({ ...last, error: str('message') || '波西米亚出错了' }))
-        // 波西米亚 opened another page for the person; only lgmon's own pages arrive here.
-        if (event === 'navigate' && /^#\/[\w./:-]*$/.test(str('hash') || ''))
-          window.location.hash = str('hash')!
+          return
+        }
+
+        if (event === 'usage') {
+          const usage: TokenUsage = {
+            inputTokens: n('inputTokens') || 0,
+            cachedInputTokens: n('cachedInputTokens') || 0,
+            outputTokens: n('outputTokens') || 0,
+            reasoningTokens: n('reasoningTokens') || 0,
+            totalTokens: n('totalTokens') || 0,
+            contextWindow: n('contextWindow'),
+          }
+          update((last) => ({ ...last, usage }))
+          return
+        }
+
+        if (event === 'error') {
+          update((last) => ({ ...last, error: s('message') || '波西米亚出错了' }))
+          return
+        }
+
+        if (event === 'navigate' && /^#\/[\w./:-]*$/.test(s('hash') || '')) {
+          window.location.hash = s('hash')!
+        }
       })
     } catch (err) {
       if (!controller.signal.aborted)
@@ -842,19 +1064,27 @@ export function Assistant({
     } finally {
       if (pending.current === controller) pending.current = null
       setBusy(false)
-      // A question that cut in goes first, before anything queued with Ctrl+Enter.
       const next = interject.current
       interject.current = ''
       if (next) setQueue((value) => [next, ...value])
       update((last) => ({
         ...last,
         ms: Date.now() - started,
+        items: last.items.map((item) => {
+          if (item.kind === 'reasoning' || item.kind === 'commentary') {
+            return { ...item, state: 'done' as const }
+          }
+          if (item.kind === 'command' || item.kind === 'file_change' || item.kind === 'tool') {
+            return item.state === 'running' ? { ...item, state: 'failed' as const } : item
+          }
+          return item
+        }),
         asks: last.asks.map((ask) =>
           ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' } : ask,
         ),
         error:
           last.error ||
-          (last.answer || last.changes.length
+          (last.answer || last.changes.length || last.items.some((i) => i.kind === 'widget')
             ? undefined
             : controller.signal.aborted
               ? t('aiStopped')
@@ -862,15 +1092,15 @@ export function Assistant({
       }))
     }
   }
-  // A queued question goes as soon as the answer before it is finished.
+
   useEffect(() => {
     if (busy || !queue.length || !configured) return
     const [next, ...rest] = queue
     setQueue(rest)
     void send(next)
-    // send reads the latest state when it runs, so it is deliberately not a dependency.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, queue, configured])
+
   const submit = (later: boolean) => {
     const text = input.trim()
     if (!text) return
@@ -882,73 +1112,87 @@ export function Assistant({
       pending.current?.abort()
     }
   }
+
+  const triggerPrompt = (prompt: string) => {
+    if (!configured) return
+    if (!busy) void send(prompt)
+    else setQueue((value) => [...value, prompt])
+  }
+
   useEffect(() => {
     if (!draft || status.loading) return
     setDraft('')
     if (configured) void send(draft)
     else setInput(draft)
-    // send reads the latest state when it runs, so it is deliberately not a dependency.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft, configured, status.loading])
+
   const subtitle = status.value
     ? configured
-      ? t('aiSubModel', { model: status.value.model }) + (status.value.sharedBy ? t('aiSubShared') : '')
-      : t('aiSubNoModel')
+      ? `Codex${status.value.codex?.version ? ' ' + status.value.codex.version : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
+      : guest
+        ? t('bohemiaReadOnly')
+        : en
+          ? 'Local Codex CLI · Not connected'
+          : '本机 Codex CLI · 待接入'
     : t('loading')
+
   const copy = (index: number, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
       setCopied(index)
       setTimeout(() => setCopied(-1), 1400)
     })
   }
+
   const flushSession = () => {
     try {
-      const done = latest.current.filter((turn) => turn.answer || turn.error)
+      const done = latest.current
+        .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
+        .map(compactTurnForStorage)
       sessionStorage.setItem(storageKey, JSON.stringify(done))
       sessionStorage.setItem(chatKey, chat)
-      if (done.length) keepChat(chat, done)
+      sessionStorage.setItem(threadKey, threadRef.current)
+      if (done.length) keepChat(chat, done, threadRef.current || undefined)
     } catch {
       /* Ignore storage refusal. */
     }
   }
+
   const startNewChat = () => {
     pending.current?.abort()
     setQueue([])
     setTurns([])
     setChat(newChatID())
+    setThreadId('')
     setHistory(false)
     setWsSideOpen(false)
     field.current?.focus()
   }
+
   const pickSavedChat = (saved: SavedChat<Turn>) => {
     pending.current?.abort()
     setQueue([])
     setTurns(restored(saved.turns))
     setChat(saved.id)
+    setThreadId(saved.threadId || '')
     setHistory(false)
     setWsSideOpen(false)
   }
+
   const dropSavedChat = (id: string) => {
     setChats(dropChat<Turn>(id))
     if (id === chat) {
       pending.current?.abort()
       setTurns([])
       setChat(newChatID())
+      setThreadId('')
     }
   }
 
+  const currentSandboxInfo = SANDBOX_OPTIONS.find((o) => o.id === activeSandbox) || SANDBOX_OPTIONS[1]
+
   const streamContent = (
     <>
-      {status.value?.sharedBy && (
-        <p className="ai-shared" title={t('aiSharedModelTip')}>
-          <Avatar value={status.value.sharedBy.avatar} seed={status.value.sharedBy.name} size={20} />
-          <span>
-            {t('aiSharedModelLine', {
-              name: status.value.sharedBy.name,
-              model: status.value.sharedBy.model,
-            })}
-          </span>
-        </p>
-      )}
       <div
         className="ai-scroll"
         ref={list}
@@ -960,14 +1204,23 @@ export function Assistant({
       >
         <div className="ai-flow" ref={flow}>
           {status.value && !configured ? (
-            <SetupCard status={status.value} close={close} onSaved={status.reload} />
+            <CodexConnectCard
+              status={status.value}
+              close={close}
+              onSaved={status.reload}
+              onPoll={status.reload}
+            />
           ) : !turns.length ? (
             <div className="ai-hello">
               <span className="ai-hello-mark">
-                <BohemiaMark size={56} />
+                <BohemiaMark size={54} />
               </span>
               <h2>{t('aiHelloTitle')}</h2>
-              <p>{guest ? t('aiHelloGuestBody') : t('aiHelloBody')}</p>
+              <p>
+                {en
+                  ? 'Powered by your local Codex CLI: inspect real processes & listening ports, run shell diagnostics, render interactive lgmon cards, and add or manage monitors directly.'
+                  : '由本机 Codex CLI 直接驱动：可实时查看本机进程与监听端口、执行诊断命令、在对话里渲染交互式监控卡片，并直接为你添加或管理服务。'}
+              </p>
               <div className="ai-starters" aria-label={t('aiStartersAria')}>
                 {starters.map((item) => (
                   <button
@@ -985,7 +1238,11 @@ export function Assistant({
                 <Icon name="refresh" size={13} />
                 {t('aiReroll')}
               </button>
-              <p className="ai-note">{guest ? t('aiHelloGuestNote') : t('aiHelloNote')}</p>
+              <p className="ai-note">
+                {en
+                  ? 'Tip: type / for quick commands (/ps, /ports, /health, /alerts, /devices, /add). Destructive or privileged actions always ask for approval first.'
+                  : '小技巧：输入 / 可唤起快捷命令（/ps、/ports、/health、/alerts、/devices、/add）；删除或高权限命令执行前都会先请你确认。'}
+              </p>
             </div>
           ) : (
             turns.map((turn, index) => {
@@ -1004,9 +1261,18 @@ export function Assistant({
                     <span>{turn.question}</span>
                   </div>
                   <div className="ai-a">
-                    <Steps turn={turn} live={live} />
+                    <AgentTimeline
+                      turn={turn}
+                      live={live}
+                      onActionPrompt={triggerPrompt}
+                      onNavigate={isPage ? undefined : close}
+                    />
                     {turn.asks.map((ask) => (
-                      <AskCard key={ask.id} ask={ask} answer={(approve) => void answer(ask.id, approve)} />
+                      <ApprovalCard
+                        key={ask.id}
+                        ask={ask}
+                        answer={(approve, scope) => void answerConfirm(ask.id, approve, scope)}
+                      />
                     ))}
                     {turn.answer && (
                       <div className="ai-text">
@@ -1026,17 +1292,19 @@ export function Assistant({
                         )}
                       </div>
                     )}
-                    {!live && turn.answer && !turn.error && (
+                    {!live && (turn.answer || turn.usage) && !turn.error && (
                       <div className="ai-acts">
-                        <button
-                          type="button"
-                          className="icon-button"
-                          title={copied === index ? t('copied') : t('copy')}
-                          aria-label={t('aiCopyAnswer')}
-                          onClick={() => copy(index, turn.answer)}
-                        >
-                          <Icon name={copied === index ? 'check' : 'copy'} size={15} />
-                        </button>
+                        {turn.answer && (
+                          <button
+                            type="button"
+                            className="icon-button"
+                            title={copied === index ? t('copied') : t('copy')}
+                            aria-label={t('aiCopyAnswer')}
+                            onClick={() => copy(index, turn.answer)}
+                          >
+                            <Icon name={copied === index ? 'check' : 'copy'} size={15} />
+                          </button>
+                        )}
                         {last && !busy && (
                           <button
                             type="button"
@@ -1048,6 +1316,7 @@ export function Assistant({
                             <Icon name="refresh" size={15} />
                           </button>
                         )}
+                        <UsageTelemetry usage={turn.usage} meta={turn.meta} ms={turn.ms} />
                       </div>
                     )}
                   </div>
@@ -1057,6 +1326,7 @@ export function Assistant({
           )}
         </div>
       </div>
+
       <div className="ai-bottom">
         {queue.length > 0 && (
           <ul className="ai-queue" aria-label={t('aiQueueAria')}>
@@ -1073,60 +1343,242 @@ export function Assistant({
             ))}
           </ul>
         )}
-        <form
-          className="ai-compose"
-          onSubmit={(event) => {
-            event.preventDefault()
-            submit(false)
-          }}
-        >
-          <textarea
-            ref={field}
-            rows={1}
-            value={input}
-            maxLength={8000}
-            disabled={!configured}
-            placeholder={
-              configured
-                ? busy
-                  ? t('aiPlaceholderBusy')
-                  : turns.length
-                    ? t('aiPlaceholderFollow')
-                    : guest
-                      ? t('aiPlaceholderGuest')
-                      : t('aiPlaceholderFirst')
-                : t('aiPlaceholderSetup')
-            }
-            aria-label={t('aiInputAria')}
-            onChange={(event) => setInput(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                submit(event.ctrlKey || event.metaKey)
-              }
-            }}
-          />
-          {busy && !input.trim() ? (
-            <button
-              type="button"
-              className="ai-send stop"
-              aria-label={t('aiStop')}
-              title={t('aiStop')}
-              onClick={() => pending.current?.abort()}
-            >
-              <Icon name="stop" size={14} />
-            </button>
-          ) : (
-            <button
-              className="ai-send"
-              aria-label={t('aiSend')}
-              title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
-              disabled={!configured || !input.trim()}
-            >
-              <Icon name="send" size={16} />
-            </button>
+
+        <div className="ai-compose-wrap" ref={controlsRef}>
+          {slashMatches.length > 0 && (
+            <ul className="ai-slash-menu" role="listbox" aria-label={en ? 'Slash commands' : '快捷命令'}>
+              {slashMatches.map((item, idx) => (
+                <li key={item.cmd} role="option" aria-selected={idx === slashIdx}>
+                  <button
+                    type="button"
+                    className={idx === slashIdx ? 'is-active' : undefined}
+                    onMouseEnter={() => setSlashIdx(idx)}
+                    onClick={() => {
+                      const expanded = en ? item.promptEn : item.promptZh
+                      setInput('')
+                      void send(expanded)
+                    }}
+                  >
+                    <code>{item.cmd}</code>
+                    <span>{en ? item.labelEn : item.labelZh}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
           )}
-        </form>
+
+          {openMenu === 'model' && configured && (
+            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Model & effort' : '选择 Codex 模型与推理强度'}>
+              <div className="ai-ctrl-pop-sec">
+                <small>{en ? 'Reasoning Effort' : '推理强度'}</small>
+                <div className="ai-ctrl-pills">
+                  <button
+                    type="button"
+                    aria-pressed={effortChoice === ''}
+                    onClick={() => setEffortChoice('')}
+                  >
+                    {en ? 'Auto' : '默认'}
+                  </button>
+                  {availableEfforts.map((eff) => (
+                    <button
+                      key={eff}
+                      type="button"
+                      aria-pressed={effortChoice === eff}
+                      onClick={() => setEffortChoice(eff)}
+                    >
+                      {eff}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="ai-ctrl-pop-sec">
+                <small>{en ? 'Codex Model' : 'Codex 模型'}</small>
+                <div className="ai-ctrl-model-list">
+                  <button
+                    type="button"
+                    aria-pressed={modelChoice === ''}
+                    onClick={() => {
+                      setModelChoice('')
+                      setOpenMenu('')
+                    }}
+                  >
+                    <b>{en ? 'Default' : '跟随默认'}</b>
+                    <span>{status.value?.model || 'Codex default'}</span>
+                  </button>
+                  {catalog.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      aria-pressed={activeModel === m.id && modelChoice !== ''}
+                      onClick={() => {
+                        setModelChoice(m.id)
+                        setOpenMenu('')
+                      }}
+                    >
+                      <b>{m.displayName || m.id}</b>
+                      <span>{m.id}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {openMenu === 'sandbox' && configured && (
+            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
+              <div className="ai-ctrl-pop-sec">
+                <small>{en ? 'Execution Sandbox' : '本机执行权限档位'}</small>
+                <div className="ai-ctrl-model-list">
+                  {SANDBOX_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={activeSandbox === opt.id}
+                      onClick={() => {
+                        setSandboxChoice(opt.id)
+                        setOpenMenu('')
+                      }}
+                    >
+                      <b>{en ? opt.en : opt.zh}</b>
+                      <span>{en ? opt.hintEn : opt.hintZh}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <form
+            className="ai-compose-shell"
+            onSubmit={(event) => {
+              event.preventDefault()
+              submit(false)
+            }}
+          >
+            <div className="ai-compose-row">
+              <textarea
+                ref={field}
+                rows={1}
+                value={input}
+                maxLength={16000}
+                disabled={!configured}
+                placeholder={
+                  configured
+                    ? busy
+                      ? t('aiPlaceholderBusy')
+                      : turns.length
+                        ? t('aiPlaceholderFollow')
+                        : en
+                          ? 'Inspect local processes, debug services, or type / for commands…'
+                          : '查本机进程/端口、排查服务或输入 / 唤起快捷命令…'
+                    : guest
+                      ? en
+                        ? 'Owner-only local Codex mode'
+                        : '仅本机负责人可用'
+                      : en
+                        ? 'Connect local Codex CLI above to start'
+                        : '先在上方接入本机 Codex CLI'
+                }
+                aria-label={t('aiInputAria')}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={(event) => {
+                  if (slashMatches.length > 0) {
+                    if (event.key === 'ArrowDown') {
+                      event.preventDefault()
+                      setSlashIdx((i) => (i + 1) % slashMatches.length)
+                      return
+                    }
+                    if (event.key === 'ArrowUp') {
+                      event.preventDefault()
+                      setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
+                      return
+                    }
+                    if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing)) {
+                      event.preventDefault()
+                      const chosen = slashMatches[slashIdx] || slashMatches[0]
+                      if (chosen) {
+                        const expanded = en ? chosen.promptEn : chosen.promptZh
+                        if (event.key === 'Tab') {
+                          setInput(expanded)
+                        } else {
+                          setInput('')
+                          void send(expanded)
+                        }
+                      }
+                      return
+                    }
+                  }
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    submit(event.ctrlKey || event.metaKey)
+                  }
+                }}
+              />
+              {busy && !input.trim() ? (
+                <button
+                  type="button"
+                  className="ai-send stop"
+                  aria-label={t('aiStop')}
+                  title={t('aiStop')}
+                  onClick={() => pending.current?.abort()}
+                >
+                  <Icon name="stop" size={14} />
+                </button>
+              ) : (
+                <button
+                  className="ai-send"
+                  aria-label={t('aiSend')}
+                  title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
+                  disabled={!configured || !input.trim()}
+                >
+                  <Icon name="send" size={16} />
+                </button>
+              )}
+            </div>
+
+            {configured && (
+              <div className="ai-ctrl-bar">
+                <button
+                  type="button"
+                  className="ai-ctrl-chip"
+                  aria-expanded={openMenu === 'model'}
+                  onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
+                >
+                  <Glyph name="sparkle" size={11} />
+                  <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
+                  {activeEffort && <em>{activeEffort}</em>}
+                  <Glyph name="chevron" size={10} />
+                </button>
+                <button
+                  type="button"
+                  className={`ai-ctrl-chip${activeSandbox === 'danger-full-access' ? ' is-warn' : ''}`}
+                  aria-expanded={openMenu === 'sandbox'}
+                  onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
+                >
+                  <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={11} />
+                  <span>{en ? currentSandboxInfo.en : currentSandboxInfo.zh}</span>
+                  <Glyph name="chevron" size={10} />
+                </button>
+                <button
+                  type="button"
+                  className="ai-ctrl-chip is-slash"
+                  title={en ? 'Quick commands' : '快捷命令'}
+                  onClick={() => {
+                    setInput('/')
+                    field.current?.focus()
+                  }}
+                >
+                  <span>/ {en ? 'Commands' : '命令'}</span>
+                </button>
+                {threadId && (
+                  <span className="ai-ctrl-thread" title={`Codex thread ${threadId}`}>
+                    {en ? 'Thread linked' : '上下文已续接'}
+                  </span>
+                )}
+              </div>
+            )}
+          </form>
+        </div>
       </div>
     </>
   )
@@ -1134,15 +1586,11 @@ export function Assistant({
   if (isPage) {
     const ragHint = status.value?.dashscopeKey
       ? en
-        ? 'Semantic doc search'
-        : '语义检索已开'
-      : status.value?.sharedBy
-        ? en
-          ? 'Shared model'
-          : '共享模型'
-        : en
-          ? 'Keyword doc search'
-          : '关键词检索'
+        ? 'Semantic vector search'
+        : '百炼向量已开'
+      : en
+        ? 'Keyword search'
+        : '内置关键词检索'
     return (
       <section
         className="ai-workspace"
@@ -1201,8 +1649,20 @@ export function Assistant({
               <a className="ai-ws-status" href="#/settings/assistant">
                 <i className="ai-ws-dot" data-ready={configured || undefined} aria-hidden="true" />
                 <span>
-                  <b>{configured ? status.value?.model || 'deepseek-chat' : en ? 'Setup API key' : '待配置密钥'}</b>
-                  <small>{configured ? ragHint : en ? 'Paste DeepSeek key' : '填 DeepSeek 密钥即可用'}</small>
+                  <b>
+                    {configured
+                      ? activeModel || `Codex ${status.value?.codex?.version || 'CLI'}`
+                      : en
+                        ? 'Connect local Codex'
+                        : '待接入本机 Codex'}
+                  </b>
+                  <small>
+                    {configured
+                      ? `${status.value?.codex?.account || 'Codex CLI'} · ${ragHint}`
+                      : en
+                        ? 'Paste prompt to local Codex'
+                        : '粘贴提示词给本机 Codex'}
+                  </small>
                 </span>
                 <Icon name="settings" size={14} />
               </a>

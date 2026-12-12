@@ -176,34 +176,147 @@ function stream(events: [string, unknown][]) {
 
 const status = {
   name: '波西米亚',
+  engine: 'codex',
   configured: false,
-  deepseekKey: false,
-  model: 'deepseek-chat',
-  models: [] as string[],
+  codex: {
+    connected: false,
+    installed: true,
+    loggedIn: true,
+    authMode: 'chatgpt',
+    account: 'ChatGPT (prolite)',
+    version: '0.177.1',
+    path: 'C:\\codex\\codex.exe',
+    codexHome: 'C:\\Users\\fake\\.codex',
+    workDir: 'C:\\Users\\fake',
+    sandbox: 'workspace-write' as const,
+    approvalPolicy: 'on-request' as const,
+    reasoningEffort: 'medium',
+    connectPrompt: '请帮我把本机 Codex CLI 接入 lgmon 波西米亚：运行 lgmon assistant connect --json',
+    connectCommand: "& 'lgmon.exe' assistant connect --home 'D:\\fake' --json",
+  },
+  model: 'gpt-6.3-astra',
+  models: ['gpt-6.3-astra', 'gpt-5.3-codex'],
+  modelCatalog: [
+    {
+      id: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      defaultEffort: 'medium',
+      efforts: ['low', 'medium', 'high', 'xhigh'],
+      isDefault: true,
+    },
+    {
+      id: 'gpt-5.3-codex',
+      displayName: 'GPT-5.3 Codex',
+      defaultEffort: 'medium',
+      efforts: ['low', 'medium', 'high'],
+    },
+  ],
   dashscopeKey: false,
-  region: 'beijing',
+  region: 'beijing' as 'beijing' | 'singapore',
   embeddingModel: 'qwen3.7-text-embedding',
   rerankModel: 'qwen3.7-text-rerank',
   docs: 0,
-  setup: "& 'lgmon.exe' assistant set --home 'D:\fake'",
+  setup: "& 'lgmon.exe' assistant connect --home 'D:\\fake' --json",
 }
 
-it('streams answers with the tools the assistant used and renders tables safely', async () => {
-  let sent: { messages: { role: string; text: string }[] } | undefined
+const readyStatus = {
+  ...status,
+  configured: true,
+  codex: { ...status.codex, connected: true },
+}
+
+it('streams Coding Agent trace, shell output, widgets, and safe markdown tables', async () => {
+  let sent: Record<string, unknown> | undefined
   api = new API(
     'fake',
     vi.fn(async (url: unknown, init?: RequestInit) => {
-      if (String(url).endsWith('/assistant'))
-        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: true })
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
       sent = JSON.parse(String(init?.body))
       return stream([
+        ['meta', { threadId: 'thr-42', version: '0.177.1', model: 'gpt-6.3-astra', effort: 'high' }],
         [
-          'tool',
-          { id: 't1', name: 'search_computer', label: '搜索这台电脑', detail: 'services', state: 'running' },
+          'plan',
+          {
+            explanation: 'Inspect services and local processes',
+            steps: [
+              { step: 'Check local processes', status: 'completed' },
+              { step: 'Summarize health', status: 'completed' },
+            ],
+          },
+        ],
+        ['reasoning', { id: 'rs-1', delta: 'Inspecting local host processes first.', state: 'done' }],
+        ['commentary', { id: 'cm-1', delta: '先查一下本机实时进程和端口。', state: 'done' }],
+        [
+          'command',
+          {
+            id: 'cmd-1',
+            command: 'powershell.exe -NoProfile -Command "Get-Process"',
+            displayCommand: 'Get-Process',
+            actionKind: 'shell',
+            output: 'PID 4321 node.exe 120MB\n',
+            exitCode: 0,
+            durationMs: 140,
+            state: 'done',
+          },
+        ],
+        [
+          'file_change',
+          {
+            id: 'fc-1',
+            state: 'done',
+            changes: [{ path: 'config/targets.yaml', kind: 'update', diff: '+  port: 8080\n-  port: 8081' }],
+          },
         ],
         [
           'tool',
-          { id: 't1', name: 'search_computer', label: '搜索这台电脑', detail: 'services', state: 'done' },
+          {
+            id: 't1',
+            name: 'explore',
+            label: '搜索这台电脑',
+            detail: 'services',
+            args: '{"kind":"services"}',
+            output: '{"total":1}',
+            state: 'done',
+          },
+        ],
+        [
+          'widget',
+          {
+            id: 'w-proc-1',
+            kind: 'processes',
+            title: '本机实时进程',
+            subtitle: '共 1 项',
+            data: {
+              items: [{ name: 'node.exe', pid: 4321, port: 8080, cpuPercent: 12.4, rss: 125829120 }],
+            },
+          },
+        ],
+        [
+          'widget',
+          {
+            id: 'w-query-1',
+            kind: 'query',
+            title: '延迟趋势',
+            data: {
+              columns: ['ts', 'latency_ms'],
+              rows: [
+                ['10:00', 12],
+                ['10:01', 18],
+                ['10:02', 15],
+              ],
+            },
+          },
+        ],
+        [
+          'usage',
+          {
+            inputTokens: 1200,
+            cachedInputTokens: 400,
+            outputTokens: 250,
+            reasoningTokens: 80,
+            totalTokens: 1450,
+            contextWindow: 200000,
+          },
         ],
         [
           'text',
@@ -221,35 +334,50 @@ it('streams answers with the tools the assistant used and renders tables safely'
   await waitFor(() => expect(field).toBeEnabled())
   fireEvent.change(field, { target: { value: '哪些服务停着？' } })
   fireEvent.keyDown(field, { key: 'Enter' })
-  expect(await screen.findByRole('table')).toBeVisible()
-  // Raw HTML from the model is dropped, never rendered.
-  expect(within(screen.getByRole('table')).getByText('已停止')).toBeVisible()
-  expect(container.querySelector('table b')).toBeNull()
-  // Once answered, the steps fold into one line that opens.
+
+  // Widgets remain visible outside the folded trace!
+  expect(await screen.findByRole('region', { name: '本机实时进程' })).toBeVisible()
+  expect(screen.getByText('node.exe')).toBeVisible()
+  expect(screen.getByText(':8080')).toBeVisible()
+  expect(screen.getByRole('button', { name: '+ 加入监控' })).toBeVisible()
+  expect(screen.getByRole('region', { name: '延迟趋势' })).toBeVisible()
+
+  // Markdown table rendered safely without raw HTML.
+  const mdTable = container.querySelector('.ai-text table') as HTMLTableElement
+  expect(mdTable).toBeTruthy()
+  expect(within(mdTable).getByText('已停止')).toBeVisible()
+  expect(mdTable.querySelector('b')).toBeNull()
+
+  // Expand the folded Coding Agent execution trace to inspect shell command, reasoning, diff, and tool.
   fireEvent.click(await screen.findByRole('button', { name: /查了 1 项/ }))
+  expect(screen.getByText(/Get-Process/)).toBeVisible()
+  expect(screen.getByText(/config\/targets\.yaml/)).toBeVisible()
   expect(screen.getByText(/搜索这台电脑/).closest('[data-state]')).toHaveAttribute('data-state', 'done')
+
+  // Token telemetry & safe links
+  expect(screen.getByText(/1\.4k tok|1\.5k tok/)).toBeVisible()
   expect(screen.getByRole('link', { name: '打开探索' })).toHaveAttribute('href', '#/explore')
   expect(screen.queryByRole('link', { name: '坏链接' })).not.toBeInTheDocument()
   expect(sent?.messages).toEqual([{ role: 'user', text: '哪些服务停着？' }])
-  // It says which page the person is on, so it does not send them to the page they are looking at.
   expect((sent as unknown as { page: { path: string } }).page.path).toMatch(/^#/)
-  // No line of hints under the box.
-  expect(screen.queryByText(/Enter 发送/)).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: '复制回答' })).toBeVisible()
 })
 
-it('keeps the last five conversations on this computer and picks one up again', async () => {
+it('keeps the last five conversations with Codex thread continuity and handles slash commands', async () => {
   localStorage.clear()
   window.location.hash = '#/'
   let asked = 0
+  const bodies: Record<string, unknown>[] = []
   api = new API(
     'fake',
     vi.fn(async (url: unknown, init?: RequestInit) => {
-      if (String(url).endsWith('/assistant'))
-        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: true })
-      const question = JSON.parse(String(init?.body)).messages.at(-1).text as string
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+      bodies.push(body)
+      const question = (body.messages as { text: string }[]).at(-1)!.text
       asked++
       return stream([
+        ['meta', { threadId: 'thr-' + asked }],
         ...(question.includes('权限')
           ? ([['navigate', { hash: '#/settings/access' }]] as [string, unknown][])
           : []),
@@ -266,7 +394,6 @@ it('keeps the last five conversations on this computer and picks one up again', 
     fireEvent.keyDown(field, { key: 'Enter' })
     expect(await screen.findByText('回答' + asked)).toBeVisible()
   }
-  // Asked to go somewhere, 波西米亚 moves the page there itself.
   await ask('带我去权限页面')
   expect(window.location.hash).toBe('#/settings/access')
   for (let index = 2; index <= 7; index++) {
@@ -276,24 +403,32 @@ it('keeps the last five conversations on this computer and picks one up again', 
   fireEvent.click(screen.getByRole('button', { name: '最近的对话' }))
   const list = screen.getByRole('dialog', { name: '最近的对话' })
   const titles = [...list.querySelectorAll('.ai-history-t')].map((item) => item.textContent)
-  // Newest first, five at most: the first two are gone.
   expect(titles).toEqual(['第 7 个问题', '第 6 个问题', '第 5 个问题', '第 4 个问题', '第 3 个问题'])
-  fireEvent.click(within(list).getByText('第 4 个问题', {selector: '.ai-history-t'}))
+  fireEvent.click(within(list).getByText('第 4 个问题', { selector: '.ai-history-t' }))
   expect(screen.queryByRole('dialog', { name: '最近的对话' })).not.toBeInTheDocument()
   expect(screen.getByText('回答4')).toBeVisible()
   expect(screen.queryByText('回答7')).not.toBeInTheDocument()
-  // Picked up, it goes on with that conversation's history.
+
+  // Follow-up in restored chat resumes its Codex threadId!
   await ask('接着问')
-  const sent = JSON.parse(String(vi.mocked(api.fetcher).mock.calls.at(-1)?.[1]?.body)).messages
-  expect(sent.map((message: { text: string }) => message.text)).toEqual(['第 4 个问题', '回答4', '接着问'])
-  fireEvent.click(screen.getByRole('button', { name: '最近的对话' }))
-  expect(screen.getByRole('dialog', { name: '最近的对话' }).querySelector('.ai-history-t')).toHaveTextContent(
+  const followBody = bodies.at(-1)!
+  expect(followBody.threadId).toBe('thr-4')
+  expect((followBody.messages as { text: string }[]).map((m) => m.text)).toEqual([
     '第 4 个问题',
-  )
+    '回答4',
+    '接着问',
+  ])
+
+  // Slash command menu appears when typing `/` and expands on click
+  fireEvent.change(field, { target: { value: '/ps' } })
+  const slashOption = await screen.findByRole('button', { name: /\/ps/ })
+  fireEvent.click(slashOption)
+  expect(await screen.findByText('回答' + asked)).toBeVisible()
 })
 
-it('asks before a step that deletes, and shows what it changed', async () => {
-  let decided: unknown
+it('handles both Codex session-scoped command approvals and live inline alert actions', async () => {
+  const decisions: unknown[] = []
+  let acked = false
   let release: () => void = () => {}
   const gate = new Promise<void>((resolve) => (release = resolve))
   const encoder = new TextEncoder()
@@ -303,37 +438,57 @@ it('asks before a step that deletes, and shows what it changed', async () => {
     'fake',
     vi.fn(async (url: unknown, init?: RequestInit) => {
       const path = String(url)
-      if (path.endsWith('/assistant'))
-        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: true })
+      if (path.endsWith('/assistant')) return Response.json(readyStatus)
       if (path.endsWith('/assistant/confirm')) {
-        decided = JSON.parse(String(init?.body))
+        decisions.push(JSON.parse(String(init?.body)))
         release()
         return Response.json({ ok: true, message: '已收到' })
+      }
+      if (path.endsWith('/alerts/al-9/ack')) {
+        acked = true
+        return Response.json({ ok: true })
       }
       return new Response(
         new ReadableStream({
           async start(controller) {
+            controller.enqueue(
+              chunk('confirm', {
+                id: 'cmd-app-1',
+                kind: 'command',
+                label: '执行本机命令',
+                command: 'Get-NetTCPConnection -State Listen',
+                cwd: 'D:\\work',
+                consequence: '查询本机监听端口',
+                allowSession: true,
+              }),
+            )
+            await gate
+            controller.enqueue(chunk('confirmed', { id: 'cmd-app-1', approved: true, scope: 'session' }))
+            controller.enqueue(
+              chunk('widget', {
+                id: 'w-alerts-1',
+                kind: 'alerts',
+                title: '告警状态与快捷处置',
+                data: {
+                  items: [
+                    {
+                      id: 'al-9',
+                      targetId: 'web',
+                      state: 'firing',
+                      severity: 'critical',
+                      summary: 'web 进程已离线',
+                    },
+                  ],
+                },
+              }),
+            )
             controller.enqueue(
               chunk('tool', { id: 'c0', label: '改服务', detail: '官网', state: 'done', change: true }),
             )
             controller.enqueue(
               chunk('change', { id: 'c0', label: '改服务', subject: '官网', href: '#/monitors/web' }),
             )
-            controller.enqueue(
-              chunk('confirm', {
-                id: 'step-1',
-                label: '删除服务',
-                subject: '旧博客',
-                consequence: '删除这个服务和它的告警规则，并从所有面板移除；要恢复只能重新添加。',
-              }),
-            )
-            await gate
-            controller.enqueue(chunk('confirmed', { id: 'step-1', approved: true }))
-            controller.enqueue(
-              chunk('tool', { id: 'c1', label: '删除服务', detail: '旧博客', state: 'done', change: true }),
-            )
-            controller.enqueue(chunk('change', { id: 'c1', label: '删除服务', subject: '旧博客' }))
-            controller.enqueue(chunk('text', { delta: '改好了，旧博客也删了。' }))
+            controller.enqueue(chunk('text', { delta: '已查清端口并更新服务。' }))
             controller.enqueue(chunk('done', { ok: true }))
             controller.close()
           },
@@ -345,96 +500,110 @@ it('asks before a step that deletes, and shows what it changed', async () => {
   render(<Assistant close={() => {}} />)
   const field = await screen.findByLabelText('问波西米亚')
   await waitFor(() => expect(field).toBeEnabled())
-  fireEvent.change(field, { target: { value: '把 web 改名叫官网，再删掉旧博客' } })
+  fireEvent.change(field, { target: { value: '查一下端口和告警' } })
   fireEvent.keyDown(field, { key: 'Enter' })
-  const card = await screen.findByRole('group', { name: '需要你确认：删除服务' })
-  expect(within(card).getByText(/告警规则/)).toBeVisible()
-  expect(within(card).getByText('旧博客')).toBeVisible()
-  fireEvent.click(within(card).getByRole('button', { name: '确认删除服务' }))
-  expect(await screen.findByText('改好了，旧博客也删了。')).toBeVisible()
-  expect(decided).toEqual({ id: 'step-1', approve: true })
-  expect(within(card).getByText('已确认')).toBeVisible()
-  expect(screen.getByRole('link', { name: /改服务官网/ })).toHaveAttribute('href', '#/monitors/web')
-  expect(screen.getByText('旧博客', { selector: '.ai-ch-t b' })).toBeVisible()
-  expect(screen.getByRole('button', { name: /改了 2 处/ })).toBeVisible()
+
+  const card = await screen.findByRole('group', { name: '需要你确认：执行本机命令' })
+  expect(within(card).getByText(/Get-NetTCPConnection/)).toBeVisible()
+  fireEvent.click(within(card).getByRole('button', { name: '本次对话允许' }))
+  expect(await screen.findByText('已查清端口并更新服务。')).toBeVisible()
+  expect(decisions[0]).toEqual({ id: 'cmd-app-1', approve: true, scope: 'session' })
+  expect(within(card).getByText('已允许（本次对话）')).toBeVisible()
+
+  // Live inline Ack button inside the AlertDiagnosticWidget works directly!
+  const alertCard = await screen.findByRole('region', { name: '告警状态与快捷处置' })
+  fireEvent.click(within(alertCard).getByRole('button', { name: '确认告警' }))
+  await waitFor(() => expect(acked).toBe(true))
+  expect(within(alertCard).getByRole('button', { name: '已确认' })).toBeDisabled()
 })
 
-it('explains what is still missing in one place instead of failing', async () => {
+it('shows Codex prompt-paste onboarding and supports 1-click auto-detect without any DeepSeek fields', async () => {
   scope = 'config'
+  let saved = { ...status, configured: false, codex: { ...status.codex, connected: false } }
+  const puts: unknown[] = []
   api = new API(
     'fake',
-    vi.fn(async () => Response.json({ ...status, deepseekKey: true })) as unknown as typeof fetch,
+    vi.fn(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        puts.push(body)
+        if (body.action === 'auto_detect') {
+          saved = { ...saved, configured: true, codex: { ...saved.codex, connected: true } }
+        }
+        return Response.json(saved)
+      }
+      return Response.json(saved)
+    }) as unknown as typeof fetch,
   )
   const close = vi.fn()
   render(<Assistant close={close} />)
-  expect(await screen.findByText('先给波西米亚接上模型')).toBeVisible()
-  const steps = screen.getByRole('list')
-  expect(within(steps).getByText('DeepSeek 的 API Key').closest('li')).toHaveAttribute('data-done', 'true')
-  expect(within(steps).getByText('百炼的 API Key').closest('li')).not.toHaveAttribute('data-done')
-  expect(screen.getByRole('link', { name: /去设置里填写/ })).toHaveAttribute('href', '#/settings/assistant')
-  expect(screen.getByText(/assistant set --home/)).toBeVisible()
-  expect(screen.getByLabelText('问波西米亚')).toBeDisabled()
-  const agent = screen.getByRole('region', { name: '让 Agent 帮我配置' })
-  fireEvent.click(within(agent).getByRole('button', { name: '显示这段话' }))
-  expect(within(agent).getByText(/configure_assistant/)).toBeVisible()
-  // The panel itself no longer carries a provider picker.
-  expect(screen.queryByRole('button', { name: /选择模型/ })).not.toBeInTheDocument()
-  // Going to settings closes the panel, which would otherwise cover the form.
-  fireEvent.click(screen.getByRole('link', { name: /去设置里填写/ }))
-  expect(close).toHaveBeenCalledTimes(1)
+  expect(await screen.findByText('接入本机 Codex CLI，解锁完整编码助手')).toBeVisible()
+  expect(screen.queryByLabelText(/DeepSeek/i)).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: /复制接入提示词，粘贴给本机 Codex/ })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '查看提示词' }))
+  expect(screen.getByText(/lgmon assistant connect/)).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: /或直接一键自动检测并接入/ }))
+  await waitFor(() => expect(screen.getByLabelText('问波西米亚')).toBeEnabled())
+  expect(puts[0]).toEqual({ action: 'auto_detect' })
 })
 
-it('configures each part of 波西米亚 from settings, testing before it saves', async () => {
+it('configures local Codex CLI and optional Bailian vector model cleanly from Settings', async () => {
   scope = 'config'
-  let saved = { ...status, deepseekKey: false }
+  let saved = { ...status, configured: false, codex: { ...status.codex, connected: false }, dashscopeKey: false }
   const puts: unknown[] = []
   const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
     if (init?.method === 'PUT') {
-      const body = JSON.parse(String(init.body))
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>
       puts.push(body)
-      if (body.deepseekKey === 'sk-wrong')
-        return Response.json(
-          { error: { message: '没有保存：DeepSeek：DeepSeek 拒绝了这个 API Key' } },
-          { status: 400 },
-        )
-      saved = { ...saved, deepseekKey: true, models: ['deepseek-chat', 'deepseek-reasoner'] }
+      if (body.action === 'auto_detect') {
+        saved = { ...saved, configured: true, codex: { ...saved.codex, connected: true } }
+        return Response.json(saved)
+      }
+      if (body.dashscopeKey === 'bl-wrong') {
+        return Response.json({ error: { message: '百炼验证失败：API Key 无效' } }, { status: 400 })
+      }
+      if (body.dashscopeKey) {
+        saved = { ...saved, dashscopeKey: true, region: (body.region as 'beijing' | 'singapore') || 'beijing' }
+        return Response.json(saved)
+      }
+      if (body.action === 'clear_dashscope') {
+        saved = { ...saved, dashscopeKey: false }
+        return Response.json(saved)
+      }
       return Response.json(saved)
     }
     return Response.json(saved)
   })
   api = new API('fake', fetcher as unknown as typeof fetch)
   render(<AssistantSettings open={() => {}} />)
-  const deepseek = await screen.findByLabelText('DeepSeek')
-  expect(within(deepseek).getByText('还没有密钥')).toBeVisible()
-  // Nothing to test until a key is pasted.
-  expect(within(deepseek).getByRole('button', { name: '保存并测试' })).toBeDisabled()
-  const key = within(deepseek).getByLabelText('API Key')
-  fireEvent.change(key, { target: { value: 'sk-wrong' } })
-  fireEvent.click(within(deepseek).getByRole('button', { name: '保存并测试' }))
-  expect(await within(deepseek).findByRole('alert')).toHaveTextContent('拒绝了这个 API Key')
-  fireEvent.change(key, { target: { value: 'sk-fake-only' } })
-  fireEvent.click(within(deepseek).getByRole('button', { name: '保存并测试' }))
-  expect(await within(deepseek).findByRole('status')).toHaveTextContent('已连通 DeepSeek')
-  expect(key).toHaveValue('')
-  expect(puts).toEqual([
-    { model: 'deepseek-chat', deepseekKey: 'sk-wrong' },
-    { model: 'deepseek-chat', deepseekKey: 'sk-fake-only' },
-  ])
-  // The 百炼 row keeps its own key, region and models; the models fold away because they rarely change.
-  const bailian = screen.getByLabelText('百炼')
+
+  const codexCard = await screen.findByLabelText('本机 Codex CLI')
+  expect(screen.queryByLabelText('DeepSeek')).not.toBeInTheDocument()
+  expect(within(codexCard).getByRole('button', { name: /复制接入提示词/ })).toBeVisible()
+  fireEvent.click(within(codexCard).getByRole('button', { name: /一键自动检测并接入/ }))
+  expect(await within(codexCard).findByRole('status')).toHaveTextContent('已自动探测并连通本机 Codex CLI')
+
+  const bailian = screen.getByLabelText('阿里云百炼向量模型')
+  expect(within(bailian).getByText('选配')).toBeVisible()
   fireEvent.click(within(bailian).getByRole('button', { name: '新加坡' }))
-  fireEvent.change(within(bailian).getByLabelText('API Key'), { target: { value: 'fake-dashscope' } })
+  fireEvent.change(within(bailian).getByLabelText(/百炼 API Key/), { target: { value: 'bl-wrong' } })
   fireEvent.click(within(bailian).getByRole('button', { name: '保存并测试' }))
-  await waitFor(() =>
-    expect(puts[2]).toEqual({
-      region: 'singapore',
-      embeddingModel: 'qwen3.7-text-embedding',
-      rerankModel: 'qwen3.7-text-rerank',
-      dashscopeKey: 'fake-dashscope',
-    }),
-  )
-  expect(screen.getByText('让 Agent 帮我配置')).toBeVisible()
-  expect(screen.getByText(/assistant set --home/)).toBeInTheDocument()
+  expect(await within(bailian).findByRole('alert')).toHaveTextContent('百炼验证失败')
+
+  fireEvent.change(within(bailian).getByLabelText(/百炼 API Key/), { target: { value: 'fake-dashscope' } })
+  fireEvent.click(within(bailian).getByRole('button', { name: '保存并测试' }))
+  expect(await within(bailian).findByRole('status')).toHaveTextContent('已连通阿里云百炼')
+  expect(puts[2]).toEqual({
+    region: 'singapore',
+    embeddingModel: 'qwen3.7-text-embedding',
+    rerankModel: 'qwen3.7-text-rerank',
+    dashscopeKey: 'fake-dashscope',
+  })
+
+  const clearBtn = await within(bailian).findByRole('button', { name: '清除百炼密钥' })
+  fireEvent.click(clearBtn)
+  expect(await within(bailian).findByRole('status')).toHaveTextContent('已清除百炼密钥')
+  expect(puts[3]).toEqual({ action: 'clear_dashscope' })
 })
 
 it('takes a question while answering: Enter cuts in at once, Ctrl+Enter waits its turn', async () => {
@@ -443,13 +612,11 @@ it('takes a question while answering: Enter cuts in at once, Ctrl+Enter waits it
   api = new API(
     'fake',
     vi.fn(async (url: unknown, init?: RequestInit) => {
-      if (String(url).endsWith('/assistant'))
-        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: true })
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
       const body = JSON.parse(String(init?.body)) as { messages: { text: string }[] }
       const question = body.messages[body.messages.length - 1].text
       asked.push(question)
       if (question === '第一个问题')
-        // The first answer streams a little and then waits, so the next questions arrive while it is busy.
         return new Response(
           new ReadableStream({
             start(controller) {
@@ -482,78 +649,17 @@ it('takes a question while answering: Enter cuts in at once, Ctrl+Enter waits it
   expect(await screen.findByText('回答：插话的问题')).toBeVisible()
   expect(await screen.findByText('回答：排队的问题')).toBeVisible()
   expect(asked).toEqual(['第一个问题', '插话的问题', '排队的问题'])
-  // The cut-in stopped the first answer; its stream is already closed.
   expect(() => hold?.()).toThrow()
 })
 
-it('says whose model answers when a colleague shares theirs', async () => {
-  api = new API(
-    'fake',
-    vi.fn(async () =>
-      Response.json({
-        ...status,
-        configured: true,
-        model: 'deepseek-chat',
-        sharedBy: { name: '小王', avatar: 'fiora-2', model: 'deepseek-chat' },
-      }),
-    ) as unknown as typeof fetch,
-  )
-  render(<Assistant close={() => {}} />)
-  const note = await screen.findByText(/共享的模型/)
-  expect(note.closest('p')).toHaveTextContent('用的是 小王 共享的模型 · deepseek-chat')
-  expect(await screen.findByLabelText('问波西米亚')).toBeEnabled()
-})
-
-it('lets the user configure DeepSeek inline inside SetupCard and saves both keys together in settings', async () => {
-  scope = 'config'
-  let saved = { ...status, configured: false, deepseekKey: false, dashscopeKey: false }
-  const puts: unknown[] = []
-  api = new API(
-    'fake',
-    vi.fn(async (_url: unknown, init?: RequestInit) => {
-      if (init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body)) as Record<string, string>
-        puts.push(body)
-        if (body.deepseekKey) saved = { ...saved, configured: true, deepseekKey: true }
-        if (body.dashscopeKey) saved = { ...saved, dashscopeKey: true }
-        return Response.json(saved)
-      }
-      return Response.json(saved)
-    }) as unknown as typeof fetch,
-  )
-
-  const { unmount } = render(<AssistantPage openPanel={() => {}} />)
-  const input = await screen.findByLabelText(/DeepSeek API Key/)
-  expect(input).toHaveAttribute('type', 'password')
-  fireEvent.click(screen.getByRole('button', { name: '显示密钥' }))
-  expect(input).toHaveAttribute('type', 'text')
-  fireEvent.change(input, { target: { value: 'sk-inline-fast' } })
-  fireEvent.click(screen.getByRole('button', { name: '验证并开始对话' }))
-  await waitFor(() => expect(screen.getByLabelText('问波西米亚')).toBeEnabled())
-  expect(puts[0]).toEqual({ deepseekKey: 'sk-inline-fast' })
-  unmount()
-
-  // Settings supports pasting both keys and saving in one click.
-  saved = { ...status, configured: false, deepseekKey: false, dashscopeKey: false }
-  render(<AssistantSettings open={() => {}} />)
-  const ds = await screen.findByLabelText('DeepSeek')
-  const bl = screen.getByLabelText('百炼')
-  expect(screen.getByRole('link', { name: '页面模式对话' })).toHaveAttribute('href', '#/assistant')
-  fireEvent.change(within(ds).getByLabelText('API Key'), { target: { value: 'sk-both-ds' } })
-  fireEvent.change(within(bl).getByLabelText('API Key'), { target: { value: 'sk-both-bl' } })
-  fireEvent.click(screen.getByRole('button', { name: '一次保存并测试两项' }))
-  await waitFor(() =>
-    expect(puts[1]).toMatchObject({ deepseekKey: 'sk-both-ds', dashscopeKey: 'sk-both-bl' }),
-  )
-})
-
-it('supports full-page AssistantPage workspace with sidebar history and seamless popup switch', async () => {
+it('supports full-page AssistantPage workspace with sidebar history, model switcher, and popup toggle', async () => {
   localStorage.clear()
+  const bodies: Record<string, unknown>[] = []
   api = new API(
     'fake',
-    vi.fn(async (url: unknown) => {
-      if (String(url).endsWith('/assistant'))
-        return Response.json({ ...status, configured: true, deepseekKey: true, dashscopeKey: false })
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      bodies.push(JSON.parse(String(init?.body)))
       return stream([
         ['text', { delta: '全屏回复内容' }],
         ['done', { ok: true }],
@@ -564,13 +670,19 @@ it('supports full-page AssistantPage workspace with sidebar history and seamless
   render(<AssistantPage openPanel={openPanel} />)
   const field = await screen.findByLabelText('问波西米亚')
   await waitFor(() => expect(field).toBeEnabled())
-  // Pressing Escape in full-page mode must not dismiss the workspace.
   fireEvent.keyDown(window, { key: 'Escape' })
   expect(openPanel).not.toHaveBeenCalled()
+
+  // Switch Codex model & sandbox right from the composer controls!
+  fireEvent.click(screen.getByRole('button', { name: /gpt-6\.3-astra/i }))
+  fireEvent.click(screen.getByRole('button', { name: /GPT-5\.3 Codex/i }))
+  fireEvent.click(screen.getByRole('button', { name: /协作/ }))
+  fireEvent.click(screen.getByRole('button', { name: /只读/ }))
 
   fireEvent.change(field, { target: { value: '页面模式测试问题' } })
   fireEvent.keyDown(field, { key: 'Enter' })
   expect(await screen.findByText('全屏回复内容')).toBeVisible()
+  expect(bodies[0]).toMatchObject({ model: 'gpt-5.3-codex', sandbox: 'read-only' })
 
   const sidebar = screen.getByRole('complementary', { name: '最近的对话' })
   await waitFor(() => expect(within(sidebar).getByText('页面模式测试问题')).toBeVisible())
