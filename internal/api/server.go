@@ -94,6 +94,7 @@ type Server struct {
 	replay  chan struct{}
 	// approvals holds 波西米亚's proposed steps waiting for the person, keyed by an id sent only to the asking page.
 	approvals sync.Map
+	runs      *assistantRunManager
 	// mcpClients maps a token name to the agent that last initialized MCP over HTTP with it.
 	mcpClients sync.Map
 	downloads  latestDownloadCache
@@ -114,7 +115,7 @@ func newServer(opts ServerOptions, routes []Route) (*Server, error) {
 		opts.StreamClock = nativeStreamClock{}
 	}
 	opts.Actions = maps.Clone(opts.Actions)
-	s := &Server{options: opts, mux: http.NewServeMux(), replay: make(chan struct{}, 1), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile)}
+	s := &Server{options: opts, mux: http.NewServeMux(), replay: make(chan struct{}, 1), runs: newAssistantRunManager(opts.Now, opts.Logger), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile)}
 	s.ghStats.onLatest = s.downloads.seed
 	groups := map[string]map[string]http.Handler{}
 	ids := map[Operation]bool{}
@@ -123,7 +124,7 @@ func newServer(opts ServerOptions, routes []Route) (*Server, error) {
 			return nil, fmt.Errorf("HTTP 路由 %s 必须有唯一编号、有效方法和最低权限", route.ID)
 		}
 		ids[route.ID] = true
-		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
+		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != AssistantRunEvents && route.ID != AssistantRunCancel && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
 			return nil, fmt.Errorf("HTTP 路由 %s 缺少处理器", route.ID)
 		}
 		protected, err := opts.Auth.Protect(route.Scope, s.handle(route))
@@ -265,6 +266,12 @@ func newServer(opts ServerOptions, routes []Route) (*Server, error) {
 	return s, nil
 }
 
+func (s *Server) Close() {
+	if s != nil && s.runs != nil {
+		s.runs.Close()
+	}
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set(provenance.HeaderKey, provenance.HeaderValue)
 	if r.URL.Path != path.Clean(r.URL.Path) {
@@ -344,6 +351,14 @@ func (s *Server) handle(route Route) http.Handler {
 			s.assistant(w, r, request)
 			return
 		}
+		if route.ID == AssistantRunEvents {
+			s.assistantRunEvents(w, r, request)
+			return
+		}
+		if route.ID == AssistantRunCancel {
+			s.assistantRunCancel(w, r, request)
+			return
+		}
 		if route.ID == AssistantConfirmStep {
 			s.assistantDecide(w, request)
 			return
@@ -383,6 +398,16 @@ func (s *Server) handle(route Route) http.Handler {
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
 			return
+		}
+		if route.ID == GetAssistant {
+			if st, ok := result.(AssistantStatus); ok {
+				if principal, has := CurrentPrincipal(r.Context()); !has || !principal.Guest {
+					if active := s.runs.Active(); active != nil {
+						st.ActiveRunID = active.id
+					}
+				}
+				result = st
+			}
 		}
 		if route.ID == PutNotificationPause || route.ID == DeleteNotificationPause {
 			if err := s.options.Broker.Publish("pause", result); err != nil {

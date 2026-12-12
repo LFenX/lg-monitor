@@ -122,8 +122,9 @@ type APIBackendOptions struct {
 	// Events publishes live SSE updates immediately on API mutations (such as notification pause/resume).
 	Events interface{ Publish(string, any) error }
 	// Codex replaces the native local Codex CLI runtime in tests; DashScopeURL replaces optional Bailian in tests.
-	Codex        codex.Runtime
-	DashScopeURL string
+	Codex                       codex.Runtime
+	DashScopeURL                string
+	RemoteAssistantPollInterval time.Duration
 }
 
 type APIBackend struct {

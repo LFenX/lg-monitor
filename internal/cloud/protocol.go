@@ -88,6 +88,18 @@ type CompactMonitorState struct {
 	JobHash   string           `json:"jh,omitempty"` // 16-char hash of 30-day JobDays snapshot
 }
 
+// AssistantCap advertises this device's local Bohemia / Codex CLI readiness for cross-device remote runs.
+type AssistantCap struct {
+	Ready   bool     `json:"ready"`
+	Version string   `json:"ver,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Models  []string `json:"models,omitempty"`
+	Account string   `json:"acc,omitempty"`
+	Sandbox string   `json:"sb,omitempty"`
+	Effort  string   `json:"ef,omitempty"`
+	RPC     bool     `json:"rpc,omitempty"`
+}
+
 // CompactState carries all monitors' latest compact status for a device.
 type CompactState struct {
 	TS       int64                          `json:"ts"`
@@ -95,6 +107,8 @@ type CompactState struct {
 	// Devices is the latest resource sample of the computers this device monitors. It changes with every
 	// sample, so it only rides along when the state is sent anyway, at most every stateRefreshEvery.
 	Devices []api.Device `json:"dv,omitempty"`
+	// Assistant advertises local Codex CLI readiness so another device in the same account can invoke Bohemia here.
+	Assistant *AssistantCap `json:"as,omitempty"`
 }
 
 type DeviceMetaInput struct {
@@ -556,7 +570,8 @@ func HashJobDays(snap api.JobDays) string {
 }
 
 // CriticalStateHash covers only what someone would act on: up/down, firing alerts, issue text,
-// and batch job daily record updates. A change here is pushed at once; everything else may wait.
+// batch job daily record updates, and local Bohemia/Codex readiness. A change here is pushed at once;
+// everything else may wait.
 func CriticalStateHash(state CompactState) string {
 	type critical struct {
 		S  int              `json:"s"`
@@ -568,6 +583,12 @@ func CriticalStateHash(state CompactState) string {
 	view := make(map[string]critical, len(state.Monitors))
 	for id, st := range state.Monitors {
 		view[id] = critical{S: st.State, F: st.Firing, I: st.Issue, J: st.Job, JH: st.JobHash}
+	}
+	if state.Assistant != nil {
+		return HashJSON(struct {
+			M  map[string]critical `json:"m"`
+			AS *AssistantCap       `json:"as"`
+		}{M: view, AS: state.Assistant})
 	}
 	return HashJSON(view)
 }
@@ -683,6 +704,7 @@ type DeviceSummary struct {
 	TotalCount   int             `json:"totalCount"`
 	DownCount    int             `json:"downCount"`
 	Boards       []api.BoardInfo `json:"boards"`
+	Assistant    *AssistantCap   `json:"assistant,omitempty"`
 }
 
 type SyncedBoardView struct {
@@ -738,6 +760,11 @@ func ReconstructDevice(dev RemoteDevicePayload) reconstructedDevice {
 	}
 	if dev.State != nil {
 		result.Summary.StateUpdated = dev.State.TS
+		if dev.State.Assistant != nil {
+			cp := *dev.State.Assistant
+			cp.Models = slices.Clone(dev.State.Assistant.Models)
+			result.Summary.Assistant = &cp
+		}
 	}
 	if dev.Meta == nil {
 		return result

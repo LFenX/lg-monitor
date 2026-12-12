@@ -90,6 +90,11 @@ type JobSnapshotProvider interface {
 	CloudJobSnapshot(ctx context.Context, monitorID string) (api.JobDays, bool, error)
 }
 
+// AssistantCapProvider is optionally implemented alongside SnapshotProvider to advertise local Codex readiness.
+type AssistantCapProvider interface {
+	CloudAssistantCap(ctx context.Context) *AssistantCap
+}
+
 type SyncStats struct {
 	BytesSent      int64 `json:"bytesSent"`
 	BytesReceived  int64 `json:"bytesReceived"`
@@ -954,6 +959,12 @@ func (m *Manager) PushOnce(ctx context.Context, force bool) error {
 	}
 	nowTime := m.now()
 	meta, boardsHash, state, stateHash := BuildCompactSnapshotWithJobs(boards, monitors, docHashes, jobHashes, nowTime.UnixMilli())
+	if ap, ok := provider.(AssistantCapProvider); ok {
+		if cap := ap.CloudAssistantCap(ctx); cap != nil {
+			state.Assistant = cap
+			stateHash = HashJSON([]any{stateHash, state.Assistant})
+		}
+	}
 	critical := CriticalStateHash(state)
 	if dp, ok := provider.(DeviceSnapshotProvider); ok {
 		if devices, derr := dp.CloudDevices(ctx); derr != nil {

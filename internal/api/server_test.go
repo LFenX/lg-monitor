@@ -97,8 +97,8 @@ func TestEveryRouteHasCorrectPermissionAndOpenAPIOperation(t *testing.T) {
 					want = 409 // No key has been generated in this matrix yet.
 				} else if route.ID == UnlockLAN {
 					want = 403 // The matrix uses loopback; only a direct LAN guest may exchange a key.
-				} else if route.ID == AssistantConfirmStep {
-					// No step is waiting, so an authorized answer is told it has expired.
+				} else if route.ID == AssistantConfirmStep || route.ID == AssistantRunEvents || route.ID == AssistantRunCancel {
+					// No step/run is active in the auth matrix, so an authorized request gets 404.
 					want = 404
 				}
 				if w.Code != want {

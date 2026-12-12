@@ -26,6 +26,8 @@ const (
 	GetKnowledge           Operation = "assistant_knowledge"
 	PutKnowledge           Operation = "assistant_knowledge_update"
 	AssistantConfirmStep   Operation = "assistant_confirm"
+	AssistantRunEvents     Operation = "assistant_run_events"
+	AssistantRunCancel     Operation = "assistant_run_cancel"
 	ListAgents             Operation = "list_agents"
 	AgentPresence          Operation = "agent_presence"
 )
@@ -286,6 +288,24 @@ type CodexStatus struct {
 	Problem         string `json:"problem,omitempty" jsonschema_description:"本机 Codex 尚未就绪时的原因。"`
 }
 
+// AssistantTarget describes one computer (local or same-account cloud peer) that can run 波西米亚.
+type AssistantTarget struct {
+	ID              string   `json:"id"`
+	Name            string   `json:"name"`
+	Local           bool     `json:"local,omitempty"`
+	OS              string   `json:"os,omitempty"`
+	Avatar          string   `json:"avatar,omitempty"`
+	Online          bool     `json:"online"`
+	CodexReady      bool     `json:"codexReady"`
+	CodexVersion    string   `json:"codexVersion,omitempty"`
+	Model           string   `json:"model,omitempty"`
+	Models          []string `json:"models,omitempty"`
+	Account         string   `json:"account,omitempty"`
+	Sandbox         string   `json:"sandbox,omitempty"`
+	ReasoningEffort string   `json:"reasoningEffort,omitempty"`
+	Problem         string   `json:"problem,omitempty"`
+}
+
 // AssistantStatus is what 波西米亚 needs and has; optional vector keys are reported only as saved or not.
 type AssistantStatus struct {
 	Name           string               `json:"name"`
@@ -295,6 +315,8 @@ type AssistantStatus struct {
 	Model          string               `json:"model" jsonschema_description:"当前使用的 Codex 模型（空字符串表示跟随本机 Codex 默认模型）。"`
 	Models         []string             `json:"models" jsonschema_description:"本机 Codex 可用的模型 ID 列表。"`
 	ModelCatalog   []AssistantModelInfo `json:"modelCatalog,omitempty" jsonschema_description:"本机 Codex 模型详情与支持的推理强度。"`
+	Targets        []AssistantTarget    `json:"targets,omitempty" jsonschema_description:"可供波西米亚执行的设备列表（本机与同一云账号下的其他设备）。"`
+	ActiveRunID    string               `json:"activeRunId,omitempty" jsonschema_description:"当前后台正在运行的波西米亚会话 ID（用于跨标签页自动续接）。"`
 	DashScopeKey   bool                 `json:"dashscopeKey" jsonschema_description:"是否已保存选配的百炼 API Key（用于向量语义检索）。"`
 	Region         string               `json:"region" jsonschema:"enum=beijing,enum=singapore"`
 	EmbeddingModel string               `json:"embeddingModel"`
@@ -371,6 +393,7 @@ type AssistantInput struct {
 	Messages        []AssistantMessage `json:"messages" jsonschema:"minItems=1,maxItems=40"`
 	Page            *AssistantPage     `json:"page,omitempty" jsonschema_description:"提问时用户正在看的网页，让波西米亚知道人在哪里。"`
 	ThreadID        string             `json:"threadId,omitempty" jsonschema:"maxLength=128" jsonschema_description:"可选 Codex 线程 ID；传入时在原线程继续多轮对话。"`
+	DeviceID        string             `json:"deviceId,omitempty" jsonschema:"maxLength=80" jsonschema_description:"可选目标执行设备 ID；空表示本机，非空表示由同一云同步账号下的该设备执行。"`
 	Model           string             `json:"model,omitempty" jsonschema:"maxLength=200" jsonschema_description:"本次对话临时覆盖的 Codex 模型。"`
 	ReasoningEffort string             `json:"reasoningEffort,omitempty" jsonschema:"enum=,enum=none,enum=minimal,enum=low,enum=medium,enum=high,enum=xhigh,enum=max,enum=ultra,enum=persistent"`
 	Sandbox         string             `json:"sandbox,omitempty" jsonschema:"enum=,enum=read-only,enum=workspace-write,enum=danger-full-access"`
@@ -399,7 +422,9 @@ func agentRoutes() []Route {
 		{ConfigureAssistant, "PUT", "/api/v1/assistant", "配置或接入波西米亚：绑定本机 Codex CLI（路径、目录、模型、权限策略）及选配百炼向量模型", ScopeConfig, AssistantConfigInput{}, AssistantStatus{}, nil},
 		{GetKnowledge, "GET", "/api/v1/assistant/knowledge", "波西米亚的知识库：使用说明、服务资料和服务文档各有多少段、已向量化多少；每篇文档是否纳入向量检索", ScopeRead, nil, AssistantKnowledge{}, nil},
 		{PutKnowledge, "PUT", "/api/v1/assistant/knowledge", "选择哪些服务文档纳入向量检索（默认只按关键词检索）；改动后只重新向量化改了的段落", ScopeConfig, AssistantKnowledgeInput{}, AssistantKnowledge{}, nil},
-		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机 Codex CLI 与波西米亚对话；SSE 返回 meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、usage、navigate、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
+		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机或远端 Codex CLI 与波西米亚对话；SSE 返回 run、meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、usage、navigate、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
+		{AssistantRunEvents, "GET", "/api/v1/assistant/runs/{id}/events", "重连并继续订阅后台运行的波西米亚会话事件流（支持 after 断点续传）", ScopeRead, nil, "", []Parameter{{"after", "已收到的最后一条事件序号，只返回之后的事件"}}},
+		{AssistantRunCancel, "POST", "/api/v1/assistant/runs/{id}/cancel", "主动停止一个正在后台运行的波西米亚会话", ScopeRead, nil, Confirmation{}, nil},
 		{ListAgents, "GET", "/api/v1/agents", "接入过的 Agent（Claude Code、Codex、Cursor 等）：现在连着的在前，最近 24 小时断开的在后", ScopeRead, nil, []AgentSession{}, nil},
 		{AgentPresence, "POST", "/api/v1/agents/presence", "lgmon mcp 为它服务的 Agent 报到：连上、仍连着或断开；身份来自请求头，不由 Agent 调用", ScopeRead, AgentPresenceInput{}, Confirmation{}, nil},
 		{AssistantConfirmStep, "POST", "/api/v1/assistant/confirm", "回答波西米亚在对话里提出、需要本人确认的一步（confirm 事件）；同意后它才执行", ScopeRead, AssistantDecision{}, Confirmation{}, nil},

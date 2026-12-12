@@ -22,7 +22,7 @@ const (
 	// assistantResultLimit keeps a single dynamic tool output from overflowing context.
 	assistantResultLimit = 48 * 1024
 	assistantName        = "波西米亚"
-	codexProbeCacheTTL   = 90 * time.Second
+	codexProbeCacheTTL   = 5 * time.Minute
 )
 
 // directCodexTools lists the high-frequency lgmon tools exposed directly as Codex dynamicTools.
@@ -39,11 +39,27 @@ var directCodexTools = map[string]bool{
 	"list_service_operations": true, "restart_service": true,
 }
 
-type codexProbeCache struct {
-	mu     sync.Mutex
-	key    string
-	at     time.Time
+type codexProbeInFlight struct {
+	done   chan struct{}
 	result codex.ProbeResult
+}
+
+type codexProbeCache struct {
+	mu       sync.Mutex
+	key      string
+	at       time.Time
+	result   codex.ProbeResult
+	inFlight map[string]*codexProbeInFlight
+}
+
+// Close releases background runtime resources such as pooled warm Codex app-server sessions.
+func (b *APIBackend) Close() {
+	if b == nil || b.options.Codex == nil {
+		return
+	}
+	if closer, ok := b.options.Codex.(interface{ Close() }); ok {
+		closer.Close()
+	}
 }
 
 func (b *APIBackend) secret(ctx context.Context, names ...string) string {
@@ -101,25 +117,80 @@ func (b *APIBackend) launchConfig(settings config.AssistantSettings) codex.Launc
 func (b *APIBackend) probeCodexCached(ctx context.Context, settings config.AssistantSettings, force bool) codex.ProbeResult {
 	cfg := b.launchConfig(settings)
 	cacheKey := cfg.BinaryPath + "|" + cfg.CodexHome + "|" + cfg.WorkDir + "|" + cfg.Proxy
-	b.codexProbe.mu.Lock()
 	now := b.options.Now()
-	if !force && b.codexProbe.key == cacheKey && !b.codexProbe.at.IsZero() && now.Sub(b.codexProbe.at) < codexProbeCacheTTL {
+
+	b.codexProbe.mu.Lock()
+	hasCached := b.codexProbe.key == cacheKey && !b.codexProbe.at.IsZero()
+	if !force && hasCached {
 		cached := b.codexProbe.result
+		fresh := now.Sub(b.codexProbe.at) < codexProbeCacheTTL
+		if fresh {
+			b.codexProbe.mu.Unlock()
+			return cached
+		}
+		// Stale-while-revalidate: serve cached status immediately and refresh once in background.
+		if b.codexProbe.inFlight == nil {
+			b.codexProbe.inFlight = map[string]*codexProbeInFlight{}
+		}
+		if _, running := b.codexProbe.inFlight[cacheKey]; !running {
+			flight := &codexProbeInFlight{done: make(chan struct{})}
+			b.codexProbe.inFlight[cacheKey] = flight
+			b.background.Add(1)
+			go func() {
+				defer b.background.Done()
+				bgCtx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
+				defer cancel()
+				b.finishCodexProbe(bgCtx, cacheKey, cfg, flight, true)
+			}()
+		}
 		b.codexProbe.mu.Unlock()
 		return cached
 	}
+
+	// Singleflight deduplication for synchronous probes (first warm-up or explicit force).
+	if b.codexProbe.inFlight == nil {
+		b.codexProbe.inFlight = map[string]*codexProbeInFlight{}
+	}
+	if !force {
+		if existing, ok := b.codexProbe.inFlight[cacheKey]; ok {
+			b.codexProbe.mu.Unlock()
+			select {
+			case <-existing.done:
+				return existing.result
+			case <-ctx.Done():
+				return codex.ProbeResult{Problem: ctx.Err().Error()}
+			}
+		}
+	}
+	flight := &codexProbeInFlight{done: make(chan struct{})}
+	b.codexProbe.inFlight[cacheKey] = flight
 	b.codexProbe.mu.Unlock()
 
 	probeCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 	defer cancel()
-	result, err := b.options.Codex.Probe(probeCtx, cfg)
+	return b.finishCodexProbe(probeCtx, cacheKey, cfg, flight, false)
+}
+
+func (b *APIBackend) finishCodexProbe(ctx context.Context, cacheKey string, cfg codex.LaunchConfig, flight *codexProbeInFlight, keepHealthyOnTransientErr bool) codex.ProbeResult {
+	result, err := b.options.Codex.Probe(ctx, cfg)
 	if err != nil {
 		result.Problem = err.Error()
 	}
 	b.codexProbe.mu.Lock()
-	b.codexProbe.key = cacheKey
-	b.codexProbe.at = b.options.Now()
-	b.codexProbe.result = result
+	if keepHealthyOnTransientErr && !result.Installed && b.codexProbe.key == cacheKey && b.codexProbe.result.Installed && b.codexProbe.result.LoggedIn {
+		// Preserve previously healthy cache during a transient SWR probe glitch, bumping timestamp slightly.
+		result = b.codexProbe.result
+		b.codexProbe.at = b.options.Now().Add(-codexProbeCacheTTL + 45*time.Second)
+	} else {
+		b.codexProbe.key = cacheKey
+		b.codexProbe.at = b.options.Now()
+		b.codexProbe.result = result
+	}
+	if b.codexProbe.inFlight[cacheKey] == flight {
+		delete(b.codexProbe.inFlight, cacheKey)
+	}
+	flight.result = result
+	close(flight.done)
 	b.codexProbe.mu.Unlock()
 	return result
 }
@@ -128,6 +199,11 @@ func (b *APIBackend) invalidateCodexProbe() {
 	b.codexProbe.mu.Lock()
 	b.codexProbe.at = time.Time{}
 	b.codexProbe.mu.Unlock()
+	if b.options.Codex != nil {
+		if resetter, ok := b.options.Codex.(interface{ ResetPool() }); ok {
+			resetter.ResetPool()
+		}
+	}
 }
 
 func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) api.AssistantStatus {
@@ -199,6 +275,7 @@ func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) ap
 			status.Problem = firstOf(probe.Problem, "本机 Codex CLI 尚未登录，请在本机终端运行 codex login 登录后重试。")
 		}
 	}
+	status.Targets = b.assistantTargets(ctx, cfg, status)
 	return status
 }
 
@@ -228,6 +305,9 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 			return nil, err
 		}
 		b.invalidateCodexProbe()
+		if b.options.Cloud != nil {
+			b.options.Cloud.NotifyChange()
+		}
 		return b.assistantStatus(ctx, b.options.Config.Snapshot()), nil
 	case "clear_dashscope":
 		if err := b.clearSecret(ctx, config.DashScopeKeyRef, config.QwenKeyRef); err != nil {
@@ -344,6 +424,9 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 		return nil, err
 	}
 	b.invalidateCodexProbe()
+	if b.options.Cloud != nil {
+		b.options.Cloud.NotifyChange()
+	}
 	if searchChanged {
 		b.refreshKnowledge()
 	}
@@ -486,12 +569,22 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		return err
 	}
 	cfg := b.options.Config.Snapshot()
-	// Security: Read-only LAN guests must never execute local Codex CLI or local host commands.
+	// Security: Read-only LAN guests must never execute local or remote Codex CLI commands.
 	if guestScopeFor(ctx, cfg) != nil {
 		return &api.Fault{
 			Status:  403,
 			Code:    "guest_codex_forbidden",
-			Message: "内网只读访客模式下无法使用本机 Codex CLI 驱动的波西米亚（可在本机使用或解锁内网完全访问权限）。",
+			Message: "内网只读访客模式下无法使用 Codex CLI 驱动的波西米亚（可在本机使用或解锁内网完全访问权限）。",
+		}
+	}
+
+	if targetID := strings.TrimSpace(input.DeviceID); targetID != "" {
+		selfID := ""
+		if b.options.Cloud != nil {
+			selfID = b.options.Cloud.DeviceID()
+		}
+		if targetID != selfID {
+			return b.runRemoteAssistant(ctx, targetID, input, toolbox, emit)
 		}
 	}
 
@@ -704,13 +797,17 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 					consequence = "Codex 请求扩大当前回合的本机访问权限。"
 				}
 			}
+			subject := strings.TrimSpace(req.Cwd)
+			if req.Kind != "command" && subject == "" {
+				subject = firstLinePreview(req.Command, 96)
+			}
 			_ = emit("confirm", map[string]any{
 				"id":           id,
 				"call":         req.CallID,
 				"kind":         req.Kind,
 				"name":         req.Kind,
 				"label":        firstOf(req.Summary, "确认本机操作"),
-				"subject":      firstOf(req.Command, req.Cwd),
+				"subject":      subject,
 				"command":      req.Command,
 				"cwd":          req.Cwd,
 				"consequence":  consequence,
@@ -805,6 +902,7 @@ func (t *assistantTurn) renderWidgetTool() assistantTool {
 			w := assistantWidget{
 				ID:       "custom-" + fmt.Sprint(t.backend.options.Now().UnixNano()),
 				Kind:     kind,
+				Source:   "explicit",
 				Title:    title,
 				Subtitle: subtitle,
 				Data:     data,
@@ -856,6 +954,9 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 			payload["arguments"] = argPreview
 		}
 		if out != "" {
+			if stat := summarizeToolStat(chosen.name, out); stat != "" {
+				payload["stat"] = stat
+			}
 			preview := out
 			if len(preview) > 4096 {
 				preview = preview[:4096] + "…"
@@ -939,6 +1040,46 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 		return "结果超过了一次能读取的大小，没有返回任何内容。请用 q、state、limit、LIMIT 或更短的时间范围缩小查询后重试。", true
 	}
 	return output, false
+}
+
+// summarizeToolStat extracts a compact item/row count from full untruncated JSON tool output
+// so large payloads (such as list_monitors with heartbeat history) still show crisp counts in the rail.
+func summarizeToolStat(name, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || (trimmed[0] != '[' && trimmed[0] != '{') {
+		return ""
+	}
+	var parsed any
+	if json.Unmarshal([]byte(trimmed), &parsed) != nil {
+		return ""
+	}
+	switch v := parsed.(type) {
+	case []any:
+		switch name {
+		case "list_boards":
+			return fmt.Sprintf("%d 个面板", len(v))
+		case "list_alerts":
+			return fmt.Sprintf("%d 条告警", len(v))
+		case "list_devices":
+			return fmt.Sprintf("%d 台设备", len(v))
+		default:
+			return fmt.Sprintf("%d 项", len(v))
+		}
+	case map[string]any:
+		if rows, ok := v["rows"].([]any); ok {
+			return fmt.Sprintf("%d 行", len(rows))
+		}
+		if items, ok := v["items"].([]any); ok {
+			return fmt.Sprintf("%d 项", len(items))
+		}
+		if procs, ok := v["processes"].([]any); ok {
+			return fmt.Sprintf("%d 个进程", len(procs))
+		}
+		if cols, ok := v["collectors"].([]any); ok {
+			return fmt.Sprintf("%d 台采集器", len(cols))
+		}
+	}
+	return ""
 }
 
 // ModelOffer and ForwardChat are retained to satisfy the LANAssistant interface cleanly;

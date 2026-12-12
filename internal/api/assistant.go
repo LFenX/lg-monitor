@@ -4,18 +4,13 @@ package api
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
-
-// assistantSlots bounds concurrent local Codex conversations so one machine is not overwhelmed.
-var assistantSlots = make(chan struct{}, 3)
 
 func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Request) {
 	if s.options.Assistant == nil {
@@ -37,6 +32,10 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 	}
 	if utf8.RuneCountInString(input.ThreadID) > 128 || strings.ContainsAny(input.ThreadID, " \t\r\n") {
 		writeError(w, 400, "invalid_request", "threadId 格式无效")
+		return
+	}
+	if utf8.RuneCountInString(input.DeviceID) > 80 || strings.ContainsAny(input.DeviceID, " \t\r\n/") {
+		writeError(w, 400, "invalid_request", "deviceId 格式无效")
 		return
 	}
 	if utf8.RuneCountInString(input.Model) > 200 || strings.ContainsAny(input.Model, " \t\r\n") {
@@ -67,16 +66,8 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 			return
 		}
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		writeError(w, 500, "internal_error", "当前连接不支持流式响应")
-		return
-	}
-	select {
-	case assistantSlots <- struct{}{}:
-		defer func() { <-assistantSlots }()
-	default:
-		writeError(w, 429, "assistant_busy", "波西米亚正在处理其他对话，请稍后再试")
 		return
 	}
 	tools, err := s.assistantToolbox(r)
@@ -84,38 +75,130 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 		s.failure(w, AssistantChat, err)
 		return
 	}
-	// Waiting for the person to approve a command or tool step counts toward this limit too.
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Minute)
-	defer cancel()
+	principal, hasPrincipal := CurrentPrincipal(r.Context())
+	question := strings.TrimSpace(input.Messages[len(input.Messages)-1].Text)
+	if qr := []rune(question); len(qr) > 240 {
+		question = string(qr[:240]) + "…"
+	}
+	run, err := s.runs.Start(principal, hasPrincipal, strings.TrimSpace(input.DeviceID), question, func(runCtx context.Context, emit func(string, any) error) error {
+		return s.options.Assistant(runCtx, input, tools, emit)
+	})
+	if err != nil {
+		s.failure(w, AssistantChat, err)
+		return
+	}
+	s.streamAssistantRun(w, r, run, 0)
+}
+
+func (s *Server) assistantRunEvents(w http.ResponseWriter, r *http.Request, request Request) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法订阅波西米亚会话")
+		return
+	}
+	runID := strings.TrimSpace(request.Params["id"])
+	var run *assistantRun
+	if runID == "active" {
+		run = s.runs.Active()
+	} else {
+		run = s.runs.Get(runID)
+	}
+	if run == nil {
+		writeError(w, 404, "run_not_found", "该会话已结束或不存在")
+		return
+	}
+	if request.Query.Get("activeOnly") == "1" {
+		run.mu.Lock()
+		isDone := run.done
+		run.mu.Unlock()
+		if isDone {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	if _, ok := w.(http.Flusher); !ok {
+		writeError(w, 500, "internal_error", "当前连接不支持流式响应")
+		return
+	}
+	afterSeq := int64(0)
+	if raw := strings.TrimSpace(request.Query.Get("after")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			afterSeq = parsed
+		}
+	}
+	s.streamAssistantRun(w, r, run, afterSeq)
+}
+
+func (s *Server) assistantRunCancel(w http.ResponseWriter, r *http.Request, request Request) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法停止波西米亚会话")
+		return
+	}
+	runID := strings.TrimSpace(request.Params["id"])
+	var run *assistantRun
+	if runID == "active" {
+		run = s.runs.Active()
+	} else {
+		run = s.runs.Get(runID)
+	}
+	if run == nil {
+		writeError(w, 404, "run_not_found", "该会话已结束或不存在")
+		return
+	}
+	run.Cancel()
+	writeJSON(w, 200, Confirmation{OK: true, Message: "已请求停止"})
+}
+
+// streamAssistantRun tails a detached run's ordered event log over SSE.
+// Closing the HTTP connection unsubscribes quietly without cancelling the underlying Codex execution.
+func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run *assistantRun, afterSeq int64) {
+	flusher := w.(http.Flusher)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	var mu sync.Mutex
-	emit := func(event string, data any) error {
-		encoded, err := json.Marshal(data)
-		if err != nil {
-			return fmt.Errorf("编码助手事件失败：%w", err)
+
+	wake, unsub := run.subscribe()
+	defer unsub()
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+
+	cursor := afterSeq
+	for {
+		batch, done := run.readAfter(cursor)
+		for _, ev := range batch {
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
+				return
+			}
+			cursor = ev.Seq
 		}
-		mu.Lock()
-		defer mu.Unlock()
-		if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded); err != nil {
-			return err
+		if len(batch) > 0 {
+			flusher.Flush()
 		}
-		flusher.Flush()
-		return nil
+		if done {
+			// Re-check once after done in case a terminal event raced right before done flipped.
+			finalBatch, _ := run.readAfter(cursor)
+			for _, ev := range finalBatch {
+				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
+					return
+				}
+				cursor = ev.Seq
+			}
+			if len(finalBatch) > 0 {
+				flusher.Flush()
+			}
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-wake:
+		case <-keepalive.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
 	}
-	if err := s.options.Assistant(ctx, input, tools, emit); err != nil {
-		message := "波西米亚暂时无法回答，请检查本机 Codex CLI 与服务日志"
-		var fault *Fault
-		if errors.As(err, &fault) {
-			message = fault.Message
-		} else if ctx.Err() == nil {
-			s.options.Logger.Error("Assistant turn failed", "error", err)
-		}
-		_ = emit("error", map[string]string{"message": message})
-		return
-	}
-	_ = emit("done", map[string]bool{"ok": true})
 }

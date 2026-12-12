@@ -23,13 +23,458 @@ type codexProcess interface {
 	Close()
 }
 
+const (
+	warmSessionIdleTTL = 10 * time.Minute
+	warmPoolMaxEntries = 2
+)
+
 // NativeRuntime talks to the local Codex CLI via `codex app-server --stdio`.
+// It keeps a small idle warm-session pool so consecutive Bohemia turns skip process cold-start.
 type NativeRuntime struct {
 	discover func(binaryPath, codexHome string) (ResolvedInvocation, bool)
 	spawner  func(ctx context.Context, inv ResolvedInvocation, args []string, cfg LaunchConfig) (codexProcess, error)
+	now      func() time.Time
+
+	poolMu sync.Mutex
+	warm   map[string]*warmSession
+	closed bool
 }
 
 func NewNativeRuntime() *NativeRuntime { return &NativeRuntime{} }
+
+func (r *NativeRuntime) nowTime() time.Time {
+	if r != nil && r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// ResetPool closes all currently idle warm Codex sessions (e.g. after settings change) without disabling future turns.
+func (r *NativeRuntime) ResetPool() {
+	if r == nil {
+		return
+	}
+	r.poolMu.Lock()
+	old := r.warm
+	r.warm = nil
+	r.poolMu.Unlock()
+	for _, s := range old {
+		s.close()
+	}
+}
+
+// Close shuts down all pooled warm Codex child processes cleanly on application exit.
+func (r *NativeRuntime) Close() {
+	if r == nil {
+		return
+	}
+	r.poolMu.Lock()
+	r.closed = true
+	old := r.warm
+	r.warm = nil
+	r.poolMu.Unlock()
+	for _, s := range old {
+		s.close()
+	}
+}
+
+type turnSink struct {
+	ctx              context.Context
+	conn             *rpcConn
+	cb               Callbacks
+	turnDone         chan error
+	stateMu          sync.Mutex
+	activeThreadID   string
+	activeTurnID     string
+	itemPhases       map[string]string
+	itemStreamedText map[string]bool
+	cmdCommands      map[string]string
+	cmdCwds          map[string]string
+	cmdActions       map[string]string
+	lastErrorMsg     string
+	wg               sync.WaitGroup
+}
+
+func newTurnSink(ctx context.Context, conn *rpcConn, cb Callbacks) *turnSink {
+	return &turnSink{
+		ctx:              ctx,
+		conn:             conn,
+		cb:               cb,
+		turnDone:         make(chan error, 1),
+		itemPhases:       map[string]string{},
+		itemStreamedText: map[string]bool{},
+		cmdCommands:      map[string]string{},
+		cmdCwds:          map[string]string{},
+		cmdActions:       map[string]string{},
+	}
+}
+
+func (s *turnSink) finish(err error) {
+	select {
+	case s.turnDone <- err:
+	default:
+	}
+}
+
+func (s *turnSink) onEOF(scanErr error) {
+	if scanErr != nil && !errors.Is(scanErr, io.EOF) {
+		s.finish(fmt.Errorf("读取 Codex 输出失败：%w", scanErr))
+		return
+	}
+	s.stateMu.Lock()
+	msg := s.lastErrorMsg
+	s.stateMu.Unlock()
+	if msg != "" {
+		s.finish(errors.New(msg))
+		return
+	}
+	if detail := s.conn.stderrText(); detail != "" {
+		s.finish(fmt.Errorf("Codex 意外退出：%s", compactErr(detail)))
+		return
+	}
+	s.finish(fmt.Errorf("Codex 进程提前结束"))
+}
+
+func (s *turnSink) handleMessage(msg rpcMessage) {
+	// Server-initiated request (has both method and id): handle in goroutine so stdout never blocks.
+	if msg.Method != "" && len(msg.ID) > 0 {
+		reqID := append(json.RawMessage(nil), msg.ID...)
+		method := msg.Method
+		params := append(json.RawMessage(nil), msg.Params...)
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			handleServerRequest(s.ctx, s.conn, reqID, method, params, s.cb)
+		}()
+		return
+	}
+	if msg.Method == "" {
+		return
+	}
+	switch msg.Method {
+	case "item/started":
+		handleItemLifecycle(msg.Params, true, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb)
+	case "item/completed":
+		handleItemLifecycle(msg.Params, false, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb)
+	case "item/agentMessage/delta":
+		var p struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
+			s.stateMu.Lock()
+			phase := s.itemPhases[p.ItemID]
+			s.itemStreamedText[p.ItemID] = true
+			s.stateMu.Unlock()
+			if phase == "commentary" {
+				if s.cb.OnCommentary != nil {
+					_ = s.cb.OnCommentary(p.ItemID, p.Delta, "", "running")
+				}
+			} else if s.cb.OnTextDelta != nil {
+				_ = s.cb.OnTextDelta(p.ItemID, p.Delta)
+			}
+		}
+	case "item/reasoning/summaryPartAdded":
+		var p struct {
+			ItemID       string `json:"itemId"`
+			SummaryIndex int    `json:"summaryIndex"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && p.SummaryIndex > 0 && s.cb.OnReasoning != nil {
+			_ = s.cb.OnReasoning(p.ItemID, "\n\n", "", "running")
+		}
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
+		var p struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" && s.cb.OnReasoning != nil {
+			_ = s.cb.OnReasoning(p.ItemID, p.Delta, "", "running")
+		}
+	case "item/commandExecution/outputDelta":
+		var p struct {
+			ItemID string `json:"itemId"`
+			Delta  string `json:"delta"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" && s.cb.OnCommand != nil {
+			s.stateMu.Lock()
+			cmd := s.cmdCommands[p.ItemID]
+			cwd := s.cmdCwds[p.ItemID]
+			kind := s.cmdActions[p.ItemID]
+			s.stateMu.Unlock()
+			_ = s.cb.OnCommand(CommandEvent{
+				ID:             p.ItemID,
+				Command:        cmd,
+				DisplayCommand: PrettifyCommand(cmd),
+				ActionKind:     kind,
+				Cwd:            cwd,
+				OutputDelta:    p.Delta,
+				State:          "running",
+			})
+		}
+	case "turn/plan/updated":
+		var p struct {
+			Explanation string     `json:"explanation"`
+			Plan        []PlanStep `json:"plan"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && s.cb.OnPlan != nil {
+			_ = s.cb.OnPlan(PlanEvent{Explanation: p.Explanation, Steps: p.Plan})
+		}
+	case "thread/tokenUsage/updated":
+		var p struct {
+			TokenUsage struct {
+				ModelContextWindow int64 `json:"modelContextWindow"`
+				Total              struct {
+					InputTokens           int64 `json:"inputTokens"`
+					CachedInputTokens     int64 `json:"cachedInputTokens"`
+					OutputTokens          int64 `json:"outputTokens"`
+					ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
+					TotalTokens           int64 `json:"totalTokens"`
+				} `json:"total"`
+			} `json:"tokenUsage"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && s.cb.OnTokenUsage != nil {
+			t := p.TokenUsage.Total
+			_ = s.cb.OnTokenUsage(TokenUsage{
+				InputTokens:       t.InputTokens,
+				CachedInputTokens: t.CachedInputTokens,
+				OutputTokens:      t.OutputTokens,
+				ReasoningTokens:   t.ReasoningOutputTokens,
+				TotalTokens:       t.TotalTokens,
+				ContextWindow:     p.TokenUsage.ModelContextWindow,
+			})
+		}
+	case "error":
+		var p struct {
+			Message string `json:"message"`
+			Error   *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil {
+			msgText := p.Message
+			if msgText == "" && p.Error != nil {
+				msgText = p.Error.Message
+			}
+			if msgText != "" {
+				s.stateMu.Lock()
+				s.lastErrorMsg = msgText
+				s.stateMu.Unlock()
+			}
+		}
+	case "turn/completed":
+		var p struct {
+			Turn struct {
+				Status string `json:"status"`
+				Error  *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			} `json:"turn"`
+		}
+		_ = json.Unmarshal(msg.Params, &p)
+		if p.Turn.Status == "failed" {
+			errText := ""
+			if p.Turn.Error != nil {
+				errText = p.Turn.Error.Message
+			}
+			if errText == "" {
+				s.stateMu.Lock()
+				errText = s.lastErrorMsg
+				s.stateMu.Unlock()
+			}
+			if errText == "" {
+				errText = "Codex 本轮执行失败"
+			}
+			s.finish(errors.New(errText))
+		} else {
+			s.finish(nil)
+		}
+	}
+}
+
+type warmSession struct {
+	key      string
+	conn     *rpcConn
+	version  string
+	lastUsed time.Time
+	dead     atomic.Bool
+
+	sinkMu sync.RWMutex
+	sink   *turnSink
+}
+
+func (s *warmSession) isAlive() bool {
+	return s != nil && !s.dead.Load()
+}
+
+func (s *warmSession) setSink(sink *turnSink) {
+	s.sinkMu.Lock()
+	s.sink = sink
+	s.sinkMu.Unlock()
+}
+
+func (s *warmSession) currentSink() *turnSink {
+	s.sinkMu.RLock()
+	sink := s.sink
+	s.sinkMu.RUnlock()
+	return sink
+}
+
+func (s *warmSession) close() {
+	if s == nil {
+		return
+	}
+	s.dead.Store(true)
+	s.conn.close()
+}
+
+func (s *warmSession) startReader() {
+	go func() {
+		defer func() {
+			s.dead.Store(true)
+			s.conn.failPending()
+		}()
+		sc := bufio.NewScanner(s.conn.proc.Stdout())
+		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
+		for sc.Scan() {
+			var msg rpcMessage
+			if err := json.Unmarshal(sc.Bytes(), &msg); err != nil {
+				continue
+			}
+			if s.conn.dispatch(msg) {
+				continue
+			}
+			if sink := s.currentSink(); sink != nil {
+				sink.handleMessage(msg)
+			}
+		}
+		if sink := s.currentSink(); sink != nil {
+			sink.onEOF(sc.Err())
+		}
+	}()
+}
+
+func warmSessionKey(inv ResolvedInvocation, cfg LaunchConfig) string {
+	return inv.Executable + "|" + inv.Display + "|" + strings.Join(inv.PrefixArgs, ",") + "|" +
+		strings.TrimSpace(cfg.CodexHome) + "|" + strings.TrimSpace(cfg.WorkDir) + "|" + strings.TrimSpace(cfg.Proxy)
+}
+
+func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, allowReuse bool) (*warmSession, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	inv, ok := r.resolve(cfg.BinaryPath, cfg.CodexHome)
+	if !ok {
+		return nil, false, fmt.Errorf("未在本机检测到 Codex CLI；请先安装并登录 Codex，或把接入提示词粘贴给本机 Codex 自动配置")
+	}
+	key := warmSessionKey(inv, cfg)
+
+	if allowReuse {
+		var candidate *warmSession
+		r.poolMu.Lock()
+		if s, exists := r.warm[key]; exists {
+			delete(r.warm, key)
+			candidate = s
+		}
+		r.poolMu.Unlock()
+		if candidate != nil {
+			if candidate.isAlive() && r.nowTime().Sub(candidate.lastUsed) < warmSessionIdleTTL {
+				return candidate, true, nil
+			}
+			candidate.close()
+		}
+	}
+
+	// Spawn decoupled from the single turn's context so the warm app-server can outlive one turn cleanly.
+	conn, _, err := r.startAppServer(context.Background(), cfg)
+	if err != nil {
+		return nil, false, err
+	}
+	sess := &warmSession{
+		key:      key,
+		conn:     conn,
+		lastUsed: r.nowTime(),
+	}
+	sess.startReader()
+
+	initCtx, initCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer initCancel()
+	initRaw, err := conn.call(initCtx, "initialize", map[string]any{
+		"clientInfo":   map[string]any{"name": "lgmon-bohemia", "version": "1.0.0"},
+		"capabilities": map[string]any{"experimentalApi": true},
+	})
+	if err != nil {
+		sess.close()
+		return nil, false, fmt.Errorf("初始化本机 Codex 失败：%w", err)
+	}
+	var initRes struct {
+		UserAgent string `json:"userAgent"`
+	}
+	if json.Unmarshal(initRaw, &initRes) == nil {
+		sess.version = ParseVersion(initRes.UserAgent)
+	}
+	if err := conn.notify("initialized", nil); err != nil {
+		sess.close()
+		return nil, false, err
+	}
+	return sess, false, nil
+}
+
+func (r *NativeRuntime) releaseSession(sess *warmSession) {
+	if sess == nil {
+		return
+	}
+	sess.setSink(nil)
+	if !sess.isAlive() {
+		sess.close()
+		return
+	}
+	now := r.nowTime()
+	sess.lastUsed = now
+
+	var evicted []*warmSession
+	r.poolMu.Lock()
+	if r.closed {
+		r.poolMu.Unlock()
+		sess.close()
+		return
+	}
+	if r.warm == nil {
+		r.warm = map[string]*warmSession{}
+	}
+	// Prune dead or expired entries first.
+	for k, existing := range r.warm {
+		if !existing.isAlive() || now.Sub(existing.lastUsed) >= warmSessionIdleTTL {
+			evicted = append(evicted, existing)
+			delete(r.warm, k)
+		}
+	}
+	if old, exists := r.warm[sess.key]; exists {
+		evicted = append(evicted, old)
+	}
+	r.warm[sess.key] = sess
+	for len(r.warm) > warmPoolMaxEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, s := range r.warm {
+			if k == sess.key {
+				continue
+			}
+			if oldestKey == "" || s.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = s.lastUsed
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		evicted = append(evicted, r.warm[oldestKey])
+		delete(r.warm, oldestKey)
+	}
+	r.poolMu.Unlock()
+	for _, s := range evicted {
+		s.close()
+	}
+}
 
 func (r *NativeRuntime) resolve(binaryPath, codexHome string) (ResolvedInvocation, bool) {
 	if r != nil && r.discover != nil {
@@ -376,235 +821,45 @@ func (r *NativeRuntime) Probe(ctx context.Context, cfg LaunchConfig) (ProbeResul
 	return result, nil
 }
 
-// RunTurn runs one full streaming Bohemia turn against local `codex app-server --stdio`.
+// RunTurn runs one full streaming Bohemia turn against local `codex app-server --stdio`,
+// reusing a warm app-server process when available and falling back cleanly to a fresh spawn if stale.
 func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbacks) error {
-	conn, _, err := r.startAppServer(ctx, req.Launch)
+	sess, reused, err := r.acquireSession(ctx, req.Launch, true)
 	if err != nil {
 		return err
 	}
-	defer conn.close()
-
-	turnDone := make(chan error, 1)
-	finishTurn := func(err error) {
-		select {
-		case turnDone <- err:
-		default:
+	started, runErr := r.runTurnOnSession(ctx, sess, req, cb)
+	if runErr != nil && reused && !started && ctx.Err() == nil {
+		// Pooled process died before turn/start succeeded: transparently retry once on a fresh process.
+		sess.close()
+		fresh, _, ferr := r.acquireSession(ctx, req.Launch, false)
+		if ferr != nil {
+			return ferr
 		}
+		_, runErr = r.runTurnOnSession(ctx, fresh, req, cb)
+		if runErr == nil && fresh.isAlive() {
+			r.releaseSession(fresh)
+		} else {
+			fresh.close()
+		}
+		return runErr
 	}
+	if runErr == nil && sess.isAlive() {
+		r.releaseSession(sess)
+	} else {
+		sess.close()
+	}
+	return runErr
+}
 
-	var (
-		stateMu          sync.Mutex
-		activeThreadID   string
-		activeTurnID     string
-		itemPhases       = map[string]string{}
-		itemStreamedText = map[string]bool{}
-		cmdCommands      = map[string]string{}
-		cmdCwds          = map[string]string{}
-		cmdActions       = map[string]string{}
-		lastErrorMsg     string
-		wg               sync.WaitGroup
-	)
-
-	// Start stdout reader loop handling responses, notifications, and server requests.
-	go func() {
-		defer conn.failPending()
-		sc := bufio.NewScanner(conn.proc.Stdout())
-		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
-		for sc.Scan() {
-			line := sc.Bytes()
-			var msg rpcMessage
-			if err := json.Unmarshal(line, &msg); err != nil {
-				continue
-			}
-			if conn.dispatch(msg) {
-				continue
-			}
-			// Server-initiated request (has both method and id): handle in goroutine so stdout never blocks.
-			if msg.Method != "" && len(msg.ID) > 0 {
-				reqID := append(json.RawMessage(nil), msg.ID...)
-				method := msg.Method
-				params := append(json.RawMessage(nil), msg.Params...)
-				wg.Add(1)
-				go func() {
-					defer wg.Done()
-					handleServerRequest(ctx, conn, reqID, method, params, cb)
-				}()
-				continue
-			}
-			// Notification
-			if msg.Method == "" {
-				continue
-			}
-			switch msg.Method {
-			case "item/started":
-				handleItemLifecycle(msg.Params, true, &stateMu, itemPhases, itemStreamedText, cmdCommands, cmdCwds, cmdActions, cb)
-			case "item/completed":
-				handleItemLifecycle(msg.Params, false, &stateMu, itemPhases, itemStreamedText, cmdCommands, cmdCwds, cmdActions, cb)
-			case "item/agentMessage/delta":
-				var p struct {
-					ItemID string `json:"itemId"`
-					Delta  string `json:"delta"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" {
-					stateMu.Lock()
-					phase := itemPhases[p.ItemID]
-					itemStreamedText[p.ItemID] = true
-					stateMu.Unlock()
-					if phase == "commentary" {
-						if cb.OnCommentary != nil {
-							_ = cb.OnCommentary(p.ItemID, p.Delta, "", "running")
-						}
-					} else if cb.OnTextDelta != nil {
-						_ = cb.OnTextDelta(p.ItemID, p.Delta)
-					}
-				}
-			case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
-				var p struct {
-					ItemID string `json:"itemId"`
-					Delta  string `json:"delta"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" && cb.OnReasoning != nil {
-					_ = cb.OnReasoning(p.ItemID, p.Delta, "", "running")
-				}
-			case "item/commandExecution/outputDelta":
-				var p struct {
-					ItemID string `json:"itemId"`
-					Delta  string `json:"delta"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil && p.Delta != "" && cb.OnCommand != nil {
-					stateMu.Lock()
-					cmd := cmdCommands[p.ItemID]
-					cwd := cmdCwds[p.ItemID]
-					kind := cmdActions[p.ItemID]
-					stateMu.Unlock()
-					_ = cb.OnCommand(CommandEvent{
-						ID:             p.ItemID,
-						Command:        cmd,
-						DisplayCommand: PrettifyCommand(cmd),
-						ActionKind:     kind,
-						Cwd:            cwd,
-						OutputDelta:    p.Delta,
-						State:          "running",
-					})
-				}
-			case "turn/plan/updated":
-				var p struct {
-					Explanation string     `json:"explanation"`
-					Plan        []PlanStep `json:"plan"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil && cb.OnPlan != nil {
-					_ = cb.OnPlan(PlanEvent{Explanation: p.Explanation, Steps: p.Plan})
-				}
-			case "thread/tokenUsage/updated":
-				var p struct {
-					TokenUsage struct {
-						ModelContextWindow int64 `json:"modelContextWindow"`
-						Total              struct {
-							InputTokens           int64 `json:"inputTokens"`
-							CachedInputTokens     int64 `json:"cachedInputTokens"`
-							OutputTokens          int64 `json:"outputTokens"`
-							ReasoningOutputTokens int64 `json:"reasoningOutputTokens"`
-							TotalTokens           int64 `json:"totalTokens"`
-						} `json:"total"`
-					} `json:"tokenUsage"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil && cb.OnTokenUsage != nil {
-					t := p.TokenUsage.Total
-					_ = cb.OnTokenUsage(TokenUsage{
-						InputTokens:       t.InputTokens,
-						CachedInputTokens: t.CachedInputTokens,
-						OutputTokens:      t.OutputTokens,
-						ReasoningTokens:   t.ReasoningOutputTokens,
-						TotalTokens:       t.TotalTokens,
-						ContextWindow:     p.TokenUsage.ModelContextWindow,
-					})
-				}
-			case "error":
-				var p struct {
-					Message string `json:"message"`
-					Error   *struct {
-						Message string `json:"message"`
-					} `json:"error"`
-				}
-				if json.Unmarshal(msg.Params, &p) == nil {
-					msgText := p.Message
-					if msgText == "" && p.Error != nil {
-						msgText = p.Error.Message
-					}
-					if msgText != "" {
-						stateMu.Lock()
-						lastErrorMsg = msgText
-						stateMu.Unlock()
-					}
-				}
-			case "turn/completed":
-				var p struct {
-					Turn struct {
-						Status string `json:"status"`
-						Error  *struct {
-							Message string `json:"message"`
-						} `json:"error"`
-					} `json:"turn"`
-				}
-				_ = json.Unmarshal(msg.Params, &p)
-				if p.Turn.Status == "failed" {
-					errText := ""
-					if p.Turn.Error != nil {
-						errText = p.Turn.Error.Message
-					}
-					if errText == "" {
-						stateMu.Lock()
-						errText = lastErrorMsg
-						stateMu.Unlock()
-					}
-					if errText == "" {
-						errText = "Codex 本轮执行失败"
-					}
-					finishTurn(errors.New(errText))
-				} else {
-					finishTurn(nil)
-				}
-				return
-			}
-		}
-		// EOF reached before turn/completed
-		if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
-			finishTurn(fmt.Errorf("读取 Codex 输出失败：%w", err))
-			return
-		}
-		stateMu.Lock()
-		msg := lastErrorMsg
-		stateMu.Unlock()
-		if msg != "" {
-			finishTurn(errors.New(msg))
-			return
-		}
-		if detail := conn.stderrText(); detail != "" {
-			finishTurn(fmt.Errorf("Codex 意外退出：%s", compactErr(detail)))
-			return
-		}
-		finishTurn(fmt.Errorf("Codex 进程提前结束"))
-	}()
+func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession, req TurnRequest, cb Callbacks) (turnStarted bool, err error) {
+	conn := sess.conn
+	sink := newTurnSink(ctx, conn, cb)
+	sess.setSink(sink)
+	defer sess.setSink(nil)
 
 	initCtx, initCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer initCancel()
-	initRaw, err := conn.call(initCtx, "initialize", map[string]any{
-		"clientInfo":   map[string]any{"name": "lgmon-bohemia", "version": "1.0.0"},
-		"capabilities": map[string]any{"experimentalApi": true},
-	})
-	if err != nil {
-		return fmt.Errorf("初始化本机 Codex 失败：%w", err)
-	}
-	version := ""
-	var initRes struct {
-		UserAgent string `json:"userAgent"`
-	}
-	if json.Unmarshal(initRaw, &initRes) == nil {
-		version = ParseVersion(initRes.UserAgent)
-	}
-	if err := conn.notify("initialized", nil); err != nil {
-		return err
-	}
 
 	dynamicTools := make([]map[string]any, 0, len(req.DynamicTools))
 	for _, dt := range req.DynamicTools {
@@ -661,6 +916,8 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 				resolvedModel = res.Model
 				resumed = true
 			}
+		} else if !sess.isAlive() {
+			return false, rerr
 		}
 	}
 
@@ -683,7 +940,7 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 		}
 		resRaw, err := conn.call(initCtx, "thread/start", startParams)
 		if err != nil {
-			return fmt.Errorf("创建 Codex 对话线程失败：%w", err)
+			return false, fmt.Errorf("创建 Codex 对话线程失败：%w", err)
 		}
 		var res struct {
 			Thread struct {
@@ -692,7 +949,7 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 			Model string `json:"model"`
 		}
 		if err := json.Unmarshal(resRaw, &res); err != nil || res.Thread.ID == "" {
-			return fmt.Errorf("Codex 未返回有效的线程 ID")
+			return false, fmt.Errorf("Codex 未返回有效的线程 ID")
 		}
 		threadID = res.Thread.ID
 		resolvedModel = res.Model
@@ -703,18 +960,19 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 	if resolvedModel == "" {
 		resolvedModel, _ = ReadConfigDefaults(req.Launch.CodexHome)
 	}
-	stateMu.Lock()
-	activeThreadID = threadID
-	stateMu.Unlock()
+	sink.stateMu.Lock()
+	sink.activeThreadID = threadID
+	sink.stateMu.Unlock()
 
 	if cb.OnThreadReady != nil {
-		if err := cb.OnThreadReady(threadID, version, resolvedModel); err != nil {
-			return err
+		if err := cb.OnThreadReady(threadID, sess.version, resolvedModel); err != nil {
+			return false, err
 		}
 	}
 
 	turnParams := map[string]any{
 		"threadId": threadID,
+		"summary":  "detailed",
 		"input": []map[string]any{
 			{"type": "text", "text": promptText},
 		},
@@ -728,33 +986,34 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 
 	turnRaw, err := conn.call(initCtx, "turn/start", turnParams)
 	if err != nil {
-		return fmt.Errorf("启动 Codex 回答失败：%w", err)
+		return false, fmt.Errorf("启动 Codex 回答失败：%w", err)
 	}
+	turnStarted = true
 	var turnRes struct {
 		Turn struct {
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
 	if json.Unmarshal(turnRaw, &turnRes) == nil {
-		stateMu.Lock()
-		activeTurnID = turnRes.Turn.ID
-		stateMu.Unlock()
+		sink.stateMu.Lock()
+		sink.activeTurnID = turnRes.Turn.ID
+		sink.stateMu.Unlock()
 	}
 
 	select {
-	case err := <-turnDone:
-		wg.Wait()
-		return err
+	case err := <-sink.turnDone:
+		sink.wg.Wait()
+		return turnStarted, err
 	case <-ctx.Done():
-		stateMu.Lock()
-		tid, turnID := activeThreadID, activeTurnID
-		stateMu.Unlock()
+		sink.stateMu.Lock()
+		tid, turnID := sink.activeThreadID, sink.activeTurnID
+		sink.stateMu.Unlock()
 		if tid != "" && turnID != "" {
 			_ = conn.notify("turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID})
 		}
-		conn.close()
-		wg.Wait()
-		return ctx.Err()
+		sess.close()
+		sink.wg.Wait()
+		return turnStarted, ctx.Err()
 	}
 }
 
@@ -976,9 +1235,9 @@ func handleItemLifecycle(
 		if json.Unmarshal(wrap.Item, &item) != nil || cb.OnReasoning == nil {
 			return
 		}
-		text := strings.TrimSpace(strings.Join(item.Summary, "\n"))
+		text := strings.TrimSpace(strings.Join(item.Summary, "\n\n"))
 		if text == "" {
-			text = strings.TrimSpace(strings.Join(item.Content, "\n"))
+			text = strings.TrimSpace(strings.Join(item.Content, "\n\n"))
 		}
 		state := "running"
 		if !started {

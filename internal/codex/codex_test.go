@@ -85,7 +85,7 @@ func (p *fakePipeProcess) Close() {
 
 func newFakeAppServer(t *testing.T, handler func(in *bufio.Scanner, send func(any))) *NativeRuntime {
 	t.Helper()
-	return &NativeRuntime{
+	rt := &NativeRuntime{
 		discover: func(binaryPath, codexHome string) (ResolvedInvocation, bool) {
 			return ResolvedInvocation{Executable: "/fake/codex", Display: "/fake/codex"}, true
 		},
@@ -122,6 +122,8 @@ func newFakeAppServer(t *testing.T, handler func(in *bufio.Scanner, send func(an
 			}, nil
 		},
 	}
+	t.Cleanup(rt.Close)
+	return rt
 }
 
 func TestNativeRuntimeProbe(t *testing.T) {
@@ -370,5 +372,117 @@ func TestNativeRuntimeRunTurnStreamingToolsAndApprovals(t *testing.T) {
 	}
 	if approvalSeen.Kind != "command" || gotApprovalDec != "acceptForSession" {
 		t.Fatalf("approvalSeen=%+v gotApprovalDec=%q", approvalSeen, gotApprovalDec)
+	}
+}
+
+func TestNativeRuntimeWarmPoolReuseAndStaleRetry(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		spawns   int
+		turnSeen int
+		lastProc *fakePipeProcess
+	)
+	rt := &NativeRuntime{
+		discover: func(binaryPath, codexHome string) (ResolvedInvocation, bool) {
+			return ResolvedInvocation{Executable: "/fake/codex", Display: "/fake/codex"}, true
+		},
+		spawner: func(ctx context.Context, inv ResolvedInvocation, args []string, cfg LaunchConfig) (codexProcess, error) {
+			mu.Lock()
+			spawns++
+			mu.Unlock()
+			stdinR, stdinW := io.Pipe()
+			stdoutR, stdoutW := io.Pipe()
+			stderrR, stderrW := io.Pipe()
+			var writeMu sync.Mutex
+			send := func(v any) {
+				data, err := json.Marshal(v)
+				if err != nil {
+					return
+				}
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_, _ = stdoutW.Write(append(data, '\n'))
+			}
+			go func() {
+				defer stdoutW.Close()
+				defer stderrW.Close()
+				sc := bufio.NewScanner(stdinR)
+				sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+				for sc.Scan() {
+					var msg rpcMessage
+					if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Method == "" {
+						continue
+					}
+					switch msg.Method {
+					case "initialize":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex/0.177.1"}})
+					case "thread/start":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-pool"}}})
+					case "thread/resume":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-pool"}}})
+					case "turn/start":
+						mu.Lock()
+						turnSeen++
+						n := turnSeen
+						mu.Unlock()
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "t"}}})
+						go func(turnNum int) {
+							send(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"itemId": "a", "delta": "reply"}})
+							send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+						}(n)
+					}
+				}
+			}()
+			p := &fakePipeProcess{
+				stdinW:  stdinW,
+				stdoutR: stdoutR,
+				stderrR: stderrR,
+				closeFn: func() {
+					_ = stdinR.Close()
+					_ = stdoutW.Close()
+					_ = stderrW.Close()
+				},
+			}
+			mu.Lock()
+			lastProc = p
+			mu.Unlock()
+			return p, nil
+		},
+	}
+	t.Cleanup(rt.Close)
+
+	for i := 0; i < 2; i++ {
+		var got string
+		err := rt.RunTurn(context.Background(), TurnRequest{
+			ThreadID: "thr-pool",
+			Prompt:   "ping",
+		}, Callbacks{
+			OnTextDelta: func(id, delta string) error { got += delta; return nil },
+		})
+		if err != nil || got != "reply" {
+			t.Fatalf("turn %d failed: err=%v got=%q", i+1, err, got)
+		}
+	}
+	mu.Lock()
+	afterTwo := spawns
+	procToKill := lastProc
+	mu.Unlock()
+	if afterTwo != 1 {
+		t.Fatalf("expected warm pool to reuse 1 process across 2 turns, got %d spawns", afterTwo)
+	}
+
+	// Simulate the pooled process dying while idle, then verify turn 3 recovers cleanly with 1 fresh spawn.
+	procToKill.Close()
+	var got3 string
+	if err := rt.RunTurn(context.Background(), TurnRequest{Prompt: "after crash"}, Callbacks{
+		OnTextDelta: func(id, delta string) error { got3 += delta; return nil },
+	}); err != nil || got3 != "reply" {
+		t.Fatalf("turn 3 after stale warm process failed: err=%v got=%q", err, got3)
+	}
+	mu.Lock()
+	afterCrash := spawns
+	mu.Unlock()
+	if afterCrash != 2 {
+		t.Fatalf("expected 1 fresh spawn after stale process death, got %d", afterCrash)
 	}
 }

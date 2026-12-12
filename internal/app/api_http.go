@@ -278,8 +278,19 @@ func (n *HTTPNode) run(ctx context.Context, current *httpInstance, settings conf
 	}
 }
 
-func (n *HTTPNode) Close()      { n.cancel() }
+func (n *HTTPNode) Close() {
+	n.cancel()
+	if n.handler != nil {
+		n.handler.Close()
+	}
+}
 func (n *HTTPNode) Wait() error { <-n.done; return n.err }
+
+// LocalAssistantToolbox returns a server-backed toolbox authenticated as this computer's local owner,
+// used by same-account remote Bohemia relay jobs executing on this node.
+func (n *HTTPNode) LocalAssistantToolbox() (api.AssistantToolbox, error) {
+	return n.handler.LocalAssistantToolbox()
+}
 
 func (n *HTTPNode) LocalSession(r *http.Request) (string, bool, error) { return n.auth.LocalSession(r) }
 

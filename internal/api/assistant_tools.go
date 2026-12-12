@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -55,10 +56,31 @@ type AssistantToolbox interface {
 	Approval() (id string, wait func(ctx context.Context) AssistantApprovalResult)
 }
 
+// AssistantApprovalBridge is optionally implemented by a server-backed toolbox to relay confirmations
+// across devices (registering remote confirm IDs on the caller, and delivering answers to local waiters on the target).
+type AssistantApprovalBridge interface {
+	RegisterApproval(id string, onAnswer func(AssistantApprovalResult)) (cleanup func())
+	ResolveApproval(id string, res AssistantApprovalResult) bool
+}
+
+type pendingApproval struct {
+	decide func(AssistantApprovalResult) bool
+}
+
 type assistantToolbox struct {
 	server *Server
 	origin *http.Request
 	tools  []mcpTool
+}
+
+// snapshotOriginRequest captures only the request metadata reenter needs so a detached background
+// assistant run never touches the completed HTTP request object.
+func snapshotOriginRequest(origin *http.Request) *http.Request {
+	return &http.Request{
+		Host:       origin.Host,
+		RemoteAddr: origin.RemoteAddr,
+		Header:     origin.Header.Clone(),
+	}
 }
 
 func (s *Server) assistantToolbox(origin *http.Request) (*assistantToolbox, error) {
@@ -66,13 +88,26 @@ func (s *Server) assistantToolbox(origin *http.Request) (*assistantToolbox, erro
 	if err != nil {
 		return nil, err
 	}
-	box := &assistantToolbox{server: s, origin: origin}
+	box := &assistantToolbox{server: s, origin: snapshotOriginRequest(origin)}
 	for _, tool := range all {
 		if !slices.Contains(AssistantWithout, tool.binding.name) {
 			box.tools = append(box.tools, tool)
 		}
 	}
 	return box, nil
+}
+
+// LocalAssistantToolbox builds a toolbox authenticated with this server's local owner session,
+// used when executing same-account remote Bohemia jobs on this computer.
+func (s *Server) LocalAssistantToolbox() (AssistantToolbox, error) {
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1/api/v1/assistant/chat", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Host = "127.0.0.1"
+	req.RemoteAddr = "127.0.0.1:0"
+	req.Header.Set("Authorization", "Bearer "+s.options.Auth.local.Value)
+	return s.assistantToolbox(req)
 }
 
 func (t *assistantToolbox) Tools() []AssistantTool {
@@ -109,7 +144,16 @@ func (t *assistantToolbox) Approval() (string, func(context.Context) AssistantAp
 	_, _ = rand.Read(random)
 	id := hex.EncodeToString(random)
 	answer := make(chan AssistantApprovalResult, 1)
-	t.server.approvals.Store(id, answer)
+	t.server.approvals.Store(id, &pendingApproval{
+		decide: func(res AssistantApprovalResult) bool {
+			select {
+			case answer <- res:
+				return true
+			default:
+				return false
+			}
+		},
+	})
 	return id, func(ctx context.Context) AssistantApprovalResult {
 		defer t.server.approvals.Delete(id)
 		timer := time.NewTimer(assistantApprovalWait)
@@ -123,6 +167,35 @@ func (t *assistantToolbox) Approval() (string, func(context.Context) AssistantAp
 			return AssistantApprovalResult{}
 		}
 	}
+}
+
+// RegisterApproval installs a custom callback (such as a remote relay forwarder) under id.
+func (t *assistantToolbox) RegisterApproval(id string, onAnswer func(AssistantApprovalResult)) func() {
+	var once atomic.Bool
+	t.server.approvals.Store(id, &pendingApproval{
+		decide: func(res AssistantApprovalResult) bool {
+			if !once.CompareAndSwap(false, true) {
+				return false
+			}
+			if onAnswer != nil {
+				go onAnswer(res)
+			}
+			return true
+		},
+	})
+	return func() { t.server.approvals.Delete(id) }
+}
+
+// ResolveApproval delivers a decision directly to a pending local waiter, returning false if unknown or already answered.
+func (t *assistantToolbox) ResolveApproval(id string, res AssistantApprovalResult) bool {
+	value, ok := t.server.approvals.Load(id)
+	if !ok {
+		return false
+	}
+	if res.Scope == "" {
+		res.Scope = "once"
+	}
+	return value.(*pendingApproval).decide(res)
 }
 
 // AssistantDecision answers a step 波西米亚 proposed in the chat.
@@ -147,10 +220,9 @@ func (s *Server) assistantDecide(w http.ResponseWriter, request Request) {
 	if scope == "" {
 		scope = "once"
 	}
-	select {
-	case value.(chan AssistantApprovalResult) <- AssistantApprovalResult{Approved: input.Approve, Scope: scope}:
+	if value.(*pendingApproval).decide(AssistantApprovalResult{Approved: input.Approve, Scope: scope}) {
 		writeJSON(w, 200, Confirmation{OK: true, Message: "已收到"})
-	default:
-		writeError(w, 409, "approval_answered", "这一步已经回答过了")
+		return
 	}
+	writeError(w, 409, "approval_answered", "这一步已经回答过了")
 }

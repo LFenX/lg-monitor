@@ -13,7 +13,9 @@ import (
 // assistantWidget is a rich, interactive lgmon-native UI card streamed to Bohemia's conversation timeline.
 type assistantWidget struct {
 	ID       string `json:"id"`
-	Kind     string `json:"kind"` // services | processes | alerts | devices | query | receipt
+	Kind     string `json:"kind"`             // services | processes | alerts | devices | query | receipt
+	Source   string `json:"source,omitempty"` // "auto" (collapsible lookup summary) | "explicit" (rendered via render_ui_widget)
+	DeviceID string `json:"deviceId,omitempty"`
 	Title    string `json:"title"`
 	Subtitle string `json:"subtitle,omitempty"`
 	Data     any    `json:"data"`
@@ -25,29 +27,33 @@ func buildAutoWidget(callID, toolName string, input map[string]any, rawOutput st
 	if raw == "" || (raw[0] != '{' && raw[0] != '[') {
 		return nil
 	}
+	var w *assistantWidget
 	switch toolName {
 	case "list_monitors":
-		return buildMonitorsWidget(callID, "服务实时状态", raw)
+		w = buildMonitorsWidget(callID, "服务实时状态", raw)
 	case "get_board":
-		return buildBoardWidget(callID, raw)
+		w = buildBoardWidget(callID, raw)
 	case "get_monitor":
-		return buildSingleMonitorWidget(callID, raw)
+		w = buildSingleMonitorWidget(callID, raw)
 	case "explore":
-		return buildExploreWidget(callID, input, raw)
+		w = buildExploreWidget(callID, input, raw)
 	case "list_processes":
-		return buildProcessListWidget(callID, raw)
+		w = buildProcessListWidget(callID, raw)
 	case "list_alerts":
-		return buildAlertsWidget(callID, raw)
+		w = buildAlertsWidget(callID, raw)
 	case "get_alert_diagnostics":
-		return buildAlertDiagWidget(callID, raw)
+		w = buildAlertDiagWidget(callID, raw)
 	case "list_devices":
-		return buildDevicesWidget(callID, raw)
+		w = buildDevicesWidget(callID, raw)
 	case "query_sql":
-		return buildQueryWidget(callID, input, raw)
+		w = buildQueryWidget(callID, input, raw)
 	case "add_monitor", "edit_monitor", "create_board", "update_board", "put_monitor_doc", "ack_alert", "silence":
-		return buildReceiptWidget(callID, toolName, input, raw)
+		w = buildReceiptWidget(callID, toolName, input, raw)
 	}
-	return nil
+	if w != nil && w.Source == "" {
+		w.Source = "auto"
+	}
+	return w
 }
 
 func buildMonitorsWidget(callID, title, raw string) *assistantWidget {
@@ -63,13 +69,30 @@ func buildMonitorsWidget(callID, title, raw string) *assistantWidget {
 		ID:       "w-" + callID,
 		Kind:     "services",
 		Title:    title,
-		Subtitle: fmt.Sprintf("共 %d 项 · 正常 %d · 异常 %d · 等待 %d", len(rows), up, down, unknown),
+		Subtitle: formatServiceSummary(len(rows), up, down, unknown),
 		Data: map[string]any{
 			"summary": map[string]int{"total": len(rows), "up": up, "down": down, "unknown": unknown},
 			"items":   rows[:min(len(rows), 24)],
 			"more":    max(0, len(rows)-24),
 		},
 	}
+}
+
+func formatServiceSummary(total, up, down, unknown int) string {
+	if down == 0 && unknown == 0 {
+		return fmt.Sprintf("共 %d 项 · 全部正常", total)
+	}
+	parts := []string{fmt.Sprintf("共 %d 项", total)}
+	if up > 0 {
+		parts = append(parts, fmt.Sprintf("正常 %d", up))
+	}
+	if down > 0 {
+		parts = append(parts, fmt.Sprintf("异常 %d", down))
+	}
+	if unknown > 0 {
+		parts = append(parts, fmt.Sprintf("等待 %d", unknown))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func buildBoardWidget(callID, raw string) *assistantWidget {

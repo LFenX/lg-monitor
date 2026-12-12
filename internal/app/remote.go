@@ -223,6 +223,7 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 		cancel()
 		bgWG.Wait()
 		backend.background.Wait()
+		backend.Close()
 	}()
 	teams.SetLANBoards(backend)
 	teams.SetLANAssistant(backend)
@@ -261,6 +262,11 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 		return err
 	}
 	defer func() { httpNode.Close(); _ = httpNode.Wait() }()
+	bgWG.Add(1)
+	go func() {
+		defer bgWG.Done()
+		backend.RunRemoteAssistantWorker(ctx, httpNode.LocalAssistantToolbox)
+	}()
 	httpDone := make(chan error, 1)
 	go func() {
 		err := httpNode.Wait()
