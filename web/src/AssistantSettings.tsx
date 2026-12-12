@@ -5,7 +5,6 @@ import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { CopyBox } from './kit'
-import { Group, Row } from './settings-rows'
 import { KnowledgeSettings } from './assistant-library'
 import { useApp, useResource } from './state'
 import type { AssistantModelInfo, AssistantStatus } from './types'
@@ -393,7 +392,8 @@ export function AssistantSettings({ open }: { open: () => void }) {
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
           >
-            {showAdvanced ? '收起高级路径与代理设置' : '高级路径与代理设置（一般自动探测即可）'}
+            <span>{showAdvanced ? '收起高级路径与代理设置' : '高级路径与代理设置（一般自动探测即可）'}</span>
+            <Glyph name="chevron" size={13} className="set-fold-chev" />
           </button>
 
           {showAdvanced && (
@@ -532,7 +532,8 @@ export function AssistantSettings({ open }: { open: () => void }) {
             aria-expanded={modelsShown}
             onClick={() => setModelsShown((v) => !v)}
           >
-            {modelsShown ? '收起向量与 Rerank 模型名' : '查看或修改向量模型名（一般不用改）'}
+            <span>{modelsShown ? '收起向量与 Rerank 模型名' : '查看或修改向量模型名（一般不用改）'}</span>
+            <Glyph name="chevron" size={13} className="set-fold-chev" />
           </button>
           {modelsShown && (
             <div className="set-model-extra">
@@ -589,11 +590,20 @@ export function AssistantSettings({ open }: { open: () => void }) {
 
       <KnowledgeSettings />
 
-      <Group title="命令行接入" note="也可以直接在本机终端运行下面这条命令完成 Codex 绑定与状态验证。">
-        <Row title="终端接入命令" hint="自动探测本机 Codex 路径、登录态与代理并写入配置">
-          <CopyBox text={codex.connectCommand || value.setup} />
-        </Row>
-      </Group>
+      <div className="set-group">
+        <h3>命令行接入</h3>
+        <div className="set-card">
+          <div className="set-row">
+            <span className="set-row-t">
+              <b>终端接入命令</b>
+              <small>也可以直接在本机终端运行下面这条命令，自动探测 Codex 路径、登录态与代理并写入配置</small>
+            </span>
+          </div>
+          <div className="set-code-block">
+            <CopyBox text={codex.connectCommand || value.setup} />
+          </div>
+        </div>
+      </div>
     </>
   )
 }

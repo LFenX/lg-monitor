@@ -235,11 +235,12 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
             )}
             <ReadOnlyNote what="保存导入的目标" />
             <div className="actions">
-              <button disabled={busy} onClick={() => void request(false)}>
+              <button type="button" className="button" disabled={busy} onClick={() => void request(false)}>
                 重新预览
               </button>
               <button
-                className="primary"
+                type="button"
+                className="button primary"
                 disabled={!canSave || busy || !preview || (!selected.length && !removeMissing)}
                 onClick={() => void request(true)}
               >

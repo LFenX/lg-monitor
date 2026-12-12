@@ -33,6 +33,144 @@ function formatMs(ms?: number): string {
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`
 }
 
+/* Codex-style calm elapsed duration summary for the collapsed process pill. */
+export function formatWorkedDuration(ms: number | undefined, en: boolean): string {
+  if (!ms || ms <= 0) return en ? 'View process' : '查看执行过程'
+  if (ms < 1000) return en ? 'Worked for <1s' : '用时不到 1 秒'
+  const totalSec = Math.round(ms / 1000)
+  if (totalSec < 60) return en ? `Worked for ${totalSec}s` : `用时 ${totalSec} 秒`
+  const min = Math.floor(totalSec / 60)
+  const sec = totalSec % 60
+  if (sec === 0) return en ? `Worked for ${min}m` : `用时 ${min} 分`
+  return en ? `Worked for ${min}m ${sec}s` : `用时 ${min} 分 ${sec} 秒`
+}
+
+const MAX_COLORED_LINES = 400
+
+function classifyTerminalLine(line: string): string {
+  const trimmed = line.trim()
+  if (!trimmed) return ''
+  if (/^##\s+/.test(trimmed)) return 'is-branch'
+  if (/^@@\s+.*@@/.test(trimmed)) return 'is-hunk'
+  if (/^\+(?!\+\+)/.test(line) || /^(?:A|AM)\s+/.test(line)) return 'is-add'
+  if (/^-(?!--)/.test(line) || /^D\s+/.test(line)) return 'is-del'
+  if (/^\?\?\s+/.test(line) || /^\s*M\s+/.test(line) || /^MM\s+/.test(line)) return 'is-mod'
+  if (/^[-=─━\s]{6,}$/.test(trimmed)) return 'is-sep'
+  if (
+    /^(?:fatal|error|err):/i.test(trimmed) ||
+    /\b(?:ERROR|FATAL|EXCEPTION|FAILED|FAIL|DENIED|REFUSED|CRITICAL|PANIC|TIMEOUT)\b/.test(trimmed)
+  ) {
+    return 'is-err'
+  }
+  if (/^(?:warn|warning):/i.test(trimmed) || /\b(?:WARN|WARNING|DEPRECATED|SKIPPED)\b/.test(trimmed)) {
+    return 'is-warn'
+  }
+  if (/\b(?:PASS|PASSED|SUCCESS|OK|READY|HEALTHY|LISTENING|RUNNING|CONNECTED|200\s+OK)\b/.test(trimmed)) {
+    return 'is-ok'
+  }
+  return ''
+}
+
+function renderTerminalValue(val: string) {
+  const trimmed = val.trim()
+  if (!trimmed) return val
+  if (/^(?:true|running|up|ok|healthy|listening|connected|active|pass|passed)$/i.test(trimmed)) {
+    return <span className="ai-tl-ok">{val}</span>
+  }
+  if (/^(?:false|stopped|down|error|failed|dead|exited|inactive)$/i.test(trimmed)) {
+    return <span className="ai-tl-err">{val}</span>
+  }
+  if (/^https?:\/\/\S+$/i.test(trimmed)) {
+    return <span className="ai-tl-url">{val}</span>
+  }
+  if (/^(?:[A-Za-z]:\\|\\\\|\/[\w.-]+\/)/.test(trimmed)) {
+    return <span className="ai-tl-path">{val}</span>
+  }
+  if (/^\d{4}[-/]\d{2}[-/]\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?/.test(trimmed) || /^\d+(?:\.\d+)?(?:\s*(?:ms|s|m|%|KB|MB|GB|B))?$/i.test(trimmed)) {
+    return <span className="ai-tl-num">{val}</span>
+  }
+  return <span className="ai-tl-val">{val}</span>
+}
+
+function renderTerminalLine(line: string, idx: number) {
+  const cls = classifyTerminalLine(line)
+  if (cls) {
+    return (
+      <span key={idx} className={`ai-tl ${cls}`}>
+        {line}
+        {'\n'}
+      </span>
+    )
+  }
+
+  // Git log lines: "a1b2c3d 2026-12-12 ... subject"
+  const gitLog = /^([0-9a-f]{7,40})(\s+)(\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2}(?:\s*[+-]\d{4})?)?)(\s+)(.*)$/.exec(line)
+  if (gitLog) {
+    return (
+      <span key={idx} className="ai-tl">
+        <span className="ai-tl-hash">{gitLog[1]}</span>
+        {gitLog[2]}
+        <span className="ai-tl-num">{gitLog[3]}</span>
+        {gitLog[4]}
+        <span className="ai-tl-val">{gitLog[5]}</span>
+        {'\n'}
+      </span>
+    )
+  }
+
+  // PowerShell Format-List / YAML-style "Key : Value" lines
+  const kv = /^(\s*)([A-Za-z_][\w.-]{0,36})(\s*:\s*)(.*)$/.exec(line)
+  if (kv && !/^https?$/i.test(kv[2])) {
+    return (
+      <span key={idx} className="ai-tl">
+        {kv[1]}
+        <span className="ai-tl-key">{kv[2]}</span>
+        <span className="ai-tl-punct">{kv[3]}</span>
+        {renderTerminalValue(kv[4])}
+        {'\n'}
+      </span>
+    )
+  }
+
+  // Standalone directory or file path lines
+  if (/^\s*(?:[A-Za-z]:\\|\\\\)/.test(line)) {
+    return (
+      <span key={idx} className="ai-tl is-path">
+        {line}
+        {'\n'}
+      </span>
+    )
+  }
+
+  return (
+    <span key={idx} className="ai-tl">
+      {line}
+      {'\n'}
+    </span>
+  )
+}
+
+function ColoredTerminalOutput({ output }: { output: string }) {
+  const { head, tail } = useMemo(() => {
+    const clean = output.replace(/\r\n/g, '\n')
+    const allLines = clean.split('\n')
+    if (allLines.length <= MAX_COLORED_LINES) {
+      return { head: allLines, tail: '' }
+    }
+    return {
+      head: allLines.slice(0, MAX_COLORED_LINES),
+      tail: allLines.slice(MAX_COLORED_LINES).join('\n'),
+    }
+  }, [output])
+
+  return (
+    <>
+      {head.map(renderTerminalLine)}
+      {tail ? <span className="ai-tl">{tail}</span> : null}
+    </>
+  )
+}
+
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
@@ -317,7 +455,8 @@ function CommandRow({ item }: { item: CommandItem }) {
   const en = lang === 'en'
   const running = item.state === 'running'
   const failed = item.state === 'failed' || (item.exitCode !== undefined && item.exitCode !== 0)
-  const [open, setOpen] = useState(running || failed)
+  // Auto-open only while actively streaming; completed commands stay neatly collapsed on demand.
+  const [open, setOpen] = useState(running)
   const [userToggled, setUserToggled] = useState(false)
   const [copied, setCopied] = useState(false)
   const [copiedOut, setCopiedOut] = useState(false)
@@ -326,12 +465,10 @@ function CommandRow({ item }: { item: CommandItem }) {
   const rawCmd = item.displayCommand || item.command
   const cmdSummary = useMemo(() => summarizeCommand(rawCmd, en), [rawCmd, en])
 
-  // Auto-open while running/failed and auto-collapse cleanly when exit 0 finishes (unless user opened it manually).
   useEffect(() => {
     if (userToggled) return
-    if (running || failed) setOpen(true)
-    else setOpen(false)
-  }, [running, failed, userToggled])
+    setOpen(running)
+  }, [running, userToggled])
 
   useEffect(() => {
     if (running && open && preRef.current) {
@@ -413,28 +550,47 @@ function CommandRow({ item }: { item: CommandItem }) {
       </div>
       {open && (
         <div className="ai-rail-console-wrap">
+          <div className="ai-term-bar">
+            <span className="ai-term-dots" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="ai-term-cwd" title={item.cwd || undefined}>
+              {item.cwd || (en ? 'Shell output' : '终端输出')}
+            </span>
+            <div className="ai-term-bar-r">
+              {item.exitCode !== undefined && (
+                <span className={`ai-term-exit${item.exitCode === 0 ? ' is-ok' : ' is-err'}`}>
+                  exit {item.exitCode}
+                </span>
+              )}
+              {item.output && (
+                <button
+                  type="button"
+                  className="ai-term-copy"
+                  title={copiedOut ? (en ? 'Copied output' : '已复制输出') : en ? 'Copy output' : '复制输出'}
+                  aria-label={en ? 'Copy output' : '复制输出'}
+                  onClick={copyOut}
+                >
+                  <Glyph name={copiedOut ? 'check' : 'copy'} size={11} />
+                  <span>{copiedOut ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制输出'}</span>
+                </button>
+              )}
+            </div>
+          </div>
           {cmdSummary.isMultiline && (
             <pre className="ai-rail-cmd-full">
-              <code>$ {rawCmd}</code>
+              <code>
+                <span className="ai-term-prompt">$ </span>
+                {rawCmd}
+              </code>
             </pre>
           )}
-          {item.cwd && <div className="ai-ca-cmd-cwd">{item.cwd}</div>}
           {item.output ? (
-            <div className="ai-ca-console-box">
-              <button
-                type="button"
-                className="ai-ca-out-copy"
-                title={copiedOut ? (en ? 'Copied output' : '已复制输出') : en ? 'Copy output' : '复制输出'}
-                aria-label={en ? 'Copy output' : '复制输出'}
-                onClick={copyOut}
-              >
-                <Glyph name={copiedOut ? 'check' : 'copy'} size={11} />
-                <span>{copiedOut ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制输出'}</span>
-              </button>
-              <pre ref={preRef} className="ai-ca-console">
-                {item.output}
-              </pre>
-            </div>
+            <pre ref={preRef} className="ai-ca-console">
+              <ColoredTerminalOutput output={item.output} />
+            </pre>
           ) : (
             <div className="ai-ca-console-empty">
               {running
@@ -693,36 +849,9 @@ export function AgentTimeline({
   const runningCmd = [...traceItems].reverse().find((it): it is CommandItem => it.kind === 'command' && it.state === 'running')
   const runningTool = [...traceItems].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.state === 'running')
   const runningReason = [...traceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.state === 'running')
-  const latestReason = [...traceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.text.trim() !== '')
-  const latestReasonHeadline = useMemo(
-    () => (latestReason ? parseReasoningSummary(latestReason.text).headline : ''),
-    [latestReason],
-  )
 
-  const toolItems = traceItems.filter((it): it is ToolItem => it.kind === 'tool')
-  const cmdItems = traceItems.filter((it): it is CommandItem => it.kind === 'command')
-  const fileItems = traceItems.filter((it): it is FileChangeItem => it.kind === 'file_change')
-  const reasonItems = traceItems.filter((it): it is ReasoningItem => it.kind === 'reasoning')
-
-  const looked = toolItems.filter((s) => !s.change && s.state !== 'declined').length
-  const changed = toolItems.filter((s) => s.change && s.state === 'done').length
-  const failedCount =
-    toolItems.filter((s) => s.state === 'failed').length +
-    cmdItems.filter((c) => c.state === 'failed' || (c.exitCode !== undefined && c.exitCode !== 0)).length
-
-  const summaryParts: string[] = []
-  if (reasonItems.length && latestReasonHeadline) {
-    summaryParts.push(en ? `Thought: ${clipText(latestReasonHeadline, 28)}` : `思考：${clipText(latestReasonHeadline, 24)}`)
-  } else if (reasonItems.length && looked === 0 && cmdItems.length === 0) {
-    summaryParts.push(en ? 'Reasoned' : '已思考')
-  }
-  if (looked) summaryParts.push(t('aiCheckedCount', { count: looked }))
-  if (changed) summaryParts.push(t('aiChangedCount', { count: changed }))
-  if (cmdItems.length) summaryParts.push(en ? `${cmdItems.length} cmd` : `运行 ${cmdItems.length} 条命令`)
-  if (fileItems.length) summaryParts.push(en ? `${fileItems.length} edit` : `改动 ${fileItems.length} 处文件`)
-  if (answeredAsks.length) summaryParts.push(en ? `${answeredAsks.length} approval` : `${answeredAsks.length} 次确认`)
-  if (failedCount) summaryParts.push(t('aiFailedCount', { count: failedCount }))
-  if (turn.ms && turn.ms >= 1000) summaryParts.push(t('aiSec', { n: Math.round(turn.ms / 1000) }))
+  // Minimal Codex-style top summary: calm elapsed duration only (no noisy step/failure counts).
+  const foldLabel = formatWorkedDuration(turn.ms, en)
 
   const hasTrace = traceItems.length > 0 || answeredAsks.length > 0
 
@@ -795,25 +924,18 @@ export function AgentTimeline({
           )}
         </div>
       ) : hasTrace ? (
-        <div className={'ai-codex-fold' + (expanded ? ' is-open' : '')} data-warn={failedCount ? '' : undefined}>
+        <div className={'ai-codex-fold' + (expanded ? ' is-open' : '')}>
           <button
             type="button"
             className="ai-codex-fold-btn"
             aria-expanded={expanded}
             onClick={() => setExpanded((v) => !v)}
           >
-            <span className={`ai-codex-fold-ic${failedCount ? ' is-warn' : ''}`} aria-hidden="true">
-              <Icon name={failedCount ? 'alert' : 'check'} size={12} />
+            <span className="ai-codex-fold-ic" aria-hidden="true">
+              <Icon name="clock" size={12} />
             </span>
-            <span className="ai-codex-fold-summary">
-              {(summaryParts.length ? summaryParts : [en ? 'Execution trace' : '执行过程']).map((part, i) => (
-                <span key={i}>
-                  {i > 0 && <i>·</i>}
-                  {part}
-                </span>
-              ))}
-            </span>
-            <Glyph name="chevron" size={12} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
+            <span className="ai-codex-fold-summary">{foldLabel}</span>
+            <Glyph name="chevron" size={11} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
           </button>
           {expanded && (
             <div className="ai-rail is-folded">

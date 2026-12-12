@@ -579,25 +579,34 @@ a {
   border-radius: 9px;
   background: var(--card);
   color: var(--text);
-  font: 500 14px var(--sans);
+  font: 500 13.5px/1.3 var(--sans);
   white-space: nowrap;
   text-decoration: none;
   cursor: pointer;
   transition:
-    background 0.15s,
-    border-color 0.15s,
-    color 0.15s;
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.08s ease;
 }
-.lm-btn:hover {
-  background: color-mix(in srgb, var(--card) 92%, var(--text));
+.lm-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--muted) 42%, var(--line-2));
+  background: color-mix(in srgb, var(--fill) 55%, var(--card));
+}
+.lm-btn:active:not(:disabled) {
+  transform: translateY(0.5px);
 }
 .lm-btn.primary {
   background: var(--accent);
   border-color: transparent;
   color: #fff;
+  box-shadow: 0 1px 2px rgb(201 100 66 / 24%);
 }
-.lm-btn.primary:hover {
+.lm-btn.primary:hover:not(:disabled) {
   background: var(--accent-2);
+  border-color: transparent;
+  box-shadow: 0 3px 10px -4px rgb(201 100 66 / 48%);
 }
 .lm-btn.ghost {
   background: transparent;
@@ -660,7 +669,14 @@ a {
   border-radius: 9px;
   background: var(--card);
   color: var(--text);
-  font: 14px var(--sans);
+  font: 13.5px/1.4 var(--sans);
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.lm-input:hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--muted) 45%, var(--line-2));
 }
 textarea.lm-input {
   height: auto;
@@ -686,10 +702,16 @@ select.lm-input {
 }
 .lm-seg {
   display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
   gap: 2px;
   padding: 3px;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   border-radius: 10px;
   background: var(--fill);
+}
+.lm-field > .lm-seg {
+  justify-self: start;
 }
 /* Labels never wrap: a long title or description beside them must not squeeze them into a column. */
 .lm-seg button {
@@ -699,23 +721,33 @@ select.lm-input {
   align-items: center;
   gap: 6px;
   height: 28px;
-  padding: 0 10px;
+  padding: 0 11px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font: 13px var(--sans);
+  font: 500 13px/1.35 var(--sans);
   cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.lm-seg button:hover:not([aria-pressed='true']) {
+  color: var(--text);
 }
 .lm-seg button[aria-pressed='true'] {
   background: var(--card);
   color: var(--text);
   box-shadow:
     0 0 0 1px var(--line),
-    var(--shadow);
+    0 1px 2px rgb(20 20 19 / 8%);
 }
 :root[data-theme='dark'] .lm-seg button[aria-pressed='true'] {
   background: var(--raised);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--line-2) 85%, transparent),
+    0 1px 3px rgb(0 0 0 / 35%);
 }
 
 /* ---------- status vocabulary ---------- */
@@ -901,13 +933,13 @@ select.lm-input {
   gap: 4px;
   flex: none;
   max-width: 100%;
-  height: 19px;
-  padding: 0 6px;
+  height: 20px;
+  padding: 0 7px;
   border-radius: 999px;
   border: 1px solid var(--line);
   background: var(--fill);
   color: var(--text-2);
-  font: 500 10.5px/1 var(--sans);
+  font: 500 10.5px/1.35 var(--sans);
   white-space: nowrap;
 }
 .lm-os-tag span {
@@ -915,10 +947,11 @@ select.lm-input {
   text-overflow: ellipsis;
 }
 .lm-os-tag[data-compact] {
-  height: 16px;
+  height: 18px;
   padding: 0 5px;
   gap: 3px;
   font-size: 10px;
+  line-height: 1.3;
 }
 .lm-os-icon {
   flex: none;

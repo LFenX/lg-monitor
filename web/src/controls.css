@@ -525,6 +525,57 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
   opacity: 1;
 }
 
+/* ---------- Zero-specificity baseline resets so native OS chrome never leaks ---------- */
+:where(button) {
+  appearance: none;
+  -webkit-appearance: none;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+:where(textarea) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--text);
+  font: 13px/1.55 var(--sans);
+  resize: vertical;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+:where(textarea)::placeholder {
+  color: var(--muted);
+}
+
+:where(textarea):hover:not(:disabled):not(:focus) {
+  border-color: color-mix(in srgb, var(--muted) 45%, var(--line-2));
+}
+
+:where(textarea[readonly]) {
+  background: color-mix(in srgb, var(--fill) 52%, var(--card));
+  font: 12px/1.55 var(--mono);
+}
+
+/* Legacy action footer rows (ServiceSwitchImport, CardActionsSettings) */
+.actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
 /* ---------- Consistent accent focus ring on legacy inputs too ---------- */
 input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
 textarea:focus {
@@ -538,9 +589,13 @@ details > summary {
   list-style: none;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   cursor: pointer;
   user-select: none;
+  border-radius: 8px;
+  transition:
+    color 0.14s ease,
+    background-color 0.14s ease;
 }
 
 details > summary::-webkit-details-marker {
@@ -561,6 +616,74 @@ details > summary::before {
 
 details[open] > summary::before {
   transform: rotate(90deg);
+}
+
+/* Orphan disclosure wrappers & legacy page polish */
+.lm-steps-wrap {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--fill) 42%, var(--card));
+}
+
+.lm-steps-wrap > summary {
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 2px 0;
+}
+
+.lm-steps-wrap > summary:hover {
+  color: var(--text);
+}
+
+.lm-steps-wrap[open] > summary {
+  margin-bottom: 10px;
+  color: var(--text);
+}
+
+.diagnostic-content details,
+.service-switch-detail details {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fill) 36%, var(--card));
+}
+
+.diagnostic-content details > summary,
+.service-switch-detail details > summary {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+
+.diagnostic-content details[open] > summary,
+.service-switch-detail details[open] > summary {
+  margin-bottom: 10px;
+  color: var(--text);
+}
+
+.diagnostic-panel {
+  border-radius: 14px;
+}
+
+.dv-usage-search {
+  width: min(210px, 100%);
+  height: 32px;
+  min-height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+
+.lm-job-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
 }
 
 /* ---------- Spacious Board Header, Slim KPI Strip, Unified View & Display Bar ---------- */
@@ -1433,8 +1556,8 @@ details[open] > summary::before {
   padding: 0 14px 0 10px;
   background: linear-gradient(
     180deg,
-    color-mix(in srgb, var(--card) 92%, transparent) 0%,
-    color-mix(in srgb, var(--side) 88%, transparent) 100%
+    color-mix(in srgb, var(--card) 97%, transparent) 0%,
+    color-mix(in srgb, var(--side) 96%, transparent) 100%
   );
   backdrop-filter: blur(14px) saturate(1.16);
   -webkit-backdrop-filter: blur(14px) saturate(1.16);
@@ -2304,6 +2427,13 @@ details[open] > summary::before {
   height: 52px;
   padding: 0 10px 0 8px;
   gap: 8px;
+  background: var(--bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-theme='dark'] .lm-menubar.is-mobile {
+  background: var(--bg);
 }
 
 .lm-menubar.is-mobile.has-chrome {
@@ -2348,6 +2478,30 @@ details[open] > summary::before {
     height: 100dvh;
     z-index: 70;
     width: min(300px, 86vw);
+    transform: translateX(-110%);
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      transform 0.18s ease,
+      visibility 0s linear 0.18s;
+  }
+  .lm-app[data-drawer='open'] .lm-side {
+    transform: translateX(0);
+    visibility: visible;
+    pointer-events: auto;
+    box-shadow: 12px 0 36px -8px rgb(0 0 0 / 28%);
+    transition:
+      transform 0.2s ease,
+      visibility 0s;
+  }
+  .lm-app[data-drawer='open'] .lm-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 65;
+    background: rgb(20 20 19 / 42%);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
   }
   .lm-side-scroll {
     padding: 4px 10px 16px;

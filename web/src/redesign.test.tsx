@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest'
 import { API } from './api'
 import { Assistant, AssistantPage } from './Assistant'
+import { resetAssistantStoreForTest } from './assistant-store'
 import { AssistantSettings } from './AssistantSettings'
 import { DashboardPanel } from './DashboardPanel'
 import type { DashboardPanelDefinition } from './dashboard'
@@ -348,8 +349,10 @@ it('streams Coding Agent trace, shell output, widgets, and safe markdown tables'
   expect(within(mdTable).getByText('已停止')).toBeVisible()
   expect(mdTable.querySelector('b')).toBeNull()
 
-  // Expand the folded Coding Agent execution trace to inspect shell command, reasoning, diff, and tool.
-  fireEvent.click(await screen.findByRole('button', { name: /查了 1 项/ }))
+  // Expand the folded Codex-style duration-only process trace (no noisy step/failure counts).
+  const foldBtn = await screen.findByRole('button', { name: /用时|查看执行过程/ })
+  expect(foldBtn.textContent).not.toMatch(/查了|运行.*命令|步没成功/)
+  fireEvent.click(foldBtn)
   expect(screen.getByText(/Get-Process/)).toBeVisible()
   expect(screen.getByText(/config\/targets\.yaml/)).toBeVisible()
   expect(screen.getByText(/搜索这台电脑/).closest('[data-state]')).toHaveAttribute('data-state', 'done')
@@ -510,7 +513,7 @@ it('handles both Codex session-scoped command approvals and live inline alert ac
   expect(decisions[0]).toEqual({ id: 'cmd-app-1', approve: true, scope: 'session' })
   // Once answered and finished, the approval card auto-collapses into the Codex execution trace instead of bloating the chat.
   expect(screen.queryByRole('group', { name: '需要你确认：执行本机命令' })).not.toBeInTheDocument()
-  const foldBtn = screen.getByRole('button', { name: /1 次确认/ })
+  const foldBtn = screen.getByRole('button', { name: /用时|查看执行过程/ })
   fireEvent.click(foldBtn)
   expect(screen.getByText('已允许（本次对话）')).toBeVisible()
 
@@ -963,8 +966,8 @@ it('renders inline code in rail commentary, Codex code blocks with copy, accurat
   expect(within(downLink).getByText('离线')).toBeVisible()
   expect(within(downLink).queryByText('100.0%')).not.toBeInTheDocument()
 
-  // Expanding collapsed trace shows styled inline code (no raw backticks) and tool stat "2 项".
-  const summaryBtn = screen.getByRole('button', { name: /查了 1 项/ })
+  // Expanding collapsed duration-only trace shows styled inline code (no raw backticks) and tool stat "2 项".
+  const summaryBtn = screen.getByRole('button', { name: /用时|查看执行过程/ })
   fireEvent.click(summaryBtn)
   expect(screen.getByText('list_monitors').tagName).toBe('CODE')
   expect(screen.getByText('2 项')).toBeVisible()
@@ -1035,4 +1038,97 @@ it('never replays a completed run onto an existing turn even when GET /assistant
   await new Promise((r) => setTimeout(r, 80))
   expect(replayCalls).toBe(0)
   expect(screen.getAllByText('唯一回答内容。')).toHaveLength(1)
+})
+
+it('renders syntax-colored terminal output, device-partitioned sidebar history, and styled settings disclosures', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  // Seed two conversations on different devices (local + remote LFen-FunPlus)
+  localStorage.setItem(
+    'lgmon-assistant-chats',
+    JSON.stringify([
+      {
+        id: 'chat-remote-1',
+        title: '能看看当前EchoLoop最新开发进度如何吗',
+        at: Date.now() - 1000,
+        deviceId: 'dev-remote',
+        deviceName: 'LFen-FunPlus',
+        turns: [{ question: '能看看当前EchoLoop最新开发进度如何吗', answer: '开发进度正常。', at: Date.now() - 1000, ms: 160_000, items: [], asks: [], changes: [] }],
+      },
+      {
+        id: 'chat-local-1',
+        title: '查看本机 8080 端口占用',
+        at: Date.now() - 60_000,
+        turns: [
+          {
+            question: '查看本机 8080 端口占用',
+            answer: '已检查完毕。',
+            at: Date.now() - 60_000,
+            ms: 160_000,
+            items: [
+              {
+                id: 'cmd-1',
+                kind: 'command',
+                command: 'git status --short --branch',
+                cwd: 'D:\\LFEN_project\\dev_project\\EchoLoop',
+                output: '## main...origin/main\n?? docs/plan.md\nName : node.exe\nStatus : running\nfatal: not found',
+                exitCode: 1,
+                durationMs: 588,
+                state: 'failed',
+              },
+            ],
+            asks: [],
+            changes: [],
+          },
+        ],
+      },
+    ]),
+  )
+  resetAssistantStoreForTest(true)
+
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      if (String(url).endsWith('/assistant')) {
+        return Response.json({
+          ...readyStatus,
+          targets: [
+            { id: '', name: '本机', local: true, online: true, codexReady: true, model: 'gpt-6.3-astra' },
+            { id: 'dev-remote', name: 'LFen-FunPlus', local: false, online: true, codexReady: true, model: 'gpt-6.3-astra' },
+          ],
+        })
+      }
+      return Response.json({ ok: true })
+    }) as unknown as typeof fetch,
+  )
+
+  const ws = render(<AssistantPage openPanel={() => {}} />)
+  await screen.findByText('本机', { selector: '.ai-ws-group-name' })
+  expect(screen.getByText('LFen-FunPlus', { selector: '.ai-ws-group-name' })).toBeVisible()
+
+  // Pick the local chat that contains a completed command turn (ms = 160_000 -> "用时 2 分 40 秒")
+  fireEvent.click(screen.getByRole('button', { name: '查看本机 8080 端口占用' }))
+  const foldBtn = await screen.findByRole('button', { name: '用时 2 分 40 秒' })
+  expect(foldBtn.closest('.ai-codex-fold')).not.toHaveAttribute('data-warn')
+  fireEvent.click(foldBtn)
+
+  // Completed command stays collapsed until clicked; clicking opens the syntax-colored terminal output.
+  const cmdRow = await screen.findByRole('button', { name: /git status --short --branch/ })
+  expect(cmdRow).toHaveAttribute('aria-expanded', 'false')
+  fireEvent.click(cmdRow)
+  expect(ws.container.querySelector('.ai-term-bar')).toBeTruthy()
+  expect(ws.container.querySelector('.ai-tl.is-branch')?.textContent).toContain('## main...origin/main')
+  expect(ws.container.querySelector('.ai-tl.is-mod')?.textContent).toContain('?? docs/plan.md')
+  expect(ws.container.querySelector('.ai-tl-key')?.textContent).toBe('Name')
+  expect(ws.container.querySelector('.ai-tl-ok')?.textContent).toBe('running')
+  expect(ws.container.querySelector('.ai-tl.is-err')?.textContent).toContain('fatal: not found')
+  ws.unmount()
+
+  // AssistantSettings fold disclosures have chevrons and expand .set-model-extra cleanly.
+  const setView = render(<AssistantSettings open={() => {}} />)
+  const advBtn = await screen.findByRole('button', { name: /高级路径与代理设置/ })
+  expect(advBtn.className).toBe('set-fold-link')
+  expect(advBtn.querySelector('.set-fold-chev')).toBeTruthy()
+  fireEvent.click(advBtn)
+  expect(setView.container.querySelector('.set-model-extra')).toBeTruthy()
 })

@@ -923,14 +923,16 @@ tbody tr:hover {
   position: relative;
   margin: 10px 0 0;
   padding: 12px 84px 12px 14px;
+  border: 1px solid var(--sep);
   border-radius: 12px;
   background: var(--fill);
   color: var(--t1);
   font-family: var(--mono);
-  font-size: 12.5px;
+  font-size: 12px;
   line-height: 1.65;
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 .copy-box.prose {
   font-family: var(--sans);
@@ -950,7 +952,17 @@ tbody tr:hover {
   color: var(--t1);
   font: inherit;
   font-size: 12px;
+  font-weight: 500;
   cursor: pointer;
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.copy-box button:hover {
+  background: var(--card);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--sep-2));
+  color: var(--accent);
 }
 .section-title {
   display: flex;

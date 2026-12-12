@@ -408,20 +408,82 @@ function when(at: number, lang: 'zh' | 'en', t: ReturnType<typeof useI18n>['t'])
   return date.toLocaleDateString(locale, { month: 'numeric', day: 'numeric' }) + ' ' + time
 }
 
+type ChatDeviceGroup = {
+  key: string
+  label: string
+  isLocal: boolean
+  ready: boolean
+  items: SavedChat<Turn>[]
+}
+
+function groupChatsByDevice(
+  chats: SavedChat<Turn>[],
+  targets: AssistantTarget[],
+  activeDeviceId: string,
+  en: boolean,
+): ChatDeviceGroup[] {
+  const byKey = new Map<string, ChatDeviceGroup>()
+  const localTarget = targets.find((item) => item.local)
+  for (const item of chats) {
+    const devId = (item.deviceId || '').trim()
+    const key = devId || 'local'
+    let group = byKey.get(key)
+    if (!group) {
+      if (!devId) {
+        group = {
+          key,
+          label: en ? 'This PC' : '本机',
+          isLocal: true,
+          ready: !!localTarget?.codexReady,
+          items: [],
+        }
+      } else {
+        const matched = targets.find((t) => t.id === devId)
+        group = {
+          key,
+          label: matched?.name || item.deviceName || devId,
+          isLocal: false,
+          ready: !!matched?.codexReady,
+          items: [],
+        }
+      }
+      byKey.set(key, group)
+    }
+    group.items.push(item)
+  }
+  const activeKey = (activeDeviceId || '').trim() || 'local'
+  return Array.from(byKey.values()).sort((a, b) => {
+    if (a.key === activeKey && b.key !== activeKey) return -1
+    if (b.key === activeKey && a.key !== activeKey) return 1
+    if (a.isLocal && !b.isLocal) return -1
+    if (b.isLocal && !a.isLocal) return 1
+    return (b.items[0]?.at || 0) - (a.items[0]?.at || 0)
+  })
+}
+
 function History({
   chats,
+  targets,
+  activeDeviceId,
   current,
   pick,
   drop,
   close,
 }: {
   chats: SavedChat<Turn>[]
+  targets: AssistantTarget[]
+  activeDeviceId: string
   current: string
   pick: (chat: SavedChat<Turn>) => void
   drop: (id: string) => void
   close: () => void
 }) {
   const { lang, t } = useI18n()
+  const en = lang === 'en'
+  const groups = useMemo(
+    () => groupChatsByDevice(chats, targets, activeDeviceId, en),
+    [chats, targets, activeDeviceId, en],
+  )
   return (
     <div className="ai-history" role="dialog" aria-label={t('aiHistoryTitle')}>
       <header>
@@ -436,27 +498,39 @@ function History({
       {chats.length === 0 ? (
         <p className="ai-history-empty">{t('aiHistoryEmpty')}</p>
       ) : (
-        <ul>
-          {chats.map((chat) => (
-            <li key={chat.id} aria-current={chat.id === current || undefined}>
-              <button className="ai-history-pick" onClick={() => pick(chat)}>
-                <span className="ai-history-t">{chat.title || t('aiHistoryUntitled')}</span>
-                <small>
-                  {chat.deviceName ? `${chat.deviceName} · ` : ''}
-                  {when(chat.at, lang, t)} · {t('aiHistoryQuestions', { count: chat.turns.length })}
-                  {chat.id === current ? ' · ' + t('aiHistoryCurrent') : ''}
-                </small>
-              </button>
-              <button
-                className="icon-button"
-                aria-label={chat.title || t('aiHistoryUntitled')}
-                onClick={() => drop(chat.id)}
-              >
-                <Icon name="trash" size={14} />
-              </button>
-            </li>
+        <div className="ai-history-groups">
+          {groups.map((group) => (
+            <section key={group.key} className="ai-ws-group" aria-label={group.label}>
+              <div className="ai-ws-group-head">
+                <i className={`ai-ws-gdot${group.ready ? ' is-up' : ''}`} aria-hidden="true" />
+                <Glyph name="computer" size={11} />
+                <span className="ai-ws-group-name">{group.label}</span>
+                <small>{group.items.length}</small>
+              </div>
+              <ul>
+                {group.items.map((chat) => (
+                  <li key={chat.id} aria-current={chat.id === current ? 'true' : undefined}>
+                    <button type="button" className="ai-history-pick" onClick={() => pick(chat)}>
+                      <span className="ai-history-t">{chat.title || t('aiHistoryUntitled')}</span>
+                      <small>
+                        {when(chat.at, lang, t)} · {t('aiHistoryQuestions', { count: chat.turns.length })}
+                        {chat.id === current ? ' · ' + t('aiHistoryCurrent') : ''}
+                      </small>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button ai-ws-drop"
+                      aria-label={chat.title || t('aiHistoryUntitled')}
+                      onClick={() => drop(chat.id)}
+                    >
+                      <Icon name="trash" size={13} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           ))}
-        </ul>
+        </div>
       )}
     </div>
   )
@@ -823,6 +897,10 @@ export function Assistant({
   const remoteReadyTargets = useMemo(
     () => targets.filter((item) => !item.local && item.codexReady),
     [targets],
+  )
+  const chatGroups = useMemo(
+    () => groupChatsByDevice(chats, targets, deviceId, en),
+    [chats, targets, deviceId, en],
   )
   const canChat = !guest && !!activeTarget?.codexReady
 
@@ -1406,8 +1484,8 @@ export function Assistant({
                             ? `Query or fix services on ${activeTarget?.name}, or type / for commands…`
                             : `向「${activeTarget?.name}」下达排查或修复指令，或输入 / …`
                           : en
-                            ? 'Inspect local processes, debug services, or type / for commands…'
-                            : '查本机进程/端口、排查服务或输入 / 唤起快捷命令…'
+                            ? 'Inspect local processes, debug services, or type /…'
+                            : '查进程/端口、排查服务，或输入 / 快捷命令…'
                     : guest
                       ? en
                         ? 'Owner-only Codex mode'
@@ -1582,33 +1660,44 @@ export function Assistant({
             {chats.length === 0 ? (
               <p className="ai-ws-empty">{t('aiHistoryEmpty')}</p>
             ) : (
-              <ul>
-                {chats.map((item) => (
-                  <li key={item.id} aria-current={item.id === chat ? 'true' : undefined}>
-                    <button
-                      type="button"
-                      className="ai-history-pick"
-                      aria-label={item.title || t('aiHistoryUntitled')}
-                      onClick={() => pickSavedChat(item)}
-                    >
-                      <span className="ai-history-t">{item.title || t('aiHistoryUntitled')}</span>
-                      <small>
-                        {item.deviceName ? `${item.deviceName} · ` : ''}
-                        {when(item.at, lang, t)} · {t('aiHistoryQuestions', { count: item.turns.length })}
-                      </small>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-button ai-ws-drop"
-                      aria-label={en ? 'Delete conversation' : '删除对话'}
-                      title={en ? 'Delete conversation' : '删除对话'}
-                      onClick={() => dropSavedChat(item.id)}
-                    >
-                      <Icon name="trash" size={13} />
-                    </button>
-                  </li>
+              <div className="ai-ws-groups">
+                {chatGroups.map((group) => (
+                  <section key={group.key} className="ai-ws-group" aria-label={group.label}>
+                    <div className="ai-ws-group-head">
+                      <i className={`ai-ws-gdot${group.ready ? ' is-up' : ''}`} aria-hidden="true" />
+                      <Glyph name="computer" size={11} />
+                      <span className="ai-ws-group-name">{group.label}</span>
+                      <small>{group.items.length}</small>
+                    </div>
+                    <ul>
+                      {group.items.map((item) => (
+                        <li key={item.id} aria-current={item.id === chat ? 'true' : undefined}>
+                          <button
+                            type="button"
+                            className="ai-history-pick"
+                            aria-label={item.title || t('aiHistoryUntitled')}
+                            onClick={() => pickSavedChat(item)}
+                          >
+                            <span className="ai-history-t">{item.title || t('aiHistoryUntitled')}</span>
+                            <small>
+                              {when(item.at, lang, t)} · {t('aiHistoryQuestions', { count: item.turns.length })}
+                            </small>
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button ai-ws-drop"
+                            aria-label={en ? 'Delete conversation' : '删除对话'}
+                            title={en ? 'Delete conversation' : '删除对话'}
+                            onClick={() => dropSavedChat(item.id)}
+                          >
+                            <Icon name="trash" size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
                 ))}
-              </ul>
+              </div>
             )}
           </div>
           <div className="ai-ws-foot">
@@ -1637,7 +1726,7 @@ export function Assistant({
                     {isRemoteTarget
                       ? `${en ? 'Remote Codex' : '远端 Codex'} · ${activeModel || 'default'}`
                       : canChat
-                        ? `${status.value?.codex?.account || 'Codex CLI'} · ${ragHint}`
+                        ? `Codex ${status.value?.codex?.version ? 'v' + status.value.codex.version : 'CLI'} · ${ragHint}`
                         : en
                           ? 'Paste prompt to local Codex'
                           : '粘贴提示词给本机 Codex'}
@@ -1842,6 +1931,8 @@ export function Assistant({
         {history && (
           <History
             chats={chats}
+            targets={targets}
+            activeDeviceId={deviceId}
             current={chat}
             close={() => setHistory(false)}
             pick={pickSavedChat}
