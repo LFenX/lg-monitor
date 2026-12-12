@@ -97,3 +97,43 @@ CREATE TABLE IF NOT EXISTS rate_limits (
   count       INTEGER NOT NULL,
   window_end  INTEGER NOT NULL
 );
+
+-- Ephemeral cross-device Bohemia (Codex) job relay queues; strictly scoped per user_id and pruned by TTL.
+CREATE TABLE IF NOT EXISTS assistant_jobs (
+  id               TEXT PRIMARY KEY,
+  user_id          TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  from_device_id   TEXT NOT NULL,
+  target_device_id TEXT NOT NULL,
+  status           TEXT NOT NULL, -- 'queued' | 'running' | 'done' | 'error' | 'cancelled'
+  request_json     TEXT NOT NULL,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  last_seq         INTEGER NOT NULL DEFAULT 0,
+  error_msg        TEXT NOT NULL DEFAULT '',
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL,
+  expires_at       INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_assistant_jobs_target
+  ON assistant_jobs (user_id, target_device_id, status, created_at);
+
+CREATE INDEX IF NOT EXISTS idx_assistant_jobs_expires
+  ON assistant_jobs (expires_at);
+
+CREATE TABLE IF NOT EXISTS assistant_job_events (
+  job_id     TEXT NOT NULL REFERENCES assistant_jobs(id) ON DELETE CASCADE,
+  seq        INTEGER NOT NULL,
+  event      TEXT NOT NULL,
+  data_json  TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (job_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS assistant_job_approvals (
+  job_id      TEXT NOT NULL REFERENCES assistant_jobs(id) ON DELETE CASCADE,
+  approval_id TEXT NOT NULL,
+  approved    INTEGER NOT NULL,
+  scope       TEXT NOT NULL DEFAULT '',
+  decided_at  INTEGER NOT NULL,
+  PRIMARY KEY (job_id, approval_id)
+);

@@ -496,3 +496,174 @@ test('batch job daily records upload only on hash change, serve with ETag, isola
   const remaining = await db.prepare('SELECT COUNT(*) AS n FROM device_jobs').first<{ n: number }>()
   assert.equal(remaining?.n, 0)
 })
+
+test('remote Bohemia relay streams events, forwards approvals and cancel, and isolates accounts', async () => {
+  const caller = await signIn('bohemia@example.com', 'dev-caller', '主力 Mac')
+  const target = await signIn('bohemia@example.com', 'dev-target', '公司 Win')
+  const stranger = await signIn('stranger2@example.com', 'dev-stranger', '陌生人')
+
+  // Reject before target reports Codex ready + rpc.
+  const notReady = await call(
+    'POST',
+    '/v1/assistant/jobs',
+    { targetDeviceId: 'dev-target', input: { messages: [{ role: 'user', content: '查服务' }] } },
+    auth(caller),
+  )
+  assert.equal(notReady.status, 409)
+  assert.equal(notReady.json.error.code, 'target_not_ready')
+
+  // Target advertises Codex capability in CompactState.
+  const readyState = {
+    ts: clock,
+    m: { api: { s: 1, u: 10000, l: 10 } },
+    as: { ready: true, rpc: true, ver: '0.177.1', model: 'gpt-5.3-codex', models: ['gpt-5.3-codex'], sb: 'workspace-write', ef: 'medium' },
+  }
+  const pushed = await call(
+    'POST',
+    '/v1/sync/push',
+    { metaHash: 'm1', stateHash: 's1', meta: meta([{ id: 'api', n: '接口' }]), state: readyState },
+    auth(target),
+  )
+  assert.equal(pushed.status, 200)
+
+  // Caller snapshot sees target's advertised assistant cap.
+  const snap = await call('GET', '/v1/sync/snapshot?since=0', undefined, auth(caller))
+  const targetSnap = snap.json.devices.find((d: { id: string }) => d.id === 'dev-target')
+  assert.equal(targetSnap.state.as.ready, true)
+  assert.equal(targetSnap.state.as.rpc, true)
+  assert.equal(targetSnap.state.as.model, 'gpt-5.3-codex')
+
+  // Create job from caller to target.
+  const created = await call(
+    'POST',
+    '/v1/assistant/jobs',
+    { targetDeviceId: 'dev-target', input: { messages: [{ role: 'user', content: '检查所有异常服务' }], model: 'gpt-5.3-codex' } },
+    auth(caller),
+  )
+  assert.equal(created.status, 200, JSON.stringify(created.json))
+  const jobId = created.json.jobId as string
+  assert.match(jobId, /^ajob_/)
+
+  // Stranger cannot read, approve, cancel, claim, or push to this job.
+  assert.equal((await call('GET', `/v1/assistant/jobs/${jobId}/events?after=0`, undefined, auth(stranger))).status, 404)
+  assert.equal((await call('POST', `/v1/assistant/jobs/${jobId}/approve`, { approvalId: 'a1', approved: true }, auth(stranger))).status, 404)
+  assert.equal((await call('POST', `/v1/assistant/jobs/${jobId}/cancel`, {}, auth(stranger))).status, 404)
+  assert.equal((await call('POST', `/v1/assistant/jobs/${jobId}/claim`, {}, auth(stranger))).status, 404)
+  // Caller cannot push events on a job targeting dev-target.
+  assert.equal((await call('POST', `/v1/assistant/jobs/${jobId}/events`, { events: [] }, auth(caller))).status, 404)
+
+  // Target polls and claims the job; second claim gets 409.
+  const polled = await call('GET', '/v1/assistant/jobs/poll', undefined, auth(target))
+  assert.equal(polled.status, 200)
+  assert.equal(polled.json.jobs.length, 1)
+  assert.equal(polled.json.jobs[0].id, jobId)
+  assert.equal(polled.json.jobs[0].input.messages[0].content, '检查所有异常服务')
+
+  const claimed = await call('POST', `/v1/assistant/jobs/${jobId}/claim`, {}, auth(target))
+  assert.equal(claimed.status, 200)
+  assert.equal(claimed.json.cancelRequested, false)
+  assert.equal((await call('POST', `/v1/assistant/jobs/${jobId}/claim`, {}, auth(target))).status, 409)
+
+  // Target pushes streaming events including a confirm prompt.
+  const push1 = await call(
+    'POST',
+    '/v1/assistant/jobs/' + jobId + '/events',
+    {
+      events: [
+        { seq: 1, event: 'meta', data: { threadId: 'thr_remote_1', model: 'gpt-5.3-codex' } },
+        { seq: 2, event: 'confirm', data: { id: 'appr_1', kind: 'command', command: 'Restart-Service api' } },
+      ],
+    },
+    auth(target),
+  )
+  assert.equal(push1.status, 200)
+  assert.equal(push1.json.lastSeq, 2)
+  assert.deepEqual(push1.json.approvals, [])
+
+  // Caller polls events after=0, sees both events, and sends approval.
+  const ev1 = await call('GET', `/v1/assistant/jobs/${jobId}/events?after=0`, undefined, auth(caller))
+  assert.equal(ev1.status, 200)
+  assert.equal(ev1.json.status, 'running')
+  assert.equal(ev1.json.events.length, 2)
+  assert.equal(ev1.json.events[1].event, 'confirm')
+
+  const approved = await call(
+    'POST',
+    `/v1/assistant/jobs/${jobId}/approve`,
+    { approvalId: 'appr_1', approved: true, scope: 'once' },
+    auth(caller),
+  )
+  assert.equal(approved.status, 200)
+
+  // Target heartbeats and immediately receives the approval decision.
+  const beat = await call('POST', `/v1/assistant/jobs/${jobId}/events`, { events: [] }, auth(target))
+  assert.equal(beat.status, 200)
+  assert.equal(beat.json.approvals.length, 1)
+  assert.equal(beat.json.approvals[0].approvalId, 'appr_1')
+  assert.equal(beat.json.approvals[0].approved, true)
+  assert.equal(beat.json.approvals[0].scope, 'once')
+
+  // Target finishes with text + done.
+  const finish = await call(
+    'POST',
+    `/v1/assistant/jobs/${jobId}/events`,
+    {
+      events: [
+        { seq: 3, event: 'text', data: { delta: '已修复接口服务。' } },
+        { seq: 4, event: 'done', data: { threadId: 'thr_remote_1' } },
+      ],
+      status: 'done',
+    },
+    auth(target),
+  )
+  assert.equal(finish.status, 200)
+  assert.equal(finish.json.status, 'done')
+
+  const ev2 = await call('GET', `/v1/assistant/jobs/${jobId}/events?after=2`, undefined, auth(caller))
+  assert.equal(ev2.json.status, 'done')
+  assert.equal(ev2.json.events.length, 2)
+  assert.equal(ev2.json.events[0].data.delta, '已修复接口服务。')
+})
+
+test('remote Bohemia handles cancellation, offline target, and stale claim timeout', async () => {
+  const caller = await signIn('cancel@example.com', 'dev-caller')
+  const target = await signIn('cancel@example.com', 'dev-target')
+  await call(
+    'POST',
+    '/v1/sync/push',
+    {
+      metaHash: 'm1',
+      stateHash: 's1',
+      meta: meta([{ id: 'api', n: '接口' }]),
+      state: { ts: clock, m: { api: { s: 1, u: 10000, l: 10 } }, as: { ready: true, rpc: true } },
+    },
+    auth(target),
+  )
+
+  // Cancel before claim immediately cancels the queued job.
+  const j1 = await call('POST', '/v1/assistant/jobs', { targetDeviceId: 'dev-target', input: { messages: [] } }, auth(caller))
+  const c1 = await call('POST', `/v1/assistant/jobs/${j1.json.jobId}/cancel`, {}, auth(caller))
+  assert.equal(c1.status, 200)
+  assert.equal(c1.json.status, 'cancelled')
+  assert.equal((await call('GET', '/v1/assistant/jobs/poll', undefined, auth(target))).json.jobs.length, 0)
+
+  // Cancel while running sets cancelRequested so target learns on next push.
+  const j2 = await call('POST', '/v1/assistant/jobs', { targetDeviceId: 'dev-target', input: { messages: [] } }, auth(caller))
+  assert.equal((await call('POST', `/v1/assistant/jobs/${j2.json.jobId}/claim`, {}, auth(target))).status, 200)
+  assert.equal((await call('POST', `/v1/assistant/jobs/${j2.json.jobId}/cancel`, {}, auth(caller))).status, 200)
+  const p2 = await call('POST', `/v1/assistant/jobs/${j2.json.jobId}/events`, { events: [] }, auth(target))
+  assert.equal(p2.json.cancelRequested, true)
+
+  // Unclaimed job times out cleanly after claim window.
+  const j3 = await call('POST', '/v1/assistant/jobs', { targetDeviceId: 'dev-target', input: { messages: [] } }, auth(caller))
+  clock += 50_000
+  const ev3 = await call('GET', `/v1/assistant/jobs/${j3.json.jobId}/events?after=0`, undefined, auth(caller))
+  assert.equal(ev3.json.status, 'error')
+  assert.ok(ev3.json.error)
+
+  // Offline target is refused at creation time.
+  clock += 200_000
+  const offline = await call('POST', '/v1/assistant/jobs', { targetDeviceId: 'dev-target', input: { messages: [] } }, auth(caller))
+  assert.equal(offline.status, 409)
+  assert.equal(offline.json.error.code, 'target_offline')
+})

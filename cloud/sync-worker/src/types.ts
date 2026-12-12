@@ -94,11 +94,25 @@ export interface CompactMonitorState {
   jh?: string
 }
 
+/** Local Bohemia / Codex CLI capability advertised by a device for cross-device remote execution. */
+export interface AssistantCap {
+  ready: boolean
+  ver?: string
+  model?: string
+  models?: string[]
+  acc?: string
+  sb?: string
+  ef?: string
+  rpc?: boolean
+}
+
 export interface CompactState {
   ts: number
   m: Record<string, CompactMonitorState>
   /** Latest resource sample of the device's computers; stored as sent, read only by the account's devices. */
   dv?: unknown[]
+  /** Local Bohemia / Codex CLI readiness advertised for cross-device remote runs. */
+  as?: AssistantCap
 }
 
 export interface SyncPushRequest {

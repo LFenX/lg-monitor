@@ -11,6 +11,21 @@ import {
   sha256Hex,
   verifyPassword,
 } from './crypto.ts'
+import {
+  cancelAssistantJobsForDevice,
+  handleApproveAssistantJob,
+  handleCancelAssistantJob,
+  handleClaimAssistantJob,
+  handleCreateAssistantJob,
+  handleGetAssistantEvents,
+  handlePollAssistantJobs,
+  handlePushAssistantEvents,
+} from './assistant.ts'
+import type {
+  ApproveAssistantJobRequest,
+  CreateAssistantJobRequest,
+  PushAssistantEventsRequest,
+} from './assistant.ts'
 import { createMailSender } from './mail.ts'
 import type { MailSender } from './mail.ts'
 import {
@@ -623,6 +638,7 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
     const tokenHash = await sha256Hex(auth)
     await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run()
     if (unbind) {
+      await cancelAssistantJobsForDevice(env.DB, session.userId, session.deviceId, now)
       await env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?')
         .bind(session.userId, session.deviceId)
         .run()
@@ -727,6 +743,7 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
       return jsonResponse({ ok: true, id: targetId, name })
     }
     if (method === 'DELETE') {
+      await cancelAssistantJobsForDevice(env.DB, session.userId, targetId, now)
       await env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?')
         .bind(session.userId, targetId)
         .run()
@@ -741,6 +758,51 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
         .run()
       return jsonResponse({ ok: true, id: targetId })
     }
+  }
+
+  // ---- 13. Remote Bohemia (Codex) Relay ----
+  if (path === '/v1/assistant/jobs' && method === 'POST') {
+    const parsed = await readJSON<CreateAssistantJobRequest>(request)
+    if (!parsed.ok) return parsed.response
+    const result = await handleCreateAssistantJob(env, session, parsed.data, now)
+    return jsonResponse(result.payload, result.status)
+  }
+  if (path === '/v1/assistant/jobs/poll' && method === 'GET') {
+    const result = await handlePollAssistantJobs(env, session, now)
+    return jsonResponse(result.payload, result.status)
+  }
+  const jobClaimMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/claim$/.exec(path)
+  if (jobClaimMatch && method === 'POST') {
+    const result = await handleClaimAssistantJob(env, session, decodeURIComponent(jobClaimMatch[1]), now)
+    return jsonResponse(result.payload, result.status)
+  }
+  const jobEventsMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/events$/.exec(path)
+  if (jobEventsMatch) {
+    const jobId = decodeURIComponent(jobEventsMatch[1])
+    if (method === 'POST') {
+      const parsed = await readJSON<PushAssistantEventsRequest>(request)
+      if (!parsed.ok) return parsed.response
+      const result = await handlePushAssistantEvents(env, session, jobId, parsed.data, now)
+      return jsonResponse(result.payload, result.status)
+    }
+    if (method === 'GET') {
+      const afterParam = Number.parseInt(url.searchParams.get('after') || '0', 10)
+      const after = Number.isFinite(afterParam) && afterParam > 0 ? afterParam : 0
+      const result = await handleGetAssistantEvents(env, session, jobId, after, now)
+      return jsonResponse(result.payload, result.status)
+    }
+  }
+  const jobApproveMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/approve$/.exec(path)
+  if (jobApproveMatch && method === 'POST') {
+    const parsed = await readJSON<ApproveAssistantJobRequest>(request)
+    if (!parsed.ok) return parsed.response
+    const result = await handleApproveAssistantJob(env, session, decodeURIComponent(jobApproveMatch[1]), parsed.data, now)
+    return jsonResponse(result.payload, result.status)
+  }
+  const jobCancelMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/cancel$/.exec(path)
+  if (jobCancelMatch && method === 'POST') {
+    const result = await handleCancelAssistantJob(env, session, decodeURIComponent(jobCancelMatch[1]), now)
+    return jsonResponse(result.payload, result.status)
   }
 
   return errorResponse(404, 'not_found', '接口不存在')
