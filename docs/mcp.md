@@ -298,5 +298,5 @@ URL 监控：127.0.0.1/localhost 的网址按 URL 端口匹配本机服务；外
 
 | 工具 | 做什么、什么时候用 | 主要参数 | 最低权限 |
 |---|---|---|---|
-| `get_assistant` | DeepSeek 和百炼的密钥是否已保存（从不返回密钥）、DeepSeek 模型与账号可用模型、百炼地域与两个模型、已建索引的说明段落数、还差什么；用户想用或配置波西米亚时先调用 | 无 | read |
-| `configure_assistant` | 只改传入的部分；DeepSeek 先读一次模型列表验证密钥和模型，百炼先做一次向量和一次 rerank，失败不写入；密钥只写不读，只能由用户本人提供，不写进文件、命令参数或日志，调用后不复述 | 可选 deepseekKey、model、dashscopeKey、region（beijing/singapore）、embeddingModel、rerankModel | config |
+| `get_assistant` | 波西米亚当前是否已接入本机 Codex CLI、Codex 版本/登录状态/路径/可用模型/权限档位、选配百炼向量密钥是否已保存（从不返回密钥）、说明知识库状态、还差什么及一键接入提示词；用户想用或配置波西米亚时先调用 | 无 | read |
+| `configure_assistant` | 配置本机 Codex CLI 接入或选配的阿里云百炼向量模型；支持 action（auto_detect/test/disconnect/clear_dashscope）或指定 codexPath/codexHome/workDir/model/reasoningEffort/sandbox/approvalPolicy/proxy，以及可选 dashscopeKey/region/embeddingModel/rerankModel；验证失败不写入，密钥只写不读 | 可选 action、codexPath、codexHome、workDir、model、reasoningEffort、sandbox、approvalPolicy、proxy、dashscopeKey、region（beijing/singapore）、embeddingModel、rerankModel | config |

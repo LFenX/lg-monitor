@@ -194,20 +194,36 @@ notifiers:
 
 按名称排序列出密钥，只读名称、不解密值。JSON 为 `{"names":["feishu-default"]}`；不存在密钥库时为 `{"names":[]}`，不创建目录。
 
-## 波西米亚：面板内助手（U5）
+## 波西米亚：面板内助手（U5 / U40）
 
-波西米亚是 lgmon 里的助手，帮人看懂服务状况和 lgmon 怎么用。回答用 DeepSeek；查 lgmon 自己的说明时用百炼的向量模型找段落、rerank 模型排序。两把 API Key 都需要。
+波西米亚是 lgmon 里的本地 Coding Agent 助手，直接接入本机安装的 Codex CLI（`codex app-server --stdio`），可以访问本机进程、端口、文件和 lgmon 工具。阿里云百炼向量与重排模型为**选配**，未配置时使用内置关键词检索。
 
-### `lgmon assistant set [--model <ID>] [--region beijing|singapore] [--embedding-model <ID>] [--rerank-model <ID>] [--key both|deepseek|dashscope|none] [--json]`
+### `lgmon assistant connect [--codex-path <路径>] [--codex-home <目录>] [--work-dir <目录>] [--model <ID>] [--effort <档位>] [--sandbox <级别>] [--approval <策略>] [--proxy <URL>] [--skip-probe] [--json]`
 
-改写 home 下 settings.yaml 的 `assistant` 段（保留其他字段和注释；旧版的 provider/baseUrl/keyRef 及其他厂商的模型会一并去掉），正在运行的监控器热加载后立即生效。`--key` 决定读取哪些密钥（默认 both：先 DeepSeek 再百炼）：终端里逐个提示，输入不回显，直接回车表示沿用已保存的；从管道输入时每行一个密钥。密钥保存到密钥库 `assistant-deepseek-key`、`assistant-dashscope-key`（以前给通义千问保存的 `assistant-qwen-key` 也能当百炼密钥用）。省略的模型用默认值：DeepSeek `deepseek-chat`，百炼向量 `qwen3.7-text-embedding`、rerank `qwen3.7-text-rerank`。命令只保存不试连；在网页“设置 → 波西米亚”保存时会先用小请求验证，失败不写入。
+自动探测本机 Codex CLI 与 `~/.codex` 配置目录，执行一次 `app-server` 探针验证版本、登录态与可用模型后，将连接配置写入 `settings.yaml` 的 `assistant` 段（正在运行的监控器热加载后立即生效）。网页“波西米亚”和“设置 → 波西米亚”提供一键复制的接入提示词，粘贴给本机 Codex 即可执行此命令完成绑定。
 
 ```powershell
-.\bin\lgmon.exe assistant set --home .\dev-home
-.\bin\lgmon.exe assistant set --model deepseek-reasoner --key none --home .\dev-home
+.\bin\lgmon.exe assistant connect --home .\dev-home --json
 ```
 
-成功 JSON 为 `{"ok":true,"model":"deepseek-chat","region":"beijing","embeddingModel":"qwen3.7-text-embedding","rerankModel":"qwen3.7-text-rerank","deepseekKey":true,"dashscopeKey":true}`，只说明密钥是否已保存，不包含密钥。
+### `lgmon assistant status [--json]`
+
+查看波西米亚当前的本机 Codex CLI 连接状态、版本、账号、默认模型、权限档位，以及可选百炼向量密钥是否已保存（从不输出密钥）。
+
+```powershell
+.\bin\lgmon.exe assistant status --home .\dev-home --json
+```
+
+### `lgmon assistant set [--codex-path <路径>] [--codex-home <目录>] [--work-dir <目录>] [--model <ID>] [--effort <档位>] [--sandbox <级别>] [--approval <策略>] [--proxy <URL>] [--region beijing|singapore] [--embedding-model <ID>] [--rerank-model <ID>] [--key dashscope|none] [--json]`
+
+改写 home 下 `settings.yaml` 的 `assistant` 段（保留其他字段和注释；旧版的 DeepSeek / provider / baseUrl / keyRef 字段会一并去掉），正在运行的监控器热加载后立即生效。`--key` 决定是否读取选配的阿里云百炼 API Key（默认 `none`；传入 `dashscope` 时从终端无回显或管道读取并保存到密钥库 `assistant-dashscope-key`）。
+
+```powershell
+.\bin\lgmon.exe assistant set --model gpt-5.3-codex --effort medium --home .\dev-home
+.\bin\lgmon.exe assistant set --region beijing --key dashscope --home .\dev-home
+```
+
+成功 JSON 包含 `ok`、`connected`、`codexPath`、`model`、`reasoningEffort`、`sandbox`、`approvalPolicy`、`region`、`embeddingModel`、`rerankModel`、`dashscopeKey` 等字段，不包含密钥明文。
 
 ## 卡片模板
 
