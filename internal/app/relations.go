@@ -136,12 +136,14 @@ func applyRelations(cfg *config.Config, target *config.Target, description, role
 		return nil
 	}
 	if len(*depends) > config.MaxDependencies {
-		return invalidAPI("一个服务最多写 20 个依赖")
+		return invalidAPI("一个服务最多写 " + strconv.Itoa(config.MaxDependencies) + " 个依赖")
 	}
 	known := targetIndex(cfg)
 	result := make([]config.Dependency, 0, len(*depends))
+	seen := make(map[[2]string]bool, len(*depends))
 	for _, item := range *depends {
 		item.Target, item.Relation, item.Note, item.Device = strings.TrimSpace(item.Target), strings.TrimSpace(item.Relation), strings.TrimSpace(item.Note), strings.TrimSpace(item.Device)
+		key := [2]string{item.Device, item.Target}
 		switch {
 		case item.Device != "" && !config.ValidDeviceID(item.Device):
 			return invalidAPI("device 是另一台设备的 ID，只能包含字母、数字、- 和 _；先调用 list_external_services 核对")
@@ -149,15 +151,14 @@ func applyRelations(cfg *config.Config, target *config.Target, description, role
 			return invalidAPI("服务不能依赖它自己")
 		case item.Device == "" && known[item.Target].ID == "":
 			return invalidAPI("依赖的服务 " + item.Target + " 不存在；先调用 list_monitors 核对 ID；其他设备上的服务要同时写 device（list_external_services）")
-		case slices.ContainsFunc(result, func(other config.Dependency) bool {
-			return other.Target == item.Target && other.Device == item.Device
-		}):
+		case seen[key]:
 			return invalidAPI("对 " + item.Target + " 的依赖写了两次，一个服务只写一次")
 		case item.Relation != "" && !slices.Contains(config.Relations, item.Relation):
 			return invalidAPI("relation 必须是 " + strings.Join(config.Relations, "、") + " 之一")
 		case utf8.RuneCountInString(item.Note) > config.MaxDependencyNote:
 			return invalidAPI("依赖的补充说明最多 80 个字")
 		}
+		seen[key] = true
 		if item.Relation == "uses" {
 			item.Relation = ""
 		}

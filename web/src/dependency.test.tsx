@@ -108,12 +108,11 @@ it('spreads the lines of a busy service and keeps every label off services and o
   expect(new Set(ends).size).toBe(5)
   expect(map.edges.map((edge) => edgeText(edge))).toContain('读取 · 可选')
   const wanted = map.edges.map((edge, index) => ({ edge: index, width: labelWidth(edgeText(edge)) }))
-  const boxes = placeLabels(map, wanted).map(([x, y], index) => ({
-    left: x - wanted[index].width / 2,
-    right: x + wanted[index].width / 2,
-    top: y - 10,
-    bottom: y + 10,
-  }))
+  const boxes = placeLabels(map, wanted).map((at, index) => {
+    expect(at).not.toBeNull()
+    const [x, y] = at!
+    return { left: x - wanted[index].width / 2, right: x + wanted[index].width / 2, top: y - 10, bottom: y + 10 }
+  })
   const apart = (
     a: (typeof boxes)[number],
     b: { left: number; right: number; top: number; bottom: number },
@@ -146,16 +145,79 @@ it('folds plain sub-services into a chip on a board map and opens them on reques
   expect(within(map).queryByRole('link', { name: /部件 k1/ })).not.toBeInTheDocument()
 })
 
-it('draws a cycle without looping forever', () => {
-  const map = layoutMap(
-    ['a', 'b'],
-    [
-      { from: 'a', to: 'b', relation: 'calls' },
-      { from: 'b', to: 'a', relation: 'calls' },
-    ],
+it('keeps 64 dependencies readable when a sidebar narrows the map', () => {
+  const ids = Array.from({ length: 64 }, (_, i) => 'backend-' + i)
+  const edges = ids.map((to) => ({ from: 'gateway', to, relation: 'forwards' as const }))
+  const wide = layoutMap(['gateway', ...ids], edges, 5)
+  const map = layoutMap(['gateway', ...ids], edges, 3)
+  expect(map.width).toBeLessThan(wide.width)
+  expect(map.width).toBeLessThan(900)
+  expect(map.height).toBeGreaterThan(wide.height)
+  expect(map.nodes).toHaveLength(65)
+  expect(map.edges).toHaveLength(64)
+  const targets = new Map(map.nodes.map((node) => [node.id, node]))
+  const labels = placeLabels(map, edges.map((_, edge) => ({ edge, width: 168 })))
+  expect(labels).not.toContain(null)
+  const visible = labels.filter((at) => at !== null)
+  for (const [i, [x, y]] of visible.entries()) {
+    const target = targets.get(edges[i].to)!
+    expect(y).toBeLessThan(target.y - 10)
+    expect(target.y - y).toBeLessThan(60)
+    expect(Math.abs(x - target.x - nodeWidth / 2)).toBeLessThan(nodeWidth / 2)
+    expect(visible.slice(i + 1).some(([u, v]) => Math.abs(x - u) < 168 && Math.abs(y - v) < 22)).toBe(false)
+  }
+})
+
+it('keeps crowded labels available on hover and keyboard focus without covering other labels', () => {
+  const targets = Array.from({ length: 10 }, (_, i) => service('db-' + i, 'DB ' + i))
+  const sources = Array.from({ length: 10 }, (_, i) =>
+    service('api-' + i, 'API ' + i, {
+      depends: targets.map(({ id }) => ({ id, relation: 'reads', note: '测试读取数据表详细说明 ' + i + id })),
+    }),
   )
-  expect(map.nodes).toHaveLength(2)
-  expect(map.edges).toHaveLength(2)
+  const monitors = [...sources, ...targets]
+  const { container } = render(<DependencyMap monitors={monitors} ids={new Set(monitors.map((m) => m.id))} />)
+  const count = () => container.querySelectorAll('.dm-label').length
+  const original = count()
+  const hidden = container.querySelectorAll('.dm-link[tabindex="0"]')
+  expect(hidden.length).toBeGreaterThan(0)
+  expect(original + hidden.length).toBe(100)
+  fireEvent.focus(hidden[0])
+  expect(count()).toBe(1)
+  expect(hidden[0].textContent).toContain(container.querySelector('.dm-label')!.textContent)
+  fireEvent.blur(hidden[0])
+  expect(count()).toBe(original)
+  fireEvent.mouseEnter(hidden[0])
+  expect(count()).toBe(1)
+  fireEvent.mouseLeave(hidden[0])
+  expect(count()).toBe(original)
+})
+
+it('routes both directions of a cycle around every wrapped row and preserves arrow direction', () => {
+  const middle = ['a', 'b', 'c', 'd', 'e']
+  const map = layoutMap(
+    ['top', ...middle, 'bottom'],
+    [
+      ...middle.map((to) => ({ from: 'top', to, relation: 'part' as const })),
+      ...middle.map((from) => ({ from, to: 'bottom', relation: 'reads' as const })),
+      { from: 'bottom', to: 'top', relation: 'monitors' },
+    ],
+    2,
+  )
+  expect(map.edges).toHaveLength(11)
+  const back = map.edges.at(-1)!
+  expect(back.pieces[0][1]).toBe(map.nodes.at(-1)!.y)
+  expect(back.pieces.at(-1)![7]).toBe(map.nodes[0].y + nodeHeight)
+  expect(back.pieces).toHaveLength(7)
+  for (const edge of map.edges) {
+    for (const [x, y, , , , , u, v] of edge.pieces) {
+      for (const card of map.nodes) {
+        if (card.y >= Math.max(y, v) || card.y + nodeHeight <= Math.min(y, v)) continue
+        expect(x).toBe(u)
+        expect(x < card.x || x > card.x + nodeWidth).toBe(true)
+      }
+    }
+  }
 })
 
 it('picks the services around one service and a board with what it links to elsewhere', () => {

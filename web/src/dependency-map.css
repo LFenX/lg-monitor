@@ -7,8 +7,6 @@
 }
 .dm-scroll {
   overflow: auto;
-  /* Reserve top clearance so the floating Markdown/text toolbar never overlaps top-right service nodes. */
-  padding-top: 36px;
   border: 1px solid var(--line);
   border-radius: 18px;
   background:
@@ -69,6 +67,7 @@
 .dm-label {
   position: absolute;
   z-index: 1;
+  width: max-content;
   max-width: 168px;
   overflow: hidden;
   padding: 1px 7px;
@@ -248,11 +247,12 @@
   position: relative;
 }
 .dm-tools {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 3;
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 0 8px auto;
   gap: 4px;
   padding: 3px;
   border-radius: 10px;
@@ -282,6 +282,8 @@
 .dm-fit {
   position: relative;
   margin: 0 auto;
+  /* A scaled canvas still has its original layout bounds. Keep them out of the scrollable area. */
+  overflow: clip;
 }
 .dm-fit .dm-canvas {
   transform-origin: 0 0;
@@ -291,7 +293,7 @@
   inset: 16px;
   z-index: 60;
   margin: 0;
-  padding: 44px 16px 16px;
+  padding: 16px;
   overflow: auto;
   border-radius: 18px;
   background: var(--bg);

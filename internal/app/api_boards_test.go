@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -324,6 +325,31 @@ func TestWebServicesHaveAnEntryPeopleCanOpen(t *testing.T) {
 	view := sanitizeBoard(api.BoardView{Items: []api.Monitor{got["blog"], got["console"]}})
 	if view.Items[0].Entry != "" || view.Items[1].Entry != "https://console.example.com" {
 		t.Fatalf("shared entries=%q %q", view.Items[0].Entry, view.Items[1].Entry)
+	}
+}
+
+func TestMonitorDependencyLimit(t *testing.T) {
+	cfg := &config.Config{Targets: []config.Target{{ID: "hub", Match: config.Match{Process: "hub.exe"}}}}
+	var links []config.Dependency
+	for i := range config.MaxDependencies {
+		id := "db-" + strconv.Itoa(i)
+		cfg.Targets = append(cfg.Targets, config.Target{ID: id, Match: config.Match{Service: id}})
+		links = append(links, config.Dependency{Target: id})
+	}
+	hub := &cfg.Targets[0]
+	if err := applyRelations(cfg, hub, nil, nil, &links, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.Validate(cfg); err != nil {
+		t.Fatal(err)
+	}
+	links = append(links, config.Dependency{Target: "db-0", Device: "remote"})
+	if err := applyRelations(cfg, hub, nil, nil, &links, nil); err == nil || !strings.Contains(err.Error(), strconv.Itoa(config.MaxDependencies)) || len(hub.Depends) != config.MaxDependencies {
+		t.Fatalf("limit error = %v, stored %d links", err, len(hub.Depends))
+	}
+	hub.Depends = links
+	if err := config.Validate(cfg); err == nil || !strings.Contains(err.Error(), strconv.Itoa(config.MaxDependencies)) {
+		t.Fatalf("config limit error = %v", err)
 	}
 }
 

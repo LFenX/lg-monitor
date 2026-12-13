@@ -12,8 +12,22 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestMonitorSchemasFollowDependencyLimit(t *testing.T) {
+	for _, model := range []any{config.Target{}, mcpRoute(AddMonitor).Request, mcpRoute(EditMonitor).Request} {
+		schema, err := modelSchema(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deps := schema["properties"].(map[string]any)["depends"].(map[string]any)
+		if deps["maxItems"] != float64(config.MaxDependencies) {
+			t.Errorf("%T depends.maxItems = %v, want %d", model, deps["maxItems"], config.MaxDependencies)
+		}
+	}
+}
 
 func TestMCPEntryEnforcesHTTPHostOriginAndHeaderAuthentication(t *testing.T) {
 	server := serverFixture(t, nil)

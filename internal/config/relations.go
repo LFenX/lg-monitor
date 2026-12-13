@@ -23,7 +23,7 @@ const (
 	// MaxDocBytes bounds one service document; a runbook fits, a pasted log does not.
 	MaxDocBytes         = 256 * 1024
 	MaxDescriptionRunes = 300
-	MaxDependencies     = 20
+	MaxDependencies     = 64
 	MaxDependencyNote   = 80
 )
 

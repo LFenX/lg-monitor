@@ -37,11 +37,11 @@ export type MapLayout = {
 
 export const nodeWidth = 214
 export const nodeHeight = 56
-const gapX = 28
-const waypointWidth = 18
+const gapX = 18
 // Room between layers for the labels that sit on the lines there.
-const gapY = 96
+const gapY = 132
 const pad = 24
+const columnsFor = (room: number) => Math.max(1, Math.min(5, Math.floor(room / (nodeWidth + gapX))))
 // Lines leaving or entering one side of a service spread out, so they and their labels do not start in one point.
 const portStep = 26
 const portMargin = 26
@@ -93,60 +93,61 @@ export function pointAt(pieces: Piece[], t: number): [number, number] {
  * The usual layered drawing: longest-path layers, a waypoint in every layer a long edge crosses (so it bends
  * around the services in between instead of running behind them), then a few barycenter sweeps to cut crossings.
  */
-export function layoutMap(ids: string[], edges: MapEdge[]): MapLayout {
+export function layoutMap(ids: string[], edges: MapEdge[], columns = 4): MapLayout {
   const known = new Set(ids)
   const usable = edges.filter((edge) => known.has(edge.from) && known.has(edge.to) && edge.from !== edge.to)
   const out = new Map<string, string[]>(ids.map((id) => [id, []]))
   for (const edge of usable) out.get(edge.from)!.push(edge.to)
   // A cycle (A uses B, B uses A) is drawn, but one of its edges does not push layers down.
-  const back = new Set<string>()
-  const state = new Map<string, number>()
+  const visited = new Set<string>()
+  const order: string[] = []
   const visit = (id: string) => {
-    state.set(id, 1)
-    for (const next of out.get(id)!) {
-      if (state.get(next) === 1) back.add(id + '>' + next)
-      else if (!state.get(next)) visit(next)
-    }
-    state.set(id, 2)
+    if (visited.has(id)) return
+    visited.add(id)
+    out.get(id)!.forEach(visit)
+    order.push(id)
   }
-  ids.forEach((id) => state.get(id) || visit(id))
-  const forward = usable.filter((edge) => !back.has(edge.from + '>' + edge.to))
+  ids.forEach(visit)
   const layer = new Map<string, number>(ids.map((id) => [id, 0]))
-  for (let round = 0; round < ids.length; round++) {
-    let moved = false
-    for (const edge of forward) {
-      const want = layer.get(edge.from)! + 1
-      if (layer.get(edge.to)! < want) {
-        layer.set(edge.to, want)
-        moved = true
-      }
-    }
-    if (!moved) break
+  const done = new Set<string>()
+  for (const id of order.reverse()) {
+    done.add(id)
+    for (const next of out.get(id)!)
+      if (!done.has(next)) layer.set(next, Math.max(layer.get(next)!, layer.get(id)! + 1))
   }
-  const depth = Math.max(0, ...layer.values())
-  const rows: string[][] = Array.from({ length: depth + 1 }, () => [])
-  ids.forEach((id) => rows[layer.get(id)!].push(id))
-  // Waypoints: "a>b#2" sits in layer 2 on the way from a down to b. Two edges between the same pair share them.
+  // Wrap before routing so every extra row is an obstacle, including for edges pointing back up.
+  const levels: string[][] = Array.from({ length: Math.max(0, ...layer.values()) + 1 }, () => [])
+  ids.forEach((id) => levels[layer.get(id)!].push(id))
+  const rows: string[][] = []
+  for (const level of levels) {
+    // Put busy sources nearest the next level to shorten their bundles of outgoing lines.
+    if (level.length > columns) level.sort((a, b) => out.get(a)!.length - out.get(b)!.length)
+    const count = Math.max(1, Math.ceil(level.length / Math.max(1, columns)))
+    const split = (i: number) => Math.floor((i * level.length) / count)
+    for (let i = 0; i < count; i++) {
+      const row = level.slice(split(i), split(i + 1))
+      row.forEach((id) => layer.set(id, rows.length))
+      rows.push(row)
+    }
+  }
   const links: [string, string][] = []
-  const waypoints = new Map<string, string[]>()
-  for (const edge of forward) {
-    const key = edge.from + '>' + edge.to
-    if (waypoints.has(key)) continue
-    const from = layer.get(edge.from)!
-    const to = layer.get(edge.to)!
-    let previous = edge.from
+  const routes = usable.map((edge, index) => {
+    const reverse = layer.get(edge.to)! < layer.get(edge.from)!
+    const from = reverse ? edge.to : edge.from
+    const to = reverse ? edge.from : edge.to
+    let previous = from
     const chain: string[] = []
-    for (let at = from + 1; at < to; at++) {
-      const id = key + '#' + at
+    for (let at = layer.get(from)! + 1; at < layer.get(to)!; at++) {
+      const id = '#' + index + ':' + at
       rows[at].push(id)
       chain.push(id)
       links.push([previous, id])
       previous = id
     }
-    links.push([previous, edge.to])
-    waypoints.set(key, chain)
-  }
-  const isWaypoint = (id: string) => id.includes('#')
+    links.push([previous, to])
+    return { from, to, chain, reverse }
+  })
+  const isWaypoint = (id: string) => !known.has(id)
   const above = new Map<string, string[]>()
   const below = new Map<string, string[]>()
   for (const [a, b] of links) {
@@ -170,30 +171,39 @@ export function layoutMap(ids: string[], edges: MapEdge[]): MapLayout {
       row.forEach((id, index) => position.set(id, index))
     }
   }
-  const size = (id: string) => (isWaypoint(id) ? waypointWidth : nodeWidth)
-  const span = (row: string[]) =>
-    row.reduce((sum, id) => sum + size(id), 0) + Math.max(0, row.length - 1) * gapX
-  const width = pad * 2 + Math.max(nodeWidth, ...rows.map(span))
-  const height = pad * 2 + rows.length * nodeHeight + (rows.length - 1) * gapY
+  // Cap the space reserved for through-lines, otherwise a large fan-out undoes the wrapping.
+  const sizes = rows.map((row) => {
+    const lanes = row.filter(isWaypoint).length
+    const pitch = Math.min(16, 132 / Math.max(1, lanes))
+    return { pitch, span: (row.length - lanes) * (nodeWidth + gapX) + lanes * pitch }
+  })
+  const width = pad * 2 + Math.max(nodeWidth, ...sizes.map(({ span }) => span - gapX))
+  // Rows of unrelated services don't need a label gutter.
+  const tops: number[] = [pad]
+  for (const row of rows) {
+    const gap = row.some((id) => below.has(id)) ? gapY : 32
+    tops.push(tops[tops.length - 1] + nodeHeight + gap)
+  }
+  const height = tops[rows.length - 1] + nodeHeight + pad
   const nodes: MapNode[] = []
   const centers = new Map<string, number>()
   rows.forEach((row, index) => {
-    let x = (width - span(row)) / 2
+    const { pitch, span } = sizes[index]
+    let x = (width - span) / 2
     for (const id of row) {
-      centers.set(id, x + size(id) / 2)
-      if (!isWaypoint(id)) nodes.push({ id, layer: index, x, y: pad + index * (nodeHeight + gapY) })
-      x += size(id) + gapX
+      const size = isWaypoint(id) ? pitch : nodeWidth + gapX
+      centers.set(id, x + size / 2)
+      if (!isWaypoint(id)) nodes.push({ id, layer: index, x: x + gapX / 2, y: tops[index] })
+      x += size
     }
   })
-  const top = (index: number) => pad + index * (nodeHeight + gapY)
   const at = new Map(nodes.map((node) => [node.id, node]))
   // Ports: the edges leaving a service's bottom are ordered by where they head, those entering its top by where
   // they come from, and each gets its own point along that side.
   const leaving = new Map<string, { index: number; toward: number }[]>()
   const entering = new Map<string, { index: number; from: number }[]>()
-  usable.forEach((edge, index) => {
-    if (layer.get(edge.to)! <= layer.get(edge.from)!) return
-    const chain = waypoints.get(edge.from + '>' + edge.to) || []
+  routes.forEach((edge, index) => {
+    const { chain } = edge
     const toward = centers.get(chain[0] ?? edge.to)!
     const from = centers.get(chain[chain.length - 1] ?? edge.from)!
     leaving.set(edge.from, [...(leaving.get(edge.from) || []), { index, toward }])
@@ -210,28 +220,15 @@ export function layoutMap(ids: string[], edges: MapEdge[]): MapLayout {
     list.forEach((item, order) => endX.set(item.index, centers.get(id)! + spread(list.length, order)))
   }
   const drawn = usable.map((edge, index) => {
-    const a = at.get(edge.from)!
-    const b = at.get(edge.to)!
-    if (b.layer <= a.layer) {
-      // Same row or pointing back up: leave and enter from the sides.
-      const right = b.x >= a.x
-      const x1 = right ? a.x + nodeWidth : a.x
-      const y1 = a.y + nodeHeight / 2
-      const x2 = right ? b.x : b.x + nodeWidth
-      const y2 = b.y + nodeHeight / 2
-      const bend = Math.max(40, Math.abs(x2 - x1) / 2)
-      const c1 = right ? x1 + bend : x1 - bend
-      const c2 = right ? x2 - bend : x2 + bend
-      const lift = b.layer === a.layer ? -46 : 0
-      const pieces: Piece[] = [[x1, y1, c1, y1 + lift, c2, y2 + lift, x2, y2]]
-      return { ...edge, path: pathOf(pieces), pieces, mid: pointAt(pieces, 0.5) }
-    }
+    const { from, to, chain, reverse } = routes[index]
+    const a = at.get(from)!
+    const b = at.get(to)!
     // Down through each waypoint: enter it at the top of its layer, leave at the bottom.
-    const chain = waypoints.get(edge.from + '>' + edge.to) || []
     const points: [number, number][] = [[startX.get(index)!, a.y + nodeHeight]]
     chain.forEach((id, step) => {
       const x = centers.get(id)!
-      points.push([x, top(a.layer + 1 + step)], [x, top(a.layer + 1 + step) + nodeHeight])
+      const y = tops[a.layer + 1 + step]
+      points.push([x, y], [x, y + nodeHeight])
     })
     points.push([endX.get(index)!, b.y])
     const pieces: Piece[] = []
@@ -244,6 +241,12 @@ export function layoutMap(ids: string[], edges: MapEdge[]): MapLayout {
       }
       const bend = Math.max(20, (y1 - y0) / 2)
       pieces.push([x0, y0, x0, y0 + bend, x1, y1 - bend, x1, y1])
+    }
+    if (reverse) {
+      pieces.reverse()
+      pieces.forEach(([x, y, a, b, c, d, u, v], i) => {
+        pieces[i] = [u, v, c, d, a, b, x, y]
+      })
     }
     // The default label spot is on the first bend, between the source and the next layer.
     return { ...edge, path: pathOf(pieces), pieces, mid: pointAt([pieces[0]], 0.5) }
@@ -262,14 +265,16 @@ const labelHeight = 20
 
 type Box = { left: number; top: number; right: number; bottom: number }
 const overlap = (a: Box, b: Box) =>
-  Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) *
-  Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+  a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
 
 /*
- * Labels go where they cover neither a service nor another label: each tries spots along its own line, nearest
- * the middle first, and takes the first clear one, or the least covered if none is clear.
+ * Prefer the less crowded end of a line. The middle of a long line often shares a narrow
+ * passage with dozens of other lines, far from the service the label belongs to.
  */
-export function placeLabels(map: MapLayout, labels: { edge: number; width: number }[]): [number, number][] {
+export function placeLabels(
+  map: MapLayout,
+  labels: { edge: number; width: number }[],
+): ([number, number] | null)[] {
   const nodes: Box[] = map.nodes.map((node) => ({
     left: node.x - 4,
     top: node.y - 4,
@@ -277,13 +282,20 @@ export function placeLabels(map: MapLayout, labels: { edge: number; width: numbe
     bottom: node.y + nodeHeight + 14,
   }))
   const placed: Box[] = []
+  const incoming = new Map<string, number>()
+  const outgoing = new Map<string, number>()
+  for (const { from, to } of map.edges) {
+    incoming.set(to, (incoming.get(to) || 0) + 1)
+    outgoing.set(from, (outgoing.get(from) || 0) + 1)
+  }
   const spots = [0.5, 0.4, 0.6, 0.3, 0.7, 0.22, 0.78, 0.14, 0.86]
   return labels.map(({ edge, width }) => {
-    const pieces = map.edges[edge].pieces
-    let best: { at: [number, number]; box: Box; score: number } | undefined
-    for (const t of spots) {
+    const { pieces, from, to } = map.edges[edge]
+    const ends = [cubic(pieces[pieces.length - 1], 0.8), cubic(pieces[0], 0.2)]
+    if (incoming.get(to)! > outgoing.get(from)!) ends.reverse()
+    for (let i = 0; i < ends.length + spots.length; i++) {
+      const [px, py] = ends[i] ?? pointAt(pieces, spots[i - ends.length])
       for (const nudge of [0, -labelHeight * 0.75, labelHeight * 0.75]) {
-        const [px, py] = pointAt(pieces, t)
         const x = Math.max(width / 2 + 2, Math.min(map.width - width / 2 - 2, px))
         const y = py + nudge
         const box = {
@@ -292,17 +304,13 @@ export function placeLabels(map: MapLayout, labels: { edge: number; width: numbe
           right: x + width / 2 + 3,
           bottom: y + labelHeight / 2 + 2,
         }
-        const score =
-          nodes.reduce((sum, node) => sum + overlap(box, node) * 3, 0) +
-          placed.reduce((sum, other) => sum + overlap(box, other) * 2, 0) +
-          Math.abs(t - 0.5) * 8 +
-          Math.abs(nudge) * 0.5
-        if (!best || score < best.score) best = { at: [x, y], box, score }
+        if (nodes.some((node) => overlap(box, node)) || placed.some((other) => overlap(box, other))) continue
+        placed.push(box)
+        return [x, y]
       }
-      if (best && best.score <= Math.abs(t - 0.5) * 8 + 0.01) break
     }
-    placed.push(best!.box)
-    return best!.at
+    // An occupied spot would obscure another link. Reveal this label on hover or keyboard focus.
+    return null
   })
 }
 
@@ -570,12 +578,13 @@ export function DependencyMap({
   const folded = useMemo(() => {
     const result = new Map<string, Monitor[]>()
     if (!fold) return result
+    const parents = new Set(monitors.map((monitor) => monitor.parent))
     for (const monitor of monitors) {
       if (!ids.has(monitor.id) || !monitor.parent || !ids.has(monitor.parent)) continue
       const linked =
         !!monitor.depends?.length ||
         !!monitor.dependents?.length ||
-        monitors.some((other) => other.parent === monitor.id)
+        parents.has(monitor.id)
       // A failing part stays on the map: trouble is never folded away.
       const failing = monitor.state === 'down'
       if (!restricted.has(monitor.id) && !linked && !failing)
@@ -600,7 +609,9 @@ export function DependencyMap({
       else next.add(id)
       return next
     })
-  const map = useMemo(() => layoutMap(ordered, edges), [ordered, edges])
+  const [room, setRoom] = useState(0)
+  const columns = room ? columnsFor(room) : 4
+  const map = useMemo(() => layoutMap(ordered, edges, columns), [ordered, edges, columns])
   const labels = useMemo(() => {
     const wanted = map.edges
       .map((edge, index) => ({ edge: index, text: edgeText(edge) }))
@@ -611,18 +622,20 @@ export function DependencyMap({
     )
     return wanted.map((item, index) => ({ ...item, at: spots[index] }))
   }, [map])
-  const touching = (id: string) => edges.some((edge) => edge.from === id || edge.to === id)
+  const crowded = useMemo(() => new Set(labels.filter((item) => !item.at).map((item) => item.edge)), [labels])
+  const neighbours = useMemo(() => {
+    const links = new Map(ordered.map((id) => [id, new Set<string>()]))
+    for (const edge of edges) {
+      links.get(edge.from)?.add(edge.to)
+      links.get(edge.to)?.add(edge.from)
+    }
+    return links
+  }, [ordered, edges])
   const lit = (edge: MapEdge, index: number) =>
     line !== undefined ? index === line : !active || edge.from === active || edge.to === active
   const near = (id: string) => {
     if (line !== undefined && map.edges[line]) return id === map.edges[line].from || id === map.edges[line].to
-    return (
-      !active ||
-      id === active ||
-      edges.some(
-        (edge) => (edge.from === active && edge.to === id) || (edge.to === active && edge.from === id),
-      )
-    )
+    return !active || id === active || neighbours.get(id)?.has(active)
   }
   const used = [...new Set(edges.map((edge) => edge.relation))]
   const anyOptional = edges.some((edge) => edge.optional)
@@ -631,7 +644,6 @@ export function DependencyMap({
   const scroller = useRef<HTMLDivElement>(null)
   const dragState = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   const [dragging, setDragging] = useState(false)
-  const [room, setRoom] = useState(0)
   const [whole, setWhole] = useState(false)
   const [zoom, setZoom] = useState<number | null>(null)
   const [search, setSearch] = useState('')
@@ -645,19 +657,15 @@ export function DependencyMap({
     const r = roleOf(m)
     return (m.name + ' ' + m.id + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)
   }
-  // The map shrinks to the width it is given rather than scrolling sideways; only past about half size does it
-  // scroll. Small width changes (a scrollbar coming and going) are ignored, so the map never shivers.
+  // Rebuild the layout only when column capacity changes. Smaller resizes only adjust the scale.
   useEffect(() => {
     const box = scroller.current
     if (!box || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      const width = box.clientWidth
-      setRoom((previous) => (Math.abs(previous - width) > 24 ? width : previous))
-    })
+    const observer = new ResizeObserver(() => setRoom(box.clientWidth))
     observer.observe(box)
     return () => observer.disconnect()
   }, [])
-  const fitScale = !whole && room > 0 && map.width > room ? Math.max(0.55, room / map.width) : 1
+  const fitScale = room > 0 ? Math.min(1, Math.max(0.55, room / map.width)) : 1
   const scale = zoom ?? fitScale
   const zoomBy = (delta: number) =>
     setZoom((prev) => Math.max(0.35, Math.min(2.2, Math.round(((prev ?? fitScale) + delta) * 20) / 20)))
@@ -685,7 +693,7 @@ export function DependencyMap({
         const down =
           byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
         const dash = edge.relation === 'part' ? '4 4' : edge.optional ? '5 4' : ''
-        return `<path d="${esc(edge.path)}" fill="none" stroke="${down ? '#dc3545' : '#8a8880'}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''} />`
+        return `<path d="${esc(edge.path)}" fill="none" stroke="${down ? '#dc3545' : '#8a8880'}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''}><title>${esc(edgeText(edge))}</title></path>`
       })
       .join('\n  ')
     const nodeBoxes = map.nodes
@@ -706,7 +714,9 @@ export function DependencyMap({
     const labelNodes = labels
       .map(
         (item) =>
-          `<text x="${item.at[0].toFixed(1)}" y="${item.at[1].toFixed(1)}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#5c5a54">${esc(item.text)}</text>`,
+          item.at
+            ? `<text x="${item.at[0].toFixed(1)}" y="${item.at[1].toFixed(1)}" text-anchor="middle" font-family="system-ui,sans-serif" font-size="10.5" fill="#5c5a54">${esc(item.text)}</text>`
+            : '',
       )
       .join('\n  ')
     const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${map.width}" height="${map.height}" viewBox="0 0 ${map.width} ${map.height}">\n  <rect width="100%" height="100%" fill="#faf9f5" />\n  ${edgeLines}\n  ${labelNodes}\n  ${nodeBoxes}\n</svg>\n`
@@ -796,7 +806,7 @@ export function DependencyMap({
       >
         <div
           className="dm-fit"
-          style={scale !== 1 ? { width: map.width * scale, height: map.height * scale } : undefined}
+          style={{ width: map.width * scale, height: map.height * scale }}
         >
           <div
             className="dm-canvas"
@@ -839,6 +849,9 @@ export function DependencyMap({
                     data-relation={edge.relation}
                     data-failing={failing || undefined}
                     data-dim={!lit(edge, index) || searchDim ? '' : undefined}
+                    tabIndex={crowded.has(index) ? 0 : undefined}
+                    onFocus={() => setLine(index)}
+                    onBlur={() => setLine(undefined)}
                     onMouseEnter={() => setLine(index)}
                     onMouseLeave={() => setLine(undefined)}
                   >
@@ -866,6 +879,9 @@ export function DependencyMap({
             </svg>
             {labels.map((item, idx) => {
               const edge = map.edges[item.edge]
+              if (line !== item.edge && (!item.at || (line !== undefined && crowded.has(line)))) return null
+              const [x, y] = item.at ?? edge.mid
+              const left = item.at ? x : Math.max(labelMax / 2, Math.min(map.width - labelMax / 2, x))
               const searchDim = !!query && !nodeMatches(edge.from) && !nodeMatches(edge.to)
               return (
                 <span
@@ -874,7 +890,7 @@ export function DependencyMap({
                   data-relation={edge.relation}
                   data-optional={edge.optional || undefined}
                   data-dim={!lit(edge, item.edge) || searchDim ? '' : undefined}
-                  style={{ left: item.at[0], top: item.at[1], maxWidth: labelMax }}
+                  style={{ left, top: y, maxWidth: labelMax }}
                   title={item.text}
                 >
                   {item.text}
@@ -909,7 +925,7 @@ export function DependencyMap({
                     data-outside={outside || undefined}
                     data-dim={!near(node.id) || (!!query && !nodeMatches(node.id)) ? '' : undefined}
                     data-hit={query && nodeMatches(node.id) ? '' : undefined}
-                    data-alone={touching(node.id) ? undefined : ''}
+                    data-alone={neighbours.get(node.id)?.size ? undefined : ''}
                     onMouseEnter={() => setActive(node.id)}
                     onMouseLeave={() => setActive(undefined)}
                     onFocus={() => setActive(node.id)}

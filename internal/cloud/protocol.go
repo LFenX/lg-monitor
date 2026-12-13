@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/jobs"
 )
 
@@ -647,7 +648,7 @@ func BuildCompactSnapshotWithJobs(boards []api.BoardInfo, monitors []api.Monitor
 			cm.Deps = deps
 		}
 		for _, link := range m.External {
-			if link.Device != "" && link.ID != "" && len(cm.Ext) < 32 {
+			if link.Device != "" && link.ID != "" && len(cm.Ext) < config.MaxDependencies {
 				cm.Ext = append(cm.Ext, [3]string{link.Device, link.ID, link.Relation})
 			}
 		}

@@ -5,13 +5,27 @@ package cloud
 import (
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/config"
 )
+
+func TestExternalDependenciesSurviveSyncAtCapacity(t *testing.T) {
+	hub := api.Monitor{ID: "hub", State: "up"}
+	for i := range config.MaxDependencies {
+		hub.External = append(hub.External, api.MonitorDependency{Device: "remote", ID: "db-" + strconv.Itoa(i), Relation: "reads"})
+	}
+	meta, _, state, _ := BuildCompactSnapshot([]api.BoardInfo{{ID: "home", Monitors: []string{"hub"}}}, []api.Monitor{hub}, nil, 0)
+	view := ReconstructDevice(RemoteDevicePayload{ID: "host", Meta: &meta, State: &state})
+	if got := len(view.Boards["home"].Items[0].External); got != len(hub.External) {
+		t.Fatalf("recovered %d of %d external links", got, len(hub.External))
+	}
+}
 
 type scriptedCall struct {
 	Method, Path, Token, IfNoneMatch string

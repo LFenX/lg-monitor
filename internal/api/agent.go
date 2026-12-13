@@ -385,7 +385,7 @@ type MonitorEdit struct {
 	Parent      *string              `json:"parent,omitempty" jsonschema_description:"挂在哪个服务下面；空字符串表示改为主服务。"`
 	Description *string              `json:"description,omitempty" jsonschema:"maxLength=300" jsonschema_description:"一两句话说明这个服务做什么、谁在用；空字符串表示清除。"`
 	Role        *string              `json:"role,omitempty" jsonschema:"maxLength=16" jsonschema_description:"服务角色（决定图标）：web、api、app、database、cache、queue、storage、tunnel、gateway、worker、scheduler、ai、mcp、external；空字符串表示按监控类型推断。"`
-	Depends     *[]config.Dependency `json:"depends,omitempty" jsonschema:"maxItems=20" jsonschema_description:"整个替换这个服务用到的服务（可以跨面板）；[] 表示清空。同一云账号其他设备上的服务写 {target, device}（从 list_external_services 找），会显示在面板的外部依赖区。只用于展示依赖关系，不影响告警。"`
+	Depends     *[]config.Dependency `json:"depends,omitempty" jsonschema:"maxItems=64" jsonschema_description:"整个替换这个服务用到的服务（可以跨面板）；[] 表示清空。同一云账号其他设备上的服务写 {target, device}（从 list_external_services 找），会显示在面板的外部依赖区。只用于展示依赖关系，不影响告警。"`
 	Entry       *string              `json:"entry,omitempty" jsonschema:"maxLength=500" jsonschema_description:"访问入口：http:// 或 https:// 开头、点“打开”去的地址，例如对外的域名；空字符串表示清除，改回按网址或端口推断。"`
 }
 

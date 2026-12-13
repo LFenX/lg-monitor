@@ -562,7 +562,7 @@
             "$ref": "#/$defs/Dependency"
           },
           "type": "array",
-          "maxItems": 20,
+          "maxItems": 64,
           "description": "这个服务用到的其他服务（可以跨面板）。只用于展示依赖关系，不影响告警；父子关系另用 parent。"
         },
         "job": {
