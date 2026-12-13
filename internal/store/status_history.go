@@ -224,7 +224,8 @@ FROM sampled_collectors
 CROSS JOIN ` + source + ` AS samples
 WHERE samples.collector_id = sampled_collectors.id
   AND samples.target_id = ?
-  AND samples.ts >= ? AND samples.ts <= ?`
+  AND samples.ts >= ? AND samples.ts <= ?
+ORDER BY samples.collector_id, samples.ts`
 		rows, err := v.db.QueryContext(ctx, query, targetID, from, until)
 		if err != nil {
 			return fmt.Errorf("查询目标历史采样失败：%w", err)
@@ -248,7 +249,8 @@ FROM sampled_collectors
 CROSS JOIN probe_results AS samples
 WHERE samples.collector_id = sampled_collectors.id
   AND samples.target_id = ?
-  AND samples.ts >= ? AND samples.ts <= ?`
+  AND samples.ts >= ? AND samples.ts <= ?
+ORDER BY samples.collector_id, samples.ts`
 		rows, err := v.db.QueryContext(ctx, query, targetID, from, until)
 		if err != nil {
 			return fmt.Errorf("查询目标探测历史采样失败：%w", err)

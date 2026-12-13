@@ -10,6 +10,7 @@ import { ago } from './kit'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { Alert, NotificationLogEntry } from './types'
+import { getVisualViewportRect, isIMEEvent } from './viewport'
 import './notifications-ui.css'
 
 const PREF_KEY = 'lgmon-browser-alert-prefs'
@@ -103,6 +104,7 @@ export function AlertWatcher() {
   const seen = useRef<Set<string> | null>(null)
   const lastBannerAt = useRef(0)
   const lastChimeAt = useRef(0)
+  const lastDesktopAt = useRef(0)
 
   useEffect(() => {
     const sync = () => setPrefs(readPrefs())
@@ -148,8 +150,9 @@ export function AlertWatcher() {
       prefs.desktop &&
       typeof Notification !== 'undefined' &&
       Notification.permission === 'granted' &&
-      ts - lastChimeAt.current <= 500
+      ts - lastDesktopAt.current >= CHIME_COOLDOWN_MS
     ) {
+      lastDesktopAt.current = ts
       const first = fresh[0]
       new Notification(
         fresh.length === 1 ? first.summary || 'lgmon 告警' : `lgmon · ${fresh.length} 条告警`,
@@ -157,23 +160,6 @@ export function AlertWatcher() {
           body: first.targetId || first.ruleId,
           tag: 'lgmon-live-alert',
           silent: !prefs.sound,
-        },
-      )
-    } else if (
-      prefs.desktop &&
-      !prefs.sound &&
-      typeof Notification !== 'undefined' &&
-      Notification.permission === 'granted' &&
-      ts - lastChimeAt.current >= CHIME_COOLDOWN_MS
-    ) {
-      lastChimeAt.current = ts
-      const first = fresh[0]
-      new Notification(
-        fresh.length === 1 ? first.summary || 'lgmon 告警' : `lgmon · ${fresh.length} 条告警`,
-        {
-          body: first.targetId || first.ruleId,
-          tag: 'lgmon-live-alert',
-          silent: true,
         },
       )
     }
@@ -206,23 +192,31 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const paused = !!data?.pause?.paused
   const canEdit = !guest && allows(scope, 'config')
 
-  const loadHistory = useCallback(() => {
-    if (guest) {
-      setHistory([])
-      return
-    }
-    setHistoryError('')
-    void api
-      .request<NotificationLogEntry[]>('/notifications/history?limit=15')
-      .then((rows) => setHistory(Array.isArray(rows) ? rows : []))
-      .catch((err: unknown) =>
-        setHistoryError(err instanceof Error ? err.message : en ? 'Failed to load history' : '读取发送记录失败'),
-      )
-  }, [api, guest, en])
+  const loadHistory = useCallback(
+    (signal?: AbortSignal) => {
+      if (guest) {
+        setHistory([])
+        return
+      }
+      setHistoryError('')
+      void api
+        .request<NotificationLogEntry[]>('/notifications/history?limit=15', { signal })
+        .then((rows) => {
+          if (!signal?.aborted) setHistory(Array.isArray(rows) ? rows : [])
+        })
+        .catch((err: unknown) => {
+          if (signal?.aborted) return
+          setHistoryError(err instanceof Error ? err.message : en ? 'Failed to load history' : '读取发送记录失败')
+        })
+    },
+    [api, guest, en],
+  )
 
   useEffect(() => {
     if (!open || tab !== 'history') return
-    loadHistory()
+    const controller = new AbortController()
+    loadHistory(controller.signal)
+    return () => controller.abort()
   }, [open, tab, loadHistory])
 
   useEffect(() => {
@@ -230,36 +224,49 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     const updatePos = () => {
       const rect = triggerRef.current?.getBoundingClientRect()
       if (!rect) return
-      const width = Math.min(400, window.innerWidth - 24)
+      const vp = getVisualViewportRect()
+      const width = Math.min(400, vp.width - 24)
       if (placement === 'top') {
-        const left = Math.max(12, Math.min(window.innerWidth - width - 12, rect.right - width))
-        setPos({ top: rect.bottom + 8, left })
+        const left = Math.max(vp.left + 12, Math.min(vp.right - width - 12, rect.right - width))
+        const top = rect.bottom + 8
+        const maxHeight = Math.max(180, Math.min(600, Math.round(vp.bottom - top - 12)))
+        setPos({ top: Math.round(top), left: Math.round(left), maxHeight })
       } else {
-        const openRight = rect.left + width + 16 < window.innerWidth
+        const openRight = rect.left + width + 16 < vp.right
         const left = openRight
-          ? Math.max(12, rect.left)
-          : Math.max(12, window.innerWidth - width - 12)
-        const bottom = Math.max(12, window.innerHeight - rect.top + 8)
-        setPos({ left, bottom })
+          ? Math.max(vp.left + 12, rect.left)
+          : Math.max(vp.left + 12, vp.right - width - 12)
+        const layoutH = window.innerHeight || document.documentElement.clientHeight || vp.bottom
+        const bottom = Math.max(12, layoutH - rect.top + 8)
+        const maxHeight = Math.max(180, Math.min(600, Math.round(rect.top - vp.top - 16)))
+        setPos({ left: Math.round(left), bottom: Math.round(bottom), maxHeight })
       }
     }
     updatePos()
-    const onOutside = (event: MouseEvent) => {
+    const onOutside = (event: Event) => {
       const target = event.target as Node
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
       setOpen(false)
     }
     const onKey = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         setOpen(false)
       }
     }
-    window.addEventListener('resize', updatePos)
+    const onHash = () => setOpen(false)
+    window.addEventListener('resize', updatePos, { passive: true })
+    window.addEventListener('lgmon-vv', updatePos)
+    window.addEventListener('hashchange', onHash)
+    document.addEventListener('pointerdown', onOutside)
     document.addEventListener('mousedown', onOutside)
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('resize', updatePos)
+      window.removeEventListener('lgmon-vv', updatePos)
+      window.removeEventListener('hashchange', onHash)
+      document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('mousedown', onOutside)
       window.removeEventListener('keydown', onKey)
     }

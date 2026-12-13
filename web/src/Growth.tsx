@@ -10,6 +10,7 @@ import { ago } from './kit'
 import { useLicense } from './license'
 import { useApp } from './state'
 import { AcquisitionDetails, type Acquisition } from './AcquisitionDetails'
+import { isCoarsePointer } from './viewport'
 import type { GitHubStats } from './types'
 import './growth.css'
 
@@ -490,7 +491,7 @@ export function GrowthPage() {
               value={password}
               placeholder={t('growthPasswordPlaceholder')}
               aria-label={t('growthPasswordPlaceholder')}
-              autoFocus
+              autoFocus={!isCoarsePointer()}
               onChange={(event) => setPassword(event.target.value)}
             />
             <button className="lm-btn primary" disabled={loggingIn || !password}>

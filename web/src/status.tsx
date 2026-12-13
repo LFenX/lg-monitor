@@ -5,6 +5,7 @@ import { memo, useEffect, useId, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
+import { getVisualViewportRect } from './viewport'
 
 export const healthText: Record<string, string> = { up: '正常', down: '异常', unknown: '等待', '': '无数据' }
 
@@ -135,6 +136,22 @@ export const Beats = memo(function Beats({
   liveState?: Health
 }) {
   const [hover, setHover] = useState<{ idx: number; left: number; top: number } | null>(null)
+  const rootRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!hover) return
+    const dismiss = () => setHover(null)
+    const onPointerDown = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setHover(null)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    window.addEventListener('scroll', dismiss, { passive: true, capture: true })
+    window.addEventListener('resize', dismiss, { passive: true })
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('resize', dismiss)
+    }
+  }, [hover])
   const entries = slots.map((slot, slotIndex) => {
     const end = slot.from + slot.span
     const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
@@ -180,11 +197,14 @@ export const Beats = memo(function Beats({
   const active = hover != null && hover.idx >= 0 && hover.idx < entries.length ? entries[hover.idx] : null
   const showTip = (slotIndex: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
-    const clampedLeft = Math.max(96, Math.min(window.innerWidth - 96, rect.left + rect.width / 2))
-    setHover({ idx: slotIndex, left: clampedLeft, top: Math.max(12, rect.top - 8) })
+    const vp = getVisualViewportRect()
+    const halfGuard = Math.min(120, Math.max(72, vp.width * 0.32))
+    const clampedLeft = Math.max(vp.left + halfGuard, Math.min(vp.right - halfGuard, rect.left + rect.width / 2))
+    setHover({ idx: slotIndex, left: clampedLeft, top: Math.max(vp.top + 12, rect.top - 8) })
   }
   return (
     <div
+      ref={rootRef}
       className="lm-beats"
       data-size={size}
       role="img"

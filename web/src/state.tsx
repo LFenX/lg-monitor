@@ -396,13 +396,32 @@ export function State({
 
   useEffect(() => {
     const controller = new AbortController()
-    const invalidate = () => {
+    let hiddenDirty = false
+    const scheduleReload = () => {
       if (!pending.current)
         pending.current = setTimeout(() => {
           pending.current = undefined
+          if (document.hidden) {
+            hiddenDirty = true
+            return
+          }
           reload.current(true)
         }, 1000)
     }
+    const invalidate = () => {
+      if (document.hidden) {
+        hiddenDirty = true
+        return
+      }
+      scheduleReload()
+    }
+    const onVisible = () => {
+      if (!document.hidden && hiddenDirty) {
+        hiddenDirty = false
+        reload.current(true)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
     void stream(
       api,
       controller.signal,
@@ -439,6 +458,7 @@ export function State({
       boardPage,
     )
     return () => {
+      document.removeEventListener('visibilitychange', onVisible)
       controller.abort()
       clearTimeout(pending.current)
       pending.current = undefined

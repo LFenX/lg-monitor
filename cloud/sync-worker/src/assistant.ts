@@ -312,7 +312,14 @@ export async function handlePushAssistantEvents(
   }
 
   stmts.push(
-    env.DB.prepare('UPDATE assistant_jobs SET last_seq = ?, status = ?, error_msg = ?, updated_at = ? WHERE id = ?').bind(
+    env.DB.prepare(
+      `UPDATE assistant_jobs
+       SET last_seq = MAX(last_seq, ?),
+           status = CASE WHEN status IN ('done', 'error', 'cancelled') THEN status ELSE ? END,
+           error_msg = CASE WHEN status IN ('done', 'error', 'cancelled') THEN error_msg ELSE ? END,
+           updated_at = ?
+       WHERE id = ?`,
+    ).bind(
       nextSeq,
       nextStatus,
       nextError,
@@ -366,9 +373,23 @@ export async function handleGetAssistantEvents(
       errorMsg = '远端设备心跳中断，连接已断开'
     }
     if (status !== job.status) {
-      await env.DB.prepare('UPDATE assistant_jobs SET status = ?, error_msg = ?, updated_at = ? WHERE id = ?')
+      const updated = await env.DB.prepare(
+        `UPDATE assistant_jobs
+         SET status = ?, error_msg = ?, updated_at = ?
+         WHERE id = ? AND status NOT IN ('done', 'error', 'cancelled')`,
+      )
         .bind(status, errorMsg, now, job.id)
         .run()
+      if ((updated.meta?.changes ?? 0) === 0) {
+        // Re-read authoritative status if the worker completed the job concurrently.
+        const fresh = await env.DB.prepare('SELECT status, error_msg FROM assistant_jobs WHERE id = ?')
+          .bind(job.id)
+          .first<{ status: string; error_msg: string }>()
+        if (fresh) {
+          status = fresh.status
+          errorMsg = fresh.error_msg
+        }
+      }
     }
   }
 

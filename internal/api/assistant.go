@@ -164,28 +164,38 @@ func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run 
 	keepalive := time.NewTicker(20 * time.Second)
 	defer keepalive.Stop()
 
+	setDeadline := func() {
+		nowFn := s.options.Now
+		if nowFn == nil {
+			nowFn = time.Now
+		}
+		_ = http.NewResponseController(w).SetWriteDeadline(nowFn().Add(10 * time.Second))
+	}
+
 	cursor := afterSeq
 	for {
 		batch, done := run.readAfter(cursor)
-		for _, ev := range batch {
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
-				return
-			}
-			cursor = ev.Seq
-		}
 		if len(batch) > 0 {
-			flusher.Flush()
-		}
-		if done {
-			// Re-check once after done in case a terminal event raced right before done flipped.
-			finalBatch, _ := run.readAfter(cursor)
-			for _, ev := range finalBatch {
+			setDeadline()
+			for _, ev := range batch {
 				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
 					return
 				}
 				cursor = ev.Seq
 			}
+			flusher.Flush()
+		}
+		if done {
+			// Re-check once after done in case a terminal event raced right before done flipped.
+			finalBatch, _ := run.readAfter(cursor)
 			if len(finalBatch) > 0 {
+				setDeadline()
+				for _, ev := range finalBatch {
+					if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
+						return
+					}
+					cursor = ev.Seq
+				}
 				flusher.Flush()
 			}
 			return
@@ -195,6 +205,15 @@ func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run 
 			return
 		case <-wake:
 		case <-keepalive.C:
+			if s.options.Auth != nil {
+				if s.options.Auth.CheckHost(r) != nil {
+					return
+				}
+				if _, found, err := s.options.Auth.authenticate(r); err != nil || !found {
+					return
+				}
+			}
+			setDeadline()
 			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
 				return
 			}

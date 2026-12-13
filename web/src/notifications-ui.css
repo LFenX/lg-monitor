@@ -195,9 +195,9 @@
 /* Notification center popover / drawer */
 .lm-nc-panel {
   position: fixed;
-  z-index: 1100;
+  z-index: 72;
   width: min(400px, calc(100vw - 24px));
-  max-height: min(600px, calc(100dvh - 32px));
+  max-height: min(600px, calc(var(--vvh, 100dvh) - 32px));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--line-2);
@@ -578,18 +578,18 @@
 
 @media (max-width: 640px) {
   .lm-toast-stack {
-    right: 12px;
-    left: 12px;
-    bottom: 12px;
+    right: max(12px, env(safe-area-inset-right, 0px));
+    left: max(12px, env(safe-area-inset-left, 0px));
+    bottom: max(12px, env(safe-area-inset-bottom, 0px));
     width: auto;
   }
   .lm-nc-panel {
-    left: 10px !important;
-    right: 10px !important;
-    bottom: 10px !important;
+    left: max(10px, env(safe-area-inset-left, 0px)) !important;
+    right: max(10px, env(safe-area-inset-right, 0px)) !important;
+    bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important;
     top: auto !important;
     width: auto;
-    max-height: 78dvh;
+    max-height: min(78dvh, calc(var(--vvh, 100dvh) - 24px));
   }
 }
 

@@ -9,6 +9,7 @@ import { useI18n } from './i18n'
 import { roleOf, roles } from './roles'
 import { healthText, latencyText, percentText, severity } from './status'
 import { useToast } from './toast'
+import { getVisualViewportRect, isIMEEvent } from './viewport'
 import type { BoardView, Health, Monitor } from './types'
 
 export type StatusFilter = 'all' | 'down' | 'unknown' | 'up'
@@ -195,14 +196,13 @@ type PanelPos = { left: number; top: number; maxHeight: number }
 
 function placePopover(anchor: HTMLElement, panelWidth = 296): PanelPos {
   const rect = anchor.getBoundingClientRect()
-  const vw = window.innerWidth || document.documentElement.clientWidth || 1200
-  const vh = window.innerHeight || document.documentElement.clientHeight || 800
+  const vp = getVisualViewportRect()
   const pad = 10
-  const width = Math.min(panelWidth, vw - pad * 2)
+  const width = Math.min(panelWidth, vp.width - pad * 2)
   let left = rect.right - width
-  left = Math.max(pad, Math.min(left, vw - pad - width))
-  const top = Math.min(rect.bottom + 6, Math.max(pad, vh - 160))
-  const maxHeight = Math.max(180, vh - top - pad)
+  left = Math.max(vp.left + pad, Math.min(left, vp.right - pad - width))
+  const top = Math.min(rect.bottom + 6, Math.max(vp.top + pad, vp.bottom - 160))
+  const maxHeight = Math.max(160, Math.round(vp.bottom - top - pad))
   return { left: Math.round(left), top: Math.round(top), maxHeight }
 }
 
@@ -314,7 +314,7 @@ export function BoardToolbar({
 
   useEffect(() => {
     if (!open) return
-    const onMouseDown = (event: MouseEvent) => {
+    const onOutside = (event: Event) => {
       const target = event.target
       if (!(target instanceof Element)) return
       if (triggerRef.current?.contains(target) || popRef.current?.contains(target)) return
@@ -323,25 +323,41 @@ export function BoardToolbar({
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
       }
     }
-    const sync = () => {
-      if (triggerRef.current) setPos(placePopover(triggerRef.current))
+    let syncRaf = 0
+    const sync = (event?: Event) => {
+      if (event?.target instanceof Node && popRef.current?.contains(event.target)) return
+      if (syncRaf) return
+      if (typeof requestAnimationFrame === 'function') {
+        syncRaf = requestAnimationFrame(() => {
+          syncRaf = 0
+          if (triggerRef.current) setPos(placePopover(triggerRef.current))
+        })
+      } else if (triggerRef.current) {
+        setPos(placePopover(triggerRef.current))
+      }
     }
     const dismiss = () => setOpen(false)
-    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('pointerdown', onOutside)
+    document.addEventListener('mousedown', onOutside)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', sync, { passive: true })
+    window.addEventListener('lgmon-vv', sync)
     window.addEventListener('scroll', sync, { passive: true, capture: true })
     window.addEventListener('hashchange', dismiss)
     return () => {
-      document.removeEventListener('mousedown', onMouseDown)
+      if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('mousedown', onOutside)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', sync)
+      window.removeEventListener('lgmon-vv', sync)
       window.removeEventListener('scroll', sync, true)
       window.removeEventListener('hashchange', dismiss)
     }

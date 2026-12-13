@@ -17,11 +17,13 @@ import (
 )
 
 type processHandle struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	stdout io.ReadCloser
-	stderr io.ReadCloser
-	once   sync.Once
+	cmd      *exec.Cmd
+	stdin    io.WriteCloser
+	stdout   io.ReadCloser
+	stderr   io.ReadCloser
+	once     sync.Once
+	waitOnce sync.Once
+	waitErr  error
 }
 
 func (p *processHandle) Stdin() io.WriteCloser { return p.stdin }
@@ -32,7 +34,10 @@ func (p *processHandle) Wait() error {
 	if p.cmd == nil {
 		return nil
 	}
-	return p.cmd.Wait()
+	p.waitOnce.Do(func() {
+		p.waitErr = p.cmd.Wait()
+	})
+	return p.waitErr
 }
 
 func (p *processHandle) Close() {
@@ -50,6 +55,8 @@ func (p *processHandle) Close() {
 		if p.stderr != nil {
 			_ = p.stderr.Close()
 		}
+		// Reap the killed subprocess so Unix systems never accumulate <defunct> zombies.
+		_ = p.Wait()
 	})
 }
 

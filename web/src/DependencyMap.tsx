@@ -10,6 +10,7 @@ import { useCopy } from './kit'
 import { useI18n } from './i18n'
 import type { BoardGraphNode, Monitor, Relation } from './types'
 import { cloudMonitorHref } from './External'
+import { isIMEEvent, lockBodyScroll } from './viewport'
 import './dependency-map.css'
 
 /*
@@ -669,6 +670,20 @@ export function DependencyMap({
   const scale = zoom ?? fitScale
   const zoomBy = (delta: number) =>
     setZoom((prev) => Math.max(0.35, Math.min(2.2, Math.round(((prev ?? fitScale) + delta) * 20) / 20)))
+  const zoomByRef = useRef(zoomBy)
+  zoomByRef.current = zoomBy
+  // React attaches JSX onWheel passively; use a native non-passive listener so Ctrl/Cmd+Wheel zooms the map.
+  useEffect(() => {
+    const box = scroller.current
+    if (!box) return
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return
+      event.preventDefault()
+      zoomByRef.current(event.deltaY < 0 ? 0.1 : -0.1)
+    }
+    box.addEventListener('wheel', onWheel, { passive: false })
+    return () => box.removeEventListener('wheel', onWheel)
+  }, [])
   // A map still wider than its box opens centred, so the top service is in view on a phone.
   useEffect(() => {
     const box = scroller.current
@@ -676,9 +691,13 @@ export function DependencyMap({
   }, [map.width, scale, zoom])
   useEffect(() => {
     if (!whole) return
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && setWhole(false)
+    const releaseScroll = lockBodyScroll()
+    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && setWhole(false)
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      releaseScroll()
+      window.removeEventListener('keydown', key)
+    }
   }, [whole])
   const copyAs = (format: 'markdown' | 'text') => {
     copy(relationsText(monitors, ids, label, format))
@@ -775,11 +794,6 @@ export function DependencyMap({
         className="dm-scroll"
         data-dragging={dragging || undefined}
         ref={scroller}
-        onWheel={(event) => {
-          if (!event.ctrlKey && !event.metaKey) return
-          event.preventDefault()
-          zoomBy(event.deltaY < 0 ? 0.1 : -0.1)
-        }}
         onMouseDown={(event) => {
           if (event.button !== 0) return
           if ((event.target as HTMLElement | null)?.closest('a, button, input')) return

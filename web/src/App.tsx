@@ -68,6 +68,7 @@ import { ErrorNotice } from './ui'
 import { GuestVisitorBar, HostVisitorsPill } from './VisitorBar'
 import { WebUpdatePill } from './WebUpdate'
 import { NewBoard, Welcome } from './Welcome'
+import { installVisualViewportSync, isIMEEvent, lockBodyScroll } from './viewport'
 import type { Scope, Theme, ThemeChoice } from './types'
 
 const StartPage = lazy(() => import('./Start').then((value) => ({ default: value.StartPage })))
@@ -249,6 +250,7 @@ export function App() {
     }
   }, [api, token, lanSession, leaveLAN])
   useEffect(() => onAccessRequest(setRequest), [])
+  useEffect(() => installVisualViewportSync(), [])
   useLayoutEffect(() => {
     initAppearance()
     applyDocumentTheme(theme)
@@ -366,23 +368,24 @@ function Brand() {
 }
 
 /*
- * Pages load their code on first visit; once the window is idle, the common ones are fetched ahead, so the first
- * click on them does not wait for a download.
+ * Pages load their code on first visit; once the desktop window is idle on a fast connection, lightweight common
+ * pages are warmed ahead while heavy chart/markdown chunks stay on-demand to protect mobile and slow networks.
  */
-function usePrefetchPages() {
+function usePrefetchPages(guest: boolean, isMobile: boolean) {
   useEffect(() => {
+    if (guest || isMobile) return
+    const nav = navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string }
+    }
+    if (nav.connection?.saveData) return
+    const eff = nav.connection?.effectiveType
+    if (eff && eff !== '4g') return
     const warm = () => {
       for (const load of [
         () => import('./Service'),
         () => import('./Settings'),
         () => import('./Lan'),
         () => import('./Alerts'),
-        () => import('./Assistant'),
-        () => import('./Details'),
-        () => import('./DocView'),
-        () => import('./Teams'),
-        () => import('./Notifications'),
-        () => import('./Dashboards'),
       ])
         void load().catch(() => undefined)
     }
@@ -393,7 +396,7 @@ function usePrefetchPages() {
     }
     const timer = setTimeout(warm, 2500)
     return () => clearTimeout(timer)
-  }, [])
+  }, [guest, isMobile])
 }
 
 function parse(hash: string): string[] | null {
@@ -518,6 +521,7 @@ function Shell({
   useEffect(() => {
     setDrawer(false)
   }, [isMobile])
+  useEffect(() => (drawer ? lockBodyScroll() : undefined), [drawer])
   useEffect(() => {
     const isTyping = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
@@ -530,6 +534,7 @@ function Shell({
       )
     }
     const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault()
         setPalette((value) => !value)
@@ -586,7 +591,7 @@ function Shell({
   const gate = useGate()
   usePrefetchRemote(remoteBoards)
   const departments = useDepartments(remoteBoards.length > 0)
-  usePrefetchPages()
+  usePrefetchPages(guest, isMobile)
   const { license } = useLicense()
   const parts = parse(hash) || []
   const launcher = inLauncher()

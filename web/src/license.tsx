@@ -7,6 +7,7 @@ import { BrandMark, Wordmark } from './brand'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { useCopy } from './kit'
+import { isCoarsePointer, isIMEEvent, lockBodyScroll } from './viewport'
 import './license.css'
 
 /*
@@ -305,9 +306,13 @@ function Console({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
   useEffect(() => {
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && close()
+    const releaseScroll = lockBodyScroll()
+    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && close()
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      releaseScroll()
+      window.removeEventListener('keydown', key)
+    }
   }, [close])
   return (
     <div className="lm-admin" role="dialog" aria-modal="true" aria-label="内测管理">
@@ -366,7 +371,7 @@ function Console({
               type="password"
               aria-label="管理员密码"
               placeholder="管理员密码"
-              autoFocus
+              autoFocus={!isCoarsePointer()}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
             />

@@ -5,6 +5,8 @@ package web
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"io/fs"
@@ -27,6 +29,90 @@ type handler struct {
 	session    Session
 	webSession WebSession
 	gzipCache  sync.Map // asset path -> []byte (gzipped)
+	etagCache  sync.Map // asset path -> string (quoted ETag)
+}
+
+var webGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func gzipBytes(raw []byte) ([]byte, bool) {
+	if len(raw) < 1024 {
+		return nil, false
+	}
+	var buf bytes.Buffer
+	gz := webGzipPool.Get().(*gzip.Writer)
+	gz.Reset(&buf)
+	_, werr := gz.Write(raw)
+	cerr := gz.Close()
+	gz.Reset(io.Discard)
+	webGzipPool.Put(gz)
+	if werr != nil || cerr != nil || buf.Len() >= len(raw) {
+		return nil, false
+	}
+	return buf.Bytes(), true
+}
+
+// assetContentType avoids Windows registry HKCR MIME overrides (e.g. ".js" -> "text/plain")
+// which break ES modules under X-Content-Type-Options: nosniff.
+func assetContentType(name string) string {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".js", ".mjs":
+		return "text/javascript; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".json":
+		return "application/json; charset=utf-8"
+	case ".html", ".htm":
+		return "text/html; charset=utf-8"
+	case ".png":
+		return "image/png"
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".gif":
+		return "image/gif"
+	case ".webp":
+		return "image/webp"
+	case ".ico":
+		return "image/x-icon"
+	case ".woff2":
+		return "font/woff2"
+	case ".woff":
+		return "font/woff"
+	case ".wasm":
+		return "application/wasm"
+	case ".txt":
+		return "text/plain; charset=utf-8"
+	}
+	return mime.TypeByExtension(path.Ext(name))
+}
+
+func (h *handler) assetETag(name string, payload []byte) string {
+	if cached, ok := h.etagCache.Load(name); ok {
+		return cached.(string)
+	}
+	sum := sha256.Sum256(payload)
+	tag := `"` + hex.EncodeToString(sum[:10]) + `"`
+	h.etagCache.Store(name, tag)
+	return tag
+}
+
+func etagMatches(headerValue, etag string) bool {
+	if headerValue == "" || etag == "" {
+		return false
+	}
+	for _, part := range strings.Split(headerValue, ",") {
+		candidate := strings.TrimSpace(part)
+		if candidate == "*" || candidate == etag || strings.TrimPrefix(candidate, "W/") == etag {
+			return true
+		}
+	}
+	return false
 }
 
 func acceptsGzip(r *http.Request) bool {
@@ -174,11 +260,28 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		encoded, _ := json.Marshal(bootstrap)
 		data = bytes.Replace(data, []byte("<!--LGMON_BOOTSTRAP-->"), append(append([]byte(`<script id="lgmon-session" type="application/json">`), encoded...), []byte("</script>")...), 1)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Add("Vary", "Accept-Encoding")
+		if acceptsGzip(r) {
+			if gz, ok := gzipBytes(data); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				data = gz
+			}
+		}
 	} else {
-		w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+		if ct := assetContentType(name); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		etag := h.assetETag(name, data)
+		w.Header().Set("ETag", etag)
 		if compressibleAsset(name) {
 			w.Header().Add("Vary", "Accept-Encoding")
+		}
+		if etagMatches(r.Header.Get("If-None-Match"), etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if compressibleAsset(name) {
 			if precompressed {
 				if acceptsGzip(r) {
 					w.Header().Set("Content-Encoding", "gzip")

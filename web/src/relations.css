@@ -92,9 +92,11 @@
 .lm-xdev-full {
   position: fixed;
   inset: 0;
-  z-index: 60;
+  z-index: 62;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
   background: var(--bg, var(--card));
 }
 .lm-xdev-full > header {

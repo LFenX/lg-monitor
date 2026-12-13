@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useGate } from './access'
+import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { inLauncher } from './launcher'
@@ -102,7 +103,9 @@ export function useSystemUpdate(enabled = true) {
         runCheck(true)
       }
     })
-    const timer = setInterval(() => runCheck(true), WEB_AUTO_CHECK_MS)
+    const timer = setInterval(() => {
+      if (!document.hidden) runCheck(true)
+    }, WEB_AUTO_CHECK_MS)
     const onVisible = () => {
       if (document.visibilityState === 'visible') runCheck(false)
     }
@@ -118,7 +121,7 @@ export function useSystemUpdate(enabled = true) {
   useEffect(() => {
     if (!enabled || !active) return
     const timer = setInterval(() => {
-      void refreshState()
+      if (!document.hidden) void refreshState()
     }, 450)
     return () => clearInterval(timer)
   }, [enabled, active, refreshState])
@@ -180,11 +183,7 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
     setLinuxNotice('')
     if (available && isLinux) {
       const cmd = 'sudo lgmon update -y'
-      try {
-        void navigator.clipboard?.writeText(cmd)
-      } catch {
-        // Ignore clipboard errors in insecure contexts.
-      }
+      void copyText(cmd)
       setLinuxNotice(lang === 'en' ? `Run on Linux: ${cmd}` : `请在 Linux 终端运行：${cmd}`)
       return
     }

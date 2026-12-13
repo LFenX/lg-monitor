@@ -22,7 +22,28 @@ import {
   rowSlots,
   severity,
 } from './status'
+import { isIMEEvent, lockBodyScroll } from './viewport'
 import type { BoardView, Monitor } from './types'
+
+const WALLBOARD_ROTATE_KEY = 'lgmon-wallboard-rotate'
+
+export function readWallboardRotate(): number {
+  try {
+    const raw = sessionStorage.getItem(WALLBOARD_ROTATE_KEY)
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+export function clearWallboardRotate() {
+  try {
+    sessionStorage.removeItem(WALLBOARD_ROTATE_KEY)
+  } catch {
+    /* Ignore storage failures. */
+  }
+}
 import './board-views.css'
 
 export type BoardLayout = 'list' | 'cards' | 'table' | 'matrix' | 'metrics' | 'map'
@@ -407,11 +428,12 @@ export function WallboardOverlay({
   const { lang } = useI18n()
   const en = lang === 'en'
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour12: false }))
-  const [rotateSec, setRotateSec] = useState<number>(0)
+  const [rotateSec, setRotateSec] = useState<number>(() => readWallboardRotate())
+  const rotatingRef = useRef(false)
 
   useEffect(() => {
     const timer = setInterval(() => {
-      setClock(new Date().toLocaleTimeString([], { hour12: false }))
+      if (!document.hidden) setClock(new Date().toLocaleTimeString([], { hour12: false }))
     }, 1000)
     return () => clearInterval(timer)
   }, [])
@@ -420,8 +442,9 @@ export function WallboardOverlay({
   exitRef.current = onExit
 
   useEffect(() => {
+    const releaseScroll = lockBodyScroll()
     const enter = document.documentElement.requestFullscreen
-    let enteredNative = false
+    let enteredNative = !!document.fullscreenElement
     if (enter && !document.fullscreenElement) {
       void Promise.resolve(enter.call(document.documentElement))
         .then(() => {
@@ -430,31 +453,48 @@ export function WallboardOverlay({
         .catch(() => undefined)
     }
     const onFsChange = () => {
-      if (enteredNative && !document.fullscreenElement) exitRef.current()
+      if (enteredNative && !document.fullscreenElement) {
+        clearWallboardRotate()
+        exitRef.current()
+      }
     }
     const onKey = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
+        clearWallboardRotate()
         exitRef.current()
       }
     }
     document.addEventListener('fullscreenchange', onFsChange)
     window.addEventListener('keydown', onKey)
     return () => {
+      releaseScroll()
       document.removeEventListener('fullscreenchange', onFsChange)
       window.removeEventListener('keydown', onKey)
-      if (document.fullscreenElement && document.exitFullscreen) {
+      if (!rotatingRef.current && document.fullscreenElement && document.exitFullscreen) {
         void document.exitFullscreen().catch(() => undefined)
       }
     }
   }, [])
 
   useEffect(() => {
-    if (!rotateSec || boardList.length < 2) return
+    if (!rotateSec || boardList.length < 2) {
+      clearWallboardRotate()
+      return
+    }
     const timer = setInterval(() => {
       const idx = boardList.findIndex((b) => b.id === board.id)
       const next = boardList[(idx + 1) % boardList.length]
-      if (next) window.location.hash = '#/boards/' + encodeURIComponent(next.id)
+      if (next && next.id !== board.id) {
+        rotatingRef.current = true
+        try {
+          sessionStorage.setItem(WALLBOARD_ROTATE_KEY, String(rotateSec))
+        } catch {
+          /* Ignore storage failures. */
+        }
+        window.location.hash = '#/boards/' + encodeURIComponent(next.id)
+      }
     }, rotateSec * 1000)
     return () => clearInterval(timer)
   }, [rotateSec, boardList, board.id])

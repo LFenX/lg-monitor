@@ -70,9 +70,11 @@ export function useFrame() {
   const [, setTick] = useState(0)
   const [moving, setMoving] = useState<null | 'move' | Edge>(null)
   const live = useRef(saved)
+  const dragCleanup = useRef<(() => void) | null>(null)
   useEffect(() => {
     live.current = saved
   })
+  useEffect(() => () => dragCleanup.current?.(), [])
   const keep = useCallback((next: Saved) => {
     live.current = next
     setSaved(next)
@@ -88,7 +90,7 @@ export function useFrame() {
     addEventListener('resize', resize)
     return () => removeEventListener('resize', resize)
   }, [])
-  const desk = typeof window !== 'undefined' && innerWidth >= 720
+  const desk = typeof window !== 'undefined' && innerWidth > 820
   const frame = !desk
     ? null
     : saved.custom
@@ -100,7 +102,8 @@ export function useFrame() {
   /* A move (from the header) or a resize (from an edge), following the pointer until it is let go. */
   const begin = useCallback(
     (event: ReactPointerEvent, mode: 'move' | Edge) => {
-      if (event.button !== 0 || innerWidth < 720) return
+      if (event.button !== 0 || innerWidth <= 820) return
+      dragCleanup.current?.()
       const current = live.current
       const start = current.custom
         ? clamp(current.custom)
@@ -151,15 +154,20 @@ export function useFrame() {
         }
         setSaved((value) => ({ ...value, custom: next }))
       }
-      const up = () => {
+      const cleanup = () => {
         target.removeEventListener('pointermove', move)
         target.removeEventListener('pointerup', up)
         target.removeEventListener('pointercancel', up)
         document.documentElement.classList.remove('ai-dragging')
+        dragCleanup.current = null
+      }
+      const up = () => {
+        cleanup()
         setMoving(null)
         // A click on the header that did not move leaves the panel as it was.
         if (next !== start) keep({ ...live.current, custom: next })
       }
+      dragCleanup.current = cleanup
       target.addEventListener('pointermove', move)
       target.addEventListener('pointerup', up)
       target.addEventListener('pointercancel', up)

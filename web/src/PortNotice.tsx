@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useState } from 'react'
+import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { useApp } from './state'
@@ -59,10 +60,9 @@ export function PortNotice() {
             className="lm-btn small"
             style={{ marginTop: 6 }}
             onClick={() => {
-              void navigator.clipboard
-                ?.writeText(fix)
-                .then(() => setCopied(true))
-                .catch(() => undefined)
+              void copyText(fix).then((ok) => {
+                if (ok) setCopied(true)
+              })
             }}
           >
             {copied ? t('portNoticeCopied') : t('portNoticeCopy')}

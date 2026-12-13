@@ -2607,17 +2607,22 @@ a.board-card:hover {
 /* ---------- command palette ---------- */
 .palette-backdrop {
   position: fixed;
-  inset: 0;
-  z-index: 100;
+  top: var(--vv-top, 0px);
+  left: 0;
+  right: 0;
+  height: var(--vvh, 100dvh);
+  z-index: 140;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 12vh;
+  padding: max(12vh, env(safe-area-inset-top, 0px)) 16px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: rgb(10 11 14 / 42%);
   backdrop-filter: blur(3px);
 }
 .palette {
-  width: min(640px, calc(100vw - 32px));
+  width: min(640px, 100%);
   border-radius: 20px;
   background: var(--elev);
   box-shadow:
@@ -2641,14 +2646,29 @@ a.board-card:hover {
   border: 0 !important;
   box-shadow: none !important;
   background: transparent !important;
-  font-size: 15.5px !important;
+  font-size: 16px !important;
 }
 .palette-results {
-  max-height: 52vh;
+  max-height: min(52vh, calc(var(--vvh, 100dvh) - 120px));
   margin: 0;
   padding: 8px;
   list-style: none;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-width: 820px) {
+  .palette-backdrop {
+    padding: max(12px, env(safe-area-inset-top, 0px)) 10px 10px;
+  }
+  .palette {
+    border-radius: 16px;
+  }
+  .palette-input input {
+    min-height: 48px !important;
+  }
+  .palette-results {
+    max-height: calc(var(--vvh, 100dvh) - 84px);
+  }
 }
 .palette-group {
   padding: 8px 10px 4px;

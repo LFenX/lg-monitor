@@ -33,6 +33,16 @@ func (b *Broker) Publish(name string, value any) error {
 	if name != "target" && name != "alert" && name != "sample" && name != "dashboard" && name != "pause" && name != "ruleErrors" && name != "cardAction" && name != "reveal" && name != "lang" && name != "cloudSync" {
 		return fmt.Errorf("实时事件类型必须为 target、alert、sample、dashboard、pause、ruleErrors、cardAction、reveal、lang 或 cloudSync")
 	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		return fmt.Errorf("实时事件服务已关闭")
+	}
+	if len(b.clients) == 0 {
+		b.mu.Unlock()
+		return nil
+	}
+	b.mu.Unlock()
 	data, err := json.Marshal(value)
 	if err != nil {
 		return fmt.Errorf("编码实时事件失败：%w", err)
@@ -52,6 +62,9 @@ func (b *Broker) Publish(name string, value any) error {
 		case client <- event:
 		default:
 			delete(b.clients, client)
+			if b.board == client {
+				b.board = nil
+			}
 			close(client)
 		}
 	}
@@ -79,6 +92,9 @@ func (b *Broker) subscribe(board bool, now time.Time) (<-chan LiveEvent, func())
 		defer b.mu.Unlock()
 		if _, exists := b.clients[client]; exists {
 			delete(b.clients, client)
+			if b.board == client {
+				b.board = nil
+			}
 			close(client)
 		}
 	}
@@ -88,6 +104,7 @@ func (b *Broker) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.closed = true
+	b.board = nil
 	for client := range b.clients {
 		delete(b.clients, client)
 		close(client)

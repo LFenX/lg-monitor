@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useState } from 'react'
+import { copyText } from './export'
 import { timestamp } from './model'
 import { useApp, useResource } from './state'
 import { Badge, Empty, ErrorNotice, Icon, Panel } from './ui'
@@ -84,11 +85,10 @@ export function Diagnostic({ id }: { id: string }) {
   const supported = value?.schemaVersion === 1
   const text = supported ? value.agentPrompt + '\n\n' + JSON.stringify(value, null, 2) : ''
   const copy = async () => {
-    try {
-      if (!navigator.clipboard) throw new Error('clipboard unavailable')
-      await navigator.clipboard.writeText(text)
+    const ok = await copyText(text)
+    if (ok) {
       setMessage('已复制交接文本和 JSON；请自行核对后提供给 Agent。')
-    } catch {
+    } else {
       setMessage('复制不可用，请展开交接文本后手动选择复制。')
     }
   }

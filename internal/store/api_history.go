@@ -136,13 +136,114 @@ func (v *View) TargetHistory(ctx context.Context, collectorID, targetID string, 
 	return result, err
 }
 
+func rawMetricSingleQuery(collectorID, targetID, name string, period HistoryRange) (string, []any, bool) {
+	// Narrow raw metric queries to a single backing table when possible instead of scanning all 5 tables with json_each.
+	if targetID != "" && (name == "" || name == "process.cpu_percent" || name == "process.rss_bytes") {
+		where := `ts>=? AND ts<=? AND target_id=?`
+		args := []any{period.From, period.To, targetID}
+		if collectorID != "" {
+			where += ` AND collector_id=?`
+			args = append(args, collectorID)
+		}
+		if name == "process.cpu_percent" {
+			return `SELECT collector_id,target_id,'process.cpu_percent' AS name,'' AS resource,'' AS probe,ts,1 AS samples,total(cpu) AS sum_value,total(cpu) AS max_value FROM process_samples WHERE ` + where + ` GROUP BY collector_id,target_id,ts`, args, true
+		}
+		if name == "process.rss_bytes" {
+			return `SELECT collector_id,target_id,'process.rss_bytes' AS name,'' AS resource,'' AS probe,ts,1 AS samples,total(rss) AS sum_value,total(rss) AS max_value FROM process_samples WHERE ` + where + ` GROUP BY collector_id,target_id,ts`, args, true
+		}
+		return `SELECT p.collector_id,p.target_id,j.key AS name,'' AS resource,'' AS probe,p.ts,1 AS samples,j.value AS sum_value,j.value AS max_value FROM (SELECT collector_id,target_id,ts,total(cpu) AS cpu,total(rss) AS rss FROM process_samples WHERE ` + where + ` GROUP BY collector_id,target_id,ts) p, json_each(json_object('process.cpu_percent',cpu,'process.rss_bytes',rss)) j`, args, true
+	}
+	if targetID != "" {
+		// Target-scoped raw queries only allow process.cpu_percent / process.rss_bytes.
+		return "", nil, false
+	}
+	if name == "" {
+		return "", nil, false
+	}
+	addCollector := func(where string, args []any) (string, []any) {
+		if collectorID != "" {
+			where += ` AND collector_id=?`
+			args = append(args, collectorID)
+		}
+		return where, args
+	}
+	switch name {
+	case "system.cpu_percent", "system.memory_total_bytes", "system.memory_used_bytes",
+		"system.memory_available_bytes", "system.memory_percent", "system.uptime_seconds",
+		"system.swap_percent", "system.load1":
+		colMap := map[string]string{
+			"system.cpu_percent":            "cpu",
+			"system.memory_total_bytes":     "memory_total",
+			"system.memory_used_bytes":      "memory_used",
+			"system.memory_available_bytes": "memory_available",
+			"system.memory_percent":         "memory_percent",
+			"system.uptime_seconds":         "uptime",
+			"system.swap_percent":           "CASE WHEN json_extract(detail,'$.swapTotal')>0 THEN json_extract(detail,'$.swapPercent') END",
+			"system.load1":                  "json_extract(detail,'$.load1')",
+		}
+		expr := colMap[name]
+		where, args := addCollector(`ts>=? AND ts<=?`, []any{period.From, period.To})
+		return `SELECT collector_id,'' AS target_id,? AS name,'' AS resource,'' AS probe,ts,1 AS samples,v AS sum_value,v AS max_value FROM (SELECT collector_id,ts,` + expr + ` AS v FROM system_metrics WHERE ` + where + `) WHERE v IS NOT NULL`, append([]any{name}, args...), true
+	case "disk.total_bytes", "disk.used_bytes", "disk.free_bytes", "disk.used_percent":
+		colMap := map[string]string{
+			"disk.total_bytes":  "total",
+			"disk.used_bytes":   "used",
+			"disk.free_bytes":   "free",
+			"disk.used_percent": "used_percent",
+		}
+		expr := colMap[name]
+		where, args := addCollector(`ts>=? AND ts<=?`, []any{period.From, period.To})
+		return `SELECT collector_id,'' AS target_id,? AS name,path AS resource,'' AS probe,ts,1 AS samples,` + expr + ` AS sum_value,` + expr + ` AS max_value FROM disk_metrics WHERE ` + where, append([]any{name}, args...), true
+	case "network.bytes_sent", "network.bytes_received", "network.send_bytes_per_sec", "network.receive_bytes_per_sec":
+		colMap := map[string]string{
+			"network.bytes_sent":            "bytes_sent",
+			"network.bytes_received":        "bytes_received",
+			"network.send_bytes_per_sec":    "send_bytes_per_sec",
+			"network.receive_bytes_per_sec": "receive_bytes_per_sec",
+		}
+		expr := colMap[name]
+		where, args := addCollector(`ts>=? AND ts<=?`, []any{period.From, period.To})
+		return `SELECT collector_id,'' AS target_id,? AS name,name AS resource,'' AS probe,ts,1 AS samples,` + expr + ` AS sum_value,` + expr + ` AS max_value FROM network_metrics WHERE ` + where, append([]any{name}, args...), true
+	case "process.cpu_percent", "process.rss_bytes":
+		expr := "total(cpu)"
+		if name == "process.rss_bytes" {
+			expr = "total(rss)"
+		}
+		where, args := addCollector(`ts>=? AND ts<=?`, []any{period.From, period.To})
+		return `SELECT collector_id,target_id,? AS name,'' AS resource,'' AS probe,ts,1 AS samples,` + expr + ` AS sum_value,` + expr + ` AS max_value FROM process_samples WHERE ` + where + ` GROUP BY collector_id,target_id,ts`, append([]any{name}, args...), true
+	}
+	if strings.HasPrefix(name, "script.") {
+		scriptName := strings.TrimPrefix(name, "script.")
+		where, args := addCollector(`ts>=? AND ts<=? AND name=?`, []any{period.From, period.To, scriptName})
+		return `SELECT collector_id,target_id,'script.'||name AS name,'' AS resource,probe,ts,1 AS samples,value AS sum_value,value AS max_value FROM script_metrics WHERE ` + where, args, true
+	}
+	return "", nil, false
+}
+
 func (v *View) metricHistory(ctx context.Context, collectorID, targetID, name string, period HistoryRange) ([]MetricPoint, error) {
 	var query string
 	args := []any{}
 	if period.Step == "raw" {
-		query = `WITH bounds(first,last) AS (VALUES(?,?)), metric_points(collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value) AS (` + rawMetricPoints + `)
+		if fastQuery, fastArgs, ok := rawMetricSingleQuery(collectorID, targetID, name, period); ok {
+			query = fastQuery
+			args = fastArgs
+		} else {
+			query = `WITH bounds(first,last) AS (VALUES(?,?)), metric_points(collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value) AS (` + rawMetricPoints + `)
 SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM metric_points WHERE ts>=? AND ts<=?`
-		args = append(args, period.From, period.To, period.From, period.To)
+			args = append(args, period.From, period.To, period.From, period.To)
+			if collectorID != "" {
+				query += ` AND collector_id=?`
+				args = append(args, collectorID)
+			}
+			if targetID != "" {
+				query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes')`
+				args = append(args, targetID)
+			}
+			if name != "" {
+				query += ` AND name=?`
+				args = append(args, name)
+			}
+		}
 	} else {
 		table, width := "metric_minute", minuteMS
 		if period.Step == "1h" {
@@ -150,18 +251,18 @@ SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value
 		}
 		query = `SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM ` + table + ` WHERE ts>=? AND ts<=? AND ts<=?-?`
 		args = append(args, period.From, period.To, v.now().UnixMilli(), width)
-	}
-	if collectorID != "" {
-		query += ` AND collector_id=?`
-		args = append(args, collectorID)
-	}
-	if targetID != "" {
-		query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes')`
-		args = append(args, targetID)
-	}
-	if name != "" {
-		query += ` AND name=?`
-		args = append(args, name)
+		if collectorID != "" {
+			query += ` AND collector_id=?`
+			args = append(args, collectorID)
+		}
+		if targetID != "" {
+			query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes')`
+			args = append(args, targetID)
+		}
+		if name != "" {
+			query += ` AND name=?`
+			args = append(args, name)
+		}
 	}
 	query += ` ORDER BY ts,collector_id,target_id,name,resource,probe LIMIT ?`
 	args = append(args, MaxHistoryPoints+1)

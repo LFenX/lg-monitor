@@ -98,7 +98,15 @@ it('renders AlertDiagnosticWidget with live Ack and 1h Silence API actions', asy
   fireEvent.click(screen.getByRole('button', { name: '静音 1h' }))
   await waitFor(() => expect(screen.getByRole('button', { name: '已静音 1h' })).toBeDisabled())
   expect(calls.some((c) => c.url.includes('/alerts/al-1/ack'))).toBe(true)
-  expect(calls.some((c) => c.url.includes('/silences') && c.body?.includes('"for":"1h"'))).toBe(true)
+  expect(
+    calls.some(
+      (c) =>
+        c.url.includes('/silences') &&
+        c.body?.includes('"for":"1h"') &&
+        c.body?.includes('"target":"web"') &&
+        !c.body?.includes('"targetId"'),
+    ),
+  ).toBe(true)
 })
 
 it('renders DeviceMetricsWidget, MetricQueryWidget sparkline, and ActionReceiptWidget', () => {

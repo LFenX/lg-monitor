@@ -281,7 +281,11 @@ func runDockerStats(ctx context.Context, path string) ([]byte, error) {
 	if err != nil {
 		message := strings.TrimSpace(stderr.String())
 		if len(message) > 200 {
-			message = message[:200]
+			cut := 200
+			for cut > 0 && (message[cut]&0xc0) == 0x80 {
+				cut--
+			}
+			message = message[:cut]
 		}
 		if message == "" {
 			return nil, fmt.Errorf("docker stats 失败：%w", err)

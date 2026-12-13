@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
+import { copyText } from './export'
 import { CopyBox } from './kit'
 import { KnowledgeSettings } from './assistant-library'
 import { useApp, useResource } from './state'
@@ -129,7 +130,9 @@ export function AssistantSettings({ open }: { open: () => void }) {
   // Auto-poll while not yet connected so pasting the prompt to local Codex updates settings automatically.
   useEffect(() => {
     if (!value || value.configured) return
-    const timer = window.setInterval(() => status.reload(), 3000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) status.reload()
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [value?.configured, status.reload])
 
@@ -221,7 +224,10 @@ export function AssistantSettings({ open }: { open: () => void }) {
   const effortChoices = activeInfo?.efforts?.length ? activeInfo.efforts : ['low', 'medium', 'high', 'xhigh']
 
   const copyPrompt = () => {
-    void navigator.clipboard?.writeText(codex.connectPrompt || '').then(() => {
+    const prompt = codex.connectPrompt || ''
+    if (!prompt) return
+    void copyText(prompt).then((ok) => {
+      if (!ok) return
       setCopiedPrompt(true)
       setTimeout(() => setCopiedPrompt(false), 3000)
     })

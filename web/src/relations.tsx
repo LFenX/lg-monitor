@@ -7,6 +7,7 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { useApp, useResource } from './state'
 import { Dot } from './status'
+import { isIMEEvent, lockBodyScroll } from './viewport'
 import type { CrossDeviceRelation, CrossDeviceRelations, RelationEnd } from './types'
 import './relations.css'
 
@@ -125,9 +126,13 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
   const en = lang === 'en'
   const [query, setQuery] = useState('')
   useEffect(() => {
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && close()
+    const releaseScroll = lockBodyScroll()
+    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && close()
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      releaseScroll()
+      window.removeEventListener('keydown', key)
+    }
   }, [close])
   const groups = useMemo(() => {
     const words = query.trim().toLowerCase()

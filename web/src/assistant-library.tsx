@@ -38,14 +38,14 @@ const count = (done: number, all: number) =>
  * once optional 阿里云百炼 is configured, guides, service cards, and opted-in docs are embedded.
  */
 export function KnowledgeSettings() {
-  const { api, version } = useApp()
+  const { api } = useApp()
   const gate = useGate()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('')
   const [tick, setTick] = useState(0)
   const library = useResource(
     (signal) => api.request<Knowledge>('/assistant/knowledge', { signal }),
-    [api, version, tick],
+    [api, tick],
   )
   const value = library.value
   if (!value || !Array.isArray(value.docs)) return null

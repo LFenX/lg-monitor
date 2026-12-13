@@ -5,7 +5,7 @@
   position: fixed;
   right: max(20px, env(safe-area-inset-right, 0px));
   bottom: 20px;
-  z-index: 66;
+  z-index: 60;
   width: 440px;
   height: min(740px, calc(100vh - 92px));
   border-radius: 24px;
@@ -736,7 +736,10 @@ a.ai-change:hover {
 /* ---------- the composer ---------- */
 .ai-bottom {
   flex: none;
-  padding: 4px 14px 12px;
+  padding: 4px 14px max(12px, env(safe-area-inset-bottom, 0px));
+}
+:root[data-kb='open'] .ai-bottom {
+  padding-bottom: 6px;
 }
 .ai-compose {
   display: flex;
@@ -916,15 +919,26 @@ a.ai-change:hover {
   line-height: 1.7;
 }
 
-@media (max-width: 760px) {
+@media (max-width: 820px) {
   .ai-panel {
-    inset: auto 0 0 0;
+    top: calc(var(--vv-top, 0px) + max(8px, env(safe-area-inset-top, 0px)));
+    right: 0;
+    bottom: auto;
+    left: 0;
     width: auto;
-    height: min(92dvh, calc(100dvh - 10px));
-    border-radius: 24px 24px 0 0;
+    height: calc(var(--vvh, 100dvh) - max(8px, env(safe-area-inset-top, 0px)));
+    border-radius: 22px 22px 0 0;
   }
-  .ai-compose textarea {
+  :root[data-kb='open'] .ai-panel {
+    top: var(--vv-top, 0px);
+    height: var(--vvh, 100dvh);
+    border-radius: 0;
+  }
+  .ai-compose textarea,
+  .ai-compose-body textarea,
+  .ai-pop-search input {
     font-size: 16px;
+    line-height: 1.5;
   }
 }
 
@@ -953,6 +967,7 @@ a.ai-change:hover {
     background-position: -200% 0;
   }
 }
+
 @media (prefers-reduced-motion: reduce) {
   .ai-head.busy .ai-head-line {
     animation: none;
@@ -1011,6 +1026,7 @@ a.ai-change:hover {
 }
 .ai-head.handle {
   cursor: grab;
+  touch-action: none;
 }
 .ai-panel.moving .ai-head.handle {
   cursor: grabbing;
@@ -1307,7 +1323,7 @@ a.ai-change:hover {
 .lm-main[data-full='assistant'],
 .lm-main[data-full='assistant'] > main {
   height: calc(100vh - var(--topbar-h));
-  height: calc(100dvh - var(--topbar-h));
+  height: calc(var(--vvh, 100dvh) - var(--topbar-h));
   min-height: 0;
   overflow: hidden;
   padding: 0;
@@ -1546,6 +1562,11 @@ a.ai-change:hover {
 .ai-ws-list li:hover .ai-ws-drop,
 .ai-ws-list li:focus-within .ai-ws-drop {
   opacity: 0.85;
+}
+@media (hover: none) {
+  .ai-ws-list li .ai-ws-drop {
+    opacity: 0.65;
+  }
 }
 
 .ai-ws-drop:hover {
@@ -1846,7 +1867,10 @@ a.ai-change:hover {
     padding: 14px 14px 20px;
   }
   .ai-workspace .ai-bottom {
-    padding: 4px 12px 14px;
+    padding: 4px 12px max(12px, env(safe-area-inset-bottom, 0px));
+  }
+  :root[data-kb='open'] .ai-workspace .ai-bottom {
+    padding-bottom: 6px;
   }
   .ai-ws-head {
     padding: 0 12px;
@@ -5411,8 +5435,9 @@ a.ai-w-row:hover {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 276px;
+  max-height: min(276px, calc(var(--vvh, 100dvh) - 210px));
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 .ai-pop-list::-webkit-scrollbar {
@@ -5648,7 +5673,7 @@ a.ai-w-row:hover {
     gap: 3px;
     flex-shrink: 0;
   }
-  .ai-dock-btn.is-model {
+  .ai-dock-btn.ai-dock-model {
     max-width: 112px;
   }
   .ai-dock-btn .ai-dock-chev {
@@ -5714,6 +5739,7 @@ a.ai-w-row:hover {
   width: 6px;
   z-index: 12;
   cursor: ew-resize;
+  touch-action: none;
   background: transparent;
   transition: background 0.16s ease;
 }
@@ -5745,7 +5771,10 @@ a.ai-w-row:hover {
 }
 
 .ai-dock .ai-bottom {
-  padding: 0 12px 12px;
+  padding: 0 12px max(12px, env(safe-area-inset-bottom, 0px));
+}
+:root[data-kb='open'] .ai-dock .ai-bottom {
+  padding-bottom: 6px;
 }
 
 .ai-dock .ai-compose-body {
@@ -5809,12 +5838,13 @@ a.ai-w-row:hover {
 @media (max-width: 1080px) {
   .ai-dock {
     position: fixed;
-    top: var(--topbar-h, 50px);
+    top: calc(var(--vv-top, 0px) + var(--topbar-h, 50px));
     right: 0;
-    bottom: 0;
+    bottom: auto;
     left: auto;
     width: min(440px, 100%);
-    z-index: 66;
+    height: calc(var(--vvh, 100dvh) - var(--topbar-h, 50px));
+    z-index: 60;
     box-shadow: -14px 0 38px -10px rgb(20 20 19 / 28%);
   }
   .ai-dock-rz {
@@ -7104,7 +7134,11 @@ a.ai-change:hover {
 
 /* Fix 5: Effort & Model popovers expose more tiers cleanly */
 .ai-pop-list {
-  max-height: 318px;
+  max-height: min(318px, calc(var(--vvh, 100dvh) - 210px));
+}
+.ai-slash-menu {
+  max-height: min(240px, calc(var(--vvh, 100dvh) - 190px));
+  overscroll-behavior: contain;
 }
 
 /* Fix 6: Full-page #/assistant welcome hero vertical rhythm & uniform starter alignment */
@@ -7150,6 +7184,19 @@ a.ai-change:hover {
   padding: 6px 8px;
   white-space: nowrap;
 }
+@media (max-width: 820px) {
+  .ai-workspace .ai-text .table-wrap {
+    max-width: 100%;
+  }
+  .ai-workspace .ai-text .table-wrap table {
+    font-size: 12px;
+  }
+  .ai-workspace .ai-text .table-wrap th,
+  .ai-workspace .ai-text .table-wrap td {
+    padding: 6px 8px;
+    white-space: nowrap;
+  }
+}
 .ai-text .table-wrap::-webkit-scrollbar {
   height: 5px;
 }
@@ -7176,6 +7223,17 @@ a.ai-change:hover {
 /* Fix 9: Balanced settings description text (zero 2-char orphan wrap) */
 .set-model .set-row-t small {
   text-wrap: balance;
+}
+
+@media (max-width: 820px), (hover: none) and (pointer: coarse) {
+  .ai-compose textarea,
+  .ai-compose-body textarea,
+  .ai-pop-search input,
+  .ai-w-search input,
+  .ai-key-wrap > input.lm-input {
+    font-size: 16px;
+    line-height: 1.5;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

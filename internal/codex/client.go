@@ -57,6 +57,12 @@ func (r *NativeRuntime) ResetPool() {
 	r.poolMu.Lock()
 	old := r.warm
 	r.warm = nil
+	for _, s := range old {
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+			s.idleTimer = nil
+		}
+	}
 	r.poolMu.Unlock()
 	for _, s := range old {
 		s.close()
@@ -72,6 +78,12 @@ func (r *NativeRuntime) Close() {
 	r.closed = true
 	old := r.warm
 	r.warm = nil
+	for _, s := range old {
+		if s.idleTimer != nil {
+			s.idleTimer.Stop()
+			s.idleTimer = nil
+		}
+	}
 	r.poolMu.Unlock()
 	for _, s := range old {
 		s.close()
@@ -292,11 +304,12 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 }
 
 type warmSession struct {
-	key      string
-	conn     *rpcConn
-	version  string
-	lastUsed time.Time
-	dead     atomic.Bool
+	key       string
+	conn      *rpcConn
+	version   string
+	lastUsed  time.Time
+	idleTimer *time.Timer
+	dead      atomic.Bool
 
 	sinkMu sync.RWMutex
 	sink   *turnSink
@@ -372,6 +385,10 @@ func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, al
 		var candidate *warmSession
 		r.poolMu.Lock()
 		if s, exists := r.warm[key]; exists {
+			if s.idleTimer != nil {
+				s.idleTimer.Stop()
+				s.idleTimer = nil
+			}
 			delete(r.warm, key)
 			candidate = s
 		}
@@ -444,13 +461,24 @@ func (r *NativeRuntime) releaseSession(sess *warmSession) {
 	// Prune dead or expired entries first.
 	for k, existing := range r.warm {
 		if !existing.isAlive() || now.Sub(existing.lastUsed) >= warmSessionIdleTTL {
+			if existing.idleTimer != nil {
+				existing.idleTimer.Stop()
+				existing.idleTimer = nil
+			}
 			evicted = append(evicted, existing)
 			delete(r.warm, k)
 		}
 	}
 	if old, exists := r.warm[sess.key]; exists {
+		if old.idleTimer != nil {
+			old.idleTimer.Stop()
+			old.idleTimer = nil
+		}
 		evicted = append(evicted, old)
 	}
+	sess.idleTimer = time.AfterFunc(warmSessionIdleTTL, func() {
+		r.evictIdleSession(sess.key, sess)
+	})
 	r.warm[sess.key] = sess
 	for len(r.warm) > warmPoolMaxEntries {
 		var oldestKey string
@@ -467,12 +495,34 @@ func (r *NativeRuntime) releaseSession(sess *warmSession) {
 		if oldestKey == "" {
 			break
 		}
-		evicted = append(evicted, r.warm[oldestKey])
+		evict := r.warm[oldestKey]
+		if evict.idleTimer != nil {
+			evict.idleTimer.Stop()
+			evict.idleTimer = nil
+		}
+		evicted = append(evicted, evict)
 		delete(r.warm, oldestKey)
 	}
 	r.poolMu.Unlock()
 	for _, s := range evicted {
 		s.close()
+	}
+}
+
+func (r *NativeRuntime) evictIdleSession(key string, target *warmSession) {
+	if r == nil || target == nil {
+		return
+	}
+	var toClose *warmSession
+	r.poolMu.Lock()
+	if cur, ok := r.warm[key]; ok && cur == target {
+		cur.idleTimer = nil
+		delete(r.warm, key)
+		toClose = cur
+	}
+	r.poolMu.Unlock()
+	if toClose != nil {
+		toClose.close()
 	}
 }
 
@@ -510,6 +560,7 @@ type rpcConn struct {
 	nextID   atomic.Int64
 	pendingM sync.Mutex
 	pending  map[string]chan rpcMessage
+	closed   bool
 	stderr   strings.Builder
 	stderrMu sync.Mutex
 }
@@ -586,6 +637,13 @@ func (c *rpcConn) call(ctx context.Context, method string, params any) (json.Raw
 	key := fmt.Sprint(id)
 	ch := make(chan rpcMessage, 1)
 	c.pendingM.Lock()
+	if c.closed {
+		c.pendingM.Unlock()
+		if detail := c.stderrText(); detail != "" {
+			return nil, fmt.Errorf("Codex 进程提前退出：%s", compactErr(detail))
+		}
+		return nil, fmt.Errorf("Codex 进程意外中断")
+	}
 	c.pending[key] = ch
 	c.pendingM.Unlock()
 	defer func() {
@@ -618,6 +676,7 @@ func (c *rpcConn) call(ctx context.Context, method string, params any) (json.Raw
 
 func (c *rpcConn) failPending() {
 	c.pendingM.Lock()
+	c.closed = true
 	for k, ch := range c.pending {
 		close(ch)
 		delete(c.pending, k)
@@ -643,21 +702,23 @@ func (c *rpcConn) dispatch(msg rpcMessage) bool {
 	return false
 }
 
+func truncateRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return string(runes[:maxRunes]) + "…"
+}
+
 func compactErr(text string) string {
 	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
 		if line != "" && !strings.Contains(line, "rmcp::transport::worker") {
-			if len(line) > 220 {
-				return line[:220] + "…"
-			}
-			return line
+			return truncateRunes(line, 220)
 		}
 	}
-	if len(text) > 220 {
-		return text[:220] + "…"
-	}
-	return text
+	return truncateRunes(text, 220)
 }
 
 // Probe performs a fast app-server handshake to check Codex CLI version, login status, and available models.
@@ -854,7 +915,9 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 
 func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession, req TurnRequest, cb Callbacks) (turnStarted bool, err error) {
 	conn := sess.conn
-	sink := newTurnSink(ctx, conn, cb)
+	turnCtx, turnCancel := context.WithCancel(ctx)
+	defer turnCancel()
+	sink := newTurnSink(turnCtx, conn, cb)
 	sess.setSink(sink)
 	defer sess.setSink(nil)
 
@@ -1002,9 +1065,12 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 
 	select {
 	case err := <-sink.turnDone:
+		// Cancel turnCtx before waiting so any in-flight OnApproval goroutine exits immediately on Codex EOF.
+		turnCancel()
 		sink.wg.Wait()
 		return turnStarted, err
 	case <-ctx.Done():
+		turnCancel()
 		sink.stateMu.Lock()
 		tid, turnID := sink.activeThreadID, sink.activeTurnID
 		sink.stateMu.Unlock()

@@ -10,7 +10,7 @@ function precompressEmbeddedAssets() {
     name: 'lgmon-precompress-assets',
     apply: 'build' as const,
     closeBundle() {
-      const assetsDir = resolve(__dirname, 'dist/assets')
+      const assetsDir = resolve(import.meta.dirname, 'dist/assets')
       let entries: string[]
       try {
         entries = readdirSync(assetsDir)

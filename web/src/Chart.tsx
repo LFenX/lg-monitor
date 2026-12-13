@@ -7,7 +7,7 @@ import {
   GridComponent,
   TooltipComponent,
   LegendComponent,
-  DataZoomComponent,
+  DataZoomInsideComponent,
   AriaComponent,
 } from 'echarts/components'
 import { SVGRenderer } from 'echarts/renderers'
@@ -20,7 +20,7 @@ echarts.use([
   GridComponent,
   TooltipComponent,
   LegendComponent,
-  DataZoomComponent,
+  DataZoomInsideComponent,
   AriaComponent,
   SVGRenderer,
 ])
@@ -99,7 +99,7 @@ export function Chart({
       chart.dispose()
       instance.current = null
     }
-  }, [theme, hasData])
+  }, [hasData])
   useEffect(() => {
     const chart = instance.current
     if (!chart) return

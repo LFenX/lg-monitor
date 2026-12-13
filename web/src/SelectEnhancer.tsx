@@ -2,6 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { getVisualViewportRect, isCoarsePointer, isIMEEvent } from './viewport'
 
 type SelectEntry =
   | { kind: 'group'; key: string; label: string }
@@ -98,12 +99,12 @@ function readEntries(select: HTMLSelectElement): {
 
 function computePosition(select: HTMLSelectElement, menuWidthHint = 0): PopPos {
   const rect = select.getBoundingClientRect()
-  const vw = window.innerWidth || document.documentElement.clientWidth || 1024
-  const vh = window.innerHeight || document.documentElement.clientHeight || 768
+  const vp = getVisualViewportRect()
+  const vw = vp.width || 1024
   const pad = 8
   const gap = 6
-  const spaceBelow = Math.max(0, vh - rect.bottom - pad - gap)
-  const spaceAbove = Math.max(0, rect.top - pad - gap)
+  const spaceBelow = Math.max(0, vp.bottom - rect.bottom - pad - gap)
+  const spaceAbove = Math.max(0, rect.top - vp.top - pad - gap)
   const placement: 'down' | 'up' = spaceBelow >= 190 || spaceBelow >= spaceAbove ? 'down' : 'up'
   const avail = placement === 'down' ? spaceBelow : spaceAbove
   const maxHeight = Math.max(96, Math.min(312, avail))
@@ -111,15 +112,16 @@ function computePosition(select: HTMLSelectElement, menuWidthHint = 0): PopPos {
   const maxWidth = Math.min(Math.max(minWidth, 340), vw - pad * 2)
   const estWidth = Math.min(maxWidth, Math.max(minWidth, menuWidthHint))
   let left = rect.left
-  if (left + estWidth > vw - pad) left = rect.right - estWidth
-  left = Math.max(pad, Math.min(left, vw - pad - estWidth))
+  if (left + estWidth > vp.right - pad) left = rect.right - estWidth
+  left = Math.max(vp.left + pad, Math.min(left, vp.right - pad - estWidth))
 
   if (placement === 'down') {
     return { left: Math.round(left), top: Math.round(rect.bottom + gap), minWidth, maxWidth, maxHeight, placement }
   }
+  const layoutH = window.innerHeight || document.documentElement.clientHeight || vp.bottom
   return {
     left: Math.round(left),
-    bottom: Math.round(vh - rect.top + gap),
+    bottom: Math.round(layoutH - rect.top + gap),
     minWidth,
     maxWidth,
     maxHeight,
@@ -209,6 +211,9 @@ export function SelectEnhancer() {
         return
       }
       if (isEnhanceableSelect(target)) {
+        // On touch devices (iOS/Android), let the native OS wheel/sheet picker handle <select>
+        // so both native and custom menus never open on top of each other.
+        if (isCoarsePointer()) return
         // Suppress Chromium/WebView2/Firefox/Safari native OS dropdown popup.
         event.preventDefault()
         target.focus({ preventScroll: true })
@@ -224,7 +229,16 @@ export function SelectEnhancer() {
       }
     }
 
+    const onOutsidePointerDown = (event: PointerEvent) => {
+      const current = activeRef.current
+      if (!current) return
+      const target = event.target
+      if (target === current.el || (target instanceof Node && popRef.current?.contains(target))) return
+      close(false)
+    }
+
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       const current = activeRef.current
       if (current) {
         if (!current.el.isConnected || current.el.disabled) {
@@ -252,7 +266,9 @@ export function SelectEnhancer() {
           const curPos = list.indexOf(current.activeIndex)
           const step = key === 'ArrowDown' ? 1 : -1
           const nextPos = curPos === -1 ? 0 : (curPos + step + list.length) % list.length
-          setActive((prev) => (prev ? { ...prev, activeIndex: list[nextPos] } : prev))
+          const nextIndex = list[nextPos]
+          activeRef.current = { ...current, activeIndex: nextIndex }
+          setActive((prev) => (prev ? { ...prev, activeIndex: nextIndex } : prev))
           return
         }
         if (key === 'Home' || key === 'End') {
@@ -261,6 +277,7 @@ export function SelectEnhancer() {
           const list = current.optionIndices
           if (!list.length) return
           const targetIdx = key === 'Home' ? list[0] : list[list.length - 1]
+          activeRef.current = { ...current, activeIndex: targetIdx }
           setActive((prev) => (prev ? { ...prev, activeIndex: targetIdx } : prev))
           return
         }
@@ -309,25 +326,37 @@ export function SelectEnhancer() {
       }
     }
 
-    const onSyncPosition = (event: Event) => {
+    let syncRaf = 0
+    const syncPositionNow = () => {
+      syncRaf = 0
       const current = activeRef.current
       if (!current) return
-      if (event.target instanceof Node && popRef.current?.contains(event.target)) return
       if (!current.el.isConnected || current.el.disabled) {
         close(false)
         return
       }
       const rect = current.el.getBoundingClientRect()
-      const vh = window.innerHeight || document.documentElement.clientHeight || 768
+      const vp = getVisualViewportRect()
       if (rect.width === 0 && rect.height === 0) {
         close(false)
         return
       }
-      if (rect.bottom < 0 || rect.top > vh) {
+      if (rect.bottom < vp.top || rect.top > vp.bottom) {
         close(false)
         return
       }
       setPos(computePosition(current.el, popRef.current?.offsetWidth || 0))
+    }
+
+    const onSyncPosition = (event: Event) => {
+      if (!activeRef.current) return
+      if (event.target instanceof Node && popRef.current?.contains(event.target)) return
+      if (syncRaf) return
+      if (typeof requestAnimationFrame === 'function') {
+        syncRaf = requestAnimationFrame(syncPositionNow)
+      } else {
+        syncPositionNow()
+      }
     }
 
     const onDismiss = () => close(false)
@@ -343,20 +372,25 @@ export function SelectEnhancer() {
     }
 
     document.addEventListener('mousedown', onMouseDown, true)
+    document.addEventListener('pointerdown', onOutsidePointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('focusin', onFocusIn, true)
     window.addEventListener('resize', onSyncPosition, { passive: true })
+    window.addEventListener('lgmon-vv', onSyncPosition)
     window.addEventListener('scroll', onSyncPosition, { passive: true, capture: true })
     window.addEventListener('hashchange', onDismiss)
     window.addEventListener('blur', onBlurWindow)
     document.addEventListener('fullscreenchange', onDismiss)
 
     return () => {
+      if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
       close(false)
       document.removeEventListener('mousedown', onMouseDown, true)
+      document.removeEventListener('pointerdown', onOutsidePointerDown, true)
       window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('focusin', onFocusIn, true)
       window.removeEventListener('resize', onSyncPosition)
+      window.removeEventListener('lgmon-vv', onSyncPosition)
       window.removeEventListener('scroll', onSyncPosition, true)
       window.removeEventListener('hashchange', onDismiss)
       window.removeEventListener('blur', onBlurWindow)

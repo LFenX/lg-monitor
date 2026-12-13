@@ -36,6 +36,39 @@ export function safeFilename(name: string, ext: string): string {
   return `${cleaned || 'lgmon'}-${date}.${ext}`
 }
 
+export function copyTextFallback(content: string): boolean {
+  try {
+    const prev = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const area = document.createElement('textarea')
+    area.value = content
+    area.readOnly = true
+    area.tabIndex = -1
+    area.setAttribute('aria-hidden', 'true')
+    area.style.position = 'fixed'
+    area.style.top = '0'
+    area.style.left = '0'
+    area.style.width = '1px'
+    area.style.height = '1px'
+    area.style.padding = '0'
+    area.style.border = '0'
+    area.style.opacity = '0'
+    area.style.pointerEvents = 'none'
+    // Keep >= 16px so iOS Safari never auto-zooms if selection briefly touches the hidden field.
+    area.style.fontSize = '16px'
+    document.body.appendChild(area)
+    area.select()
+    area.setSelectionRange?.(0, content.length)
+    const ok = document.execCommand('copy')
+    area.remove()
+    if (prev && prev !== document.body && prev.isConnected) {
+      prev.focus({ preventScroll: true })
+    }
+    return ok
+  } catch {
+    return false
+  }
+}
+
 export async function copyText(content: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
@@ -45,17 +78,5 @@ export async function copyText(content: string): Promise<boolean> {
   } catch {
     /* Fall back to hidden textarea below. */
   }
-  try {
-    const area = document.createElement('textarea')
-    area.value = content
-    area.style.position = 'fixed'
-    area.style.opacity = '0'
-    document.body.appendChild(area)
-    area.select()
-    const ok = document.execCommand('copy')
-    area.remove()
-    return ok
-  } catch {
-    return false
-  }
+  return copyTextFallback(content)
 }

@@ -372,7 +372,15 @@
 }
 @media (hover: none) {
   .lm-nav button.lm-dev-grip {
-    opacity: 0.75;
+    opacity: 0.78;
+    width: 22px;
+    height: 32px;
+    left: -10px;
+  }
+  .lm-nav button.lm-dev-grip::after {
+    content: '';
+    position: absolute;
+    inset: -6px -8px;
   }
 }
 .lm-dev-card[data-dragging] {

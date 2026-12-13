@@ -333,11 +333,12 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 
 		jobs, err := b.options.Cloud.PollRemoteAssistantJobs(ctx)
 		if err == nil {
+		jobsLoop:
 			for _, job := range jobs {
 				select {
 				case sem <- struct{}{}:
 				default:
-					break
+					break jobsLoop
 				}
 				markBurst()
 				jobID := job.ID
@@ -346,6 +347,11 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 					defer wg.Done()
 					defer func() { <-sem }()
 					defer markBurst()
+					defer func() {
+						if rec := recover(); rec != nil && b.options.Logger != nil {
+							b.options.Logger.Error("Remote assistant job panicked", "jobId", jobID, "panic", rec)
+						}
+					}()
 					b.executeRemoteAssistantJob(ctx, jobID, toolboxFactory)
 				}()
 			}
@@ -428,10 +434,20 @@ func (b *APIBackend) executeRemoteAssistantJob(
 		pushDone  = make(chan struct{})
 	)
 
+	const (
+		maxEventsPerPush = 64
+		maxPushBodyBytes = 256 * 1024
+	)
+
 	emit := func(event string, data any) error {
 		encoded, merr := json.Marshal(data)
 		if merr != nil {
 			return merr
+		}
+		if len(encoded) > maxPushBodyBytes-4096 {
+			// Cap oversized single-event payloads so the relay Worker never rejects them with HTTP 413.
+			fallback, _ := json.Marshal(map[string]any{"truncated": true, "event": event})
+			encoded = fallback
 		}
 		mu.Lock()
 		nextSeq++
@@ -440,10 +456,15 @@ func (b *APIBackend) executeRemoteAssistantJob(
 			Event: event,
 			Data:  encoded,
 		})
+		pendingLen := len(pending)
 		mu.Unlock()
-		select {
-		case flushCh <- struct{}{}:
-		default:
+		// Flush immediately for control/milestone events or large queues; let streaming deltas coalesce on the ticker.
+		isDelta := event == "text" || event == "reasoning" || event == "commentary" || event == "command"
+		if !isDelta || pendingLen >= 32 {
+			select {
+			case flushCh <- struct{}{}:
+			default:
+			}
 		}
 		return nil
 	}
@@ -457,8 +478,26 @@ func (b *APIBackend) executeRemoteAssistantJob(
 		n := min(len(pending), 96)
 		raw := make([]cloud.RemoteAssistantEvent, n)
 		copy(raw, pending[:n])
+		clear(pending[:n])
 		pending = pending[n:]
-		return coalesceRemoteEvents(raw)
+		coalesced := coalesceRemoteEvents(raw)
+		// Respect the relay Worker's 64-event and 320 KiB body caps so pushes never enter an infinite retry loop.
+		out := make([]cloud.RemoteAssistantEvent, 0, min(len(coalesced), maxEventsPerPush))
+		bodyBytes := 128
+		overflowStart := len(coalesced)
+		for i, ev := range coalesced {
+			evBytes := len(ev.Data) + len(ev.Event) + 64
+			if len(out) >= maxEventsPerPush || (len(out) > 0 && bodyBytes+evBytes > maxPushBodyBytes) {
+				overflowStart = i
+				break
+			}
+			out = append(out, ev)
+			bodyBytes += evBytes
+		}
+		if overflowStart < len(coalesced) {
+			pending = append(coalesced[overflowStart:], pending...)
+		}
+		return out
 	}
 
 	requeueFront := func(batch []cloud.RemoteAssistantEvent) {
@@ -507,6 +546,14 @@ func (b *APIBackend) executeRemoteAssistantJob(
 			}
 			res, perr := b.options.Cloud.PushRemoteAssistantEvents(jobCtx, jobID, batch, "", "")
 			if perr != nil {
+				var re *cloud.RemoteError
+				if errors.As(perr, &re) && re.Status >= 400 && re.Status < 500 && re.Status != 429 {
+					// Permanent client rejection (e.g. 400/404/409/413): do not infinitely requeue the same payload.
+					if re.Status == 404 || re.Status == 409 {
+						jobCancel()
+					}
+					return
+				}
 				requeueFront(batch)
 				return
 			}
@@ -557,6 +604,8 @@ func (b *APIBackend) executeRemoteAssistantJob(
 		mu.Unlock()
 		if more {
 			if _, perr := b.options.Cloud.PushRemoteAssistantEvents(finCtx, jobID, batch, "", ""); perr != nil {
+				// Even if draining an intermediate batch fails, still deliver the terminal status so the job does not hang.
+				_, _ = b.options.Cloud.PushRemoteAssistantEvents(finCtx, jobID, nil, status, errMsg)
 				break
 			}
 			continue
@@ -725,9 +774,11 @@ func mergeAdjacentRemoteEvent(prev, next cloud.RemoteAssistantEvent) (cloud.Remo
 		if json.Unmarshal(prev.Data, &a) != nil || json.Unmarshal(next.Data, &b) != nil {
 			return prev, false
 		}
+		idA, _ := a["id"].(string)
+		idB, _ := b["id"].(string)
 		da, okA := a["delta"].(string)
 		db, okB := b["delta"].(string)
-		if !okA || !okB {
+		if idA != idB || !okA || !okB {
 			return prev, false
 		}
 		a["delta"] = da + db

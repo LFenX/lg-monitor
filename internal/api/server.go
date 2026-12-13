@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"regexp"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -395,6 +397,24 @@ func (s *Server) handle(route Route) http.Handler {
 			w.Header().Set("Content-Type", PrometheusContentType)
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Add("Vary", "Accept-Encoding")
+			if len(data) >= 1024 && acceptsGzip(r) {
+				var compressed bytes.Buffer
+				gz := apiGzipPool.Get().(*gzip.Writer)
+				gz.Reset(&compressed)
+				_, werr := gz.Write(data)
+				cerr := gz.Close()
+				gz.Reset(io.Discard)
+				apiGzipPool.Put(gz)
+				if werr == nil && cerr == nil && compressed.Len() < len(data) {
+					w.Header().Set("Content-Encoding", "gzip")
+					w.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(compressed.Bytes())
+					return
+				}
+			}
+			w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(data)
 			return

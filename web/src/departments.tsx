@@ -5,7 +5,7 @@ import { useGate } from './access'
 import { Avatar, AvatarPicker, randomAvatar } from './avatar'
 import { Glyph } from './glyphs'
 import { Dialog } from './parts'
-import { useApp, useResource } from './state'
+import { useApp, useResource, useVisibleInterval } from './state'
 import type { DepartmentCard, DepartmentList, DepartmentPerson, DepartmentRequest } from './types'
 import './departments.css'
 
@@ -68,18 +68,15 @@ export function flatten(nodes: Placed[], depth = 0): (Placed & { depth: number }
 
 /* The departments, read again every minute; finding them on the LAN takes the server a moment. */
 export function useDepartments(enabled = true) {
-  const { api, pulse } = useApp()
+  const { api } = useApp()
   const [tick, setTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), 60_000)
-    return () => clearInterval(timer)
-  }, [])
+  useVisibleInterval(() => setTick((value) => value + 1), 60_000, enabled)
   return useResource(
     (signal) =>
       enabled
         ? api.request<DepartmentList>('/departments', { signal }).catch(() => undefined)
         : Promise.resolve(undefined),
-    [api, pulse, tick, enabled],
+    [api, tick, enabled],
   )
 }
 

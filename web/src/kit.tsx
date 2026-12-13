@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
+import { copyTextFallback } from './export'
 import type { IconName } from './ui'
 import type { Scope } from './types'
 
@@ -20,20 +21,7 @@ export function useCopy() {
       timer.current = setTimeout(() => setCopied(false), 1600)
     }
     const fallback = () => {
-      // Clipboard access is unavailable on plain HTTP origins other than localhost.
-      const area = document.createElement('textarea')
-      area.value = text
-      area.style.position = 'fixed'
-      area.style.opacity = '0'
-      document.body.appendChild(area)
-      area.select()
-      try {
-        document.execCommand('copy')
-        done()
-      } catch {
-        /* The text stays visible for manual selection. */
-      }
-      area.remove()
+      if (copyTextFallback(text)) done()
     }
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, fallback)
     else fallback()

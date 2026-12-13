@@ -2,6 +2,7 @@
 
 import { Component } from 'react'
 import type { ErrorInfo, ReactNode } from 'react'
+import { copyText } from './export'
 
 type Props = {
   children: ReactNode
@@ -40,11 +41,9 @@ export class ErrorBoundary extends Component<Props, State> {
     const err = this.state.error
     if (!err) return
     const text = [err.name + ': ' + err.message, err.stack || ''].filter(Boolean).join('\n')
-    try {
-      void navigator.clipboard?.writeText(text).then(() => this.setState({ copied: true }))
-    } catch {
-      /* Clipboard may be blocked on insecure origins. */
-    }
+    void copyText(text).then((ok) => {
+      if (ok) this.setState({ copied: true })
+    })
   }
 
   render() {

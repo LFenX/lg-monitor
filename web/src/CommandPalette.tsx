@@ -9,6 +9,7 @@ import { useToast } from './toast'
 import type { ExploreItem, ExploreResult, ThemeChoice } from './types'
 import { Icon } from './ui'
 import type { IconName } from './ui'
+import { isCoarsePointer, isEditableElement, lockBodyScroll, useIMEComposition } from './viewport'
 
 type Entry = {
   id: string
@@ -59,7 +60,18 @@ export function CommandPalette({
     [remote, setRemote] = useState<ExploreItem[]>([])
   const input = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
-  useEffect(() => input.current?.focus(), [])
+  const ime = useIMEComposition()
+  useEffect(() => {
+    const opener = document.activeElement as HTMLElement | null
+    const releaseScroll = lockBodyScroll()
+    input.current?.focus({ preventScroll: true })
+    return () => {
+      releaseScroll()
+      if (opener && opener.isConnected && opener.focus && !(isCoarsePointer() && isEditableElement(opener))) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [])
   const keyword = query.trim().toLowerCase()
   const canEdit = !guest && allows(scope, 'config')
 
@@ -430,6 +442,7 @@ export function CommandPalette({
           <input
             ref={input}
             role="combobox"
+            enterKeyHint="go"
             aria-expanded={entries.length > 0}
             aria-controls="palette-listbox"
             aria-activedescendant={activeOptionId}
@@ -437,17 +450,33 @@ export function CommandPalette({
             placeholder="搜索服务、面板、设备、快捷操作、端口…"
             aria-label="搜索"
             onChange={(event) => setQuery(event.target.value)}
+            onCompositionStart={ime.onCompositionStart}
+            onCompositionEnd={ime.onCompositionEnd}
             onKeyDown={(event) => {
-              if (event.key === 'Escape') close()
+              if (ime.isComposing(event)) return
+              if (event.key === 'Tab') {
+                event.preventDefault()
+                return
+              }
+              if (event.key === 'Escape') {
+                event.stopPropagation()
+                close()
+                return
+              }
               if (event.key === 'ArrowDown') {
                 event.preventDefault()
                 setSelected((value) => Math.min(entries.length - 1, value + 1))
+                return
               }
               if (event.key === 'ArrowUp') {
                 event.preventDefault()
                 setSelected((value) => Math.max(0, value - 1))
+                return
               }
-              if (event.key === 'Enter') choose(entries[clamped])
+              if (event.key === 'Enter') {
+                event.preventDefault()
+                choose(entries[clamped])
+              }
             }}
           />
           <kbd>Esc</kbd>

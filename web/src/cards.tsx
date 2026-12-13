@@ -10,6 +10,7 @@ import { RoleIcon, roleOf, roles } from './roles'
 import { ago } from './kit'
 import { Dialog } from './parts'
 import { useApp } from './state'
+import { isIMEEvent } from './viewport'
 import {
   Beats,
   Dot,
@@ -536,11 +537,13 @@ function StylePicker({
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
-    const outside = (event: MouseEvent) => !box.current?.contains(event.target as Node) && setOpen(false)
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && setOpen(false)
+    const outside = (event: Event) => !box.current?.contains(event.target as Node) && setOpen(false)
+    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && setOpen(false)
+    document.addEventListener('pointerdown', outside)
     document.addEventListener('mousedown', outside)
     window.addEventListener('keydown', key)
     return () => {
+      document.removeEventListener('pointerdown', outside)
       document.removeEventListener('mousedown', outside)
       window.removeEventListener('keydown', key)
     }

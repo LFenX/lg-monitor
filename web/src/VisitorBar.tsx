@@ -41,12 +41,16 @@ export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }
   useEffect(() => {
     if (!guest) return
     let active = true
+    let controller: AbortController | null = null
     let lastFetched = 0
     const load = (force = false) => {
+      if (document.hidden) return
       const now = Date.now()
       if (!force && now - lastFetched < 30_000) return
       lastFetched = now
-      void fetch('/api/v1/download/stats', { cache: 'no-store' })
+      controller?.abort()
+      controller = new AbortController()
+      void fetch('/api/v1/download/stats', { cache: 'no-store', signal: controller.signal })
         .then((res) => (res.ok ? (res.json() as Promise<GitHubStats>) : null))
         .then((data) => {
           if (active && data && typeof data.downloads === 'number') setStats(data)
@@ -61,6 +65,7 @@ export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }
     document.addEventListener('visibilitychange', onVisible)
     return () => {
       active = false
+      controller?.abort()
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisible)
     }
@@ -182,7 +187,9 @@ export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
         })
         .catch(() => undefined)
     void load()
-    const timer = setInterval(() => void load(), 10_000)
+    const timer = setInterval(() => {
+      if (!document.hidden) void load()
+    }, 10_000)
     return () => {
       controller.abort()
       clearInterval(timer)

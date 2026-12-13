@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { useApp } from './state'
@@ -27,6 +28,21 @@ type WidgetProps = {
 
 function asArray(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object') : []
+}
+
+function useWidgetExpanded(initialExpanded: boolean, defaultCollapsed: boolean) {
+  const [expanded, setExpandedState] = useState(initialExpanded)
+  const userToggledRef = useRef(false)
+  useEffect(() => {
+    if (!userToggledRef.current && defaultCollapsed) {
+      setExpandedState(false)
+    }
+  }, [defaultCollapsed])
+  const setExpanded = (next: boolean) => {
+    userToggledRef.current = true
+    setExpandedState(next)
+  }
+  return [expanded, setExpanded] as const
 }
 
 function str(obj: Record<string, unknown>, ...keys: string[]): string {
@@ -96,8 +112,8 @@ function toneForPercent(pct: number): 'up' | 'warn' | 'down' {
 function ServiceHealthWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
-  const items = asArray(widget.data.items ?? widget.data.services)
-  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const items = useMemo(() => asArray(widget.data.items ?? widget.data.services), [widget.data.items, widget.data.services])
+  const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
   const [showAll, setShowAll] = useState(false)
   const [filter, setFilter] = useState<'all' | 'down' | 'up'>('all')
 
@@ -300,8 +316,11 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
   const { lang } = useI18n()
   const { guest } = useApp()
   const en = lang === 'en'
-  const items = asArray(widget.data.items ?? widget.data.processes ?? widget.data.ports)
-  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const items = useMemo(
+    () => asArray(widget.data.items ?? widget.data.processes ?? widget.data.ports),
+    [widget.data.items, widget.data.processes, widget.data.ports],
+  )
+  const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
   const [showAll, setShowAll] = useState(false)
   const [query, setQuery] = useState('')
   const [onlyUnmonitored, setOnlyUnmonitored] = useState(false)
@@ -509,10 +528,10 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
   const { api, guest } = useApp()
   const { lang } = useI18n()
   const en = lang === 'en'
-  const items = asArray(widget.data.items ?? widget.data.alerts)
+  const items = useMemo(() => asArray(widget.data.items ?? widget.data.alerts), [widget.data.items, widget.data.alerts])
   const firingCount = items.filter((item) => str(item, 'state') !== 'resolved').length
   // Keep firing alerts expanded by default; collapse resolved-only history lookups cleanly.
-  const [expanded, setExpanded] = useState(firingCount > 0 || !defaultCollapsed)
+  const [expanded, setExpanded] = useWidgetExpanded(firingCount > 0 || !defaultCollapsed, firingCount === 0 && defaultCollapsed)
   const [acked, setAcked] = useState<Record<string, boolean>>({})
   const [silenced, setSilenced] = useState<Record<string, boolean>>({})
   const [busyId, setBusyId] = useState('')
@@ -533,17 +552,19 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
     }
   }
 
-  const silenceAlert = async (id: string, targetId: string) => {
+  const silenceAlert = async (id: string, targetId: string, ruleId: string) => {
     setBusyId('sil:' + id)
     setErrMsg('')
     try {
+      const payload: Record<string, string> = {
+        for: '1h',
+        reason: en ? 'Silenced from Bohemia alert widget' : '通过波西米亚告警卡片静音 1 小时',
+      }
+      if (targetId) payload.target = targetId
+      else if (ruleId) payload.rule = ruleId
       await api.request('/silences', {
         method: 'POST',
-        body: JSON.stringify({
-          targetId: targetId || undefined,
-          for: '1h',
-          reason: en ? 'Silenced from Bohemia alert widget' : '通过波西米亚告警卡片静音 1 小时',
-        }),
+        body: JSON.stringify(payload),
       })
       setSilenced((prev) => ({ ...prev, [id]: true }))
     } catch (err) {
@@ -596,7 +617,8 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
       <ul className="ai-w-list">
         {items.map((item, idx) => {
           const id = str(item, 'id') || `alert-${idx}`
-          const targetId = str(item, 'targetId')
+          const targetId = str(item, 'targetId', 'target')
+          const ruleId = str(item, 'ruleId', 'rule')
           const state = str(item, 'state') || 'firing'
           const sev = str(item, 'severity') || 'warning'
           const summary = str(item, 'summary', 'message') || id
@@ -630,8 +652,8 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
                     <button
                       type="button"
                       className="ai-w-act-btn is-subtle"
-                      disabled={isSilenced || busyId === 'sil:' + id}
-                      onClick={() => void silenceAlert(id, targetId)}
+                      disabled={isSilenced || busyId === 'sil:' + id || (!targetId && !ruleId)}
+                      onClick={() => void silenceAlert(id, targetId, ruleId)}
                     >
                       {isSilenced ? (en ? 'Silenced 1h' : '已静音 1h') : en ? 'Silence 1h' : '静音 1h'}
                     </button>
@@ -665,8 +687,8 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
 function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
-  const devices = asArray(widget.data.devices ?? widget.data.items)
-  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const devices = useMemo(() => asArray(widget.data.devices ?? widget.data.items), [widget.data.devices, widget.data.items])
+  const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
 
   const readPct = (v: unknown): number | undefined => {
     if (typeof v === 'number' && Number.isFinite(v)) return v
@@ -790,10 +812,16 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
 function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
   const { lang } = useI18n()
   const en = lang === 'en'
-  const columns = Array.isArray(widget.data.columns) ? widget.data.columns.map(String) : []
-  const rows = Array.isArray(widget.data.rows) ? (widget.data.rows as unknown[][]) : []
+  const columns = useMemo(
+    () => (Array.isArray(widget.data.columns) ? widget.data.columns.map(String) : []),
+    [widget.data.columns],
+  )
+  const rows = useMemo(
+    () => (Array.isArray(widget.data.rows) ? (widget.data.rows as unknown[][]) : []),
+    [widget.data.rows],
+  )
   const sql = str(widget.data, 'sql')
-  const [expanded, setExpanded] = useState(!defaultCollapsed)
+  const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
   const [copied, setCopied] = useState<'' | 'csv' | 'md'>('')
 
   const series = useMemo(() => {
@@ -801,10 +829,21 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
     for (let col = columns.length - 1; col >= 0; col--) {
       const name = columns[col].toLowerCase()
       if (name === 'ts' || name === 'id' || name.endsWith('_at') || name.endsWith('pid')) continue
-      const vals = rows.map((r) => (typeof r[col] === 'number' ? (r[col] as number) : Number.NaN))
-      if (vals.every((v) => Number.isFinite(v))) {
-        const min = Math.min(...vals)
-        const max = Math.max(...vals)
+      let min = Infinity
+      let max = -Infinity
+      const vals: number[] = []
+      let allFinite = true
+      for (const r of rows) {
+        const v = typeof r[col] === 'number' ? (r[col] as number) : Number.NaN
+        if (!Number.isFinite(v)) {
+          allFinite = false
+          break
+        }
+        vals.push(v)
+        if (v < min) min = v
+        if (v > max) max = v
+      }
+      if (allFinite && vals.length > 0) {
         return { label: columns[col], vals, min, max, latest: vals[vals.length - 1] }
       }
     }
@@ -827,7 +866,8 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
         ...rows.map((r) => `| ${r.map(cell).join(' | ')} |`),
       ].join('\n')
     }
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then((ok) => {
+      if (!ok) return
       setCopied(kind)
       setTimeout(() => setCopied(''), 1500)
     })

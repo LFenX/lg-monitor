@@ -377,7 +377,7 @@
 .agent-sheet-scrim {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  z-index: 110;
   display: flex;
   align-items: flex-end;
   justify-content: center;
@@ -395,8 +395,8 @@
   flex-direction: column;
   width: min(620px, 100%);
   max-height: 84vh;
-  max-height: 84dvh;
-  padding: 8px 16px 14px;
+  max-height: min(84dvh, calc(var(--vvh, 100dvh) - 24px));
+  padding: 8px 16px max(14px, env(safe-area-inset-bottom, 0px));
   border-radius: 22px 22px 0 0;
   background: var(--card);
   box-shadow:
@@ -447,6 +447,7 @@
   margin: 0;
   padding: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   list-style: none;
 }
 .agent-sheet li {

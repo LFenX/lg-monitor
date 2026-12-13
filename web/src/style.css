@@ -4,6 +4,10 @@
 * {
   box-sizing: border-box;
 }
+html {
+  scroll-padding-top: calc(var(--topbar-h, 52px) + 12px);
+  scroll-padding-bottom: 24px;
+}
 body {
   margin: 0;
   background: var(--background);
@@ -30,7 +34,11 @@ button,
 a,
 input,
 select,
-summary {
+textarea,
+summary,
+[role='button'],
+[role='option'],
+.lm-row {
   touch-action: manipulation;
 }
 button {

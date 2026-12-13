@@ -15,6 +15,7 @@ import { NotificationBell } from './NotificationBell'
 import { SideToggle } from './rail'
 import type { RailPage } from './rail'
 import { Dot } from './status'
+import { getVisualViewportRect, isIMEEvent } from './viewport'
 import type { Theme } from './types'
 
 const MAX_COMPACT = 5
@@ -332,13 +333,12 @@ type MenuPos = { left: number; top: number; maxHeight: number }
 
 function placeMenu(anchor: HTMLElement, width = 232): MenuPos {
   const rect = anchor.getBoundingClientRect()
-  const vw = window.innerWidth || document.documentElement.clientWidth || 1280
-  const vh = window.innerHeight || document.documentElement.clientHeight || 800
+  const vp = getVisualViewportRect()
   const pad = 10
-  const w = Math.min(width, vw - pad * 2)
-  const left = Math.max(pad, Math.min(rect.left, vw - pad - w))
-  const top = Math.min(rect.bottom + 8, Math.max(pad, vh - 160))
-  return { left: Math.round(left), top: Math.round(top), maxHeight: Math.max(200, vh - top - pad) }
+  const w = Math.min(width, vp.width - pad * 2)
+  const left = Math.max(vp.left + pad, Math.min(rect.left, vp.right - pad - w))
+  const top = Math.min(rect.bottom + 8, Math.max(vp.top + pad, vp.bottom - 160))
+  return { left: Math.round(left), top: Math.round(top), maxHeight: Math.max(160, Math.round(vp.bottom - top - pad)) }
 }
 
 export function TopMenuBar({
@@ -479,30 +479,46 @@ export function TopMenuBar({
 
   useEffect(() => {
     if (!menuOpen) return
-    const onMouseDown = (event: MouseEvent) => {
+    const onOutside = (event: Event) => {
       const target = event.target
       if (!(target instanceof Element)) return
       if (groupRef.current?.contains(target) || popRef.current?.contains(target)) return
       setMenuOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         setMenuOpen(false)
         caretRef.current?.focus({ preventScroll: true })
       }
     }
-    const sync = () => {
-      if (groupRef.current) setMenuPos(placeMenu(groupRef.current))
+    let syncRaf = 0
+    const sync = (event?: Event) => {
+      if (event?.target instanceof Node && popRef.current?.contains(event.target)) return
+      if (syncRaf) return
+      if (typeof requestAnimationFrame === 'function') {
+        syncRaf = requestAnimationFrame(() => {
+          syncRaf = 0
+          if (groupRef.current) setMenuPos(placeMenu(groupRef.current))
+        })
+      } else if (groupRef.current) {
+        setMenuPos(placeMenu(groupRef.current))
+      }
     }
-    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('pointerdown', onOutside)
+    document.addEventListener('mousedown', onOutside)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', sync, { passive: true })
+    window.addEventListener('lgmon-vv', sync)
     window.addEventListener('scroll', sync, { passive: true, capture: true })
     return () => {
-      document.removeEventListener('mousedown', onMouseDown)
+      if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('mousedown', onOutside)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', sync)
+      window.removeEventListener('lgmon-vv', sync)
       window.removeEventListener('scroll', sync, true)
     }
   }, [menuOpen])

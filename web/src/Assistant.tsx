@@ -14,8 +14,10 @@ import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
+import { copyText } from './export'
 import { CopyBox } from './kit'
 import { useApp, useResource } from './state'
+import { isCoarsePointer, isIMEEvent, useIMEComposition } from './viewport'
 import type { AssistantModelInfo, AssistantStatus, AssistantTarget } from './types'
 import { Icon } from './ui'
 import { AgentTimeline, ApprovalCard, UsageTelemetry } from './AssistantTimeline'
@@ -320,19 +322,25 @@ function CodexConnectCard({
   const [showManual, setShowManual] = useState(false)
   const [detecting, setDetecting] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   const codex = status.codex
 
+  useEffect(() => () => clearTimeout(copyTimerRef.current), [])
+
   useEffect(() => {
     if (guest) return
-    const timer = window.setInterval(() => onPoll(), 3000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) onPoll()
+    }, 3000)
     return () => window.clearInterval(timer)
   }, [guest, onPoll])
 
   const copyPrompt = () => {
     const prompt = codex?.connectPrompt || ''
     if (!prompt) return
-    void navigator.clipboard?.writeText(prompt).then(() => {
+    void copyText(prompt).then((ok) => {
+      if (!ok) return
       setCopiedPrompt(true)
       setFeedback({
         ok: true,
@@ -340,7 +348,8 @@ function CodexConnectCard({
           ? 'Prompt copied! Paste it into your local Codex CLI — this page unlocks automatically once connected.'
           : '接入提示词已复制！请直接粘贴发给本机 Codex，接入完成后本页会自动解锁。',
       })
-      setTimeout(() => setCopiedPrompt(false), 3500)
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopiedPrompt(false), 3500)
     })
   }
 
@@ -716,11 +725,15 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const { lang: uiLang } = useI18n()
   const en = uiLang === 'en'
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timerRef.current), [])
   const clean = code.replace(/\n$/, '')
   const onCopy = () => {
-    void navigator.clipboard?.writeText(clean).then(() => {
+    void copyText(clean).then((ok) => {
+      if (!ok) return
       setCopied(true)
-      setTimeout(() => setCopied(false), 1400)
+      clearTimeout(timerRef.current)
+      timerRef.current = setTimeout(() => setCopied(false), 1400)
     })
   }
   return (
@@ -977,7 +990,6 @@ export function Assistant({
   const isDock = mode === 'dock'
   const {
     api,
-    version,
     data,
     monitors = [],
     boardList = [],
@@ -1046,7 +1058,7 @@ export function Assistant({
   )
   const status = useResource(
     (signal) => api.request<AssistantStatus>('/assistant', { signal }),
-    [api, version],
+    [api, guest, cloudDevices.length],
   )
 
   const list = useRef<HTMLDivElement>(null)
@@ -1054,8 +1066,19 @@ export function Assistant({
   const stick = useRef(true)
   const field = useRef<HTMLTextAreaElement>(null)
   const controlsRef = useRef<HTMLDivElement>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const dockDragCleanupRef = useRef<(() => void) | null>(null)
+  const ime = useIMEComposition()
   const latestTurnsRef = useRef(turns)
   latestTurnsRef.current = turns
+
+  useEffect(
+    () => () => {
+      clearTimeout(copyTimerRef.current)
+      dockDragCleanupRef.current?.()
+    },
+    [],
+  )
 
   // Reattach after F5 reload (store.activeRunId) or join an active run from another tab when empty.
   useEffect(() => {
@@ -1071,7 +1094,9 @@ export function Assistant({
   useEffect(() => {
     if (openMenu !== 'device' || guest) return
     status.reload()
-    const timer = window.setInterval(() => status.reload(), 30_000)
+    const timer = window.setInterval(() => {
+      if (!document.hidden) status.reload()
+    }, 30_000)
     return () => window.clearInterval(timer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openMenu, guest])
@@ -1082,20 +1107,23 @@ export function Assistant({
       setModelQuery('')
       return
     }
-    const onDown = (e: MouseEvent) => {
+    const onDown = (e: Event) => {
       if (controlsRef.current && !controlsRef.current.contains(e.target as Node)) {
         setOpenMenu('')
       }
     }
     const onKey = (e: KeyboardEvent) => {
+      if (isIMEEvent(e)) return
       if (e.key === 'Escape') {
         setOpenMenu('')
-        field.current?.focus()
+        if (!isCoarsePointer()) field.current?.focus({ preventScroll: true })
       }
     }
+    window.addEventListener('pointerdown', onDown)
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
     return () => {
+      window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('mousedown', onDown)
       window.removeEventListener('keydown', onKey)
     }
@@ -1178,11 +1206,18 @@ export function Assistant({
       if (latestTurnsRef.current.length > 0 && stick.current) element.scrollTop = element.scrollHeight
     }
     follow()
-    if (typeof ResizeObserver === 'undefined') return
+    window.addEventListener('lgmon-vv', follow)
+    if (typeof ResizeObserver === 'undefined') {
+      return () => window.removeEventListener('lgmon-vv', follow)
+    }
     const observer = new ResizeObserver(follow)
     observer.observe(inner)
-    return () => observer.disconnect()
-  }, [])
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+      window.removeEventListener('lgmon-vv', follow)
+    }
+  }, [mode])
 
   useEffect(() => {
     if (!list.current) return
@@ -1204,7 +1239,8 @@ export function Assistant({
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return
+      if (isIMEEvent(event)) return
+      if (event.key !== 'Escape' || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
       if (openMenu) {
         setOpenMenu('')
         return
@@ -1222,6 +1258,7 @@ export function Assistant({
   const beginDockResize = useCallback(
     (event: ReactPointerEvent<HTMLSpanElement>) => {
       if (!onResizeDock || event.button !== 0) return
+      dockDragCleanupRef.current?.()
       event.preventDefault()
       const startX = event.clientX
       const startW = dockWidth
@@ -1234,15 +1271,22 @@ export function Assistant({
         const nextW = Math.max(340, Math.min(680, Math.round(startW + (startX - moveEvent.clientX))))
         onResizeDock(nextW)
       }
-      const onUp = () => {
-        setDockDragging(false)
+      const cleanup = () => {
         document.body.style.userSelect = prevSelect
         document.body.style.cursor = prevCursor
         window.removeEventListener('pointermove', onMove)
         window.removeEventListener('pointerup', onUp)
+        window.removeEventListener('pointercancel', onUp)
+        dockDragCleanupRef.current = null
       }
+      const onUp = () => {
+        cleanup()
+        setDockDragging(false)
+      }
+      dockDragCleanupRef.current = cleanup
       window.addEventListener('pointermove', onMove)
       window.addEventListener('pointerup', onUp)
+      window.addEventListener('pointercancel', onUp)
     },
     [dockWidth, onResizeDock],
   )
@@ -1335,9 +1379,11 @@ export function Assistant({
   )
 
   const copy = useCallback((index: number, text: string) => {
-    void navigator.clipboard?.writeText(text).then(() => {
+    void copyText(text).then((ok) => {
+      if (!ok) return
       setCopied(index)
-      setTimeout(() => setCopied(-1), 1400)
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopied(-1), 1400)
     })
   }, [])
 
@@ -1409,7 +1455,7 @@ export function Assistant({
     startNewAssistantChat(api)
     setHistory(false)
     setWsSideOpen(false)
-    field.current?.focus()
+    if (!isCoarsePointer()) field.current?.focus({ preventScroll: true })
   }
 
   const pickSavedChat = (saved: SavedChat<Turn>) => {
@@ -1607,6 +1653,7 @@ export function Assistant({
                     <button
                       type="button"
                       className={idx === slashIdx ? 'is-active' : undefined}
+                      onPointerDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setSlashIdx(idx)}
                       onClick={() => {
                         const expanded = en ? item.promptEn : item.promptZh
@@ -1639,6 +1686,7 @@ export function Assistant({
                 rows={1}
                 value={input}
                 maxLength={16000}
+                enterKeyHint="send"
                 disabled={!canChat}
                 placeholder={
                   canChat
@@ -1663,7 +1711,10 @@ export function Assistant({
                 }
                 aria-label={t('aiInputAria')}
                 onChange={(event) => setInput(event.target.value)}
+                onCompositionStart={ime.onCompositionStart}
+                onCompositionEnd={ime.onCompositionEnd}
                 onKeyDown={(event) => {
+                  if (ime.isComposing(event)) return
                   if (slashMatches.length > 0) {
                     if (event.key === 'ArrowDown') {
                       event.preventDefault()
@@ -1675,7 +1726,7 @@ export function Assistant({
                       setSlashIdx((i) => (i - 1 + slashMatches.length) % slashMatches.length)
                       return
                     }
-                    if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing)) {
+                    if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey)) {
                       event.preventDefault()
                       const chosen = slashMatches[slashIdx] || slashMatches[0]
                       if (chosen) {
@@ -1689,7 +1740,7 @@ export function Assistant({
                       return
                     }
                   }
-                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault()
                     submit(event.ctrlKey || event.metaKey)
                   }
@@ -1796,7 +1847,7 @@ export function Assistant({
                                   onChange={(e) => setModelQuery(e.target.value)}
                                   placeholder={en ? 'Filter models…' : '搜索模型…'}
                                   aria-label={en ? 'Filter models' : '搜索模型'}
-                                  autoFocus
+                                  autoFocus={!isCoarsePointer()}
                                 />
                               </div>
                             )}
@@ -1979,7 +2030,7 @@ export function Assistant({
                         onClick={() => {
                           setOpenMenu('')
                           setInput('/')
-                          field.current?.focus()
+                          field.current?.focus({ preventScroll: true })
                         }}
                       >
                         <span className="ai-dock-slash-k">/</span>
@@ -2015,6 +2066,10 @@ export function Assistant({
                     aria-label={t('aiSend')}
                     title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
                     disabled={!canChat || !input.trim()}
+                    onPointerDown={(event) => {
+                      // Prevent tapping Send on mobile from blurring the textarea and shifting layout mid-tap.
+                      if (canChat && input.trim()) event.preventDefault()
+                    }}
                   >
                     <Icon name="send" size={15} />
                   </button>

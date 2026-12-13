@@ -120,3 +120,41 @@ func TestPrecompressedAssetsServeDirectlyOrDecompressAndHideGzPath(t *testing.T)
 		t.Fatalf("plain decompress mismatch: code=%d len=%d", plain.Code, plain.Body.Len())
 	}
 }
+
+func TestAssetsServeExplicitMIMEAndETag304AndGzipIndex(t *testing.T) {
+	largeIndex := `<html><body>` + strings.Repeat("<span>lgmon</span>", 100) + `<!--LGMON_BOOTSTRAP--></body></html>`
+	h := &handler{files: fstest.MapFS{
+		"index.html":     {Data: []byte(largeIndex)},
+		"assets/mod.js":  {Data: []byte("export const ok = true;\n")},
+		"assets/app.css": {Data: []byte("body { margin: 0; }\n")},
+	}}
+
+	// Explicit MIME must never depend on Windows registry HKCR overrides.
+	jsRec := httptest.NewRecorder()
+	h.ServeHTTP(jsRec, httptest.NewRequest("GET", "http://127.0.0.1/assets/mod.js", nil))
+	if jsRec.Code != 200 || jsRec.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
+		t.Fatalf("unexpected js content-type: %d %q", jsRec.Code, jsRec.Header().Get("Content-Type"))
+	}
+	etag := jsRec.Header().Get("ETag")
+	if etag == "" {
+		t.Fatal("missing ETag on static asset")
+	}
+
+	// Matching If-None-Match returns 304 without body.
+	revalReq := httptest.NewRequest("GET", "http://127.0.0.1/assets/mod.js", nil)
+	revalReq.Header.Set("If-None-Match", etag)
+	revalRec := httptest.NewRecorder()
+	h.ServeHTTP(revalRec, revalReq)
+	if revalRec.Code != http.StatusNotModified || revalRec.Body.Len() != 0 {
+		t.Fatalf("expected 304 with empty body, got %d len=%d", revalRec.Code, revalRec.Body.Len())
+	}
+
+	// index.html compresses when gzip is accepted while keeping Cache-Control: no-store.
+	idxReq := httptest.NewRequest("GET", "http://127.0.0.1/", nil)
+	idxReq.Header.Set("Accept-Encoding", "gzip")
+	idxRec := httptest.NewRecorder()
+	h.ServeHTTP(idxRec, idxReq)
+	if idxRec.Code != 200 || idxRec.Header().Get("Content-Encoding") != "gzip" || idxRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("index gzip mismatch: code=%d enc=%q cc=%q", idxRec.Code, idxRec.Header().Get("Content-Encoding"), idxRec.Header().Get("Cache-Control"))
+	}
+}

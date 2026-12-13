@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Icon } from './ui'
@@ -698,7 +699,8 @@ function CommandRow({ item }: { item: CommandItem }) {
 
   const copyCmd = (e: React.MouseEvent) => {
     e.stopPropagation()
-    void navigator.clipboard?.writeText(rawCmd).then(() => {
+    void copyText(rawCmd).then((ok) => {
+      if (!ok) return
       setCopied(true)
       setTimeout(() => setCopied(false), 1200)
     })
@@ -707,7 +709,8 @@ function CommandRow({ item }: { item: CommandItem }) {
   const copyOut = (e: React.MouseEvent) => {
     e.stopPropagation()
     if (!item.output) return
-    void navigator.clipboard?.writeText(item.output).then(() => {
+    void copyText(item.output).then((ok) => {
+      if (!ok) return
       setCopiedOut(true)
       setTimeout(() => setCopiedOut(false), 1200)
     })
@@ -1007,8 +1010,15 @@ function AnsweredAskRow({ ask }: { ask: Ask }) {
 function LiveTimer({ since }: { since: number }) {
   const [elapsed, setElapsed] = useState(() => Math.max(0, Date.now() - since))
   useEffect(() => {
-    const id = window.setInterval(() => setElapsed(Math.max(0, Date.now() - since)), 200)
-    return () => window.clearInterval(id)
+    const tick = () => {
+      if (!document.hidden) setElapsed(Math.max(0, Date.now() - since))
+    }
+    const id = window.setInterval(tick, 200)
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', tick)
+    }
   }, [since])
   return <span className="ai-ca-timer">{(elapsed / 1000).toFixed(1)}s</span>
 }
@@ -1384,41 +1394,69 @@ export function AgentTimeline({
   const en = lang === 'en'
   const [expanded, setExpanded] = useState(false)
 
-  const rawTraceItems = turn.items.filter((item) => item.kind !== 'widget')
-  const hasConcreteSteps = rawTraceItems.some((item) => item.kind !== 'reasoning')
-  const traceItems = rawTraceItems.filter((item, idx, arr) => {
-    if (item.kind !== 'reasoning') return true
-    if (item.text.trim() === '') {
-      if (item.state === 'running' || hasConcreteSteps) return false
-      const prev = arr[idx - 1]
-      return !(prev && prev.kind === 'reasoning' && prev.state === 'done' && prev.text.trim() === '')
+  const { rawTraceItems, traceItems, widgetItems } = useMemo(() => {
+    const raw: TimelineItem[] = []
+    const widgets: Extract<TimelineItem, { kind: 'widget' }>[] = []
+    let hasConcrete = false
+    for (const item of turn.items) {
+      if (item.kind === 'widget') {
+        widgets.push(item)
+      } else {
+        raw.push(item)
+        if (item.kind !== 'reasoning') hasConcrete = true
+      }
     }
-    return true
-  })
-
-  // Deduplicate repeated auto-lookup widgets of the same kind within a turn (keeping the freshest snapshot).
-  const allWidgets = turn.items.filter((item): item is Extract<TimelineItem, { kind: 'widget' }> => item.kind === 'widget')
-  const widgetItems = useMemo(() => {
+    const filteredTrace = raw.filter((item, idx, arr) => {
+      if (item.kind !== 'reasoning') return true
+      if (item.text.trim() === '') {
+        if (item.state === 'running' || hasConcrete) return false
+        const prev = arr[idx - 1]
+        return !(prev && prev.kind === 'reasoning' && prev.state === 'done' && prev.text.trim() === '')
+      }
+      return true
+    })
+    // Deduplicate repeated auto-lookup widgets of the same kind within a turn (keeping the freshest snapshot).
     const lastAutoByKind = new Map<string, string>()
-    for (const item of allWidgets) {
+    for (const item of widgets) {
       if (item.widget.source !== 'explicit' && item.widget.kind !== 'receipt' && item.widget.kind !== 'alerts') {
         lastAutoByKind.set(item.widget.kind, item.id)
       }
     }
-    return allWidgets.filter((item) => {
+    const dedupedWidgets = widgets.filter((item) => {
       if (item.widget.source === 'explicit' || item.widget.kind === 'receipt' || item.widget.kind === 'alerts') {
         return true
       }
       return lastAutoByKind.get(item.widget.kind) === item.id
     })
-  }, [allWidgets])
+    return { rawTraceItems: raw, traceItems: filteredTrace, widgetItems: dedupedWidgets }
+  }, [turn.items])
 
-  const answeredAsks = turn.asks.filter((a) => a.state !== 'waiting' && a.state !== 'sending')
-  const waitingAsk = turn.asks.find((a) => a.state === 'waiting' || a.state === 'sending')
+  const { answeredAsks, waitingAsk } = useMemo(() => {
+    const answered: Ask[] = []
+    let waiting: Ask | undefined
+    for (const ask of turn.asks) {
+      if (ask.state === 'waiting' || ask.state === 'sending') {
+        if (!waiting) waiting = ask
+      } else {
+        answered.push(ask)
+      }
+    }
+    return { answeredAsks: answered, waitingAsk: waiting }
+  }, [turn.asks])
 
-  const runningCmd = [...rawTraceItems].reverse().find((it): it is CommandItem => it.kind === 'command' && it.state === 'running')
-  const runningTool = [...rawTraceItems].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.state === 'running')
-  const runningReason = [...rawTraceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.state === 'running')
+  const { runningCmd, runningTool, runningReason } = useMemo(() => {
+    let cmd: CommandItem | undefined
+    let tool: ToolItem | undefined
+    let reason: ReasoningItem | undefined
+    for (let i = rawTraceItems.length - 1; i >= 0; i--) {
+      const it = rawTraceItems[i]
+      if (!cmd && it.kind === 'command' && it.state === 'running') cmd = it
+      else if (!tool && it.kind === 'tool' && it.state === 'running') tool = it
+      else if (!reason && it.kind === 'reasoning' && it.state === 'running') reason = it
+      if (cmd && tool && reason) break
+    }
+    return { runningCmd: cmd, runningTool: tool, runningReason: reason }
+  }, [rawTraceItems])
 
   // While streaming, active running reasoning is rendered exclusively in the dedicated 1-line live thinking bar.
   const displayItems = useMemo(
@@ -1631,7 +1669,8 @@ export function ApprovalCard({
 
   const copyCommand = () => {
     if (!rawCmd) return
-    void navigator.clipboard?.writeText(rawCmd).then(() => {
+    void copyText(rawCmd).then((ok) => {
+      if (!ok) return
       setCopied(true)
       setTimeout(() => setCopied(false), 1200)
     })

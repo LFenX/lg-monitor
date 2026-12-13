@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { allows, useGate } from './access'
+import { downloadText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { CopyButton, Dialog } from './parts'
@@ -230,13 +231,7 @@ export function StorageSettings() {
   const exportExtractedJSONL = () => {
     if (!extracted || extracted.records.length === 0) return
     const lines = extracted.records.map((rec) => JSON.stringify(rec)).join('\n') + '\n'
-    const blob = new Blob([lines], { type: 'application/x-ndjson' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `lgmon-archive-${Date.now()}.jsonl`
-    link.click()
-    URL.revokeObjectURL(url)
+    downloadText(`lgmon-archive-${Date.now()}.jsonl`, lines, 'application/x-ndjson')
   }
 
   const startMigration = async () => {

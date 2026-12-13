@@ -131,6 +131,22 @@ func (t *VisitorTracker) touchLocked(ip string, nowMS int64) *visitorEntry {
 				delete(t.entries, k)
 			}
 		}
+		// Enforce visitorMaxTracked strictly under bursts by evicting the oldest idle entry.
+		if len(t.entries) >= visitorMaxTracked {
+			var oldestKey string
+			var oldestSeen int64
+			for k, v := range t.entries {
+				if v.connections == 0 && (oldestKey == "" || v.lastSeen < oldestSeen) {
+					oldestKey = k
+					oldestSeen = v.lastSeen
+				}
+			}
+			if oldestKey != "" {
+				delete(t.entries, oldestKey)
+			} else {
+				return &visitorEntry{ip: ip, avatar: visitorAvatarForIP(ip), firstSeen: nowMS, lastSeen: nowMS}
+			}
+		}
 	}
 	entry := &visitorEntry{
 		ip:        ip,
@@ -350,8 +366,10 @@ func (c *githubStatsCache) get(ctx context.Context) GitHubStats {
 	var pageURL string
 	c.mu.Lock()
 	if !ok {
-		c.retryAt = now.Add(retry)
-		needPageVersion = !c.hasData && c.stats.Version == ""
+		if ctx.Err() == nil {
+			c.retryAt = now.Add(retry)
+		}
+		needPageVersion = ctx.Err() == nil && !c.hasData && c.stats.Version == ""
 		if needPageVersion {
 			pageClient = c.httpClient()
 			pageURL = c.pageURL

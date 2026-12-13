@@ -413,8 +413,8 @@
     position: static;
     display: flex;
     gap: 6px;
-    margin: 0 -16px;
-    padding: 0 16px 2px;
+    margin: 0 -14px;
+    padding: 0 14px 2px;
     overflow-x: auto;
     scrollbar-width: none;
   }

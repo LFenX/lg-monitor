@@ -714,10 +714,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 				payload["outputDelta"] = ev.OutputDelta
 			}
 			if ev.Output != "" {
-				out := ev.Output
-				if len(out) > 16*1024 {
-					out = out[:16*1024] + "\n…（输出过长已截断）"
-				}
+				out := truncateUTF8(ev.Output, 16*1024, "\n…（输出过长已截断）")
 				payload["output"] = out
 			}
 			if ev.ExitCode != nil {
@@ -757,11 +754,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 				payload["arguments"] = ev.Arguments
 			}
 			if ev.Output != "" {
-				out := ev.Output
-				if len(out) > 4096 {
-					out = out[:4096] + "…"
-				}
-				payload["output"] = out
+				payload["output"] = truncateUTF8(ev.Output, 4096, "…")
 			}
 			if ev.DurationMs > 0 {
 				payload["durationMs"] = ev.DurationMs
@@ -836,6 +829,18 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 	return nil
 }
 
+func truncateUTF8(s string, maxBytes int, suffix string) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	// Walk backward from the byte boundary so multi-byte UTF-8 runes (e.g. CJK) are never split.
+	cut := maxBytes
+	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+		cut--
+	}
+	return s[:cut] + suffix
+}
+
 func buildTranscriptPrompt(messages []api.AssistantMessage) string {
 	if len(messages) == 0 {
 		return ""
@@ -850,10 +855,7 @@ func buildTranscriptPrompt(messages []api.AssistantMessage) string {
 		if m.Role == "assistant" {
 			role = "波西米亚"
 		}
-		body := strings.TrimSpace(m.Text)
-		if len(body) > 1500 {
-			body = body[:1500] + "…"
-		}
+		body := truncateUTF8(strings.TrimSpace(m.Text), 1500, "…")
 		out.WriteString(role + "：" + body + "\n\n")
 	}
 	out.WriteString("最新用户消息：\n" + strings.TrimSpace(messages[len(messages)-1].Text))
@@ -964,21 +966,13 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 			"source": "lgmon",
 		}
 		if raw != "{}" {
-			argPreview := raw
-			if len(argPreview) > 1024 {
-				argPreview = argPreview[:1024] + "…"
-			}
-			payload["arguments"] = argPreview
+			payload["arguments"] = truncateUTF8(raw, 1024, "…")
 		}
 		if out != "" {
 			if stat := summarizeToolStat(chosen.name, out); stat != "" {
 				payload["stat"] = stat
 			}
-			preview := out
-			if len(preview) > 4096 {
-				preview = preview[:4096] + "…"
-			}
-			payload["output"] = preview
+			payload["output"] = truncateUTF8(out, 4096, "…")
 		}
 		if state != "running" {
 			if d := t.backend.options.Now().Sub(started).Milliseconds(); d >= 0 {

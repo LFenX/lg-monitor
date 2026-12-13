@@ -245,6 +245,10 @@ func (b *APIBackend) boardList(ctx context.Context, cfg *config.Config) ([]api.B
 	if err != nil {
 		return nil, err
 	}
+	return b.boardListFromMonitors(cfg, monitors), nil
+}
+
+func (b *APIBackend) boardListFromMonitors(cfg *config.Config, monitors []api.Monitor) []api.BoardInfo {
 	base := b.baseURL(cfg)
 	result := make([]api.BoardInfo, 0, len(cfg.Boards))
 	for _, board := range cfg.Boards {
@@ -253,7 +257,7 @@ func (b *APIBackend) boardList(ctx context.Context, cfg *config.Config) ([]api.B
 		withExternal(&info, b.boardExternal(items))
 		result = append(result, info)
 	}
-	return result, nil
+	return result
 }
 
 func (b *APIBackend) boardView(ctx context.Context, cfg *config.Config, id string) (api.BoardView, error) {
@@ -439,8 +443,9 @@ func (b *APIBackend) updateBoard(ctx context.Context, cfg *config.Config, id str
 			board.Cards = map[string]string{}
 		}
 		var missing []string
+		targets := targetIndex(cfg)
 		for id, style := range input.Cards {
-			if _, ok := targetIndex(cfg)[id]; !ok {
+			if _, ok := targets[id]; !ok {
 				missing = append(missing, id)
 			}
 			if style = strings.TrimSpace(style); style == "" {

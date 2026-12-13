@@ -173,10 +173,11 @@ func writeJSONForRequest(w http.ResponseWriter, r *http.Request, status int, val
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	if r != nil && r.Method == http.MethodGet {
+	compressible := r != nil && (r.Method == http.MethodGet || r.Method == http.MethodPost)
+	if compressible {
 		w.Header().Add("Vary", "Accept-Encoding")
 	}
-	if r != nil && r.Method == http.MethodGet && acceptsGzip(r) {
+	if compressible && acceptsGzip(r) {
 		var raw bytes.Buffer
 		if err := json.NewEncoder(&raw).Encode(value); err == nil {
 			if raw.Len() >= 1024 {
@@ -288,6 +289,14 @@ func (w *statusWriter) Write(value []byte) (int, error) {
 		w.WriteHeader(200)
 	}
 	return w.ResponseWriter.Write(value)
+}
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+func (w *statusWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
 }
 
 func (a *Authenticator) Protect(minimum Scope, next http.Handler) (http.Handler, error) {

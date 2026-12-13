@@ -245,12 +245,28 @@ func (m *assistantRunManager) Start(
 	m.mu.Unlock()
 
 	go func() {
+		finished := false
 		defer func() {
+			if rec := recover(); rec != nil {
+				if m.logger != nil {
+					m.logger.Error("Detached assistant run panicked", "runId", runID, "panic", rec)
+				}
+				if !finished {
+					run.finish(fmt.Errorf("波西米亚执行时发生内部异常，请重试"), m.now())
+					finished = true
+				}
+			}
 			cancel()
 			<-m.slots
+			time.AfterFunc(assistantRunRetain+time.Second, func() {
+				m.mu.Lock()
+				m.pruneLocked(m.now())
+				m.mu.Unlock()
+			})
 		}()
 		err := runner(runCtx, run.emit)
 		run.finish(err, m.now())
+		finished = true
 	}()
 
 	return run, nil

@@ -729,8 +729,45 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
 }
 
-function finalizeRun(started: number, aborted: boolean, completedRunId?: string) {
+let runEpoch = 0
+
+type AssistantIndicatorSnapshot = {
+  busy: boolean
+  pendingApprovalCount: number
+  deviceName: string
+}
+
+let cachedIndicator: AssistantIndicatorSnapshot = {
+  busy: false,
+  pendingApprovalCount: 0,
+  deviceName: '',
+}
+
+function getIndicatorSnapshot(): AssistantIndicatorSnapshot {
+  const nextBusy = state.busy
+  const nextPending = state.pendingApprovalCount
+  const nextDevice = state.deviceId ? state.deviceName : ''
+  if (
+    cachedIndicator.busy !== nextBusy ||
+    cachedIndicator.pendingApprovalCount !== nextPending ||
+    cachedIndicator.deviceName !== nextDevice
+  ) {
+    cachedIndicator = {
+      busy: nextBusy,
+      pendingApprovalCount: nextPending,
+      deviceName: nextDevice,
+    }
+  }
+  return cachedIndicator
+}
+
+function getPageActivitySnapshot(): PageActivity {
+  return state.pageActivity
+}
+
+function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, completedRunId?: string) {
   markRunCompleted(completedRunId || state.activeRunId)
+  if (expectedEpoch !== runEpoch) return
   const stoppedMsg = lastSendOpts.stoppedText || '已停止回答'
   const noReplyMsg = lastSendOpts.noReplyText || '没有收到回答，请重试'
   const nextInterject = interjectText
@@ -846,6 +883,7 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
     ])
 
   const started = Date.now()
+  const myEpoch = ++runEpoch
   const controller = new AbortController()
   activeController = controller
   runHadPageMutation = false
@@ -936,9 +974,11 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
       throw new APIError(message, response.status)
     }
 
-    await readEvents(response.body, controller.signal, applySSEEvent)
+    await readEvents(response.body, controller.signal, (ev, raw, id) => {
+      if (myEpoch === runEpoch) applySSEEvent(ev, raw, id)
+    })
   } catch (err) {
-    if (!controller.signal.aborted) {
+    if (!controller.signal.aborted && myEpoch === runEpoch) {
       updateLastTurn((last) => ({
         ...last,
         error: err instanceof Error ? err.message : opts.connectFailedText || '连接波西米亚失败',
@@ -947,7 +987,7 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
   } finally {
     const aborted = controller.signal.aborted
     if (activeController === controller) activeController = null
-    finalizeRun(started, aborted)
+    finalizeRun(started, aborted, myEpoch)
   }
 }
 
@@ -963,6 +1003,7 @@ export async function reattachAssistantRun(
   activeApi = api
   const afterSeq = explicitRunId && explicitRunId !== state.activeRunId ? 0 : state.lastSeq
   const started = state.turns[state.turns.length - 1]?.at || Date.now()
+  const myEpoch = ++runEpoch
   const controller = new AbortController()
   activeController = controller
   let attached = false
@@ -985,14 +1026,16 @@ export async function reattachAssistantRun(
       return
     }
     attached = true
-    await readEvents(response.body, controller.signal, applySSEEvent)
+    await readEvents(response.body, controller.signal, (ev, raw, id) => {
+      if (myEpoch === runEpoch) applySSEEvent(ev, raw, id)
+    })
   } catch {
     /* Finalize cleanly below if network dropped permanently. */
   } finally {
     const aborted = controller.signal.aborted
     if (activeController === controller) activeController = null
     if (attached || !opts?.activeOnly) {
-      finalizeRun(state.turns[state.turns.length - 1]?.at || started, aborted, runId)
+      finalizeRun(state.turns[state.turns.length - 1]?.at || started, aborted, myEpoch, runId)
     }
   }
 }
@@ -1104,11 +1147,14 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
   if (state.busy) {
     stopAssistantRun(api)
   }
+  runEpoch++
+  interjectText = ''
   // Save current conversation before switching machines; Codex threadIds belong to one host.
   if (state.turns.length > 0) {
     persistHistoryIfDone()
     setState((prev) => ({
       ...prev,
+      busy: false,
       deviceId,
       deviceName,
       modelChoice: '',
@@ -1122,6 +1168,7 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
   } else {
     setState((prev) => ({
       ...prev,
+      busy: false,
       deviceId,
       deviceName,
       modelChoice: '',
@@ -1132,8 +1179,11 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
 
 export function startNewAssistantChat(api?: API) {
   if (state.busy) stopAssistantRun(api)
+  runEpoch++
+  interjectText = ''
   setState((prev) => ({
     ...prev,
+    busy: false,
     queue: [],
     turns: [],
     chatId: newChatID(),
@@ -1145,8 +1195,11 @@ export function startNewAssistantChat(api?: API) {
 
 export function pickSavedAssistantChat(saved: SavedChat<Turn>, api?: API) {
   if (state.busy) stopAssistantRun(api)
+  runEpoch++
+  interjectText = ''
   setState((prev) => ({
     ...prev,
+    busy: false,
     queue: [],
     turns: restoredTurns(saved.turns),
     chatId: saved.id,
@@ -1162,8 +1215,11 @@ export function dropSavedAssistantChat(id: string, api?: API) {
   const nextChats = dropChat<Turn>(id)
   if (id === state.chatId) {
     if (state.busy) stopAssistantRun(api)
+    runEpoch++
+    interjectText = ''
     setState((prev) => ({
       ...prev,
+      busy: false,
       chats: nextChats,
       turns: [],
       chatId: newChatID(),
@@ -1198,21 +1254,18 @@ export function useAssistantStore(): AssistantStoreSnapshot {
 
 /* Lightweight hook for TopMenuBar to show when Bohemia is running or waiting for approval in the background. */
 export function useAssistantIndicator() {
-  const snap = useAssistantStore()
-  return {
-    busy: snap.busy,
-    pendingApprovalCount: snap.pendingApprovalCount,
-    deviceName: snap.deviceId ? snap.deviceName : '',
-  }
+  return useSyncExternalStore(subscribe, getIndicatorSnapshot, getIndicatorSnapshot)
 }
 
 /* Reactive page-manipulation aura & auto-refresh hook for the main viewport. */
 export function useAssistantPageActivity(): PageActivity {
-  return useAssistantStore().pageActivity
+  return useSyncExternalStore(subscribe, getPageActivitySnapshot, getPageActivitySnapshot)
 }
 
 /* Test-only helper to cleanly isolate unit tests between runs. */
 export function resetAssistantStoreForTest(fromStorage = false) {
+  runEpoch++
+  cachedIndicator = { busy: false, pendingApprovalCount: 0, deviceName: '' }
   if (persistTimer !== null) {
     clearTimeout(persistTimer)
     persistTimer = null

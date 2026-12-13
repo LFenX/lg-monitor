@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 import { APIError } from './api'
 import type { API } from './api'
-import { keepsSnapshot, useApp } from './state'
+import { keepsSnapshot, useApp, useVisibleInterval } from './state'
 import type { LANOutgoing, LANRemoteBoard } from './types'
 
 export type RemoteCopy = { board?: LANRemoteBoard; gone: string; error: string }
@@ -86,13 +86,10 @@ export function forgetRemote(id: string) {
   notify()
 }
 
-/* Ticks every few seconds while a shared board is open, so updates on the owner's computer show up soon. */
-export function useTick(ms: number) {
+/* Ticks every few seconds while a shared board is open, pausing while the tab is hidden. */
+export function useTick(ms: number, enabled = true) {
   const [tick, setTick] = useState(0)
-  useEffect(() => {
-    const timer = setInterval(() => setTick((value) => value + 1), ms)
-    return () => clearInterval(timer)
-  }, [ms])
+  useVisibleInterval(() => setTick((value) => value + 1), ms, enabled)
   return tick
 }
 
@@ -161,14 +158,14 @@ export function useRemoteSummaries(ids: string[]): Map<string, RemoteSummaryEntr
  * without making the user click each colleague first.
  */
 export function usePrefetchRemote(items: LANOutgoing[]) {
-  const { api, now, pulse } = useApp()
-  const tick = useTick(30_000)
+  const { api, now } = useApp()
   const ids = items.map((item) => item.id).join(',')
+  const tick = useTick(30_000, !!ids)
   useEffect(() => {
     if (!ids) return
     const controller = new AbortController()
     const list = ids.split(',').slice(0, 16)
-    const minAge = pulse > 0 && tick === 0 ? 4_000 : 25_000
+    const minAge = 25_000
     const timer = setTimeout(() => {
       let cursor = 0
       const worker = async () => {
@@ -205,5 +202,5 @@ export function usePrefetchRemote(items: LANOutgoing[]) {
       clearTimeout(timer)
       controller.abort()
     }
-  }, [api, ids, now, pulse, tick])
+  }, [api, ids, now, tick])
 }

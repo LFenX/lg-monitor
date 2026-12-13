@@ -6,6 +6,7 @@ import { useGate } from './access'
 import { critterKeys, critterSrc } from './critters'
 import { Dialog } from './parts'
 import { useApp } from './state'
+import { isCoarsePointer } from './viewport'
 import type { LANOutgoing, Profile } from './types'
 import './avatar.css'
 
@@ -229,6 +230,8 @@ export function Avatar({
       alt={label ? label + '的头像' : ''}
       aria-hidden={label ? undefined : true}
       draggable={false}
+      loading="lazy"
+      decoding="async"
       onError={() => setBroken(src)}
     />
   )
@@ -349,7 +352,7 @@ export function ProfileCard() {
               className="lm-input"
               maxLength={24}
               value={name}
-              autoFocus
+              autoFocus={!isCoarsePointer()}
               onChange={(event) => setName(event.target.value)}
               aria-label="昵称"
             />

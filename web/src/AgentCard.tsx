@@ -8,6 +8,7 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
+import { isIMEEvent, lockBodyScroll } from './viewport'
 import './agent-card.css'
 
 /*
@@ -236,9 +237,13 @@ export function PromptSheet({ choices, close }: { choices: PromptChoice[]; close
     closing.current = close
   })
   useEffect(() => {
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && closing.current()
+    const releaseScroll = lockBodyScroll()
+    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && closing.current()
     window.addEventListener('keydown', key)
-    return () => window.removeEventListener('keydown', key)
+    return () => {
+      releaseScroll()
+      window.removeEventListener('keydown', key)
+    }
   }, [])
   return (
     <div

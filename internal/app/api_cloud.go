@@ -26,14 +26,11 @@ func (b *APIBackend) CloudIdentity(ctx context.Context) (string, string) {
 // CloudSnapshot implements cloud.SnapshotProvider, returning boards, live monitors, and doc content hashes.
 func (b *APIBackend) CloudSnapshot(ctx context.Context) ([]api.BoardInfo, []api.Monitor, map[string]string, error) {
 	cfg := b.options.Config.Snapshot()
-	boards, err := b.boardList(ctx, cfg)
+	monitors, err := b.monitors(ctx, cfg)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	monitors, err := b.listMonitors(ctx, cfg)
-	if err != nil {
-		return nil, nil, nil, err
-	}
+	boards := b.boardListFromMonitors(cfg, monitors)
 	docHashes := make(map[string]string, len(cfg.Docs))
 	for id, md := range cfg.Docs {
 		if h := cloud.HashDoc(md); h != "" {

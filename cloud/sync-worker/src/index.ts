@@ -355,8 +355,22 @@ async function verifyOTPCode(
     await db.prepare('UPDATE otp_codes SET attempts = attempts + 1 WHERE id = ?').bind(latest.id).run()
     return { ok: false, response: errorResponse(401, 'otp_mismatch', '验证码不正确') }
   }
-  await db.prepare('UPDATE otp_codes SET used_at = ? WHERE id = ?').bind(now, latest.id).run()
+  const consume = await db
+    .prepare('UPDATE otp_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
+    .bind(now, latest.id)
+    .run()
+  if ((consume.meta?.changes ?? 0) !== 1) {
+    return { ok: false, response: errorResponse(400, 'otp_expired', '验证码已使用或已过期，请重新获取') }
+  }
   return { ok: true }
+}
+
+function decodePathPart(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return null
+  }
 }
 
 export async function handleRequest(request: Request, env: Env, deps: WorkerDeps = {}): Promise<Response> {
@@ -693,8 +707,9 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   // ---- 11. On-demand Remote Service Doc Fetch ----
   const docMatch = /^\/v1\/sync\/devices\/([^/]+)\/docs\/([^/]+)$/.exec(path)
   if (docMatch && method === 'GET') {
-    const deviceId = decodeURIComponent(docMatch[1])
-    const monitorId = decodeURIComponent(docMatch[2])
+    const deviceId = decodePathPart(docMatch[1])
+    const monitorId = decodePathPart(docMatch[2])
+    if (deviceId === null || monitorId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
     const res = await handleGetDoc(env, session, deviceId, monitorId, request.headers.get('If-None-Match'))
     if (res.status === 304) {
       return new Response(null, { status: 304, headers: res.etag ? { ETag: res.etag } : undefined })
@@ -705,8 +720,9 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   // ---- 11b. On-demand Remote Batch Job Daily Records Fetch ----
   const jobMatch = /^\/v1\/sync\/devices\/([^/]+)\/jobs\/([^/]+)$/.exec(path)
   if (jobMatch && method === 'GET') {
-    const deviceId = decodeURIComponent(jobMatch[1])
-    const monitorId = decodeURIComponent(jobMatch[2])
+    const deviceId = decodePathPart(jobMatch[1])
+    const monitorId = decodePathPart(jobMatch[2])
+    if (deviceId === null || monitorId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
     const res = await handleGetJob(env, session, deviceId, monitorId, request.headers.get('If-None-Match'))
     if (res.status === 304) {
       return new Response(null, { status: 304, headers: res.etag ? { ETag: res.etag } : undefined })
@@ -717,14 +733,17 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   // ---- 11c. Merge a record this computer left behind into the one it uses now ----
   const mergeMatch = /^\/v1\/devices\/([^/]+)\/merge$/.exec(path)
   if (mergeMatch && method === 'POST') {
-    const result = await handleMergeDevice(env, session, decodeURIComponent(mergeMatch[1]), now)
+    const mergeId = decodePathPart(mergeMatch[1])
+    if (mergeId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
+    const result = await handleMergeDevice(env, session, mergeId, now)
     return jsonResponse(result.payload, result.status)
   }
 
   // ---- 12. Device Rename / Unbind ----
   const deviceMatch = /^\/v1\/devices\/([^/]+)$/.exec(path)
   if (deviceMatch) {
-    const targetId = decodeURIComponent(deviceMatch[1])
+    const targetId = decodePathPart(deviceMatch[1])
+    if (targetId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
     if (method === 'PATCH') {
       const parsed = await readJSON<{ name?: string; avatar?: string }>(request)
       if (!parsed.ok) return parsed.response
@@ -744,18 +763,12 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
     }
     if (method === 'DELETE') {
       await cancelAssistantJobsForDevice(env.DB, session.userId, targetId, now)
-      await env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, targetId)
-        .run()
-      await env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, targetId)
-        .run()
-      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, targetId)
-        .run()
-      await env.DB.prepare('DELETE FROM devices WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, targetId)
-        .run()
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?').bind(session.userId, targetId),
+        env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ?').bind(session.userId, targetId),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND device_id = ?').bind(session.userId, targetId),
+        env.DB.prepare('DELETE FROM devices WHERE user_id = ? AND device_id = ?').bind(session.userId, targetId),
+      ])
       return jsonResponse({ ok: true, id: targetId })
     }
   }
@@ -773,12 +786,15 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   }
   const jobClaimMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/claim$/.exec(path)
   if (jobClaimMatch && method === 'POST') {
-    const result = await handleClaimAssistantJob(env, session, decodeURIComponent(jobClaimMatch[1]), now)
+    const jobId = decodePathPart(jobClaimMatch[1])
+    if (jobId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
+    const result = await handleClaimAssistantJob(env, session, jobId, now)
     return jsonResponse(result.payload, result.status)
   }
   const jobEventsMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/events$/.exec(path)
   if (jobEventsMatch) {
-    const jobId = decodeURIComponent(jobEventsMatch[1])
+    const jobId = decodePathPart(jobEventsMatch[1])
+    if (jobId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
     if (method === 'POST') {
       const parsed = await readJSON<PushAssistantEventsRequest>(request)
       if (!parsed.ok) return parsed.response
@@ -794,14 +810,18 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   }
   const jobApproveMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/approve$/.exec(path)
   if (jobApproveMatch && method === 'POST') {
+    const jobId = decodePathPart(jobApproveMatch[1])
+    if (jobId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
     const parsed = await readJSON<ApproveAssistantJobRequest>(request)
     if (!parsed.ok) return parsed.response
-    const result = await handleApproveAssistantJob(env, session, decodeURIComponent(jobApproveMatch[1]), parsed.data, now)
+    const result = await handleApproveAssistantJob(env, session, jobId, parsed.data, now)
     return jsonResponse(result.payload, result.status)
   }
   const jobCancelMatch = /^\/v1\/assistant\/jobs\/([^/]+)\/cancel$/.exec(path)
   if (jobCancelMatch && method === 'POST') {
-    const result = await handleCancelAssistantJob(env, session, decodeURIComponent(jobCancelMatch[1]), now)
+    const jobId = decodePathPart(jobCancelMatch[1])
+    if (jobId === null) return errorResponse(400, 'invalid_path', '路径编码无效')
+    const result = await handleCancelAssistantJob(env, session, jobId, now)
     return jsonResponse(result.payload, result.status)
   }
 

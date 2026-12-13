@@ -12,6 +12,7 @@ import { OSBadge } from './os'
 import { Dialog } from './parts'
 import { useApp, useResource, useVisibleInterval } from './state'
 import { Dot } from './status'
+import { isCoarsePointer } from './viewport'
 import type {
   Alert,
   CloudDeviceSystem,
@@ -387,7 +388,7 @@ function RenameProgram({ item, close, saved }: { item: ProcessUsage; close: () =
           className="lm-input"
           value={name}
           maxLength={40}
-          autoFocus
+          autoFocus={!isCoarsePointer()}
           onChange={(event) => setName(event.target.value)}
           placeholder={L('例如：读取模型', 'For example: read model')}
           aria-label={L('显示名', 'Display name')}
@@ -427,7 +428,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
   const [renaming, setRenaming] = useState<ProcessUsage>()
   const usage = device.usage
   const total = device.system?.memoryTotal || 0
-  const containers = usage?.containers || []
+  const containers = useMemo(() => usage?.containers || [], [usage?.containers])
   const [tab, setTab] = useState<'programs' | 'containers'>('programs')
   useEffect(() => {
     if (!containers.length && tab === 'containers') setTab('programs')
@@ -635,7 +636,8 @@ function syncedSeries(history: DeviceHistory, span: Window) {
 
 function History({ device, synced }: { device: Device; synced?: DeviceHistory }) {
   const L = useL()
-  const { api } = useApp()
+  const { lang } = useI18n()
+  const { api, now } = useApp()
   const [span, setSpan] = useState<Window>('6h')
   const [metricTab, setMetricTab] = useState<'core' | 'network' | 'disk' | 'load'>('core')
   const [tick, setTick] = useState(0)
@@ -659,7 +661,7 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
           title: L('CPU、内存和交换区', 'CPU, memory and swap'),
         }
       }
-      const to = Date.now()
+      const to = now()
       const from = to - windows[span].ms
       const fetchMetric = (name: string) =>
         api
@@ -738,7 +740,7 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
         title: L('CPU、内存和交换区', 'CPU, memory and swap'),
       }
     },
-    [span, effectiveTab, tick, synced],
+    [span, effectiveTab, tick, synced, lang],
     device.id + ':' + effectiveTab + ':' + span + (synced ? ':synced' : ''),
   )
   const series = history.value?.series || []

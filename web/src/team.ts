@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DashboardPanelType } from './dashboard'
+import { copyText } from './export'
 import type { Query } from './types'
 
 export type Team = { id: string; name: string; ownerName: string; createdAt: number }
@@ -97,7 +98,12 @@ export function useTeamResource<T>(
       }
     }
     void run()
-    const timer = interval > 0 ? setInterval(() => void run(), interval) : undefined
+    const timer =
+      interval > 0
+        ? setInterval(() => {
+            if (!document.hidden) void run()
+          }, interval)
+        : undefined
     return () => {
       active = false
       controller.abort()
@@ -108,6 +114,6 @@ export function useTeamResource<T>(
 }
 
 export async function copyTeamText(text: string) {
-  if (!navigator.clipboard) throw new Error('复制不可用，请手动选择文本复制')
-  await navigator.clipboard.writeText(text)
+  const ok = await copyText(text)
+  if (!ok) throw new Error('复制不可用，请手动选择文本复制')
 }

@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, memo, Suspense, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import { AddService, AgentAdd } from './AddService'
 import { AgentCard, AgentCompactPrompt } from './AgentCard'
@@ -20,7 +20,9 @@ import {
   ServiceMetricsWall,
   ServiceTable,
   WallboardOverlay,
+  clearWallboardRotate,
   parseBoardLayout,
+  readWallboardRotate,
 } from './BoardViews'
 import type { BoardLayout } from './BoardViews'
 import { CardGallery, ServiceCard, styleOf } from './cards'
@@ -567,22 +569,24 @@ export function BoardPage({ id }: { id: string }) {
   }
   const gate = useGate()
   const [layout, setLayout] = useState<Layout>(() => parseBoardLayout(remembered('lgmon-layout-' + id)))
-  const [wallboard, setWallboard] = useState(false)
+  const [wallboard, setWallboard] = useState(() => readWallboardRotate() > 0)
   const [dialog, setDialog] = useState<'' | 'add' | 'manual' | 'edit' | 'remove' | 'cards'>('')
   const [filterState, setFilterState] = useState<BoardFilterState>(defaultBoardFilter)
   const [pinList, setPinList] = useState<string[]>(readPinnedMonitors)
   const [expandOverride, setExpandOverride] = useState<{ mode: 'all' | 'none'; seq: number }>()
   const [adopting, setAdopting] = useState(false)
   const pins = useMemo(() => new Set(pinList), [pinList])
-  const togglePin = (serviceId: string) => {
+  const togglePin = useCallback((serviceId: string) => {
     setPinList((prev) => {
       const next = prev.includes(serviceId) ? prev.filter((x) => x !== serviceId) : [serviceId, ...prev]
       writePinnedMonitors(next)
       return next
     })
-  }
-  const updateFilter = (patch: Partial<BoardFilterState>) =>
-    setFilterState((prev) => ({ ...prev, ...patch }))
+  }, [])
+  const updateFilter = useCallback(
+    (patch: Partial<BoardFilterState>) => setFilterState((prev) => ({ ...prev, ...patch })),
+    [],
+  )
   const groups = useMemo(() => groupItems(board?.items || []), [board])
   const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
   const shown = useMemo(
@@ -741,7 +745,31 @@ export function BoardPage({ id }: { id: string }) {
             onExpandAll={() => setExpandOverride((prev) => ({ mode: 'all', seq: (prev?.seq || 0) + 1 }))}
             onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
           />
-          {layout === 'map' ? (
+          {wallboard ? (
+            <WallboardOverlay
+              board={board}
+              layout={layout}
+              onLayout={choose}
+              onExit={() => {
+                clearWallboardRotate()
+                setWallboard(false)
+              }}
+            >
+              {layout === 'map' ? (
+                <BoardMap board={board} />
+              ) : layout === 'cards' ? (
+                <ServiceCards groups={shown} board={board} />
+              ) : layout === 'table' ? (
+                <ServiceTable groups={shown} />
+              ) : layout === 'matrix' ? (
+                <ServiceMatrix groups={shown} />
+              ) : layout === 'metrics' ? (
+                <ServiceMetricsWall groups={shown} />
+              ) : (
+                <ServiceList groups={shown} forceOpen={!!filterState.query.trim()} />
+              )}
+            </WallboardOverlay>
+          ) : layout === 'map' ? (
             <BoardMap board={board} />
           ) : shown.length === 0 ? (
             <div className="lm-filter-empty">
@@ -806,28 +834,6 @@ export function BoardPage({ id }: { id: string }) {
                 </section>
               ))}
             </div>
-          )}
-          {wallboard && (
-            <WallboardOverlay
-              board={board}
-              layout={layout}
-              onLayout={choose}
-              onExit={() => setWallboard(false)}
-            >
-              {layout === 'map' ? (
-                <BoardMap board={board} />
-              ) : layout === 'cards' ? (
-                <ServiceCards groups={shown} board={board} />
-              ) : layout === 'table' ? (
-                <ServiceTable groups={shown} />
-              ) : layout === 'matrix' ? (
-                <ServiceMatrix groups={shown} />
-              ) : layout === 'metrics' ? (
-                <ServiceMetricsWall groups={shown} />
-              ) : (
-                <ServiceList groups={shown} forceOpen={!!filterState.query.trim()} />
-              )}
-            </WallboardOverlay>
           )}
           {layout !== 'map' && <ExternalSection board={board} />}
         </>

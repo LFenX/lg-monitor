@@ -177,7 +177,7 @@ export function GlobalPauseBar() {
             <span style={{ fontSize: 12, color: 'var(--muted)', marginRight: 2 }}>自定义</span>
             <input
               className="lm-input"
-              style={{ width: 82, height: 30, minHeight: 30, padding: '0 9px', fontSize: 12.5 }}
+              style={{ width: 82, height: 30, minHeight: 30, padding: '0 9px' }}
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               placeholder="如 2h"
@@ -191,7 +191,6 @@ export function GlobalPauseBar() {
                 height: 30,
                 minHeight: 30,
                 padding: '0 9px',
-                fontSize: 12.5,
               }}
               value={reason}
               onChange={(e) => setReason(e.target.value)}

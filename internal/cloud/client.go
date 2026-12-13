@@ -29,6 +29,8 @@ type Client interface {
 	Do(ctx context.Context, method, baseURL, path, token, ifNoneMatch string, body any, compress bool) (ClientResult, error)
 }
 
+var defaultCloudHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 // HTTPClient is the real network implementation with automatic gzip request compression.
 type HTTPClient struct {
 	HTTP *http.Client
@@ -81,7 +83,7 @@ func (c HTTPClient) Do(ctx context.Context, method, baseURL, path, token, ifNone
 
 	httpClient := c.HTTP
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 15 * time.Second}
+		httpClient = defaultCloudHTTPClient
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

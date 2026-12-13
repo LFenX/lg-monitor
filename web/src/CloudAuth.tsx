@@ -35,13 +35,14 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
   const [info, setInfo] = useState('')
   const [error, setError] = useState('')
 
+  const counting = cooldown > 0
   useEffect(() => {
-    if (cooldown <= 0) return
+    if (!counting) return
     const timer = setInterval(() => {
       setCooldown((prev) => (prev <= 1 ? 0 : prev - 1))
     }, 1000)
     return () => clearInterval(timer)
-  }, [cooldown])
+  }, [counting])
 
   const go = (next: View, note = '') => {
     setView(next)

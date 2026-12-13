@@ -188,6 +188,8 @@ type Manager struct {
 	onChange func()
 
 	mu            sync.RWMutex
+	pushMu        sync.Mutex
+	pullMu        sync.Mutex
 	provider      SnapshotProvider
 	state         persistedState
 	token         string
@@ -928,6 +930,9 @@ func (m *Manager) failed(ctx context.Context, err error) error {
 // A flipped state, firing count or issue goes out at once; uptime and latency drift waits for
 // stateRefreshEvery, because latency differs on nearly every probe.
 func (m *Manager) PushOnce(ctx context.Context, force bool) error {
+	m.pushMu.Lock()
+	defer m.pushMu.Unlock()
+
 	m.mu.RLock()
 	token := m.token
 	paused := m.state.Paused
@@ -1135,6 +1140,8 @@ func (m *Manager) uploadJobs(ctx context.Context, base, token string, provider J
 
 // PullOnce fetches what changed on the account's devices since the last pull (since=<seq>, ETag/304).
 func (m *Manager) PullOnce(ctx context.Context) error {
+	m.pullMu.Lock()
+	defer m.pullMu.Unlock()
 	return m.pull(ctx, true)
 }
 

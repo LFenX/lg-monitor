@@ -8,13 +8,12 @@ import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
 import { agentSetup, quote } from './prompts'
+import { isCoarsePointer, isEditableElement, isIMEEvent, lockBodyScroll } from './viewport'
 
 const DialogDepthContext = createContext(0)
 type DialogEntry = { token: symbol; depth: number; seq: number }
 const dialogStack: DialogEntry[] = []
 let dialogSeq = 0
-let scrollLockCount = 0
-let prevBodyOverflow = ''
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
@@ -62,13 +61,9 @@ export function Dialog({
   useEffect(() => {
     const token = Symbol('dialog')
     dialogStack.push({ token, depth, seq: ++dialogSeq })
-    if (scrollLockCount === 0) {
-      prevBodyOverflow = document.body.style.overflow
-      document.body.style.overflow = 'hidden'
-    }
-    scrollLockCount++
+    const releaseScroll = lockBodyScroll()
     const key = (event: KeyboardEvent) => {
-      if (!isTopDialog(token)) return
+      if (!isTopDialog(token) || isIMEEvent(event)) return
       if (event.key === 'Escape') {
         event.stopPropagation()
         closing.current()
@@ -81,12 +76,17 @@ export function Dialog({
         if (!nodes.length) return
         const first = nodes[0]
         const last = nodes[nodes.length - 1]
-        if (event.shiftKey && document.activeElement === first) {
+        const active = document.activeElement as HTMLElement | null
+        const inside = !!active && box.current.contains(active) && active !== box.current
+        if (!inside) {
           event.preventDefault()
-          last.focus()
-        } else if (!event.shiftKey && document.activeElement === last) {
+          ;(event.shiftKey ? last : first).focus({ preventScroll: true })
+        } else if (event.shiftKey && active === first) {
           event.preventDefault()
-          first.focus()
+          last.focus({ preventScroll: true })
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault()
+          first.focus({ preventScroll: true })
         }
       }
     }
@@ -94,21 +94,26 @@ export function Dialog({
     return () => {
       const index = dialogStack.findIndex((entry) => entry.token === token)
       if (index >= 0) dialogStack.splice(index, 1)
-      scrollLockCount = Math.max(0, scrollLockCount - 1)
-      if (scrollLockCount === 0) document.body.style.overflow = prevBodyOverflow
+      releaseScroll()
       window.removeEventListener('keydown', key)
     }
   }, [depth])
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null
     if (!box.current?.contains(opener)) {
-      const first = box.current?.querySelector<HTMLElement>(
-        'input, select, textarea, button.lm-kind, button.primary',
-      )
-      first?.focus({ preventScroll: true })
+      if (isCoarsePointer()) {
+        // On touch devices, focus the dialog shell rather than an input so the virtual keyboard
+        // does not jump up before the user reads the modal.
+        box.current?.focus({ preventScroll: true })
+      } else {
+        const first = box.current?.querySelector<HTMLElement>(
+          'input, select, textarea, button.lm-kind, button.primary',
+        )
+        ;(first || box.current)?.focus({ preventScroll: true })
+      }
     }
     return () => {
-      if (opener && opener.isConnected && opener.focus) {
+      if (opener && opener.isConnected && opener.focus && !(isCoarsePointer() && isEditableElement(opener))) {
         opener.focus({ preventScroll: true })
       }
     }
@@ -120,6 +125,7 @@ export function Dialog({
         role="dialog"
         aria-modal="true"
         aria-label={title}
+        tabIndex={-1}
         ref={box}
       >
         <header>
@@ -145,13 +151,21 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!open) return
-    const outside = (event: MouseEvent) => {
+    const outside = (event: Event) => {
       if (!box.current?.contains(event.target as Node)) setOpen(false)
     }
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && setOpen(false)
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        setOpen(false)
+      }
+    }
+    document.addEventListener('pointerdown', outside)
     document.addEventListener('mousedown', outside)
     window.addEventListener('keydown', key)
     return () => {
+      document.removeEventListener('pointerdown', outside)
       document.removeEventListener('mousedown', outside)
       window.removeEventListener('keydown', key)
     }
@@ -178,16 +192,16 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
             const cur = items.indexOf(document.activeElement as HTMLElement)
             if (event.key === 'ArrowDown') {
               event.preventDefault()
-              items[(cur + 1) % items.length].focus()
+              items[(cur + 1) % items.length].focus({ preventScroll: true })
             } else if (event.key === 'ArrowUp') {
               event.preventDefault()
-              items[(cur - 1 + items.length) % items.length].focus()
+              items[(cur - 1 + items.length) % items.length].focus({ preventScroll: true })
             } else if (event.key === 'Home') {
               event.preventDefault()
-              items[0].focus()
+              items[0].focus({ preventScroll: true })
             } else if (event.key === 'End') {
               event.preventDefault()
-              items[items.length - 1].focus()
+              items[items.length - 1].focus({ preventScroll: true })
             }
           }}
         >
