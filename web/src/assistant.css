@@ -2332,12 +2332,18 @@ a.ai-change:hover {
   gap: 6px 16px;
   font-size: 12px;
   color: var(--t2);
+  min-width: 0;
+}
+.ai-set-codex-facts > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
 }
 .ai-set-codex-facts code {
   font-family: var(--mono);
   font-size: 11.5px;
-  overflow-wrap: break-word;
-  word-break: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 .ai-set-bl-acts {
   display: inline-flex;
@@ -5784,6 +5790,14 @@ a.ai-w-row:hover {
 .ai-dock .ai-ctrl-thread {
   display: none;
 }
+.ai-dock .ai-w-strip-beats,
+.ai-panel .ai-w-strip-beats {
+  display: none;
+}
+.ai-dock .ai-w-strip-sub,
+.ai-panel .ai-w-strip-sub {
+  display: none;
+}
 .ai-dock .ai-pop-menu {
   left: 0;
   right: 0;
@@ -5983,19 +5997,33 @@ a.ai-w-row:hover {
   animation: none;
 }
 
-/* Dynamic Rotating Working Phrase Button */
-@keyframes ai-phrase-in {
-  from {
-    opacity: 0;
-    transform: translateY(3px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* 1-Line Live Thinking Strip & Expandable Thought Drawer */
+.ai-live-think-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
 
-.ai-ca-working-btn {
+.ai-live-think {
+  min-height: 30px;
+}
+
+.ai-live-think .ai-ca-pulse.is-warn {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 22%, transparent);
+}
+
+.ai-live-think-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font: 600 10.5px/1.4 var(--sans);
+  letter-spacing: 0.01em;
+}
+
+.ai-live-think-btn {
   display: inline-flex;
   align-items: center;
   min-width: 0;
@@ -6008,82 +6036,58 @@ a.ai-w-row:hover {
   cursor: pointer;
 }
 
-.ai-ca-working-btn:focus-visible {
+.ai-live-think-btn:focus-visible,
+.ai-live-think-chev-btn:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 2px;
   border-radius: 6px;
 }
 
-.ai-phrase-swap {
-  display: inline-block;
-  animation: ai-phrase-in 0.28s var(--ease) both;
-}
-
-/* Bohemia Settings: Working Phrases & Default Placement Card */
-.ai-set-phrase-preview {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 10px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  border: 1px solid var(--sep);
-  background: color-mix(in srgb, var(--side) 72%, var(--elev));
-  font-size: 13px;
-  color: var(--t1);
-}
-
-.ai-set-phrase-preview-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ai-set-phrase-tag {
-  flex: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
-.ai-set-phrase-ta {
-  width: 100%;
-  min-height: 92px;
-  padding: 10px 12px;
-  border: 1px solid var(--sep-2);
-  border-radius: 10px;
-  background: var(--elev);
-  color: var(--t1);
-  font: 400 13px/1.6 var(--sans);
-  resize: vertical;
-  box-sizing: border-box;
-  transition: border-color 0.16s ease;
-}
-
-.ai-set-phrase-ta:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-
-.ai-set-phrase-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 10px;
-  flex-wrap: wrap;
-}
-
-.ai-set-phrase-mix {
+.ai-live-think-chev-btn {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 12.5px;
-  color: var(--t2);
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
   cursor: pointer;
+  flex: none;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.ai-live-think-chev-btn:hover {
+  background: var(--fill);
+  color: var(--t1);
+}
+
+.ai-live-think-drawer {
+  margin: 4px 0 2px 6px;
+  padding: 8px 12px;
+  max-height: 170px;
+  overflow-y: auto;
+  border-left: 1.5px solid color-mix(in srgb, var(--accent) 36%, var(--sep));
+  background: color-mix(in srgb, var(--side) 58%, transparent);
+  border-radius: 0 10px 10px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--t2);
+}
+
+.ai-live-think-sec-h {
+  font-weight: 600;
+  color: var(--t1);
+  margin-bottom: 2px;
+}
+
+.ai-live-think-sec-b {
+  color: var(--t2);
+  white-space: pre-wrap;
+  word-break: break-word;
 }

@@ -1,19 +1,11 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { CopyBox } from './kit'
 import { KnowledgeSettings } from './assistant-library'
-import {
-  getBuiltinPhraseStats,
-  parseCustomPhrasesText,
-  pickWorkingPhrase,
-  updatePhrasePrefs,
-  usePhrasePrefs,
-} from './assistant-phrases'
-import type { PhraseStyle } from './assistant-phrases'
 import { useApp, useResource } from './state'
 import type { AssistantModelInfo, AssistantStatus } from './types'
 import './assistant.css'
@@ -35,8 +27,6 @@ function State({ ready, text }: { ready: boolean; text: string }) {
 }
 
 function WorkspaceBehaviorCard() {
-  const phrasePrefs = usePhrasePrefs()
-  const stats = useMemo(() => getBuiltinPhraseStats(), [])
   const [placement, setPlacement] = useState<'dock' | 'panel'>(() => {
     try {
       return localStorage.getItem('lgmon-assistant-placement') === 'panel' ? 'panel' : 'dock'
@@ -44,15 +34,6 @@ function WorkspaceBehaviorCard() {
       return 'dock'
     }
   })
-  const [customDraft, setCustomDraft] = useState(() => phrasePrefs.customPhrases.join('\n'))
-  const [savedNotice, setSavedNotice] = useState('')
-  const [preview, setPreview] = useState(() =>
-    pickWorkingPhrase({ question: '看看当前面板的状态' }, { prefs: phrasePrefs }),
-  )
-
-  useEffect(() => {
-    setPreview(pickWorkingPhrase({ question: '看看当前面板的状态' }, { prefs: phrasePrefs }))
-  }, [phrasePrefs])
 
   const changePlacement = (next: 'dock' | 'panel') => {
     setPlacement(next)
@@ -64,55 +45,20 @@ function WorkspaceBehaviorCard() {
     window.dispatchEvent(new Event('lgmon-assistant-placement'))
   }
 
-  const changeStyle = (style: PhraseStyle) => {
-    const next = updatePhrasePrefs({ style })
-    setPreview(
-      pickWorkingPhrase(
-        { question: style === 'serious' ? '为什么服务 503 异常？' : '看看当前面板状态' },
-        { prefs: next },
-      ),
-    )
-  }
-
-  const saveCustom = () => {
-    const parsed = parseCustomPhrasesText(customDraft)
-    const next = updatePhrasePrefs({ customPhrases: parsed })
-    setCustomDraft(next.customPhrases.join('\n'))
-    setSavedNotice(
-      next.customPhrases.length > 0
-        ? `已保存 ${next.customPhrases.length} 条自定义工作提示语`
-        : '已清空自定义提示语，将使用内置语料',
-    )
-    window.setTimeout(() => setSavedNotice(''), 2600)
-  }
-
-  const toneTag =
-    preview.tone === 'custom'
-      ? '自定义'
-      : preview.tone === 'serious'
-        ? '专业严肃'
-        : preview.tone === 'edit'
-          ? '页面编排'
-          : preview.tone === 'remote'
-            ? '远端调度'
-            : '幽默风趣'
-
   return (
-    <div className="set-card set-model" aria-label="波西米亚交互与工作提示语">
+    <div className="set-card set-model" aria-label="波西米亚窗口位置">
       <div className="set-row set-row-head">
         <span className="set-row-t">
-          <b>窗口位置与工作提示语</b>
-          <small>
-            内置 {stats.total.toLocaleString()} 条 lgmon 专属语料，思考时按排障、巡检、页面优化、远端调度自动切换口吻，也支持完全自定义
-          </small>
+          <b>默认打开位置</b>
+          <small>支持将波西米亚直接固定在任意页面的右侧单独一列，边看面板边实时交互，也可随时切换为悬浮窗或独立对话页</small>
         </span>
         <span className="set-chip" data-tone="up">
-          {placement === 'dock' ? '右侧分栏' : '浮窗模式'}
+          {placement === 'dock' ? '右侧分栏' : '悬浮窗'}
         </span>
       </div>
 
       <div className="lm-field">
-        <span>默认打开位置</span>
+        <span>窗口布局</span>
         <div className="lm-seg" role="group" aria-label="波西米亚默认打开位置">
           <button
             type="button"
@@ -129,89 +75,6 @@ function WorkspaceBehaviorCard() {
             悬浮窗
           </button>
         </div>
-      </div>
-
-      <div className="lm-field">
-        <span>工作中提示语风格</span>
-        <div className="lm-seg" role="group" aria-label="工作中提示语风格">
-          {(
-            [
-              ['auto', '智能切换'],
-              ['witty', '幽默风趣'],
-              ['serious', '专业严肃'],
-              ['custom', '自定义'],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              type="button"
-              aria-pressed={phrasePrefs.style === id}
-              onClick={() => changeStyle(id)}
-            >
-              {label}
-            </button>
-          ))}
-        </div>
-        <div className="ai-set-phrase-preview" aria-live="polite">
-          <i className="ai-ca-pulse" aria-hidden="true" />
-          <span className="ai-set-phrase-preview-text">{preview.text}</span>
-          <span className="ai-set-phrase-tag">{toneTag}</span>
-          <button
-            type="button"
-            className="set-btn"
-            onClick={() =>
-              setPreview((prev) =>
-                pickWorkingPhrase(
-                  {
-                    question:
-                      phrasePrefs.style === 'serious'
-                        ? '为什么服务异常告警？'
-                        : Math.random() < 0.25
-                          ? '帮我优化当前面板结构'
-                          : '巡检一下这台机器',
-                  },
-                  { prefs: phrasePrefs, exclude: prev.text },
-                ),
-              )
-            }
-          >
-            换一句
-          </button>
-        </div>
-      </div>
-
-      <div className="lm-field">
-        <label htmlFor="ai-set-custom-phrases">
-          自定义工作提示语（每行一句，最多 200 条；在“自定义”或“智能切换”下生效）
-        </label>
-        <textarea
-          id="ai-set-custom-phrases"
-          className="ai-set-phrase-ta"
-          rows={4}
-          value={customDraft}
-          onChange={(event) => setCustomDraft(event.target.value)}
-          placeholder={
-            '例如：\n正在给本机 27444 端口端一杯手冲咖啡…\n正在核对监控探针与进程心跳…\n正在替你盯紧每一颗状态绿灯…'
-          }
-        />
-        <div className="ai-set-phrase-foot">
-          <label className="ai-set-phrase-mix">
-            <input
-              type="checkbox"
-              checked={phrasePrefs.mixWithBuiltin}
-              onChange={(event) => updatePhrasePrefs({ mixWithBuiltin: event.target.checked })}
-            />
-            <span>自定义模式下也混排内置 {stats.total.toLocaleString()} 条场景语料</span>
-          </label>
-          <button type="button" className="set-btn primary" onClick={saveCustom}>
-            保存提示语
-          </button>
-        </div>
-        {savedNotice && (
-          <p className="lm-ai-ok" role="status">
-            {savedNotice}
-          </p>
-        )}
       </div>
     </div>
   )
@@ -659,7 +522,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
         </form>
       </div>
 
-      {/* Interaction Preferences: Right-Hand Dock Placement & 1,300+ Working Status Phrases */}
+      {/* Placement Preference: Right-Hand Dock vs Floating Popup */}
       <WorkspaceBehaviorCard />
 
       {/* Secondary Card: Strictly Optional Bailian Vector Model */}

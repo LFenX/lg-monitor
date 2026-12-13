@@ -66,7 +66,7 @@ const IDLE_PAGE_ACTIVITY: PageActivity = {
 }
 
 const PAGE_MODIFY_INTENT_RE =
-  /改|修改|优化|调整|整理|美化|重命名|添加|新增|删|移除|编辑|修复|确认|静音|更新|卡片样式|活文档|写文档|依赖|补上|补齐|建一个|新建|放进|分组|归纳|edit|update|optimize|modify|fix|organize|rename|add|silence|ack|doc/i
+  /修改|优化|调整|整理|美化|重命名|改成|添加|新增|删除|移除|编辑|修复|确认告警|静音|更新|补上|补齐|写文档|新建|放进|分组|润色|edit|update|optimize|modify|fix|organize|rename|add\s+monitor|create\s+board|silence|ack/i
 
 const PAGE_MUTATING_TOOLS = new Set([
   'add_monitor',

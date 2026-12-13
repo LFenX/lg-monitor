@@ -1,8 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { pickWorkingPhrase, usePhrasePrefs } from './assistant-phrases'
-import type { PhraseContext } from './assistant-phrases'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Icon } from './ui'
@@ -295,6 +293,204 @@ export function parseReasoningSummary(rawText: string): {
     headline,
     sections: [{ title: '', body: raw }],
     hasDetail: raw.length > headline.length + 6 || raw.includes('\n'),
+  }
+}
+
+/*
+ * Extract the freshest single-line thought from an active Codex reasoning stream:
+ * prefers the latest **Bold Heading** (so multi-paragraph deep reasoning tracks the
+ * model's current step rather than staying stuck on paragraph 1), falling back to
+ * the latest non-empty streaming prose line.
+ */
+export function extractLiveThought(rawText: string): string {
+  const raw = rawText.trim()
+  if (!raw) return ''
+  const parsed = parseReasoningSummary(raw)
+  if (parsed.sections.length > 0 && parsed.sections.some((s) => s.title)) {
+    const titled = parsed.sections.filter((s) => s.title)
+    const latest = titled[titled.length - 1]
+    const bodyLines = latest.body
+      .split(/\r?\n/)
+      .map((l) => stripHeadingMarkdown(l))
+      .filter((l) => l.length > 2)
+    const tail = bodyLines.length > 0 ? bodyLines[bodyLines.length - 1] : ''
+    if (tail && tail !== latest.title) {
+      return clipText(`${latest.title} · ${tail}`, 78)
+    }
+    return clipText(latest.title, 78)
+  }
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => stripHeadingMarkdown(l))
+    .filter((l) => l.length > 1)
+  if (lines.length > 0) {
+    return clipText(lines[lines.length - 1], 78)
+  }
+  return clipText(parsed.headline, 78)
+}
+
+export type LiveThinkingState = {
+  kind: 'waiting' | 'action' | 'thinking' | 'writing' | 'status'
+  tag?: string
+  text: string
+  thoughtText?: string
+}
+
+/*
+ * Build strictly grounded, 1-line live execution/thinking state from what the agent is actually
+ * doing right now — never random or off-topic filler.
+ */
+export function deriveLiveThinkingState(
+  turn: Turn,
+  waitingAsk: Ask | undefined,
+  runningCmd: CommandItem | undefined,
+  runningTool: ToolItem | undefined,
+  runningReason: ReasoningItem | undefined,
+  en: boolean,
+  waitingFallback: string,
+): LiveThinkingState {
+  if (waitingAsk) {
+    const label = waitingAsk.label ? clipText(waitingAsk.label, 38) : ''
+    return {
+      kind: 'waiting',
+      text: label ? (en ? `Waiting for approval: ${label}` : `等待确认：${label}`) : waitingFallback,
+    }
+  }
+  if (runningCmd) {
+    const one = summarizeCommand(runningCmd.displayCommand || runningCmd.command, en).oneLine
+    return {
+      kind: 'action',
+      text: one
+        ? en
+          ? `Running: ${clipText(one, 48)}`
+          : `正在执行：${clipText(one, 42)}`
+        : en
+          ? 'Running command…'
+          : '正在执行命令…',
+    }
+  }
+  if (runningTool) {
+    const detail = runningTool.detail ? `「${clipText(runningTool.detail, 24)}」` : ''
+    return {
+      kind: 'action',
+      text: en ? `${runningTool.label}${detail}…` : `正在${runningTool.label}${detail}…`,
+    }
+  }
+
+  // Once final response text is streaming (and no tool/command is running), state that accurately
+  // instead of lingering on an earlier reasoning block or duplicating a blinking cursor below text.
+  if (turn.answer.trim()) {
+    return {
+      kind: 'writing',
+      text: en ? 'Writing response…' : '正在输出回复…',
+    }
+  }
+
+  // Real live reasoning stream (active running reasoning with text, or freshest reasoning before answer starts).
+  const activeThoughtItem =
+    (runningReason && runningReason.text.trim() ? runningReason : undefined) ||
+    (() => {
+      const lastNonWidget = [...turn.items].reverse().find((it) => it.kind !== 'widget')
+      return lastNonWidget && lastNonWidget.kind === 'reasoning' && lastNonWidget.text.trim()
+        ? lastNonWidget
+        : undefined
+    })()
+
+  if (activeThoughtItem) {
+    const line = extractLiveThought(activeThoughtItem.text)
+    if (line) {
+      return {
+        kind: 'thinking',
+        tag: en ? 'Thinking' : '思考',
+        text: line,
+        thoughtText: activeThoughtItem.text,
+      }
+    }
+  }
+
+  // If Codex emitted a live execution plan with an in-progress step, show that exact step.
+  const activePlan = [...turn.items].reverse().find((it): it is PlanItem => it.kind === 'plan')
+  const currentStep = activePlan?.steps.find((s) => s.status === 'in_progress')
+  if (currentStep?.step) {
+    return {
+      kind: 'status',
+      text: en ? `Step: ${clipText(currentStep.step, 46)}` : `当前步骤：${clipText(currentStep.step, 40)}`,
+    }
+  }
+
+  // If a reasoning block is running with hidden/encrypted summary text (empty string), be accurate.
+  if (runningReason) {
+    return {
+      kind: 'thinking',
+      tag: en ? 'Thinking' : '思考',
+      text: en ? 'Reasoning through next step…' : '正在推演下一步分析方案…',
+    }
+  }
+
+  // Otherwise derive a factual status strictly from the agent's latest concrete step in this turn.
+  const latestItem = [...turn.items].reverse().find((it) => it.kind !== 'reasoning')
+  if (latestItem) {
+    if (latestItem.kind === 'command') {
+      const cmdCount = turn.items.filter((it) => it.kind === 'command').length
+      return {
+        kind: 'status',
+        text: en
+          ? cmdCount > 1
+            ? `Analyzed ${cmdCount} commands — synthesizing next step…`
+            : 'Analyzing command output…'
+          : cmdCount > 1
+            ? `已完成 ${cmdCount} 条命令，正在分析输出并规划下一步…`
+            : '已执行命令，正在分析输出结果…',
+      }
+    }
+    if (latestItem.kind === 'tool') {
+      const detail = latestItem.detail ? `「${clipText(latestItem.detail, 20)}」` : ''
+      if (latestItem.change) {
+        return {
+          kind: 'status',
+          text: en
+            ? `Applied ${latestItem.label}${detail} — verifying result…`
+            : `已完成${latestItem.label}${detail}，正在核验结果…`,
+        }
+      }
+      return {
+        kind: 'status',
+        text: en
+          ? `Reviewed ${latestItem.label}${detail} — continuing analysis…`
+          : `已${latestItem.label}${detail}，正在结合结果分析…`,
+      }
+    }
+    if (latestItem.kind === 'file_change') {
+      return {
+        kind: 'status',
+        text: en ? 'Applied file changes — verifying…' : '已完成文件变更，正在核验结果…',
+      }
+    }
+    if (latestItem.kind === 'widget') {
+      return {
+        kind: 'status',
+        text: en ? 'Prepared live telemetry view — summarizing findings…' : '已整理实时数据视图，正在汇总结论…',
+      }
+    }
+    if (latestItem.kind === 'commentary') {
+      return {
+        kind: 'status',
+        text: en ? 'Advancing current investigation step…' : '正在推进当前排查步骤…',
+      }
+    }
+  }
+
+  if (turn.meta?.remoteDeviceName) {
+    return {
+      kind: 'status',
+      text: en
+        ? `Connecting to ${turn.meta.remoteDeviceName} and loading context…`
+        : `正在连接「${turn.meta.remoteDeviceName}」并读取实时上下文…`,
+    }
+  }
+  return {
+    kind: 'status',
+    text: en ? 'Reading current page & monitor context…' : '正在读取当前页面与监控上下文…',
   }
 }
 
@@ -1212,11 +1408,16 @@ export function AgentTimeline({
   const answeredAsks = turn.asks.filter((a) => a.state !== 'waiting' && a.state !== 'sending')
   const waitingAsk = turn.asks.find((a) => a.state === 'waiting' || a.state === 'sending')
 
-  const blocks = useMemo(() => buildTimelineBlocks(traceItems, answeredAsks), [traceItems, answeredAsks])
+  const runningCmd = [...rawTraceItems].reverse().find((it): it is CommandItem => it.kind === 'command' && it.state === 'running')
+  const runningTool = [...rawTraceItems].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.state === 'running')
+  const runningReason = [...rawTraceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.state === 'running')
 
-  const runningCmd = [...traceItems].reverse().find((it): it is CommandItem => it.kind === 'command' && it.state === 'running')
-  const runningTool = [...traceItems].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.state === 'running')
-  const runningReason = [...traceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.state === 'running')
+  // While streaming, active running reasoning is rendered exclusively in the dedicated 1-line live thinking bar.
+  const displayItems = useMemo(
+    () => (live ? traceItems.filter((it) => !(it.kind === 'reasoning' && it.state === 'running')) : traceItems),
+    [live, traceItems],
+  )
+  const blocks = useMemo(() => buildTimelineBlocks(displayItems, answeredAsks), [displayItems, answeredAsks])
 
   // Minimal Codex-style top summary: calm elapsed duration only (no noisy step/failure counts).
   const foldLabel = formatWorkedDuration(turn.ms, en)
@@ -1251,127 +1452,93 @@ export function AgentTimeline({
     </div>
   )
 
-  const phrasePrefs = usePhrasePrefs()
-  const hasTraceError = useMemo(
-    () =>
-      !!turn.error ||
-      turn.items.some(
-        (it) =>
-          (it.kind === 'tool' && it.state === 'failed') ||
-          (it.kind === 'command' && (it.state === 'failed' || (typeof it.exitCode === 'number' && it.exitCode !== 0))),
-      ),
-    [turn.error, turn.items],
-  )
-  const hasTraceMutation = useMemo(
-    () =>
-      turn.changes.length > 0 ||
-      turn.items.some(
-        (it) => (it.kind === 'tool' && it.change) || it.kind === 'file_change',
-      ),
-    [turn.changes.length, turn.items],
+  const [thinkOpen, setThinkOpen] = useState(false)
+  const thinkDrawerRef = useRef<HTMLDivElement>(null)
+
+  const liveState = useMemo(
+    () => deriveLiveThinkingState(turn, waitingAsk, runningCmd, runningTool, runningReason, en, t('aiWaitingConfirm')),
+    [turn, waitingAsk, runningCmd, runningTool, runningReason, en, t],
   )
 
-  const phraseCtxRef = useRef<PhraseContext>({})
-  phraseCtxRef.current = {
-    question: turn.question,
-    hasError: hasTraceError,
-    hasMutation: hasTraceMutation,
-    isRemote: !!turn.meta?.remoteDeviceName,
-    remoteName: turn.meta?.remoteDeviceName,
-    activeToolName: runningTool?.name,
-    lang: en ? 'en' : 'zh',
-  }
-
-  const [workingPhrase, setWorkingPhrase] = useState<{
-    text: string
-    tone: 'serious' | 'witty' | 'edit' | 'remote' | 'custom'
-  }>(() => {
-    const picked = pickWorkingPhrase(phraseCtxRef.current, { prefs: phrasePrefs })
-    return { text: picked.text, tone: picked.tone }
-  })
-
-  // Refresh immediately when the live turn starts, switches scene (error/mutation), or user updates phrase preferences.
+  // Auto-collapse live thought drawer once thinking gives way to final response or turn completes.
   useEffect(() => {
-    if (!live) return
-    setWorkingPhrase((prev) => {
-      const picked = pickWorkingPhrase(phraseCtxRef.current, {
-        prefs: phrasePrefs,
-        exclude: prev.text,
-      })
-      return { text: picked.text, tone: picked.tone }
-    })
-  }, [live, turn.at, hasTraceError, hasTraceMutation, turn.meta?.remoteDeviceName, en, phrasePrefs])
+    if (!live || !liveState.thoughtText) setThinkOpen(false)
+  }, [live, liveState.thoughtText])
 
-  // Rotate smoothly every 4.8s during longer turns so the status bar stays alive and contextually aware.
+  // Follow live thinking stream when user opened the inline thought peek box.
   useEffect(() => {
-    if (!live) return
-    const timer = window.setInterval(() => {
-      setWorkingPhrase((prev) => {
-        const picked = pickWorkingPhrase(phraseCtxRef.current, {
-          prefs: phrasePrefs,
-          exclude: prev.text,
-        })
-        return { text: picked.text, tone: picked.tone }
-      })
-    }, 4800)
-    return () => window.clearInterval(timer)
-  }, [live, phrasePrefs])
-
-  const cycleWorkingPhrase = () => {
-    setWorkingPhrase((prev) => {
-      const picked = pickWorkingPhrase(phraseCtxRef.current, {
-        prefs: phrasePrefs,
-        exclude: prev.text,
-      })
-      return { text: picked.text, tone: picked.tone }
-    })
-  }
-
-  const liveHeadline = useMemo(() => {
-    if (waitingAsk) return t('aiWaitingConfirm')
-    if (runningCmd) {
-      const one = summarizeCommand(runningCmd.displayCommand || runningCmd.command, en).oneLine
-      return one ? (en ? `Running: ${clipText(one, 44)}` : `正在执行：${clipText(one, 38)}`) : en ? 'Running command…' : '正在执行命令…'
+    if (thinkOpen && thinkDrawerRef.current) {
+      thinkDrawerRef.current.scrollTop = thinkDrawerRef.current.scrollHeight
     }
-    if (runningTool) {
-      const detail = runningTool.detail ? `「${clipText(runningTool.detail, 22)}」` : ''
-      return en ? `${runningTool.label}${detail}…` : `正在${runningTool.label}${detail}…`
-    }
-    return workingPhrase.text || (runningReason ? (en ? 'Thinking…' : '正在思考…') : t('aiThinking'))
-  }, [waitingAsk, runningCmd, runningTool, runningReason, workingPhrase.text, en, t])
+  }, [thinkOpen, liveState.thoughtText])
 
-  const isDynamicPhraseShown = !waitingAsk && !runningCmd && !runningTool
+  const parsedLiveThought = useMemo(
+    () => (liveState.thoughtText ? parseReasoningSummary(liveState.thoughtText) : null),
+    [liveState.thoughtText],
+  )
 
   return (
     <>
       {live ? (
         <div className="ai-ca-live" aria-live="polite">
           {hasTrace && renderPhaseStream(true)}
-          <div className="ai-ca-working is-bottom" data-tone={isDynamicPhraseShown ? workingPhrase.tone : undefined}>
-            <i className="ai-ca-pulse" aria-hidden="true" />
-            {isDynamicPhraseShown ? (
-              <button
-                type="button"
-                className="ai-ca-working-btn"
-                title={
-                  en
-                    ? 'Click for another working phrase · Customize style in Settings → Bohemia'
-                    : '点击换一句 · 可在「设置 → 波西米亚」自定义风格与提示语'
-                }
-                onClick={cycleWorkingPhrase}
-              >
-                <span key={workingPhrase.text} className="ai-ca-working-text ai-shimmer ai-phrase-swap">
-                  {liveHeadline}
-                </span>
-              </button>
-            ) : (
-              <span className="ai-ca-working-text ai-shimmer">{liveHeadline}</span>
+          <div className="ai-live-think-wrap">
+            <div
+              className={`ai-ca-working is-bottom ai-live-think is-${liveState.kind}${thinkOpen ? ' is-open' : ''}`}
+              data-kind={liveState.kind}
+            >
+              <i className={`ai-ca-pulse${liveState.kind === 'waiting' ? ' is-warn' : ''}`} aria-hidden="true" />
+              {liveState.tag && <span className="ai-live-think-tag">{liveState.tag}</span>}
+              {liveState.thoughtText ? (
+                <button
+                  type="button"
+                  className="ai-live-think-btn"
+                  aria-expanded={thinkOpen}
+                  title={en ? 'Toggle live thinking details' : '点击展开或收起实时思考内容'}
+                  onClick={() => setThinkOpen((v) => !v)}
+                >
+                  <span className="ai-ca-working-text ai-shimmer">{liveState.text}</span>
+                </button>
+              ) : (
+                <span className="ai-ca-working-text ai-shimmer">{liveState.text}</span>
+              )}
+              {turn.meta?.remoteDeviceName && (
+                <span className="ai-ca-meta-chip is-remote">{turn.meta.remoteDeviceName}</span>
+              )}
+              {turn.meta?.model && <span className="ai-ca-meta-chip">{turn.meta.model}</span>}
+              <LiveTimer since={turn.at} />
+              {liveState.thoughtText && (
+                <button
+                  type="button"
+                  className="ai-live-think-chev-btn"
+                  aria-label={thinkOpen ? (en ? 'Collapse thinking' : '收起思考') : en ? 'Expand thinking' : '展开思考'}
+                  aria-expanded={thinkOpen}
+                  onClick={() => setThinkOpen((v) => !v)}
+                >
+                  <Glyph name="chevron" size={11} className={`ai-ca-chev${thinkOpen ? ' is-open' : ''}`} />
+                </button>
+              )}
+            </div>
+            {thinkOpen && liveState.thoughtText && (
+              <div className="ai-live-think-drawer" ref={thinkDrawerRef}>
+                {parsedLiveThought && parsedLiveThought.sections.length > 0 && parsedLiveThought.sections.some((s) => s.title) ? (
+                  parsedLiveThought.sections.map((sec, idx) => (
+                    <div key={idx} className="ai-live-think-sec">
+                      {sec.title && <div className="ai-live-think-sec-h">{sec.title}</div>}
+                      {sec.body && (
+                        <div className="ai-live-think-sec-b">
+                          <InlineCodeText text={sec.body} />
+                        </div>
+                      )}
+                    </div>
+                  ))
+                ) : (
+                  <div className="ai-live-think-sec-b">
+                    <InlineCodeText text={liveState.thoughtText} />
+                  </div>
+                )}
+              </div>
             )}
-            {turn.meta?.remoteDeviceName && (
-              <span className="ai-ca-meta-chip is-remote">{turn.meta.remoteDeviceName}</span>
-            )}
-            {turn.meta?.model && <span className="ai-ca-meta-chip">{turn.meta.model}</span>}
-            <LiveTimer since={turn.at} />
           </div>
           {!turn.answer && !hasTrace && !waitingAsk && (
             <div className="ai-skel" aria-hidden="true">

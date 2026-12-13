@@ -874,7 +874,6 @@ const TurnSection = memo(function TurnSection({
         {turn.answer && (
           <div className="ai-text">
             <Reply text={turn.answer} deviceId={turnDeviceId} />
-            {live && <i className="ai-caret" />}
           </div>
         )}
         <Changes changes={visibleChanges} deviceId={turnDeviceId} />

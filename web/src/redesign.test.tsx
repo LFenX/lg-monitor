@@ -4,13 +4,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest'
 import { API } from './api'
 import { Assistant, AssistantPage } from './Assistant'
-import {
-  getBuiltinPhraseStats,
-  pickWorkingPhrase,
-  resetPhrasePrefsForTest,
-  resolveWorkingScene,
-  updatePhrasePrefs,
-} from './assistant-phrases'
+import { deriveLiveThinkingState, extractLiveThought } from './AssistantTimeline'
 import { resolveActivePageContext } from './assistant-page-context'
 import { resetAssistantStoreForTest, useAssistantPageActivity } from './assistant-store'
 import { AssistantSettings } from './AssistantSettings'
@@ -31,7 +25,6 @@ vi.mock('./Chart', () => ({ Chart: ({ title }: { title: string }) => <div role="
 
 beforeEach(() => {
   sessionStorage.clear()
-  resetPhrasePrefsForTest()
   refresh.mockClear()
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute('open', '')
@@ -1246,32 +1239,78 @@ it('groups multi-phase live tool traces by narrative steps, coalesces repeated t
   view.unmount()
 })
 
-it('provides 1000+ adaptive lgmon working status phrases with automatic scene switching and custom overrides', () => {
-  const stats = getBuiltinPhraseStats()
-  expect(stats.total).toBeGreaterThanOrEqual(1000)
-  expect(stats.byScene.serious).toBeGreaterThan(300)
-  expect(stats.byScene.witty).toBeGreaterThan(300)
+it('renders a 1-line live thinking bar that tracks real reasoning and grounded agent actions without random filler', () => {
+  // Multi-paragraph reasoning tracks the latest section rather than staying frozen on the first heading.
+  const multiThought =
+    '**核对服务配置**\n读取现有依赖图。\n\n**排查 3036 查询 API**\n3037 正在监听，但本机 3036 查询 API 未启动。'
+  const line = extractLiveThought(multiThought)
+  expect(line).toContain('排查 3036 查询 API')
+  expect(line).toContain('3037 正在监听')
 
-  // Automatic situational style switching
-  expect(resolveWorkingScene({ question: '为什么 Worker 容器 503 异常？' })).toBe('serious')
-  expect(resolveWorkingScene({ question: '帮我优化当前面板并补全依赖' })).toBe('edit')
-  expect(resolveWorkingScene({ question: '查看 CPU 和内存占用最高的进程' })).toBe('process')
-  expect(resolveWorkingScene({ question: '看看这台机器整体情况', isRemote: true })).toBe('remote')
-  expect(resolveWorkingScene({ question: '看看这台机器整体情况', hasError: true })).toBe('serious')
-  expect(resolveWorkingScene({ question: '巡检一下服务状态', now: new Date('2026-12-13T14:00:00') })).toBe('witty')
+  const baseTurn = {
+    question: '梳理 AICS 客诉平台依赖图',
+    answer: '',
+    items: [],
+    changes: [],
+    asks: [],
+    at: 1000,
+  }
 
-  // Custom user phrases override cleanly when style === 'custom'
-  const custom = ['正在给 27444 端口泡一杯热茶…', '正在帮机房点名核对心跳…']
-  updatePhrasePrefs({ style: 'custom', customPhrases: custom, mixWithBuiltin: false })
-  const first = pickWorkingPhrase({ question: '看看现状' })
-  expect(custom).toContain(first.text)
-  expect(first.tone).toBe('custom')
-  const second = pickWorkingPhrase({ question: '看看现状' }, { exclude: first.text })
-  expect(custom).toContain(second.text)
-  expect(second.text).not.toBe(first.text)
+  // Initial state: grounded context reading (never random off-topic text)
+  const startState = deriveLiveThinkingState(baseTurn, undefined, undefined, undefined, undefined, false, '等待确认')
+  expect(startState.kind).toBe('status')
+  expect(startState.text).toBe('正在读取当前页面与监控上下文…')
+
+  // Active reasoning item: 1-line live thinking mode with expandable full thought
+  const activeReason = { kind: 'reasoning' as const, id: 'r1', text: multiThought, state: 'running' as const }
+  const thinkState = deriveLiveThinkingState(
+    { ...baseTurn, items: [activeReason] },
+    undefined,
+    undefined,
+    undefined,
+    activeReason,
+    false,
+    '等待确认',
+  )
+  expect(thinkState.kind).toBe('thinking')
+  expect(thinkState.tag).toBe('思考')
+  expect(thinkState.text).toContain('排查 3036 查询 API')
+  expect(thinkState.thoughtText).toBe(multiThought)
+
+  // After running commands with no active thought: grounded command progress
+  const afterCmds = deriveLiveThinkingState(
+    {
+      ...baseTurn,
+      items: [
+        { kind: 'command', id: 'c1', command: 'git status', displayCommand: 'git status', output: '', state: 'done' },
+        { kind: 'command', id: 'c2', command: 'Get-Process', displayCommand: 'Get-Process', output: '', state: 'done' },
+      ],
+    },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    '等待确认',
+  )
+  expect(afterCmds.kind).toBe('status')
+  expect(afterCmds.text).toContain('已完成 2 条命令')
+
+  // While answer text streams: accurately reports writing response
+  const writingState = deriveLiveThinkingState(
+    { ...baseTurn, answer: '发现一处监控盲区。' },
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    '等待确认',
+  )
+  expect(writingState.kind).toBe('writing')
+  expect(writingState.text).toBe('正在输出回复…')
 })
 
-it('supports right-dock mode, live page awareness updates, dynamic working phrases, and PageAura edit lifecycle', async () => {
+it('supports right-dock mode, live page awareness updates, 1-line expandable live thinking, and PageAura edit lifecycle', async () => {
   resetAssistantStoreForTest()
   window.location.hash = '#/boards/home'
 
@@ -1371,20 +1410,25 @@ it('supports right-dock mode, live page awareness updates, dynamic working phras
   fireEvent.click(screen.getByLabelText('切换为浮窗'))
   expect(onSwitchPlacement).toHaveBeenCalledWith('panel')
 
-  // Custom working phrase appears instead of static "在想怎么回答…"
-  updatePhrasePrefs({ style: 'custom', customPhrases: ['波西米亚正在精修右侧看板…'], mixWithBuiltin: false })
-
   const field = await screen.findByLabelText('问波西米亚')
   await waitFor(() => expect(field).toBeEnabled())
   fireEvent.change(field, { target: { value: '帮我优化当前页面的服务说明' } })
   fireEvent.keyDown(field, { key: 'Enter' })
 
-  // Request includes rich page context; aura immediately enters inspecting phase; dynamic phrase renders
+  // Request includes rich page context; aura immediately enters inspecting phase; grounded initial status renders
   await waitFor(() => expect(bodies.length).toBe(1))
   expect((bodies[0].page as Record<string, string>)?.path).toBe('#/boards/home')
   expect(view.container.querySelector('.lm-ai-aura-host[data-phase="inspecting"]')).toBeTruthy()
-  expect(await screen.findByText('波西米亚正在精修右侧看板…')).toBeVisible()
-  expect(screen.queryByText('在想怎么回答…')).not.toBeInTheDocument()
+  expect(await screen.findByText('正在读取当前页面与监控上下文…')).toBeVisible()
+
+  // Live reasoning streams into the single-line thinking strip and expands cleanly on click
+  streamCtrl!.enqueue(
+    sseChunk('reasoning', { id: 'r-live', text: '**核对服务角色**\n正在检查 Worker 容器说明是否缺失。', state: 'running' }),
+  )
+  const thinkBtn = await screen.findByRole('button', { name: /核对服务角色/ })
+  expect(thinkBtn).toBeVisible()
+  fireEvent.click(thinkBtn)
+  expect(await screen.findByText('正在检查 Worker 容器说明是否缺失。')).toBeVisible()
 
   // Mutating tool + change SSE escalate aura to modifying phase
   streamCtrl!.enqueue(
@@ -1392,14 +1436,21 @@ it('supports right-dock mode, live page awareness updates, dynamic working phras
   )
   await waitFor(() => expect(view.container.querySelector('.lm-ai-aura-host[data-phase="modifying"]')).toBeTruthy())
   streamCtrl!.enqueue(
+    sseChunk('tool', { id: 't-edit', name: 'edit_monitor', label: '编辑服务', detail: 'Worker 容器', change: true, state: 'done' }),
+  )
+  streamCtrl!.enqueue(
     sseChunk('change', { id: 'c-1', label: '更新服务说明', subject: 'Worker 容器', href: '#/monitors/m2' }),
   )
+  // Streaming response shows grounded "正在输出回复…" and NEVER renders a duplicate orphan .ai-caret dot below text
   streamCtrl!.enqueue(sseChunk('text', { delta: '已帮你优化完成。' }))
+  expect(await screen.findByText('已帮你优化完成。')).toBeVisible()
+  expect(await screen.findByText('正在输出回复…')).toBeVisible()
+  expect(view.container.querySelector('.ai-caret')).toBeNull()
+
   streamCtrl!.enqueue(sseChunk('done', { ok: true }))
   streamCtrl!.close()
 
   // Stream finishes cleanly with completed emerald aura state
   await waitFor(() => expect(view.container.querySelector('.lm-ai-aura-host[data-phase="completed"]')).toBeTruthy())
-  expect(await screen.findByText('已帮你优化完成。')).toBeVisible()
   view.unmount()
 })
