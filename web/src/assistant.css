@@ -5719,6 +5719,8 @@ a.ai-w-row:hover {
   box-shadow: -6px 0 24px -18px rgb(20 20 19 / 18%);
   z-index: 42;
   overflow: hidden;
+  container-type: inline-size;
+  container-name: ai-dock;
   animation: ai-dock-in 0.24s var(--ease) both;
 }
 
@@ -5835,6 +5837,23 @@ a.ai-w-row:hover {
   transform-origin: bottom center;
 }
 
+@media (max-width: 1120px) {
+  .lm-app:not([data-side='rail']) > .ai-dock {
+    position: fixed;
+    top: calc(var(--vv-top, 0px) + var(--topbar-h, 50px));
+    right: 0;
+    bottom: auto;
+    left: auto;
+    width: min(440px, 100%);
+    height: calc(var(--vvh, 100dvh) - var(--topbar-h, 50px));
+    z-index: 60;
+    box-shadow: -14px 0 38px -10px rgb(20 20 19 / 28%);
+  }
+  .lm-app:not([data-side='rail']) > .ai-dock .ai-dock-rz {
+    display: none;
+  }
+}
+
 @media (max-width: 1080px) {
   .ai-dock {
     position: fixed;
@@ -5853,7 +5872,8 @@ a.ai-w-row:hover {
 }
 
 @media (max-width: 820px) {
-  .ai-dock {
+  .ai-dock,
+  .lm-app:not([data-side='rail']) > .ai-dock {
     left: 0;
     right: 0;
     width: auto;
@@ -7225,6 +7245,566 @@ a.ai-change:hover {
   text-wrap: balance;
 }
 
+/* ---------- U49: Studio Tactile Control Deck & Frosted Selector Popovers ---------- */
+.ai-compose-foot {
+  padding: 7px 10px 9px 10px;
+  gap: 8px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fill) 32%, transparent) 0%,
+    color-mix(in srgb, var(--fill) 52%, transparent) 100%
+  );
+  border-radius: 0 0 17px 17px;
+}
+:root[data-theme='dark'] .ai-compose-foot {
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 1.5%) 0%,
+    rgb(255 255 255 / 3.5%) 100%
+  );
+}
+
+.ai-dock-tools {
+  gap: 5px;
+}
+.ai-dock .ai-dock-tools {
+  gap: 5px;
+  padding: 3px 1px;
+}
+.ai-panel .ai-dock-tools {
+  gap: 4px;
+  padding: 3px 1px;
+}
+
+/* Unified sculpted glass capsule pills for Device / Model / Effort / Permission */
+.ai-dock-btn {
+  height: 29px;
+  padding: 0 9px 0 8px;
+  gap: 5px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--line-2) 78%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--card) 96%, #ffffff) 0%,
+    color-mix(in srgb, var(--fill) 56%, var(--card)) 100%
+  );
+  color: var(--t2);
+  font: 500 12px/1 var(--sans);
+  letter-spacing: -0.005em;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 78%),
+    0 1px 2px rgb(20 20 19 / 5%);
+  transition:
+    transform 0.14s var(--ease),
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.14s ease,
+    box-shadow 0.18s ease;
+}
+:root[data-theme='dark'] .ai-dock-btn {
+  border-color: rgb(255 255 255 / 11%);
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 7%) 0%,
+    rgb(255 255 255 / 3%) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 1px 3px rgb(0 0 0 / 28%);
+}
+.ai-dock-btn:hover {
+  transform: translateY(-0.5px);
+  border-color: color-mix(in srgb, var(--t3) 42%, var(--line-2));
+  background: linear-gradient(
+    180deg,
+    var(--card) 0%,
+    color-mix(in srgb, var(--fill) 78%, var(--card)) 100%
+  );
+  color: var(--t1);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 85%),
+    0 3px 8px -4px rgb(20 20 19 / 16%);
+}
+:root[data-theme='dark'] .ai-dock-btn:hover {
+  border-color: rgb(255 255 255 / 20%);
+  background: linear-gradient(
+    180deg,
+    rgb(255 255 255 / 11%) 0%,
+    rgb(255 255 255 / 6%) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 12%),
+    0 4px 12px -4px rgb(0 0 0 / 48%);
+}
+.ai-dock-btn:active {
+  transform: scale(0.975);
+}
+.ai-dock-btn[aria-expanded='true'] {
+  transform: translateY(0);
+  border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  color: var(--t1);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 50%),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:root[data-theme='dark'] .ai-dock-btn[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--accent) 16%, var(--raised));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 10%),
+    0 0 0 2.5px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+
+.ai-dock-btn > svg {
+  opacity: 0.9;
+}
+.ai-dock-btn .ai-dock-chev {
+  width: 9px;
+  height: 9px;
+  opacity: 0.45 !important;
+  margin-left: -1px;
+}
+.ai-dock-btn:hover .ai-dock-chev,
+.ai-dock-btn[aria-expanded='true'] .ai-dock-chev {
+  opacity: 0.85 !important;
+}
+
+/* Keep dock pills full Studio scale whenever dock is >= 435px; compact gracefully when narrow */
+.ai-dock .ai-compose-foot {
+  padding: 7px 10px 9px 10px;
+  gap: 6px;
+}
+.ai-dock .ai-dock-btn {
+  height: 29px;
+  padding: 0 9px 0 8px;
+  font: 500 12px/1 var(--sans);
+  gap: 5px;
+  max-width: 172px;
+}
+@container ai-dock (max-width: 430px) {
+  .ai-dock .ai-compose-foot {
+    padding: 6px 8px 8px 8px;
+    gap: 4px;
+  }
+  .ai-dock .ai-dock-tools {
+    gap: 4px;
+  }
+  .ai-dock .ai-dock-btn {
+    height: 27px;
+    padding: 0 7px 0 6px;
+    font-size: 11.5px;
+    gap: 4px;
+    max-width: 130px;
+  }
+}
+
+/* 1. Device pill */
+.ai-dock-device .ai-ctrl-dot.is-up {
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--green) 22%, transparent);
+}
+.ai-dock-device.is-remote {
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 12%, var(--card)) 0%,
+    color-mix(in srgb, var(--accent) 7%, var(--card)) 100%
+  );
+  color: var(--accent);
+}
+
+/* 2. Hero Model pill */
+.ai-dock-model {
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line-2));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 8%, var(--card)) 0%,
+    var(--card) 58%,
+    color-mix(in srgb, var(--fill) 65%, var(--card)) 100%
+  );
+  color: var(--t1);
+}
+:root[data-theme='dark'] .ai-dock-model {
+  border-color: color-mix(in srgb, var(--accent) 34%, rgb(255 255 255 / 10%));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 16%, rgb(255 255 255 / 4%)) 0%,
+    rgb(255 255 255 / 5%) 100%
+  );
+}
+.ai-dock-model:hover {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--line-2));
+}
+.ai-dock-model-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.ai-model-spark {
+  flex: none;
+  color: var(--accent);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 34%, transparent));
+  transition: transform 0.22s var(--spring);
+}
+.ai-dock-model:hover .ai-model-spark,
+.ai-dock-model[aria-expanded='true'] .ai-model-spark {
+  transform: rotate(18deg) scale(1.08);
+}
+
+/* 3. Thinking / Reasoning Effort pill + Color-coded Energy Meter */
+.ai-effort-meter {
+  flex: none;
+  color: var(--t3);
+  transition: color 0.16s ease, filter 0.16s ease;
+}
+.ai-effort-meter.is-tier-auto {
+  color: color-mix(in srgb, var(--accent) 48%, var(--t2));
+}
+.ai-effort-meter.is-tier-low {
+  color: #0284c7;
+}
+:root[data-theme='dark'] .ai-effort-meter.is-tier-low {
+  color: #38bdf8;
+}
+.ai-effort-meter.is-tier-mid {
+  color: #4f46e5;
+}
+:root[data-theme='dark'] .ai-effort-meter.is-tier-mid {
+  color: #818cf8;
+}
+.ai-effort-meter.is-tier-high {
+  color: #d97706;
+}
+:root[data-theme='dark'] .ai-effort-meter.is-tier-high {
+  color: #fbbf24;
+}
+.ai-effort-meter.is-tier-max {
+  color: var(--accent);
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--accent) 42%, transparent));
+}
+
+.ai-dock-effort[data-tier='low'].is-tuned {
+  border-color: color-mix(in srgb, #0ea5e9 34%, transparent);
+  background: color-mix(in srgb, #0ea5e9 9%, var(--card));
+  color: #0369a1;
+}
+:root[data-theme='dark'] .ai-dock-effort[data-tier='low'].is-tuned {
+  background: color-mix(in srgb, #38bdf8 13%, rgb(255 255 255 / 4%));
+  color: #7dd3fc;
+}
+.ai-dock-effort[data-tier='mid'].is-tuned {
+  border-color: color-mix(in srgb, #6366f1 34%, transparent);
+  background: color-mix(in srgb, #6366f1 9%, var(--card));
+  color: #4338ca;
+}
+:root[data-theme='dark'] .ai-dock-effort[data-tier='mid'].is-tuned {
+  background: color-mix(in srgb, #818cf8 14%, rgb(255 255 255 / 4%));
+  color: #c7d2fe;
+}
+.ai-dock-effort[data-tier='high'].is-tuned {
+  border-color: color-mix(in srgb, #f59e0b 38%, transparent);
+  background: color-mix(in srgb, #f59e0b 10%, var(--card));
+  color: #b45309;
+}
+:root[data-theme='dark'] .ai-dock-effort[data-tier='high'].is-tuned {
+  background: color-mix(in srgb, #fbbf24 14%, rgb(255 255 255 / 4%));
+  color: #fde68a;
+}
+.ai-dock-effort[data-tier='max'].is-tuned {
+  border-color: color-mix(in srgb, var(--accent) 44%, transparent);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 14%, var(--card)) 0%,
+    color-mix(in srgb, #f59e0b 10%, var(--card)) 100%
+  );
+  color: var(--accent);
+}
+:root[data-theme='dark'] .ai-dock-effort[data-tier='max'].is-tuned {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 22%, rgb(255 255 255 / 4%)) 0%,
+    color-mix(in srgb, #f59e0b 12%, rgb(255 255 255 / 3%)) 100%
+  );
+  color: #fdba8c;
+}
+
+/* 4. Harmonized Permission / Sandbox glass pills */
+.ai-dock-sandbox.is-sky > svg:first-child {
+  color: #0284c7;
+}
+:root[data-theme='dark'] .ai-dock-sandbox.is-sky > svg:first-child {
+  color: #7cc0ff;
+}
+.ai-dock-sandbox.is-mint > svg:first-child {
+  color: var(--green);
+}
+.ai-dock-sandbox.is-amber {
+  border-color: color-mix(in srgb, var(--warn) 36%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--warn) 11%, var(--card)) 0%,
+    color-mix(in srgb, var(--warn) 6%, var(--card)) 100%
+  );
+  color: color-mix(in srgb, var(--warn) 88%, var(--t1));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 60%),
+    0 1px 2px rgb(20 20 19 / 5%);
+}
+:root[data-theme='dark'] .ai-dock-sandbox.is-amber {
+  border-color: color-mix(in srgb, var(--warn) 38%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--warn) 18%, rgb(255 255 255 / 4%)) 0%,
+    color-mix(in srgb, var(--warn) 11%, rgb(255 255 255 / 2%)) 100%
+  );
+  color: #fcd34d;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 1px 3px rgb(0 0 0 / 28%);
+}
+.ai-dock-sandbox.is-amber:hover,
+.ai-dock-sandbox.is-amber[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--warn) 54%, transparent);
+  background: color-mix(in srgb, var(--warn) 16%, var(--card));
+}
+:root[data-theme='dark'] .ai-dock-sandbox.is-amber:hover,
+:root[data-theme='dark'] .ai-dock-sandbox.is-amber[aria-expanded='true'] {
+  background: color-mix(in srgb, var(--warn) 22%, var(--raised));
+}
+
+/* 5. Tactile Keycap Slash button */
+.ai-dock-slash {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 9px;
+  margin-left: 1px;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 72%),
+    inset 0 -1.5px 0 color-mix(in srgb, var(--line-2) 85%, transparent),
+    0 1px 2px rgb(20 20 19 / 5%);
+}
+:root[data-theme='dark'] .ai-dock-slash {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    inset 0 -1.5px 0 rgb(0 0 0 / 45%),
+    0 1px 3px rgb(0 0 0 / 32%);
+}
+.ai-dock-slash-k {
+  font: 700 12px/1 var(--mono) !important;
+  color: var(--t2);
+}
+
+/* 6. Sleek Circular Send / Stop Orb */
+.ai-compose-foot .ai-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+}
+.ai-compose-foot .ai-send:disabled {
+  border: 1px solid color-mix(in srgb, var(--line-2) 72%, transparent);
+  background: color-mix(in srgb, var(--fill) 70%, var(--card));
+  color: var(--t4);
+  opacity: 0.78;
+}
+
+/* 7. Studio Popovers (Model / Effort / Device / Sandbox) */
+.ai-pop-menu {
+  padding: 7px;
+  border-radius: 17px;
+  border-color: color-mix(in srgb, var(--line-2) 92%, transparent);
+  background: color-mix(in srgb, var(--elev) 97%, transparent);
+  backdrop-filter: blur(24px) saturate(1.45);
+  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 78%),
+    0 22px 54px -14px rgb(20 20 19 / 26%),
+    0 4px 16px -4px rgb(20 20 19 / 10%);
+}
+:root[data-theme='dark'] .ai-pop-menu {
+  background: color-mix(in srgb, var(--raised) 97%, transparent);
+  border-color: rgb(255 255 255 / 13%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 24px 60px -12px rgb(0 0 0 / 80%),
+    0 4px 16px -4px rgb(0 0 0 / 50%);
+}
+.ai-pop-list {
+  max-height: min(388px, calc(var(--vvh, 100dvh) - 180px));
+}
+.ai-pop-opt-effort {
+  padding: 6.5px 10px;
+}
+
+.ai-pop-head {
+  padding: 6px 9px 8px;
+  margin-bottom: 5px;
+}
+.ai-pop-head-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ai-pop-head small {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fill) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  color: var(--t3);
+  font: 600 10px/1.2 var(--mono);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.ai-pop-search {
+  position: relative;
+  padding: 2px 3px 7px;
+}
+.ai-pop-search-ic {
+  position: absolute;
+  left: 13px;
+  top: 50%;
+  transform: translateY(calc(-50% - 2.5px));
+  color: var(--t4);
+  pointer-events: none;
+}
+.ai-pop-search input {
+  padding-left: 30px;
+  border-radius: 10px;
+}
+
+.ai-pop-opt {
+  padding: 8px 10px;
+  border-radius: 12px;
+  gap: 10px;
+}
+.ai-pop-opt:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fill) 88%, transparent);
+}
+.ai-pop-opt[aria-pressed='true'] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 12%, var(--card)) 0%,
+    color-mix(in srgb, var(--accent) 5%, var(--card)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 45%),
+    0 4px 12px -8px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+:root[data-theme='dark'] .ai-pop-opt[aria-pressed='true'] {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 20%, rgb(255 255 255 / 3%)) 0%,
+    color-mix(in srgb, var(--accent) 8%, rgb(255 255 255 / 2%)) 100%
+  );
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%);
+}
+
+.ai-pop-ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--line) 68%, transparent);
+  background: color-mix(in srgb, var(--fill) 80%, var(--card));
+}
+.ai-pop-ic.is-model {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 12%, var(--card)) 0%,
+    color-mix(in srgb, var(--fill) 78%, var(--card)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.ai-pop-ic.is-model.is-auto {
+  background: color-mix(in srgb, var(--fill) 86%, var(--card));
+  border-color: color-mix(in srgb, var(--line) 76%, transparent);
+}
+.ai-pop-ic.is-effort.is-tier-low {
+  background: color-mix(in srgb, #0ea5e9 11%, var(--card));
+  border-color: color-mix(in srgb, #0ea5e9 24%, transparent);
+}
+.ai-pop-ic.is-effort.is-tier-mid {
+  background: color-mix(in srgb, #6366f1 11%, var(--card));
+  border-color: color-mix(in srgb, #6366f1 24%, transparent);
+}
+.ai-pop-ic.is-effort.is-tier-high {
+  background: color-mix(in srgb, #f59e0b 12%, var(--card));
+  border-color: color-mix(in srgb, #f59e0b 26%, transparent);
+}
+.ai-pop-ic.is-effort.is-tier-max {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 16%, var(--card)) 0%,
+    color-mix(in srgb, #f59e0b 12%, var(--card)) 100%
+  );
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+/* Visual depth intensity gauge inside Reasoning Effort popover rows */
+.ai-pop-gauge {
+  display: block;
+  width: 100%;
+  height: 3px;
+  margin-top: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--line-2) 68%, transparent);
+  overflow: hidden;
+}
+.ai-pop-gauge > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: color-mix(in srgb, var(--accent) 52%, var(--t3));
+  transition: width 0.22s var(--ease);
+}
+.ai-pop-gauge.is-tier-low > i {
+  background: linear-gradient(90deg, #38bdf8, #0ea5e9);
+}
+.ai-pop-gauge.is-tier-mid > i {
+  background: linear-gradient(90deg, #818cf8, #6366f1);
+}
+.ai-pop-gauge.is-tier-high > i {
+  background: linear-gradient(90deg, #fbbf24, #d97706);
+}
+.ai-pop-gauge.is-tier-max > i {
+  background: linear-gradient(90deg, #f59e0b 0%, var(--accent) 65%, #e11d48 100%);
+}
+
+/* Filled accent check orb on selected options */
+.ai-pop-check-pill {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #ffffff;
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--accent) 55%, transparent);
+}
+
+@media (max-width: 640px) {
+  .ai-dock-btn,
+  .ai-dock .ai-dock-btn {
+    height: 30px;
+    padding: 0 8px 0 7px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .ai-dock-btn.ai-dock-model,
+  .ai-dock .ai-dock-btn.ai-dock-model {
+    max-width: 124px;
+  }
+  .ai-dock-btn .ai-dock-chev {
+    display: none;
+  }
+}
+
 @media (max-width: 820px), (hover: none) and (pointer: coarse) {
   .ai-compose textarea,
   .ai-compose-body textarea,
@@ -7238,6 +7818,9 @@ a.ai-change:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .ai-dock-rz::before,
+  .ai-dock-btn,
+  .ai-model-spark,
+  .ai-pop-gauge > i,
   .ai-starters button,
   .ai-st-go,
   .ai-plan-prog > i,

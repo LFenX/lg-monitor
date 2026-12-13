@@ -694,13 +694,21 @@ details[open] > summary::before {
 
 .lm-head {
   align-items: flex-start;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 12px 20px;
   margin-bottom: 18px;
+}
+
+.lm-head > div:first-child {
+  flex: 1 1 260px;
+  min-width: 0;
 }
 
 .lm-title {
   font-size: 28px;
   line-height: 1.2;
+  word-break: normal;
+  overflow-wrap: break-word;
 }
 
 .lm-lead {
@@ -717,8 +725,8 @@ details[open] > summary::before {
 }
 
 .lm-head .lm-actions {
-  flex: none;
-  flex-wrap: nowrap;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 2px;
 }
@@ -731,11 +739,16 @@ details[open] > summary::before {
 
 .lm-stat {
   padding: 11px 16px;
+  min-width: 0;
 }
 
 .lm-stat dt {
   font-size: 12px;
   gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .lm-stat dd {
@@ -1532,23 +1545,44 @@ details[open] > summary::before {
 }
 
 .lm-app {
+  --side-col-w: 258px;
   display: grid;
-  grid-template-columns: 258px minmax(0, 1fr);
+  grid-template-columns: var(--side-col-w) minmax(0, 1fr);
   grid-template-rows: var(--topbar-h) minmax(0, 1fr);
   min-height: 100vh;
   min-height: 100dvh;
+  overflow-x: clip;
 }
 
 .lm-app[data-side='rail'] {
-  grid-template-columns: 60px minmax(0, 1fr);
+  --side-col-w: 60px;
+  grid-template-columns: var(--side-col-w) minmax(0, 1fr);
 }
 
+/* Always reserve at least 520px for the middle column so widening the Bohemia dock never crushes boards. */
 .lm-app[data-bohemia='dock'] {
-  grid-template-columns: 258px minmax(0, 1fr) var(--bohemia-dock-w, 420px);
+  --bohemia-dock-effective: clamp(
+    340px,
+    var(--bohemia-dock-w, 420px),
+    max(340px, calc(100% - var(--side-col-w) - 520px))
+  );
+  grid-template-columns: var(--side-col-w) minmax(0, 1fr) var(--bohemia-dock-effective);
 }
 
 .lm-app[data-side='rail'][data-bohemia='dock'] {
-  grid-template-columns: 60px minmax(0, 1fr) var(--bohemia-dock-w, 420px);
+  --side-col-w: 60px;
+  --bohemia-dock-effective: clamp(
+    340px,
+    var(--bohemia-dock-w, 420px),
+    max(340px, calc(100% - var(--side-col-w) - 520px))
+  );
+  grid-template-columns: var(--side-col-w) minmax(0, 1fr) var(--bohemia-dock-effective);
+}
+
+/* Enable inline-size container queries so narrow middle columns (e.g. with Bohemia dock open) stay crisp. */
+.lm-main {
+  container-type: inline-size;
+  container-name: lm-main;
 }
 
 .lm-menubar {
@@ -2604,12 +2638,154 @@ details[open] > summary::before {
   animation: lm-ai-touched-pulse 2.2s var(--ease) both;
 }
 
+@media (max-width: 1120px) {
+  .lm-app:not([data-side='rail'])[data-bohemia='dock'] {
+    grid-template-columns: var(--side-col-w) minmax(0, 1fr);
+  }
+}
+
 @media (max-width: 1080px) {
   .lm-app[data-bohemia='dock'] {
-    grid-template-columns: 258px minmax(0, 1fr);
+    grid-template-columns: var(--side-col-w) minmax(0, 1fr);
   }
   .lm-app[data-side='rail'][data-bohemia='dock'] {
-    grid-template-columns: 60px minmax(0, 1fr);
+    grid-template-columns: var(--side-col-w) minmax(0, 1fr);
+  }
+}
+
+/* Container-responsive main column: adapts cleanly when Bohemia dock narrows .lm-main on desktop. */
+@container lm-main (max-width: 860px) {
+  .lm-page,
+  .lm-legacy {
+    padding: 22px 22px 64px;
+  }
+  .lm-banners {
+    padding: 10px 22px 0;
+  }
+  .lm-view-seg button span {
+    display: none;
+  }
+  .lm-view-seg button {
+    padding: 0 8px;
+  }
+  .lm-row {
+    grid-template-columns: 22px 60px minmax(140px, 1fr) minmax(80px, 0.65fr);
+    gap: 10px;
+    padding: 11px 14px;
+  }
+  .lm-row .lm-latency {
+    display: none;
+  }
+}
+
+@container lm-main (max-width: 700px) {
+  .lm-page,
+  .lm-legacy {
+    padding: 18px 18px 56px;
+  }
+  .lm-banners {
+    padding: 10px 18px 0;
+  }
+  .lm-head,
+  .lm-svc-head {
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .lm-title {
+    font-size: 24px;
+  }
+  .lm-head .lm-actions {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  .lm-stats {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .lm-stat {
+    padding: 10px 12px;
+    border-left: 1px solid var(--line);
+    border-top: 0;
+  }
+  .lm-stat:nth-child(3n + 1) {
+    border-left: 0;
+  }
+  .lm-stat:nth-child(n + 4) {
+    border-top: 1px solid var(--line);
+  }
+  .lm-stat:nth-child(5):last-child {
+    grid-column: span 2;
+  }
+  .lm-stat dd {
+    font-size: 20px;
+  }
+  .lm-btool-right {
+    flex-wrap: wrap;
+  }
+  .lm-two,
+  .lm-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@container lm-main (max-width: 540px) {
+  .lm-page,
+  .lm-legacy {
+    padding: 16px 14px 56px;
+  }
+  .lm-banners {
+    padding: 10px 14px 0;
+  }
+  .lm-row {
+    --tree-reach: -64px;
+    grid-template-columns: 20px 56px minmax(0, 1fr);
+    padding-left: 10px;
+    padding-right: 12px;
+    row-gap: 8px;
+  }
+  .lm-row-head {
+    flex-wrap: wrap;
+  }
+  .lm-row .lm-beats {
+    grid-column: 2 / -1;
+    justify-content: flex-start;
+  }
+  .lm-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .lm-btool-views {
+    width: 100%;
+  }
+  .lm-btool-right {
+    width: 100%;
+    margin-left: 0;
+  }
+  .lm-btool-search {
+    flex: 1 1 140px;
+  }
+  .lm-btool .lm-btool-search input[type='search'].lm-input,
+  .lm-btool .lm-btool-search input[type='search'].lm-input:focus {
+    width: 100%;
+  }
+}
+
+@container lm-main (max-width: 450px) {
+  .lm-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lm-stat:nth-child(n) {
+    border-left: 1px solid var(--line);
+    border-top: 1px solid var(--line);
+  }
+  .lm-stat:nth-child(odd) {
+    border-left: 0;
+  }
+  .lm-stat:nth-child(-n + 2) {
+    border-top: 0;
+  }
+  .lm-stat:nth-child(5):last-child,
+  .lm-stat:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 }
 
@@ -2808,7 +2984,9 @@ details[open] > summary::before {
   .lm-app,
   .lm-app[data-side='rail'],
   .lm-app[data-bohemia='dock'],
+  .lm-app:not([data-side='rail'])[data-bohemia='dock'],
   .lm-app[data-side='rail'][data-bohemia='dock'] {
+    --side-col-w: 0px;
     grid-template-columns: 1fr;
     grid-template-rows: var(--topbar-h) minmax(0, 1fr);
     overflow-x: clip;

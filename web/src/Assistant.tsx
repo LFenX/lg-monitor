@@ -156,9 +156,21 @@ const SANDBOX_OPTIONS: {
   },
 ]
 
+type EffortTier = 'auto' | 'low' | 'mid' | 'high' | 'max'
+
 const EFFORT_META: Record<
   string,
-  { zh: string; en: string; shortZh: string; shortEn: string; hintZh: string; hintEn: string; level: number }
+  {
+    zh: string
+    en: string
+    shortZh: string
+    shortEn: string
+    hintZh: string
+    hintEn: string
+    level: number
+    tier: EffortTier
+    fillPct: number
+  }
 > = {
   '': {
     zh: '默认',
@@ -168,6 +180,8 @@ const EFFORT_META: Record<
     hintZh: '跟随模型推荐的推理深度',
     hintEn: 'Follow the model default depth',
     level: 0,
+    tier: 'auto',
+    fillPct: 48,
   },
   minimal: {
     zh: '极简',
@@ -177,6 +191,8 @@ const EFFORT_META: Record<
     hintZh: '几乎零思考，秒级直接回复',
     hintEn: 'Instant replies with minimal thought',
     level: 1,
+    tier: 'low',
+    fillPct: 18,
   },
   low: {
     zh: '低 · 快速',
@@ -186,6 +202,8 @@ const EFFORT_META: Record<
     hintZh: '快速响应，适合轻量查询',
     hintEn: 'Fast responses for simple lookups',
     level: 1,
+    tier: 'low',
+    fillPct: 34,
   },
   medium: {
     zh: '中 · 均衡',
@@ -195,6 +213,8 @@ const EFFORT_META: Record<
     hintZh: '兼顾速度与准确度，日常首选',
     hintEn: 'Balanced speed and accuracy',
     level: 2,
+    tier: 'mid',
+    fillPct: 58,
   },
   high: {
     zh: '高 · 深度',
@@ -204,6 +224,8 @@ const EFFORT_META: Record<
     hintZh: '多步根因诊断与代码级排查',
     hintEn: 'Deep multi-step diagnosis',
     level: 3,
+    tier: 'high',
+    fillPct: 82,
   },
   xhigh: {
     zh: '极高 · 详查',
@@ -213,6 +235,8 @@ const EFFORT_META: Record<
     hintZh: '复杂跨服务异常深度分析',
     hintEn: 'Thorough cross-service root-cause analysis',
     level: 4,
+    tier: 'max',
+    fillPct: 100,
   },
   max: {
     zh: '满档 · Max',
@@ -222,6 +246,8 @@ const EFFORT_META: Record<
     hintZh: '最大推理预算，攻克棘手故障',
     hintEn: 'Maximum reasoning budget',
     level: 4,
+    tier: 'max',
+    fillPct: 100,
   },
   ultra: {
     zh: '极致 · Ultra',
@@ -231,6 +257,8 @@ const EFFORT_META: Record<
     hintZh: '超高深度连续推理',
     hintEn: 'Ultra-deep sustained reasoning',
     level: 4,
+    tier: 'max',
+    fillPct: 100,
   },
   persistent: {
     zh: '持久 · Persistent',
@@ -240,6 +268,8 @@ const EFFORT_META: Record<
     hintZh: '持续深度思考直到彻底验证',
     hintEn: 'Persistent verification until resolved',
     level: 4,
+    tier: 'max',
+    fillPct: 100,
   },
 }
 
@@ -254,41 +284,112 @@ function effortMeta(effort: string) {
       hintZh: '自定义推理强度档位',
       hintEn: 'Custom reasoning effort tier',
       level: 3,
+      tier: 'high' as EffortTier,
+      fillPct: 78,
     }
   )
 }
 
-/* Crisp 4-bar ascending signal-intensity icon for Reasoning Effort (Codex / Cursor inspired). */
-function EffortMeter({ effort, size = 13 }: { effort: string; size?: number }) {
-  const level = effortMeta(effort).level
+/* Precision multi-tier energy meter icon for Reasoning Effort. */
+function EffortMeter({ effort, size = 14 }: { effort: string; size?: number }) {
+  const meta = effortMeta(effort)
+  const level = meta.level
   const activeCount = level === 0 ? 2 : level
   const isAuto = level === 0
   return (
     <svg
-      className={`ai-effort-meter${level >= 4 ? ' is-max' : isAuto ? ' is-auto' : ''}`}
+      className={`ai-effort-meter is-tier-${meta.tier}${level >= 4 ? ' is-max' : isAuto ? ' is-auto' : ''}`}
+      data-tier={meta.tier}
       width={size}
       height={size}
-      viewBox="0 0 14 14"
+      viewBox="0 0 16 16"
       fill="none"
       aria-hidden="true"
     >
       {[
-        { x: 1.5, y: 8.5, h: 4 },
-        { x: 4.5, y: 6.5, h: 6 },
-        { x: 7.5, y: 4.2, h: 8.3 },
-        { x: 10.5, y: 2, h: 10.5 },
-      ].map((bar, idx) => (
-        <rect
-          key={idx}
-          x={bar.x}
-          y={bar.y}
-          width="2"
-          height={bar.h}
-          rx="1"
-          fill="currentColor"
-          opacity={isAuto ? 0.45 : idx < activeCount ? 0.95 : 0.22}
+        { x: 1.5, y: 10, h: 4.5 },
+        { x: 5.1, y: 7.6, h: 6.9 },
+        { x: 8.7, y: 5.1, h: 9.4 },
+        { x: 12.3, y: 2.5, h: 12 },
+      ].map((bar, idx) => {
+        const on = isAuto ? idx < 2 : idx < activeCount
+        return (
+          <rect
+            key={idx}
+            x={bar.x}
+            y={bar.y}
+            width="2.4"
+            height={bar.h}
+            rx="1.2"
+            className={on ? 'ai-em-bar is-on' : 'ai-em-bar is-off'}
+            fill="currentColor"
+            opacity={on ? (isAuto ? 0.72 : 1) : 0.2}
+          />
+        )
+      })}
+      {meta.tier === 'max' && <circle cx="13.5" cy="1.3" r="1" fill="currentColor" className="ai-em-spark" />}
+    </svg>
+  )
+}
+
+/* Crisp faceted dual-star core emblem for the Codex model switcher. */
+function ModelSparkIcon({ size = 13 }: { size?: number }) {
+  return (
+    <svg
+      className="ai-model-spark"
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M7.2 1.8c.28-.72 1.32-.72 1.6 0l1.12 2.94a2.4 2.4 0 0 0 1.34 1.34l2.94 1.12c.72.28.72 1.32 0 1.6l-2.94 1.12a2.4 2.4 0 0 0-1.34 1.34L8.8 14.2c-.28.72-1.32.72-1.6 0l-1.12-2.94a2.4 2.4 0 0 0-1.34-1.34L1.8 8.8c-.72-.28-.72-1.32 0-1.6l2.94-1.12a2.4 2.4 0 0 0 1.34-1.34L7.2 1.8Z"
+        fill="currentColor"
+      />
+      <circle cx="13.2" cy="2.8" r="1.15" fill="currentColor" opacity="0.58" />
+    </svg>
+  )
+}
+
+/* Distinct security-level glyph for Read-only / Workspace / Full access. */
+function SandboxGlyph({ mode, size = 12 }: { mode: 'read-only' | 'workspace-write' | 'danger-full-access'; size?: number }) {
+  if (mode === 'read-only') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M8 1.8 3 3.9v3.7c0 3.25 2.13 5.75 5 6.6 2.87-.85 5-3.35 5-6.6V3.9L8 1.8Z"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinejoin="round"
         />
-      ))}
+        <rect x="6" y="7.2" width="4" height="3.1" rx="0.9" fill="currentColor" />
+        <path d="M6.85 7.2V6.3a1.15 1.15 0 0 1 2.3 0v.9" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+      </svg>
+    )
+  }
+  if (mode === 'danger-full-access') {
+    return (
+      <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <path
+          d="M9.15 1.75 3.6 8.85h4.15l-.9 5.4 5.55-7.1H8.25l.9-5.4Z"
+          fill="currentColor"
+          stroke="currentColor"
+          strokeWidth="0.7"
+          strokeLinejoin="round"
+        />
+      </svg>
+    )
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path
+        d="M8 1.8 3 3.9v3.7c0 3.25 2.13 5.75 5 6.6 2.87-.85 5-3.35 5-6.6V3.9L8 1.8Z"
+        stroke="currentColor"
+        strokeWidth="1.45"
+        strokeLinejoin="round"
+      />
+      <path d="M5.75 8.1 7.3 9.65 10.45 6.35" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -1261,14 +1362,19 @@ export function Assistant({
       dockDragCleanupRef.current?.()
       event.preventDefault()
       const startX = event.clientX
-      const startW = dockWidth
+      const dockEl = event.currentTarget.parentElement
+      const startW = Math.round(dockEl?.getBoundingClientRect().width || dockWidth)
+      const sideEl = document.querySelector<HTMLElement>('.lm-side')
+      const sideW = sideEl ? Math.round(sideEl.getBoundingClientRect().width) : 258
       setDockDragging(true)
       const prevSelect = document.body.style.userSelect
       const prevCursor = document.body.style.cursor
       document.body.style.userSelect = 'none'
       document.body.style.cursor = 'ew-resize'
       const onMove = (moveEvent: PointerEvent) => {
-        const nextW = Math.max(340, Math.min(680, Math.round(startW + (startX - moveEvent.clientX))))
+        const vw = document.documentElement.clientWidth || window.innerWidth
+        const maxW = Math.max(340, Math.min(680, Math.floor(vw - sideW - 520)))
+        const nextW = Math.max(340, Math.min(maxW, Math.round(startW + (startX - moveEvent.clientX))))
         onResizeDock(nextW)
       }
       const cleanup = () => {
@@ -1806,7 +1912,11 @@ export function Assistant({
                                     </span>
                                     <span className="ai-pop-sub">{stateText}</span>
                                   </span>
-                                  {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                  {selected && (
+                                    <span className="ai-pop-check-pill" aria-hidden="true">
+                                      <Glyph name="check" size={11} />
+                                    </span>
+                                  )}
                                 </button>
                               )
                             })}
@@ -1829,18 +1939,24 @@ export function Assistant({
                           title={en ? 'Choose Codex model' : '选择 Codex 模型'}
                           onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
                         >
-                          <Glyph name="sparkle" size={12} />
-                          <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
+                          <ModelSparkIcon size={13} />
+                          <span className="ai-dock-model-name">
+                            {activeModel || (en ? 'Codex default' : 'Codex 默认')}
+                          </span>
                           <Glyph name="chevron" size={10} className="ai-dock-chev" />
                         </button>
                         {openMenu === 'model' && (
                           <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={en ? 'Codex Model' : '选择 Codex 模型'}>
                             <div className="ai-pop-head">
-                              <b>{en ? 'Codex Model' : 'Codex 模型'}</b>
+                              <span className="ai-pop-head-l">
+                                <ModelSparkIcon size={12} />
+                                <b>{en ? 'Codex Model' : 'Codex 模型'}</b>
+                              </span>
                               <small>{catalog.length || 1}</small>
                             </div>
                             {catalog.length >= 5 && (
                               <div className="ai-pop-search">
+                                <Glyph name="search" size={12} className="ai-pop-search-ic" />
                                 <input
                                   type="search"
                                   value={modelQuery}
@@ -1862,15 +1978,23 @@ export function Assistant({
                                     setOpenMenu('')
                                   }}
                                 >
+                                  <span className="ai-pop-ic is-model is-auto" aria-hidden="true">
+                                    <ModelSparkIcon size={13} />
+                                  </span>
                                   <span className="ai-pop-copy">
                                     <span className="ai-pop-line">
                                       <b>{en ? 'Default' : '跟随默认'}</b>
+                                      <em className="ai-pop-tag">{en ? 'Auto' : '推荐'}</em>
                                     </span>
-                                    <span className="ai-pop-sub">
+                                    <span className="ai-pop-sub is-mono">
                                       {activeTarget?.model || status.value?.model || 'Codex default'}
                                     </span>
                                   </span>
-                                  {modelChoice === '' && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                  {modelChoice === '' && (
+                                    <span className="ai-pop-check-pill" aria-hidden="true">
+                                      <Glyph name="check" size={11} />
+                                    </span>
+                                  )}
                                 </button>
                               )}
                               {catalog
@@ -1895,6 +2019,9 @@ export function Assistant({
                                         setOpenMenu('')
                                       }}
                                     >
+                                      <span className="ai-pop-ic is-model" aria-hidden="true">
+                                        <ModelSparkIcon size={13} />
+                                      </span>
                                       <span className="ai-pop-copy">
                                         <span className="ai-pop-line">
                                           <b>{m.displayName || m.id}</b>
@@ -1904,7 +2031,11 @@ export function Assistant({
                                         </span>
                                         <span className="ai-pop-sub is-mono">{m.id}</span>
                                       </span>
-                                      {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                      {selected && (
+                                        <span className="ai-pop-check-pill" aria-hidden="true">
+                                          <Glyph name="check" size={11} />
+                                        </span>
+                                      )}
                                     </button>
                                   )
                                 })}
@@ -1917,6 +2048,7 @@ export function Assistant({
                         <button
                           type="button"
                           className={`ai-dock-btn ai-dock-effort${effortChoice ? ' is-tuned' : ''}`}
+                          data-tier={effortMeta(activeEffort).tier}
                           aria-expanded={openMenu === 'effort'}
                           aria-haspopup="dialog"
                           title={en ? 'Reasoning Effort' : '思考强度（Reasoning Effort）'}
@@ -1929,7 +2061,10 @@ export function Assistant({
                         {openMenu === 'effort' && (
                           <div className="ai-pop-menu ai-pop-effort" role="dialog" aria-label={en ? 'Reasoning Effort' : '选择思考强度'}>
                             <div className="ai-pop-head">
-                              <b>{en ? 'Reasoning Effort' : '思考强度'}</b>
+                              <span className="ai-pop-head-l">
+                                <EffortMeter effort={activeEffort} size={13} />
+                                <b>{en ? 'Reasoning Effort' : '思考强度'}</b>
+                              </span>
                               <small>{en ? 'Depth' : '深度'}</small>
                             </div>
                             <div className="ai-pop-list">
@@ -1940,15 +2075,16 @@ export function Assistant({
                                   <button
                                     key={eff || 'auto'}
                                     type="button"
-                                    className="ai-pop-opt"
+                                    className="ai-pop-opt ai-pop-opt-effort"
+                                    data-tier={meta.tier}
                                     aria-pressed={selected}
                                     onClick={() => {
                                       setAssistantEffortChoice(eff)
                                       setOpenMenu('')
                                     }}
                                   >
-                                    <span className="ai-pop-ic is-effort" aria-hidden="true">
-                                      <EffortMeter effort={eff} size={14} />
+                                    <span className={`ai-pop-ic is-effort is-tier-${meta.tier}`} aria-hidden="true">
+                                      <EffortMeter effort={eff} size={15} />
                                     </span>
                                     <span className="ai-pop-copy">
                                       <span className="ai-pop-line">
@@ -1956,8 +2092,15 @@ export function Assistant({
                                         {eff && <code className="ai-pop-code">{eff}</code>}
                                       </span>
                                       <span className="ai-pop-sub">{en ? meta.hintEn : meta.hintZh}</span>
+                                      <span className={`ai-pop-gauge is-tier-${meta.tier}`} aria-hidden="true">
+                                        <i style={{ width: `${meta.fillPct}%` }} />
+                                      </span>
                                     </span>
-                                    {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                    {selected && (
+                                      <span className="ai-pop-check-pill" aria-hidden="true">
+                                        <Glyph name="check" size={11} />
+                                      </span>
+                                    )}
                                   </button>
                                 )
                               })}
@@ -1977,14 +2120,17 @@ export function Assistant({
                           title={en ? `Execution permission: ${currentSandboxInfo.en}` : `执行权限：${currentSandboxInfo.zh}`}
                           onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
                         >
-                          <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={12} />
+                          <SandboxGlyph mode={activeSandbox} size={12} />
                           <span>{en ? currentSandboxInfo.shortEn : currentSandboxInfo.shortZh}</span>
                           <Glyph name="chevron" size={10} className="ai-dock-chev" />
                         </button>
                         {openMenu === 'sandbox' && (
                           <div className="ai-pop-menu ai-pop-sandbox" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
                             <div className="ai-pop-head">
-                              <b>{en ? 'Execution Permission' : '执行权限'}</b>
+                              <span className="ai-pop-head-l">
+                                <SandboxGlyph mode={activeSandbox} size={12} />
+                                <b>{en ? 'Execution Permission' : '执行权限'}</b>
+                              </span>
                               <small>Sandbox</small>
                             </div>
                             <div className="ai-pop-list">
@@ -2002,7 +2148,7 @@ export function Assistant({
                                     }}
                                   >
                                     <span className={`ai-pop-ic is-${opt.tone}`} aria-hidden="true">
-                                      <Glyph name={opt.id === 'read-only' ? 'lock' : 'terminal'} size={13} />
+                                      <SandboxGlyph mode={opt.id} size={14} />
                                     </span>
                                     <span className="ai-pop-copy">
                                       <span className="ai-pop-line">
@@ -2013,7 +2159,11 @@ export function Assistant({
                                       </span>
                                       <span className="ai-pop-sub">{en ? opt.hintEn : opt.hintZh}</span>
                                     </span>
-                                    {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                    {selected && (
+                                      <span className="ai-pop-check-pill" aria-hidden="true">
+                                        <Glyph name="check" size={11} />
+                                      </span>
+                                    )}
                                   </button>
                                 )
                               })}

@@ -1501,12 +1501,18 @@ it('renders U46 studio UI: Raycast slash palette, localized effort trigger, cont
   expect(dock.container.querySelector('.ai-head-sub')?.textContent).toBe('Codex v0.177.1')
 
   // Effort trigger displays localized Chinese short label ("中" for default medium -> "极高" for xhigh)
+  // and upgrades visual tier metadata + depth intensity gauges inside the frosted popover (U49)
   const effortTrigger = screen.getByTitle('思考强度（Reasoning Effort）')
   expect(effortTrigger.textContent).toContain('中')
+  expect(effortTrigger.getAttribute('data-tier')).toBe('mid')
+  expect(dock.container.querySelector('.ai-dock-model .ai-model-spark')).toBeTruthy()
   fireEvent.click(effortTrigger)
   const effortDlg = await screen.findByRole('dialog', { name: '选择思考强度' })
+  expect(effortDlg.querySelectorAll('.ai-pop-gauge').length).toBeGreaterThanOrEqual(4)
+  expect(effortDlg.querySelector('.ai-pop-check-pill')).toBeTruthy()
   fireEvent.click(within(effortDlg).getByRole('button', { name: /极高|xhigh/i }))
   expect(effortTrigger.textContent).toContain('极高')
+  expect(effortTrigger.getAttribute('data-tier')).toBe('max')
 
   // Typing "/" opens Raycast-style slash palette with header legend and all 6 commands including /add
   fireEvent.change(field, { target: { value: '/' } })
