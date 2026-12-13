@@ -81,6 +81,7 @@ test('hands off the same scoped metadata through copy and download, retries erro
   await expect(page.getByRole('alert')).toHaveCount(0)
   await page.evaluate(() => {
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined })
+    document.execCommand = () => false
   })
   await page.getByRole('button', { name: '复制给 Agent', exact: true }).click()
   await expect(page.getByRole('status').filter({ hasText: '复制不可用' })).toBeVisible()
