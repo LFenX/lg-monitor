@@ -787,3 +787,51 @@ func TestAssistantBlocksLANGuestFromRunningLocalCodex(t *testing.T) {
 		t.Fatalf("local Codex was invoked by a LAN guest: %d calls", len(rt.requests))
 	}
 }
+
+func TestAssistantToolStatsAndMetaUnwrap(t *testing.T) {
+	if got := summarizeToolStat("get_target_history", `{"probes":[1,2,3],"processes":[1,2,3,4,5,6]}`); got != "3 条探测" {
+		t.Fatalf("get_target_history probes stat = %q, want %q", got, "3 条探测")
+	}
+	if got := summarizeToolStat("get_target_history", `{"processes":[1,2,3,4,5,6]}`); got != "6 条采样" {
+		t.Fatalf("get_target_history process samples stat = %q, want %q", got, "6 条采样")
+	}
+	if got := assistantLabel("list_archives"); got != "看历史归档" {
+		t.Fatalf("list_archives label = %q, want 看历史归档", got)
+	}
+	if sub, _ := assistantSubject("get_target_history", map[string]any{"target": "worker-1"}, map[string]string{"worker-1": "Worker 容器"}, nil); sub != "Worker 容器" {
+		t.Fatalf("get_target_history subject = %q, want Worker 容器", sub)
+	}
+
+	// Verify lgmon_call unwraps directly to the inner tool so only ONE tool trace event is emitted.
+	f := newAPIFixture(t)
+	var emitted []string
+	turn := &assistantTurn{
+		backend: f.backend,
+		tools: []assistantTool{
+			{
+				name: "list_archives", label: assistantLabel("list_archives"), readOnly: true,
+				run: func(context.Context, *config.Config, map[string]any) (any, error) {
+					return map[string]any{"archives": []string{"2026-12-11", "2026-12-12"}}, nil
+				},
+			},
+			{
+				name: "lgmon_call", label: assistantLabel("lgmon_call"), readOnly: false, direct: true,
+			},
+		},
+		emit: func(event string, data any) error {
+			if event == "tool" {
+				if m, ok := data.(map[string]any); ok && m["state"] == "done" {
+					emitted = append(emitted, text(m, "id")+":"+text(m, "name")+":"+text(m, "stat"))
+				}
+			}
+			return nil
+		},
+	}
+	out, failed := turn.callByName(context.Background(), "call-77", "lgmon_call", json.RawMessage(`{"tool":"list_archives","arguments":{}}`))
+	if failed || !strings.Contains(out, "2026-12-11") {
+		t.Fatalf("unexpected lgmon_call result: failed=%v out=%s", failed, out)
+	}
+	if len(emitted) != 1 || emitted[0] != "call-77:list_archives:2 个归档" {
+		t.Fatalf("expected single unwrapped tool event, got %v", emitted)
+	}
+}

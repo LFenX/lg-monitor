@@ -332,6 +332,11 @@ var assistantLabels = map[string]string{
 	"revoke_share": "撤销分享", "preview_team_join": "检查邀请", "join_team": "加入团队", "list_joined_teams": "看加入的团队",
 	"change_team_address": "改团队地址", "leave_team": "退出团队", "list_joined_shares": "看收到的分享",
 	"get_joined_share": "看收到的分享", "get_joined_panel": "读收到的卡片", "open_page": "打开页面",
+	"list_archives": "看历史归档", "extract_archive": "提取历史归档", "get_storage": "看存储占用",
+	"get_job_day": "看任务日报", "list_job_days": "看任务记录",
+	"list_departments": "看部门列表", "create_department": "新建部门", "delete_department": "删除部门", "department_action": "调整部门",
+	"import_service_switch": "导入服务", "lan_remote_doc": "读他人服务文档", "lan_remote_monitor": "看他人服务",
+	"list_external_services": "看外部服务", "get_assistant": "看波西米亚状态", "configure_assistant": "调整波西米亚设置",
 }
 
 var assistantConsequences = map[string]string{
@@ -371,6 +376,14 @@ func assistantSubject(name string, input map[string]any, monitors, boards map[st
 		return firstOf(text(input, "title"), text(input, "kind")), ""
 	case name == "lgmon_call":
 		return text(input, "tool"), ""
+	case name == "get_target_history":
+		targetID := firstOf(text(input, "target"), text(input, "targetId"), id)
+		if targetID != "" {
+			return firstOf(monitors[targetID], targetID), ""
+		}
+		return "", ""
+	case name == "extract_archive":
+		return firstOf(text(input, "day"), text(input, "table"), text(input, "id")), ""
 	case strings.Contains(name, "monitor") || name == "get_monitor":
 		if id == "" {
 			return firstOf(text(input, "name"), ""), ""

@@ -337,8 +337,22 @@ function extractToolStat(output: string | undefined, name: string, en: boolean):
     }
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>
+      if (name === 'get_target_history') {
+        if (Array.isArray(obj.probes) && obj.probes.length > 0) {
+          return en ? `${obj.probes.length} probes` : `${obj.probes.length} 条探测`
+        }
+        if (Array.isArray(obj.status) && obj.status.length > 0) {
+          return en ? `${obj.status.length} states` : `${obj.status.length} 条状态`
+        }
+        if (Array.isArray(obj.processes)) {
+          return en ? `${obj.processes.length} samples` : `${obj.processes.length} 条采样`
+        }
+        return ''
+      }
       if (Array.isArray(obj.rows)) return en ? `${obj.rows.length} rows` : `${obj.rows.length} 行`
       if (Array.isArray(obj.items)) return en ? `${obj.items.length} items` : `${obj.items.length} 项`
+      if (Array.isArray(obj.archives)) return en ? `${obj.archives.length} archives` : `${obj.archives.length} 个归档`
+      if (Array.isArray(obj.tools)) return en ? `${obj.tools.length} tools` : `${obj.tools.length} 个工具`
       if (Array.isArray(obj.processes)) return en ? `${obj.processes.length} procs` : `${obj.processes.length} 个进程`
       if (Array.isArray(obj.collectors)) return en ? `${obj.collectors.length} hosts` : `${obj.collectors.length} 台采集器`
     }
@@ -793,6 +807,358 @@ function LiveTimer({ since }: { since: number }) {
   return <span className="ai-ca-timer">{(elapsed / 1000).toFixed(1)}s</span>
 }
 
+/* ---------- Step-Grouped Phase Organization (Codex / Antigravity style) ---------- */
+
+type ClusterEntry =
+  | { kind: 'item'; item: ReasoningItem | CommandItem | FileChangeItem | ToolItem }
+  | { kind: 'ask'; ask: Ask }
+
+type TimelineBlock =
+  | { kind: 'narrative'; id: string; text: string }
+  | { kind: 'plan'; id: string; item: PlanItem }
+  | { kind: 'cluster'; id: string; entries: ClusterEntry[] }
+
+type CoalescedEntry =
+  | { kind: 'single'; key: string; entry: ClusterEntry }
+  | { kind: 'tool_batch'; key: string; label: string; detail?: string; items: ToolItem[] }
+
+function isEntryRunning(entry: ClusterEntry): boolean {
+  if (entry.kind === 'ask') return false
+  return entry.item.state === 'running'
+}
+
+/* Strip redundant legacy lgmon_call wrapper rows when the real inner tool call follows right after. */
+function dedupeMetaToolWrappers(items: TimelineItem[]): TimelineItem[] {
+  return items.filter((item, idx) => {
+    if (item.kind !== 'tool' || item.name !== 'lgmon_call') return true
+    const next = items[idx + 1]
+    if (next && next.kind === 'tool' && item.detail && next.name === item.detail) {
+      return false
+    }
+    return true
+  })
+}
+
+export function buildTimelineBlocks(traceItems: TimelineItem[], answeredAsks: Ask[]): TimelineBlock[] {
+  const cleaned = dedupeMetaToolWrappers(traceItems)
+  const blocks: TimelineBlock[] = []
+  let currentEntries: ClusterEntry[] = []
+
+  const flushCluster = () => {
+    if (!currentEntries.length) return
+    const first = currentEntries[0]
+    const id = first.kind === 'item' ? `cl-${first.item.id}` : `cl-ask-${first.ask.id}`
+    blocks.push({ kind: 'cluster', id, entries: currentEntries })
+    currentEntries = []
+  }
+
+  for (const item of cleaned) {
+    if (item.kind === 'commentary') {
+      flushCluster()
+      if (item.text.trim()) {
+        blocks.push({ kind: 'narrative', id: item.id, text: item.text })
+      }
+      continue
+    }
+    if (item.kind === 'plan') {
+      flushCluster()
+      blocks.push({ kind: 'plan', id: item.id, item })
+      continue
+    }
+    if (item.kind === 'widget') continue
+    currentEntries.push({ kind: 'item', item })
+  }
+  for (const ask of answeredAsks) {
+    currentEntries.push({ kind: 'ask', ask })
+  }
+  flushCluster()
+  return blocks
+}
+
+function coalesceClusterEntries(entries: ClusterEntry[]): CoalescedEntry[] {
+  const out: CoalescedEntry[] = []
+  let i = 0
+  while (i < entries.length) {
+    const cur = entries[i]
+    if (cur.kind === 'item' && cur.item.kind === 'tool' && cur.item.state !== 'running') {
+      const batch: ToolItem[] = [cur.item]
+      let j = i + 1
+      while (j < entries.length) {
+        const nxt = entries[j]
+        if (
+          nxt.kind === 'item' &&
+          nxt.item.kind === 'tool' &&
+          nxt.item.state !== 'running' &&
+          nxt.item.name === cur.item.name &&
+          (nxt.item.detail || '') === (cur.item.detail || '') &&
+          nxt.item.state === cur.item.state
+        ) {
+          batch.push(nxt.item)
+          j++
+        } else {
+          break
+        }
+      }
+      if (batch.length >= 2) {
+        out.push({
+          kind: 'tool_batch',
+          key: `batch-${batch[0].id}-${batch.length}`,
+          label: batch[0].label,
+          detail: batch[0].detail,
+          items: batch,
+        })
+        i = j
+        continue
+      }
+    }
+    out.push({
+      kind: 'single',
+      key: cur.kind === 'item' ? cur.item.id : `ask-${cur.ask.id}`,
+      entry: cur,
+    })
+    i++
+  }
+  return out
+}
+
+function shortCategoryName(label: string): string {
+  return label.replace(/^(?:查看|看|读取|读|查询|查|搜索|查找|探测|运行)/, '').trim() || label
+}
+
+export function summarizeStepCluster(
+  entries: ClusterEntry[],
+  en: boolean,
+): { title: string; detail: string; totalMs: number; hasErr: boolean; running: boolean } {
+  let tools = 0
+  let cmds = 0
+  let files = 0
+  let asks = 0
+  let totalMs = 0
+  let hasErr = false
+  let running = false
+  const catCounts = new Map<string, number>()
+  let latestThought = ''
+
+  for (const entry of entries) {
+    if (entry.kind === 'ask') {
+      asks++
+      if (entry.ask.state === 'declined') hasErr = true
+      continue
+    }
+    const item = entry.item
+    if (item.state === 'running') running = true
+    if (item.kind === 'tool') {
+      tools++
+      if (item.durationMs) totalMs += item.durationMs
+      if (item.state === 'failed') hasErr = true
+      const cat = shortCategoryName(item.label)
+      catCounts.set(cat, (catCounts.get(cat) || 0) + 1)
+    } else if (item.kind === 'command') {
+      cmds++
+      if (item.durationMs) totalMs += item.durationMs
+      if (item.state === 'failed' || (item.exitCode !== undefined && item.exitCode !== 0)) hasErr = true
+    } else if (item.kind === 'file_change') {
+      files += item.changes.length || 1
+      if (item.state === 'failed') hasErr = true
+    } else if (item.kind === 'reasoning' && item.text.trim()) {
+      const h = parseReasoningSummary(item.text).headline
+      if (h) latestThought = h
+    }
+  }
+
+  const headParts: string[] = []
+  if (files > 0) headParts.push(en ? `Edited ${files} ${files === 1 ? 'file' : 'files'}` : `修改 ${files} 处文件`)
+  if (cmds > 0) headParts.push(en ? `Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}` : `运行 ${cmds} 条命令`)
+  if (tools > 0) headParts.push(en ? `Explored ${tools} ${tools === 1 ? 'item' : 'items'}` : `已探索 ${tools} 项`)
+  if (asks > 0 && headParts.length === 0) headParts.push(en ? `${asks} approval` : `${asks} 次确认`)
+  if (headParts.length === 0 && latestThought) {
+    return {
+      title: en ? `Thought: ${clipText(latestThought, 44)}` : `思考：${clipText(latestThought, 36)}`,
+      detail: '',
+      totalMs,
+      hasErr,
+      running,
+    }
+  }
+  const title = headParts.join(' · ') || (en ? `${entries.length} steps` : `${entries.length} 步操作`)
+
+  const topCats = Array.from(catCounts.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name))
+  const detail = topCats.join('、')
+
+  return { title, detail, totalMs, hasErr, running }
+}
+
+function CoalescedToolGroupRow({
+  label,
+  detail,
+  items,
+}: {
+  label: string
+  detail?: string
+  items: ToolItem[]
+}) {
+  const [open, setOpen] = useState(false)
+  const totalMs = items.reduce((sum, it) => sum + (it.durationMs || 0), 0)
+  const hasErr = items.some((it) => it.state === 'failed' || it.state === 'declined')
+
+  return (
+    <div className={`ai-rail-item ai-rail-batch${open ? ' is-open' : ''}`}>
+      <button type="button" className="ai-rail-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+        <span className={`ai-rail-ic${hasErr ? ' is-warn' : ' is-ok'}`} aria-hidden="true">
+          <Icon name={hasErr ? 'alert' : 'check'} size={12} />
+        </span>
+        <span className="ai-rail-text">
+          {label}
+          {detail && <q>{detail}</q>}
+          <span className="ai-rail-count">×{items.length}</span>
+        </span>
+        <span className="ai-rail-meta">
+          {totalMs > 0 ? <span>{formatMs(totalMs)}</span> : null}
+        </span>
+        <Glyph name="chevron" size={11} className={`ai-ca-chev${open ? ' is-open' : ''}`} />
+      </button>
+      {open && (
+        <div className="ai-rail-batch-list">
+          {items.map((item) => (
+            <ToolRow key={item.id} item={item} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function renderClusterEntry(entry: ClusterEntry) {
+  if (entry.kind === 'ask') return <AnsweredAskRow key={`ask-${entry.ask.id}`} ask={entry.ask} />
+  const item = entry.item
+  switch (item.kind) {
+    case 'reasoning':
+      return <ReasoningRow key={item.id} item={item} />
+    case 'command':
+      return <CommandRow key={item.id} item={item} />
+    case 'file_change':
+      return <FileChangeRow key={item.id} item={item} />
+    case 'tool':
+      return <ToolRow key={item.id} item={item} />
+  }
+}
+
+function StepClusterBlock({
+  entries,
+  defaultCollapsed,
+  isLiveTail,
+}: {
+  entries: ClusterEntry[]
+  defaultCollapsed: boolean
+  isLiveTail: boolean
+}) {
+  const { lang } = useI18n()
+  const en = lang === 'en'
+  const [open, setOpen] = useState(!defaultCollapsed)
+  const [userToggled, setUserToggled] = useState(false)
+
+  // Auto-collapse earlier phases as soon as the agent moves to the next narrative beat (unless user clicked it).
+  useEffect(() => {
+    if (!userToggled) {
+      setOpen(!defaultCollapsed)
+    }
+  }, [defaultCollapsed, userToggled])
+
+  // Single-item clusters render cleanly without an extra wrapper layer.
+  if (entries.length === 1) {
+    return <div className="ai-step-single">{renderClusterEntry(entries[0])}</div>
+  }
+
+  // While streaming the latest active cluster, auto-fold already-finished items above active running items
+  // so long tool bursts stay calm & compact instead of pushing the screen 2000px down.
+  if (isLiveTail) {
+    const settled = entries.filter((e) => !isEntryRunning(e))
+    const active = entries.filter((e) => isEntryRunning(e))
+    if (settled.length >= 2) {
+      const summary = summarizeStepCluster(settled, en)
+      const coalesced = coalesceClusterEntries(settled)
+      return (
+        <div className="ai-step-cluster-wrap">
+          <div className={`ai-step-cluster${open ? ' is-open' : ''}`}>
+            <button
+              type="button"
+              className="ai-step-cluster-btn"
+              aria-expanded={open}
+              onClick={() => {
+                setUserToggled(true)
+                setOpen((v) => !v)
+              }}
+            >
+              <span className="ai-step-cluster-ic is-ok" aria-hidden="true">
+                <Icon name="check" size={11} />
+              </span>
+              <span className="ai-step-cluster-title">{summary.title}</span>
+              {summary.detail && <span className="ai-step-cluster-detail">{summary.detail}</span>}
+              {summary.totalMs > 0 && <span className="ai-step-cluster-ms">{formatMs(summary.totalMs)}</span>}
+              <Glyph name="chevron" size={11} className={`ai-ca-chev${open ? ' is-open' : ''}`} />
+            </button>
+            {open && (
+              <div className="ai-rail ai-step-rail">
+                {coalesced.map((c) =>
+                  c.kind === 'tool_batch' ? (
+                    <CoalescedToolGroupRow key={c.key} label={c.label} detail={c.detail} items={c.items} />
+                  ) : (
+                    renderClusterEntry(c.entry)
+                  ),
+                )}
+              </div>
+            )}
+          </div>
+          {active.length > 0 && <div className="ai-step-active">{active.map(renderClusterEntry)}</div>}
+        </div>
+      )
+    }
+    return (
+      <div className="ai-rail ai-step-rail is-bare">
+        {entries.map(renderClusterEntry)}
+      </div>
+    )
+  }
+
+  const summary = summarizeStepCluster(entries, en)
+  const coalesced = coalesceClusterEntries(entries)
+  return (
+    <div className={`ai-step-cluster${open ? ' is-open' : ''}`}>
+      <button
+        type="button"
+        className="ai-step-cluster-btn"
+        aria-expanded={open}
+        onClick={() => {
+          setUserToggled(true)
+          setOpen((v) => !v)
+        }}
+      >
+        <span className={`ai-step-cluster-ic${summary.running ? '' : ' is-ok'}`} aria-hidden="true">
+          {summary.running ? <i className="ai-spin" /> : <Icon name="check" size={11} />}
+        </span>
+        <span className="ai-step-cluster-title">{summary.title}</span>
+        {summary.detail && <span className="ai-step-cluster-detail">{summary.detail}</span>}
+        {summary.totalMs > 0 && <span className="ai-step-cluster-ms">{formatMs(summary.totalMs)}</span>}
+        <Glyph name="chevron" size={11} className={`ai-ca-chev${open ? ' is-open' : ''}`} />
+      </button>
+      {open && (
+        <div className="ai-rail ai-step-rail">
+          {coalesced.map((c) =>
+            c.kind === 'tool_batch' ? (
+              <CoalescedToolGroupRow key={c.key} label={c.label} detail={c.detail} items={c.items} />
+            ) : (
+              renderClusterEntry(c.entry)
+            ),
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /* ---------- Main Timeline Component ---------- */
 
 export function AgentTimeline({
@@ -817,8 +1183,6 @@ export function AgentTimeline({
   const traceItems = rawTraceItems.filter((item, idx, arr) => {
     if (item.kind !== 'reasoning') return true
     if (item.text.trim() === '') {
-      // Never show blank reasoning rows on the rail while running (top bar already says "正在思考…")
-      // or once concrete tool/command steps exist.
       if (item.state === 'running' || hasConcreteSteps) return false
       const prev = arr[idx - 1]
       return !(prev && prev.kind === 'reasoning' && prev.state === 'done' && prev.text.trim() === '')
@@ -846,59 +1210,67 @@ export function AgentTimeline({
   const answeredAsks = turn.asks.filter((a) => a.state !== 'waiting' && a.state !== 'sending')
   const waitingAsk = turn.asks.find((a) => a.state === 'waiting' || a.state === 'sending')
 
+  const blocks = useMemo(() => buildTimelineBlocks(traceItems, answeredAsks), [traceItems, answeredAsks])
+
   const runningCmd = [...traceItems].reverse().find((it): it is CommandItem => it.kind === 'command' && it.state === 'running')
   const runningTool = [...traceItems].reverse().find((it): it is ToolItem => it.kind === 'tool' && it.state === 'running')
   const runningReason = [...traceItems].reverse().find((it): it is ReasoningItem => it.kind === 'reasoning' && it.state === 'running')
 
   // Minimal Codex-style top summary: calm elapsed duration only (no noisy step/failure counts).
   const foldLabel = formatWorkedDuration(turn.ms, en)
+  const hasTrace = blocks.length > 0
 
-  const hasTrace = traceItems.length > 0 || answeredAsks.length > 0
-
-  const renderItem = (item: TimelineItem) => {
-    switch (item.kind) {
-      case 'plan':
-        return <PlanRow key={item.id} item={item} live={live} />
-      case 'reasoning':
-        return <ReasoningRow key={item.id} item={item} />
-      case 'commentary':
+  const renderPhaseStream = (isLiveStream: boolean) => (
+    <div className={`ai-phase-stream${isLiveStream ? ' is-live' : ' is-folded'}`}>
+      {blocks.map((block, idx) => {
+        const isLast = idx === blocks.length - 1
+        if (block.kind === 'narrative') {
+          return (
+            <div key={block.id} className="ai-phase-note">
+              <InlineCodeText text={block.text} />
+            </div>
+          )
+        }
+        if (block.kind === 'plan') {
+          return <PlanRow key={block.id} item={block.item} live={isLiveStream} />
+        }
+        // In live streaming: earlier phases always auto-collapse; trailing active cluster folds settled bursts (>=2).
+        // In manually-expanded finished trace: large clusters (>=4) start neatly folded, small ones stay 1-click visible.
+        const defaultCollapsed = isLiveStream ? true : block.entries.length >= 4
         return (
-          <div key={item.id} className="ai-rail-commentary">
-            <InlineCodeText text={item.text} />
-          </div>
+          <StepClusterBlock
+            key={block.id}
+            entries={block.entries}
+            defaultCollapsed={defaultCollapsed}
+            isLiveTail={isLiveStream && isLast}
+          />
         )
-      case 'command':
-        return <CommandRow key={item.id} item={item} />
-      case 'file_change':
-        return <FileChangeRow key={item.id} item={item} />
-      case 'tool':
-        return <ToolRow key={item.id} item={item} />
-      default:
-        return null
-    }
-  }
+      })}
+    </div>
+  )
 
-  const liveHeadline = waitingAsk
-    ? t('aiWaitingConfirm')
-    : runningCmd
-      ? en
-        ? 'Running command…'
-        : '正在执行命令…'
-      : runningTool
-        ? en
-          ? 'Inspecting lgmon…'
-          : '正在查询监控数据…'
-        : runningReason
-          ? en
-            ? 'Thinking…'
-            : '正在思考…'
-          : t('aiThinking')
+  const liveHeadline = useMemo(() => {
+    if (waitingAsk) return t('aiWaitingConfirm')
+    if (runningCmd) {
+      const one = summarizeCommand(runningCmd.displayCommand || runningCmd.command, en).oneLine
+      return one ? (en ? `Running: ${clipText(one, 44)}` : `正在执行：${clipText(one, 38)}`) : en ? 'Running command…' : '正在执行命令…'
+    }
+    if (runningTool) {
+      const detail = runningTool.detail ? `「${clipText(runningTool.detail, 22)}」` : ''
+      return en ? `${runningTool.label}${detail}…` : `正在${runningTool.label}${detail}…`
+    }
+    if (runningReason) {
+      return en ? 'Thinking…' : '正在思考…'
+    }
+    return t('aiThinking')
+  }, [waitingAsk, runningCmd, runningTool, runningReason, en, t])
 
   return (
     <>
       {live ? (
         <div className="ai-ca-live" aria-live="polite">
-          <div className="ai-ca-working">
+          {hasTrace && renderPhaseStream(true)}
+          <div className="ai-ca-working is-bottom">
             <i className="ai-ca-pulse" aria-hidden="true" />
             <span className="ai-ca-working-text ai-shimmer">{liveHeadline}</span>
             {turn.meta?.remoteDeviceName && (
@@ -907,14 +1279,6 @@ export function AgentTimeline({
             {turn.meta?.model && <span className="ai-ca-meta-chip">{turn.meta.model}</span>}
             <LiveTimer since={turn.at} />
           </div>
-          {hasTrace && (
-            <div className="ai-rail">
-              {traceItems.map(renderItem)}
-              {answeredAsks.map((ask) => (
-                <AnsweredAskRow key={ask.id} ask={ask} />
-              ))}
-            </div>
-          )}
           {!turn.answer && !hasTrace && !waitingAsk && (
             <div className="ai-skel" aria-hidden="true">
               <i />
@@ -937,14 +1301,7 @@ export function AgentTimeline({
             <span className="ai-codex-fold-summary">{foldLabel}</span>
             <Glyph name="chevron" size={11} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
           </button>
-          {expanded && (
-            <div className="ai-rail is-folded">
-              {traceItems.map(renderItem)}
-              {answeredAsks.map((ask) => (
-                <AnsweredAskRow key={ask.id} ask={ask} />
-              ))}
-            </div>
-          )}
+          {expanded && renderPhaseStream(false)}
         </div>
       ) : null}
 

@@ -1132,3 +1132,106 @@ it('renders syntax-colored terminal output, device-partitioned sidebar history, 
   fireEvent.click(advBtn)
   expect(setView.container.querySelector('.set-model-extra')).toBeTruthy()
 })
+
+it('groups multi-phase live tool traces by narrative steps, coalesces repeated tools, and exposes standalone effort selector', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  resetAssistantStoreForTest(false)
+
+  const bodies: Record<string, unknown>[] = []
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>)
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            streamCtrl = c
+            // Phase 1: narrative + 4 completed tools (including legacy lgmon_call wrapper pair)
+            c.enqueue(sseChunk('commentary', { id: 'c1', text: '我先核对异常起始时间。' }))
+            c.enqueue(sseChunk('tool', { id: 't1', name: 'list_alerts', label: '看告警', state: 'done', durationMs: 12 }))
+            c.enqueue(sseChunk('tool', { id: 't2', name: 'get_monitor', label: '看服务详情', detail: 'Worker 容器', state: 'done', durationMs: 50 }))
+            c.enqueue(sseChunk('tool', { id: 't3', name: 'lgmon_call', label: '调用扩展工具', detail: 'list_archives', state: 'done', durationMs: 80 }))
+            c.enqueue(sseChunk('tool', { id: 't4', name: 'list_archives', label: '看历史归档', state: 'done', durationMs: 60 }))
+            // Phase 2: second narrative + 5 repeated identical get_target_history calls + 1 active running probe
+            c.enqueue(sseChunk('commentary', { id: 'c2', text: '告警从 15:20 开始，继续排查历史探测与本机资源。' }))
+            for (let i = 1; i <= 5; i++) {
+              c.enqueue(
+                sseChunk('tool', {
+                  id: `h${i}`,
+                  name: 'get_target_history',
+                  label: '看历史数据',
+                  detail: 'Worker 容器',
+                  state: 'done',
+                  durationMs: 40,
+                  output: JSON.stringify({ probes: [1, 2, 3, 4, 5, 6] }),
+                }),
+              )
+            }
+            c.enqueue(
+              sseChunk('tool', {
+                id: 'live-1',
+                name: 'explore',
+                label: '探测本机资源',
+                detail: '17445',
+                state: 'running',
+              }),
+            )
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  const view = render(<AssistantPage openPanel={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+
+  // Standalone Reasoning Effort selector opens anchored dialog and updates choice
+  const effortTrigger = screen.getByTitle('思考强度（Reasoning Effort）')
+  fireEvent.click(effortTrigger)
+  const effortDlg = await screen.findByRole('dialog', { name: '选择思考强度' })
+  fireEvent.click(within(effortDlg).getByRole('button', { name: /极高|xhigh/i }))
+  expect(screen.queryByRole('dialog', { name: '选择思考强度' })).not.toBeInTheDocument()
+
+  // Permission selector opens anchored dialog and closes cleanly on Escape
+  fireEvent.click(screen.getByRole('button', { name: /协作/ }))
+  expect(await screen.findByRole('dialog', { name: '权限与沙箱档位' })).toBeVisible()
+  fireEvent.keyDown(window, { key: 'Escape' })
+  expect(screen.queryByRole('dialog', { name: '权限与沙箱档位' })).not.toBeInTheDocument()
+
+  // Submit question and inspect live phase-grouped UI
+  fireEvent.change(field, { target: { value: 'Worker 容器为什么异常？' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  // Both narrative paragraphs appear cleanly at top-level (not buried in a flat list)
+  expect(await screen.findByText('我先核对异常起始时间。')).toBeVisible()
+  expect(screen.getByText('告警从 15:20 开始，继续排查历史探测与本机资源。')).toBeVisible()
+  expect(bodies[0]).toMatchObject({ reasoningEffort: 'xhigh' })
+
+  // Phase 1 auto-collapsed into 1-line summary (3 real tools after stripping redundant lgmon_call wrapper!)
+  const clusterBtns = view.container.querySelectorAll('.ai-step-cluster-btn')
+  expect(clusterBtns.length).toBeGreaterThanOrEqual(2)
+  expect(clusterBtns[0].textContent).toContain('已探索 3 项')
+  expect(clusterBtns[0]).toHaveAttribute('aria-expanded', 'false')
+
+  // Phase 2 settled burst auto-collapsed ("已探索 5 项"); expanding coalesces the 5 identical calls into ×5!
+  expect(clusterBtns[1].textContent).toContain('已探索 5 项')
+  fireEvent.click(clusterBtns[1])
+  expect(screen.getByText('×5')).toBeVisible()
+
+  // Live status bar sits at the bottom showing the active tool headline
+  const bottomLive = view.container.querySelector('.ai-ca-working.is-bottom')
+  expect(bottomLive).toBeTruthy()
+  expect(bottomLive?.textContent).toContain('正在探测本机资源「17445」')
+
+  // Finish stream cleanly
+  streamCtrl!.enqueue(sseChunk('text', { delta: '已定位到 503 根因。' }))
+  streamCtrl!.enqueue(sseChunk('done', { ok: true }))
+  streamCtrl!.close()
+  expect(await screen.findByText('已定位到 503 根因。')).toBeVisible()
+  view.unmount()
+})

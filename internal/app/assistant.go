@@ -934,6 +934,19 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
 		return "工具参数不是有效的 JSON 对象", true
 	}
+	// Transparently unwrap lgmon_call so the trace shows one clean entry for the real inner tool
+	// with its own callID instead of duplicate outer+inner rows.
+	if chosen.name == "lgmon_call" {
+		innerName := text(input, "tool")
+		if innerName == "" || innerName == "lgmon_call" || innerName == "lgmon_list_tools" {
+			return "请提供有效的扩展工具名", true
+		}
+		innerArgs, _ := json.Marshal(input["arguments"])
+		if len(innerArgs) == 0 || string(innerArgs) == "null" {
+			innerArgs = []byte("{}")
+		}
+		return t.callByName(ctx, callID, innerName, innerArgs)
+	}
 	subject, href := assistantSubject(chosen.name, input, t.monitors, t.boards)
 	started := t.backend.options.Now()
 	report := func(state string, out string) {
@@ -1066,11 +1079,29 @@ func summarizeToolStat(name, raw string) string {
 			return fmt.Sprintf("%d 项", len(v))
 		}
 	case map[string]any:
+		if name == "get_target_history" {
+			if probes, ok := v["probes"].([]any); ok && len(probes) > 0 {
+				return fmt.Sprintf("%d 条探测", len(probes))
+			}
+			if status, ok := v["status"].([]any); ok && len(status) > 0 {
+				return fmt.Sprintf("%d 条状态", len(status))
+			}
+			if procs, ok := v["processes"].([]any); ok {
+				return fmt.Sprintf("%d 条采样", len(procs))
+			}
+			return ""
+		}
 		if rows, ok := v["rows"].([]any); ok {
 			return fmt.Sprintf("%d 行", len(rows))
 		}
 		if items, ok := v["items"].([]any); ok {
 			return fmt.Sprintf("%d 项", len(items))
+		}
+		if archives, ok := v["archives"].([]any); ok {
+			return fmt.Sprintf("%d 个归档", len(archives))
+		}
+		if tools, ok := v["tools"].([]any); ok {
+			return fmt.Sprintf("%d 个工具", len(tools))
 		}
 		if procs, ok := v["processes"].([]any); ok {
 			return fmt.Sprintf("%d 个进程", len(procs))

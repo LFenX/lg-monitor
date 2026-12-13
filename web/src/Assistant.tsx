@@ -96,6 +96,11 @@ const SANDBOX_OPTIONS: {
   id: 'read-only' | 'workspace-write' | 'danger-full-access'
   zh: string
   en: string
+  shortZh: string
+  shortEn: string
+  badgeZh?: string
+  badgeEn?: string
+  tone: 'sky' | 'mint' | 'amber'
   hintZh: string
   hintEn: string
 }[] = [
@@ -103,24 +108,149 @@ const SANDBOX_OPTIONS: {
     id: 'read-only',
     zh: '只读',
     en: 'Read-only',
-    hintZh: '只查看进程、文件与监控数据，不改写目标机文件',
+    shortZh: '只读',
+    shortEn: 'Read-only',
+    tone: 'sky',
+    hintZh: '仅查看进程、文件与监控数据，不修改系统文件',
     hintEn: 'Inspect processes, files, and monitors without editing files',
   },
   {
     id: 'workspace-write',
-    zh: '协作',
+    zh: '协作读写',
     en: 'Workspace',
-    hintZh: '默认档位：可读进程与工作区读写，敏感命令先确认',
-    hintEn: 'Default: inspect processes and write workspace with approvals',
+    shortZh: '协作',
+    shortEn: 'Workspace',
+    badgeZh: '推荐',
+    badgeEn: 'Default',
+    tone: 'mint',
+    hintZh: '可读进程与工作区读写，敏感命令先弹窗确认',
+    hintEn: 'Inspect processes and edit workspace with approvals',
   },
   {
     id: 'danger-full-access',
     zh: '完全权限',
     en: 'Full access',
-    hintZh: '允许完整系统访问（仍遵守危险操作确认策略）',
+    shortZh: '完全权限',
+    shortEn: 'Full access',
+    tone: 'amber',
+    hintZh: '允许完整系统访问（高风险操作仍受确认策略保护）',
     hintEn: 'Full system access (destructive operations still respect approval policy)',
   },
 ]
+
+const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hintEn: string; level: number }> = {
+  '': {
+    zh: '默认',
+    en: 'Auto',
+    hintZh: '跟随模型推荐的推理深度',
+    hintEn: 'Follow the model default depth',
+    level: 0,
+  },
+  minimal: {
+    zh: '极简',
+    en: 'Minimal',
+    hintZh: '几乎零思考，秒级直接回复',
+    hintEn: 'Instant replies with minimal thought',
+    level: 1,
+  },
+  low: {
+    zh: '低 · 快速',
+    en: 'Low',
+    hintZh: '快速响应，适合轻量查询',
+    hintEn: 'Fast responses for simple lookups',
+    level: 1,
+  },
+  medium: {
+    zh: '中 · 均衡',
+    en: 'Medium',
+    hintZh: '兼顾速度与准确度，日常首选',
+    hintEn: 'Balanced speed and accuracy',
+    level: 2,
+  },
+  high: {
+    zh: '高 · 深度',
+    en: 'High',
+    hintZh: '多步根因诊断与代码级排查',
+    hintEn: 'Deep multi-step diagnosis',
+    level: 3,
+  },
+  xhigh: {
+    zh: '极高 · 详查',
+    en: 'XHigh',
+    hintZh: '复杂跨服务异常深度分析',
+    hintEn: 'Thorough cross-service root-cause analysis',
+    level: 4,
+  },
+  max: {
+    zh: 'Max',
+    en: 'Max',
+    hintZh: '最大推理预算，攻克棘手故障',
+    hintEn: 'Maximum reasoning budget',
+    level: 4,
+  },
+  ultra: {
+    zh: 'Ultra',
+    en: 'Ultra',
+    hintZh: '超高深度连续推理',
+    hintEn: 'Ultra-deep sustained reasoning',
+    level: 4,
+  },
+  persistent: {
+    zh: 'Persistent',
+    en: 'Persistent',
+    hintZh: '持续深度思考直到彻底验证',
+    hintEn: 'Persistent verification until resolved',
+    level: 4,
+  },
+}
+
+function effortMeta(effort: string) {
+  const key = effort.toLowerCase()
+  return (
+    EFFORT_META[key] || {
+      zh: effort || '默认',
+      en: effort || 'Auto',
+      hintZh: '自定义推理强度档位',
+      hintEn: 'Custom reasoning effort tier',
+      level: 3,
+    }
+  )
+}
+
+/* Crisp 4-bar ascending signal-intensity icon for Reasoning Effort (Codex / Cursor inspired). */
+function EffortMeter({ effort, size = 13 }: { effort: string; size?: number }) {
+  const level = effortMeta(effort).level
+  const activeCount = level === 0 ? 2 : level
+  const isAuto = level === 0
+  return (
+    <svg
+      className={`ai-effort-meter${level >= 4 ? ' is-max' : isAuto ? ' is-auto' : ''}`}
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+    >
+      {[
+        { x: 1.5, y: 8.5, h: 4 },
+        { x: 4.5, y: 6.5, h: 6 },
+        { x: 7.5, y: 4.2, h: 8.3 },
+        { x: 10.5, y: 2, h: 10.5 },
+      ].map((bar, idx) => (
+        <rect
+          key={idx}
+          x={bar.x}
+          y={bar.y}
+          width="2"
+          height={bar.h}
+          rx="1"
+          fill="currentColor"
+          opacity={isAuto ? 0.45 : idx < activeCount ? 0.95 : 0.22}
+        />
+      ))}
+    </svg>
+  )
+}
 
 /*
  * Codex CLI Prompt-Paste Onboarding:
@@ -813,7 +943,8 @@ export function Assistant({
   const [scrolled, setScrolled] = useState(false)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
   const [copied, setCopied] = useState(-1)
-  const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'sandbox'>('')
+  const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'effort' | 'sandbox'>('')
+  const [modelQuery, setModelQuery] = useState('')
   const [slashIdx, setSlashIdx] = useState(0)
 
   const starters = useMemo(
@@ -853,16 +984,29 @@ export function Assistant({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openMenu, guest])
 
-  // Dismiss composer popovers when clicking outside.
+  // Dismiss composer popovers when clicking outside or pressing Escape.
   useEffect(() => {
-    if (!openMenu) return
+    if (!openMenu) {
+      setModelQuery('')
+      return
+    }
     const onDown = (e: MouseEvent) => {
       if (controlsRef.current && !controlsRef.current.contains(e.target as Node)) {
         setOpenMenu('')
       }
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenMenu('')
+        field.current?.focus()
+      }
+    }
     window.addEventListener('mousedown', onDown)
-    return () => window.removeEventListener('mousedown', onDown)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('mousedown', onDown)
+      window.removeEventListener('keydown', onKey)
+    }
   }, [openMenu])
 
   // Build available target devices (local first + all cloud peers reported by backend).
@@ -1333,132 +1477,6 @@ export function Assistant({
             </ul>
           )}
 
-          {openMenu === 'device' && showDeviceSwitcher && (
-            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Choose target device' : '选择执行设备'}>
-              <div className="ai-ctrl-pop-sec">
-                <small>{en ? 'Run Bohemia on device' : '选择波西米亚运行设备'}</small>
-                <div className="ai-ctrl-model-list">
-                  {targets.map((target) => {
-                    const selected = activeTarget?.id === target.id
-                    const stateText = target.codexReady
-                      ? `${en ? 'Codex ready' : 'Codex 就绪'}${target.model ? ` · ${target.model}` : ''}`
-                      : target.online
-                        ? target.problem || (en ? 'Codex not connected' : '未接入 Codex')
-                        : en
-                          ? 'Offline'
-                          : '离线'
-                    return (
-                      <button
-                        key={target.id || 'local'}
-                        type="button"
-                        className="ai-dev-opt"
-                        aria-pressed={selected}
-                        disabled={!target.local && !target.codexReady}
-                        onClick={() => handleSelectDevice(target)}
-                      >
-                        <div className="ai-dev-opt-top">
-                          <i
-                            className={`ai-w-dot is-${target.codexReady ? 'up' : target.online ? 'unknown' : 'down'}`}
-                            aria-hidden="true"
-                          />
-                          <b>
-                            {target.name}
-                            {target.local && (
-                              <em className="ai-dev-self-tag">{en ? 'This PC' : '本机'}</em>
-                            )}
-                          </b>
-                          {target.os && <small className="ai-dev-os">{target.os}</small>}
-                        </div>
-                        <span>{stateText}</span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {openMenu === 'model' && canChat && (
-            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Model & effort' : '选择 Codex 模型与推理强度'}>
-              <div className="ai-ctrl-pop-sec">
-                <small>{en ? 'Reasoning Effort' : '推理强度'}</small>
-                <div className="ai-ctrl-pills">
-                  <button
-                    type="button"
-                    aria-pressed={effortChoice === ''}
-                    onClick={() => setAssistantEffortChoice('')}
-                  >
-                    {en ? 'Auto' : '默认'}
-                  </button>
-                  {availableEfforts.map((eff) => (
-                    <button
-                      key={eff}
-                      type="button"
-                      aria-pressed={effortChoice === eff}
-                      onClick={() => setAssistantEffortChoice(eff)}
-                    >
-                      {eff}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              <div className="ai-ctrl-pop-sec">
-                <small>{en ? 'Codex Model' : 'Codex 模型'}</small>
-                <div className="ai-ctrl-model-list">
-                  <button
-                    type="button"
-                    aria-pressed={modelChoice === ''}
-                    onClick={() => {
-                      setAssistantModelChoice('')
-                      setOpenMenu('')
-                    }}
-                  >
-                    <b>{en ? 'Default' : '跟随默认'}</b>
-                    <span>{activeTarget?.model || status.value?.model || 'Codex default'}</span>
-                  </button>
-                  {catalog.map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      aria-pressed={activeModel === m.id && modelChoice !== ''}
-                      onClick={() => {
-                        setAssistantModelChoice(m.id)
-                        setOpenMenu('')
-                      }}
-                    >
-                      <b>{m.displayName || m.id}</b>
-                      <span>{m.id}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {openMenu === 'sandbox' && canChat && (
-            <div className="ai-ctrl-pop" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
-              <div className="ai-ctrl-pop-sec">
-                <small>{en ? 'Execution Sandbox' : '执行权限档位'}</small>
-                <div className="ai-ctrl-model-list">
-                  {SANDBOX_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      aria-pressed={activeSandbox === opt.id}
-                      onClick={() => {
-                        setAssistantSandboxChoice(opt.id)
-                        setOpenMenu('')
-                      }}
-                    >
-                      <b>{en ? opt.en : opt.zh}</b>
-                      <span>{en ? opt.hintEn : opt.hintZh}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
           <form
             className="ai-compose-shell"
             onSubmit={(event) => {
@@ -1466,7 +1484,7 @@ export function Assistant({
               submit(false)
             }}
           >
-            <div className="ai-compose-row">
+            <div className="ai-compose-body">
               <textarea
                 ref={field}
                 rows={1}
@@ -1481,7 +1499,7 @@ export function Assistant({
                         ? t('aiPlaceholderFollow')
                         : isRemoteTarget
                           ? en
-                            ? `Query or fix services on ${activeTarget?.name}, or type / for commands…`
+                            ? `Query or fix services on ${activeTarget?.name}, or type /…`
                             : `向「${activeTarget?.name}」下达排查或修复指令，或输入 / …`
                           : en
                             ? 'Inspect local processes, debug services, or type /…'
@@ -1528,83 +1546,301 @@ export function Assistant({
                   }
                 }}
               />
-              {busy && !input.trim() ? (
-                <button
-                  type="button"
-                  className="ai-send stop"
-                  aria-label={t('aiStop')}
-                  title={t('aiStop')}
-                  onClick={() => stopAssistantRun(api)}
-                >
-                  <Icon name="stop" size={14} />
-                </button>
-              ) : (
-                <button
-                  className="ai-send"
-                  aria-label={t('aiSend')}
-                  title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
-                  disabled={!canChat || !input.trim()}
-                >
-                  <Icon name="send" size={16} />
-                </button>
-              )}
             </div>
 
-            {(canChat || showDeviceSwitcher) && (
-              <div className="ai-ctrl-bar">
-                {showDeviceSwitcher && (
-                  <button
-                    type="button"
-                    className={`ai-ctrl-chip ai-ctrl-device${isRemoteTarget ? ' is-remote' : ''}`}
-                    aria-expanded={openMenu === 'device'}
-                    title={en ? 'Choose target device' : '选择执行设备'}
-                    onClick={() => setOpenMenu((m) => (m === 'device' ? '' : 'device'))}
-                  >
-                    <i
-                      className={`ai-ctrl-dot is-${activeTarget?.codexReady ? 'up' : 'off'}`}
-                      aria-hidden="true"
-                    />
-                    <Glyph name="computer" size={11} />
-                    <span>{activeTarget?.local ? (en ? 'This PC' : '本机') : activeTarget?.name || (en ? 'This PC' : '本机')}</span>
-                    <Glyph name="chevron" size={10} />
-                  </button>
-                )}
-                {canChat && (
-                  <>
-                    <button
-                      type="button"
-                      className="ai-ctrl-chip"
-                      aria-expanded={openMenu === 'model'}
-                      onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
-                    >
-                      <Glyph name="sparkle" size={11} />
-                      <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
-                      {activeEffort && <em>{activeEffort}</em>}
-                      <Glyph name="chevron" size={10} />
-                    </button>
-                    <button
-                      type="button"
-                      className={`ai-ctrl-chip${activeSandbox === 'danger-full-access' ? ' is-warn' : ''}`}
-                      aria-expanded={openMenu === 'sandbox'}
-                      onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
-                    >
-                      <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={11} />
-                      <span>{en ? currentSandboxInfo.en : currentSandboxInfo.zh}</span>
-                      <Glyph name="chevron" size={10} />
-                    </button>
-                    <button
-                      type="button"
-                      className="ai-ctrl-chip is-slash"
-                      title={en ? 'Quick commands' : '快捷命令'}
-                      onClick={() => {
-                        setInput('/')
-                        field.current?.focus()
-                      }}
-                    >
-                      <span>/ {en ? 'Commands' : '命令'}</span>
-                    </button>
-                  </>
-                )}
+            <div className="ai-compose-foot">
+              {(canChat || showDeviceSwitcher) && (
+                <div className="ai-dock-tools">
+                  {showDeviceSwitcher && (
+                    <div className="ai-dock-anchor">
+                      <button
+                        type="button"
+                        className={`ai-dock-btn ai-dock-device${isRemoteTarget ? ' is-remote' : ''}`}
+                        aria-expanded={openMenu === 'device'}
+                        aria-haspopup="dialog"
+                        title={en ? 'Choose target device' : '选择执行设备'}
+                        onClick={() => setOpenMenu((m) => (m === 'device' ? '' : 'device'))}
+                      >
+                        <i
+                          className={`ai-ctrl-dot is-${activeTarget?.codexReady ? 'up' : 'off'}`}
+                          aria-hidden="true"
+                        />
+                        <Glyph name="computer" size={12} />
+                        <span>{activeTarget?.local ? (en ? 'This PC' : '本机') : activeTarget?.name || (en ? 'This PC' : '本机')}</span>
+                        <Glyph name="chevron" size={10} className="ai-dock-chev" />
+                      </button>
+                      {openMenu === 'device' && (
+                        <div className="ai-pop-menu ai-pop-device" role="dialog" aria-label={en ? 'Choose target device' : '选择执行设备'}>
+                          <div className="ai-pop-head">
+                            <b>{en ? 'Target Device' : '运行设备'}</b>
+                            <small>{targets.length}</small>
+                          </div>
+                          <div className="ai-pop-list">
+                            {targets.map((target) => {
+                              const selected = activeTarget?.id === target.id
+                              const stateText = target.codexReady
+                                ? `${en ? 'Codex ready' : 'Codex 就绪'}${target.model ? ` · ${target.model}` : ''}`
+                                : target.online
+                                  ? target.problem || (en ? 'Codex not connected' : '未接入 Codex')
+                                  : en
+                                    ? 'Offline'
+                                    : '离线'
+                              return (
+                                <button
+                                  key={target.id || 'local'}
+                                  type="button"
+                                  className="ai-pop-opt"
+                                  aria-pressed={selected}
+                                  disabled={!target.local && !target.codexReady}
+                                  onClick={() => handleSelectDevice(target)}
+                                >
+                                  <span
+                                    className={`ai-pop-dot is-${target.codexReady ? 'up' : target.online ? 'unknown' : 'down'}`}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="ai-pop-copy">
+                                    <span className="ai-pop-line">
+                                      <b>{target.name}</b>
+                                      {target.local && <em className="ai-pop-tag">{en ? 'This PC' : '本机'}</em>}
+                                      {target.os && <small className="ai-pop-os">{target.os}</small>}
+                                    </span>
+                                    <span className="ai-pop-sub">{stateText}</span>
+                                  </span>
+                                  {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {showDeviceSwitcher && canChat && <span className="ai-dock-sep" aria-hidden="true" />}
+
+                  {canChat && (
+                    <>
+                      <div className="ai-dock-anchor">
+                        <button
+                          type="button"
+                          className="ai-dock-btn ai-dock-model"
+                          aria-expanded={openMenu === 'model'}
+                          aria-haspopup="dialog"
+                          title={en ? 'Choose Codex model' : '选择 Codex 模型'}
+                          onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
+                        >
+                          <Glyph name="sparkle" size={12} />
+                          <span>{activeModel || (en ? 'Codex default' : 'Codex 默认')}</span>
+                          <Glyph name="chevron" size={10} className="ai-dock-chev" />
+                        </button>
+                        {openMenu === 'model' && (
+                          <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={en ? 'Codex Model' : '选择 Codex 模型'}>
+                            <div className="ai-pop-head">
+                              <b>{en ? 'Codex Model' : 'Codex 模型'}</b>
+                              <small>{catalog.length || 1}</small>
+                            </div>
+                            {catalog.length >= 5 && (
+                              <div className="ai-pop-search">
+                                <input
+                                  type="search"
+                                  value={modelQuery}
+                                  onChange={(e) => setModelQuery(e.target.value)}
+                                  placeholder={en ? 'Filter models…' : '搜索模型…'}
+                                  aria-label={en ? 'Filter models' : '搜索模型'}
+                                  autoFocus
+                                />
+                              </div>
+                            )}
+                            <div className="ai-pop-list">
+                              {!modelQuery.trim() && (
+                                <button
+                                  type="button"
+                                  className="ai-pop-opt"
+                                  aria-pressed={modelChoice === ''}
+                                  onClick={() => {
+                                    setAssistantModelChoice('')
+                                    setOpenMenu('')
+                                  }}
+                                >
+                                  <span className="ai-pop-copy">
+                                    <span className="ai-pop-line">
+                                      <b>{en ? 'Default' : '跟随默认'}</b>
+                                    </span>
+                                    <span className="ai-pop-sub">
+                                      {activeTarget?.model || status.value?.model || 'Codex default'}
+                                    </span>
+                                  </span>
+                                  {modelChoice === '' && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                </button>
+                              )}
+                              {catalog
+                                .filter((m) => {
+                                  const q = modelQuery.trim().toLowerCase()
+                                  if (!q) return true
+                                  return (
+                                    m.id.toLowerCase().includes(q) ||
+                                    (m.displayName || '').toLowerCase().includes(q)
+                                  )
+                                })
+                                .map((m) => {
+                                  const selected = activeModel === m.id && modelChoice !== ''
+                                  return (
+                                    <button
+                                      key={m.id}
+                                      type="button"
+                                      className="ai-pop-opt"
+                                      aria-pressed={selected}
+                                      onClick={() => {
+                                        setAssistantModelChoice(m.id)
+                                        setOpenMenu('')
+                                      }}
+                                    >
+                                      <span className="ai-pop-copy">
+                                        <span className="ai-pop-line">
+                                          <b>{m.displayName || m.id}</b>
+                                          {m.efforts && m.efforts.length > 0 && (
+                                            <em className="ai-pop-tag">{m.efforts.length} {en ? 'tiers' : '档思考'}</em>
+                                          )}
+                                        </span>
+                                        <span className="ai-pop-sub is-mono">{m.id}</span>
+                                      </span>
+                                      {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                    </button>
+                                  )
+                                })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="ai-dock-anchor">
+                        <button
+                          type="button"
+                          className={`ai-dock-btn ai-dock-effort${effortChoice ? ' is-tuned' : ''}`}
+                          aria-expanded={openMenu === 'effort'}
+                          aria-haspopup="dialog"
+                          title={en ? 'Reasoning Effort' : '思考强度（Reasoning Effort）'}
+                          onClick={() => setOpenMenu((m) => (m === 'effort' ? '' : 'effort'))}
+                        >
+                          <EffortMeter effort={activeEffort} size={13} />
+                          <span>{activeEffort || (en ? 'Auto' : '默认')}</span>
+                          <Glyph name="chevron" size={10} className="ai-dock-chev" />
+                        </button>
+                        {openMenu === 'effort' && (
+                          <div className="ai-pop-menu ai-pop-effort" role="dialog" aria-label={en ? 'Reasoning Effort' : '选择思考强度'}>
+                            <div className="ai-pop-head">
+                              <b>{en ? 'Reasoning Effort' : '思考强度'}</b>
+                              <small>{en ? 'Depth' : '深度'}</small>
+                            </div>
+                            <div className="ai-pop-list">
+                              {['', ...availableEfforts].map((eff) => {
+                                const meta = effortMeta(eff)
+                                const selected = effortChoice === eff
+                                return (
+                                  <button
+                                    key={eff || 'auto'}
+                                    type="button"
+                                    className="ai-pop-opt"
+                                    aria-pressed={selected}
+                                    onClick={() => {
+                                      setAssistantEffortChoice(eff)
+                                      setOpenMenu('')
+                                    }}
+                                  >
+                                    <span className="ai-pop-ic is-effort" aria-hidden="true">
+                                      <EffortMeter effort={eff} size={14} />
+                                    </span>
+                                    <span className="ai-pop-copy">
+                                      <span className="ai-pop-line">
+                                        <b>{en ? meta.en : meta.zh}</b>
+                                        {eff && <code className="ai-pop-code">{eff}</code>}
+                                      </span>
+                                      <span className="ai-pop-sub">{en ? meta.hintEn : meta.hintZh}</span>
+                                    </span>
+                                    {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <span className="ai-dock-sep" aria-hidden="true" />
+
+                      <div className="ai-dock-anchor">
+                        <button
+                          type="button"
+                          className={`ai-dock-btn ai-dock-sandbox is-${currentSandboxInfo.tone}`}
+                          aria-expanded={openMenu === 'sandbox'}
+                          aria-haspopup="dialog"
+                          title={en ? `Execution permission: ${currentSandboxInfo.en}` : `执行权限：${currentSandboxInfo.zh}`}
+                          onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
+                        >
+                          <Glyph name={activeSandbox === 'read-only' ? 'lock' : 'terminal'} size={12} />
+                          <span>{en ? currentSandboxInfo.shortEn : currentSandboxInfo.shortZh}</span>
+                          <Glyph name="chevron" size={10} className="ai-dock-chev" />
+                        </button>
+                        {openMenu === 'sandbox' && (
+                          <div className="ai-pop-menu ai-pop-sandbox" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
+                            <div className="ai-pop-head">
+                              <b>{en ? 'Execution Permission' : '执行权限'}</b>
+                              <small>Sandbox</small>
+                            </div>
+                            <div className="ai-pop-list">
+                              {SANDBOX_OPTIONS.map((opt) => {
+                                const selected = activeSandbox === opt.id
+                                return (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    className="ai-pop-opt"
+                                    aria-pressed={selected}
+                                    onClick={() => {
+                                      setAssistantSandboxChoice(opt.id)
+                                      setOpenMenu('')
+                                    }}
+                                  >
+                                    <span className={`ai-pop-ic is-${opt.tone}`} aria-hidden="true">
+                                      <Glyph name={opt.id === 'read-only' ? 'lock' : 'terminal'} size={13} />
+                                    </span>
+                                    <span className="ai-pop-copy">
+                                      <span className="ai-pop-line">
+                                        <b>{en ? opt.en : opt.zh}</b>
+                                        {(en ? opt.badgeEn : opt.badgeZh) && (
+                                          <em className="ai-pop-tag is-mint">{en ? opt.badgeEn : opt.badgeZh}</em>
+                                        )}
+                                      </span>
+                                      <span className="ai-pop-sub">{en ? opt.hintEn : opt.hintZh}</span>
+                                    </span>
+                                    {selected && <Glyph name="check" size={13} className="ai-pop-check" />}
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        className="ai-dock-btn ai-dock-slash"
+                        title={en ? 'Quick commands (/)' : '快捷命令（/）'}
+                        aria-label={en ? 'Quick commands' : '快捷命令'}
+                        onClick={() => {
+                          setOpenMenu('')
+                          setInput('/')
+                          field.current?.focus()
+                        }}
+                      >
+                        <span className="ai-dock-slash-k">/</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+
+              <div className="ai-dock-right">
                 {threadId && (
                   <span
                     className="ai-ctrl-thread"
@@ -1614,8 +1850,28 @@ export function Assistant({
                     <span>{en ? 'Linked' : '已续接'}</span>
                   </span>
                 )}
+                {busy && !input.trim() ? (
+                  <button
+                    type="button"
+                    className="ai-send stop"
+                    aria-label={t('aiStop')}
+                    title={t('aiStop')}
+                    onClick={() => stopAssistantRun(api)}
+                  >
+                    <Icon name="stop" size={13} />
+                  </button>
+                ) : (
+                  <button
+                    className="ai-send"
+                    aria-label={t('aiSend')}
+                    title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
+                    disabled={!canChat || !input.trim()}
+                  >
+                    <Icon name="send" size={15} />
+                  </button>
+                )}
               </div>
-            )}
+            </div>
           </form>
         </div>
       </div>

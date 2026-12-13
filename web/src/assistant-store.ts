@@ -34,6 +34,7 @@ const STORAGE_THREAD = 'lgmon-assistant-thread'
 const STORAGE_DEVICE = 'lgmon-assistant-device'
 const STORAGE_DEVICE_NAME = 'lgmon-assistant-device-name'
 const STORAGE_RUN = 'lgmon-assistant-active-run'
+const STORAGE_PREFS = 'lgmon-assistant-prefs'
 
 export type SandboxMode = '' | 'read-only' | 'workspace-write' | 'danger-full-access'
 
@@ -128,6 +129,7 @@ function buildInitialState(): AssistantStoreSnapshot {
     turns = restoredTurns(rawTurns)
   }
   const chatId = readSessionStr(STORAGE_CHAT) || newChatID()
+  const prefs = readSessionJSON<{ model?: string; effort?: string; sandbox?: SandboxMode } | null>(STORAGE_PREFS, null)
   return {
     turns,
     chatId,
@@ -139,9 +141,12 @@ function buildInitialState(): AssistantStoreSnapshot {
     busy: !!activeRun?.runId,
     queue: [],
     chats: readChats<Turn>(),
-    modelChoice: '',
-    effortChoice: '',
-    sandboxChoice: '',
+    modelChoice: typeof prefs?.model === 'string' ? prefs.model : '',
+    effortChoice: typeof prefs?.effort === 'string' ? prefs.effort : '',
+    sandboxChoice:
+      prefs?.sandbox === 'read-only' || prefs?.sandbox === 'workspace-write' || prefs?.sandbox === 'danger-full-access'
+        ? prefs.sandbox
+        : '',
     pendingApprovalCount: countPendingApprovals(turns),
   }
 }
@@ -877,16 +882,34 @@ export async function answerAssistantConfirm(
   }
 }
 
+function savePrefs() {
+  try {
+    sessionStorage.setItem(
+      STORAGE_PREFS,
+      JSON.stringify({
+        model: state.modelChoice,
+        effort: state.effortChoice,
+        sandbox: state.sandboxChoice,
+      }),
+    )
+  } catch {
+    /* ignore */
+  }
+}
+
 export function setAssistantModelChoice(modelChoice: string) {
   setState((prev) => ({ ...prev, modelChoice }))
+  savePrefs()
 }
 
 export function setAssistantEffortChoice(effortChoice: string) {
   setState((prev) => ({ ...prev, effortChoice }))
+  savePrefs()
 }
 
 export function setAssistantSandboxChoice(sandboxChoice: SandboxMode) {
   setState((prev) => ({ ...prev, sandboxChoice }))
+  savePrefs()
 }
 
 export function selectAssistantDevice(deviceId: string, deviceName: string, api?: API) {
