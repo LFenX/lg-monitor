@@ -1454,3 +1454,95 @@ it('supports right-dock mode, live page awareness updates, 1-line expandable liv
   await waitFor(() => expect(view.container.querySelector('.lm-ai-aura-host[data-phase="completed"]')).toBeTruthy())
   view.unmount()
 })
+
+it('renders U46 studio UI: Raycast slash palette, localized effort trigger, context micro-meter, plan progress bar, and concise dock subtitle', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  resetAssistantStoreForTest(false)
+
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      return stream([
+        ['meta', { threadId: 'thr-u46', version: '0.177.1', model: 'gpt-6.3-astra', effort: 'xhigh' }],
+        [
+          'plan',
+          {
+            explanation: '检查并优化本机监控配置',
+            steps: [
+              { step: '盘点现有端口', status: 'completed' },
+              { step: '验证进程归属', status: 'in_progress' },
+              { step: '更新看板说明', status: 'pending' },
+            ],
+          },
+        ],
+        [
+          'usage',
+          {
+            inputTokens: 165000,
+            cachedInputTokens: 42000,
+            outputTokens: 15000,
+            totalTokens: 180000,
+            contextWindow: 200000,
+          },
+        ],
+        ['text', { delta: '已完成端口盘点与依赖核对。' }],
+        ['done', { ok: true }],
+      ])
+    }) as unknown as typeof fetch,
+  )
+
+  const dock = render(<Assistant mode="dock" dockWidth={420} onResizeDock={() => {}} close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+
+  // Dock subtitle stays concise ("Codex v0.177.1") without repeating truncated model name
+  expect(dock.container.querySelector('.ai-head-sub')?.textContent).toBe('Codex v0.177.1')
+
+  // Effort trigger displays localized Chinese short label ("中" for default medium -> "极高" for xhigh)
+  const effortTrigger = screen.getByTitle('思考强度（Reasoning Effort）')
+  expect(effortTrigger.textContent).toContain('中')
+  fireEvent.click(effortTrigger)
+  const effortDlg = await screen.findByRole('dialog', { name: '选择思考强度' })
+  fireEvent.click(within(effortDlg).getByRole('button', { name: /极高|xhigh/i }))
+  expect(effortTrigger.textContent).toContain('极高')
+
+  // Typing "/" opens Raycast-style slash palette with header legend and all 6 commands including /add
+  fireEvent.change(field, { target: { value: '/' } })
+  const slashPop = dock.container.querySelector('.ai-slash-pop')
+  expect(slashPop).toBeTruthy()
+  expect(slashPop?.querySelector('.ai-slash-head')?.textContent).toContain('快捷命令')
+  expect(slashPop?.querySelectorAll('.ai-slash-menu button')).toHaveLength(6)
+  expect(slashPop?.textContent).toContain('/add')
+  expect(slashPop?.querySelectorAll('.ai-slash-ic')).toHaveLength(6)
+
+  // Send a prompt to inspect Plan progress bar & high-utilization Context Window micro-meter
+  fireEvent.change(field, { target: { value: '检查本机服务' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  expect(await screen.findByText('已完成端口盘点与依赖核对。')).toBeVisible()
+
+  // Context window fill micro-meter renders with non-shrinking stat group and high-utilization tone (180k/200k = 90%)
+  const meter = dock.container.querySelector('.ai-ctx-meter.is-high')
+  expect(meter).toBeTruthy()
+  const stat = dock.container.querySelector('.ai-ca-tel-stat')
+  expect(stat?.textContent).toContain('180.0k tok')
+  expect(stat?.textContent).toContain('(90%)')
+
+  // Expand trace to verify PlanRow progress bar & in_progress normalization
+  const foldBtn = dock.container.querySelector('.ai-codex-fold-btn') as HTMLButtonElement
+  expect(foldBtn).toBeTruthy()
+  fireEvent.click(foldBtn)
+  expect(dock.container.querySelector('.ai-plan-prog')).toBeTruthy()
+  const planBtn = dock.container.querySelector('.ai-rail-plan .ai-rail-row') as HTMLButtonElement
+  expect(planBtn.textContent).toContain('验证进程归属')
+  fireEvent.click(planBtn)
+  expect(dock.container.querySelector('.ai-rail-plan-steps li[data-status="inProgress"]')).toBeTruthy()
+  dock.unmount()
+
+  // Standalone #/assistant hides duplicate sidebar footer placement actions on desktop via .is-mob-only
+  const ws = render(<AssistantPage openPanel={() => {}} />)
+  await screen.findByLabelText('问波西米亚')
+  expect(ws.container.querySelector('.ai-ws-place-row.is-mob-only')).toBeTruthy()
+  ws.unmount()
+})

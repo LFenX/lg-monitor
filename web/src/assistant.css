@@ -6091,3 +6091,1103 @@ a.ai-w-row:hover {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* ==========================================================================
+ * U46: 100-Round Bohemia Signature Studio Elevation
+ *      Linear × Anthropic × Antigravity × Codex Desktop Craftsmanship
+ * ========================================================================== */
+
+/* ---------- 1. Header, Frosted Scrolled Bar, Divider & Right-Dock Grip ---------- */
+.ai-head {
+  position: relative;
+  background: color-mix(in srgb, var(--elev) 92%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.ai-box[data-scrolled] .ai-head {
+  box-shadow: 0 4px 16px -12px rgb(20 20 19 / 14%);
+}
+:root[data-theme='dark'] .ai-box[data-scrolled] .ai-head {
+  box-shadow: 0 6px 20px -10px rgb(0 0 0 / 56%);
+}
+.ai-head-sep {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  align-self: center;
+  background: color-mix(in srgb, var(--sep-2) 82%, transparent);
+}
+.ai-head-r .icon-button {
+  transition:
+    background-color 0.14s ease,
+    color 0.14s ease,
+    transform 0.12s ease;
+}
+.ai-head-r .icon-button:active {
+  transform: scale(0.93);
+}
+
+/* Tactile centered vertical grip bead along right-hand dock resize edge */
+.ai-dock-rz::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 1.5px;
+  width: 3px;
+  height: 36px;
+  border-radius: 999px;
+  transform: translateY(-50%) scaleY(0.7);
+  background: color-mix(in srgb, var(--accent) 68%, transparent);
+  opacity: 0;
+  transition:
+    opacity 0.16s ease,
+    transform 0.18s var(--spring);
+}
+.ai-dock-rz:hover::before,
+.ai-dock.is-resizing .ai-dock-rz::before {
+  opacity: 1;
+  transform: translateY(-50%) scaleY(1);
+}
+
+/* Subtle glassmorphic refinement on Live Page Awareness Bar */
+.ai-page-ctx {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--side) 84%, var(--elev)) 0%,
+    color-mix(in srgb, var(--elev) 96%, var(--side)) 100%
+  );
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 48%);
+}
+:root[data-theme='dark'] .ai-page-ctx {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--side) 82%, var(--elev)) 0%,
+    color-mix(in srgb, var(--elev) 95%, transparent) 100%
+  );
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+}
+.ai-page-ctx-btn {
+  box-shadow: 0 1px 2px rgb(20 20 19 / 5%);
+}
+.ai-page-ctx-btn:active {
+  transform: scale(0.96);
+}
+
+/* ---------- 2. Process Execution Timeline, Step Capsules, Plan Bar & Live Thinking Pill ---------- */
+.ai-phase-stream {
+  gap: 9px;
+}
+.ai-phase-stream.is-folded {
+  margin-top: 9px;
+  padding-left: 13px;
+  border-left: 1.5px solid color-mix(in srgb, var(--sep-2) 86%, transparent);
+}
+.ai-phase-note {
+  font: 400 13.5px/1.72 var(--sans);
+  letter-spacing: 0.004em;
+  color: color-mix(in srgb, var(--t1) 92%, var(--t2));
+}
+.ai-inline-code {
+  padding: 1px 5.5px;
+  border-radius: 5.5px;
+  border: 1px solid color-mix(in srgb, var(--sep-2) 72%, transparent);
+  background: color-mix(in srgb, var(--fill) 86%, var(--card));
+  box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--sep) 85%, transparent);
+}
+
+/* Sculpted Step Cluster Capsules */
+.ai-step-cluster-btn {
+  min-height: 29px;
+  padding: 4px 10px 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--sep) 78%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--fill) 48%, transparent);
+  box-shadow: 0 1px 2px rgb(20 20 19 / 3%);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease,
+    color 0.14s ease;
+}
+.ai-step-cluster-btn:hover,
+.ai-step-cluster.is-open > .ai-step-cluster-btn {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--sep-2) 95%, transparent);
+  box-shadow:
+    0 2px 8px -4px rgb(20 20 19 / 12%),
+    0 1px 2px rgb(20 20 19 / 4%);
+}
+:root[data-theme='dark'] .ai-step-cluster-btn {
+  background: color-mix(in srgb, var(--fill) 56%, transparent);
+  border-color: color-mix(in srgb, var(--sep) 82%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 4%);
+}
+:root[data-theme='dark'] .ai-step-cluster-btn:hover,
+:root[data-theme='dark'] .ai-step-cluster.is-open > .ai-step-cluster-btn {
+  background: color-mix(in srgb, var(--card) 92%, #ffffff 3%);
+  border-color: color-mix(in srgb, var(--sep-2) 92%, transparent);
+}
+.ai-step-cluster-ic {
+  width: 17px;
+  height: 17px;
+}
+.ai-step-cluster-ms {
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fill) 85%, transparent);
+  font-size: 10.5px;
+}
+.ai-step-rail {
+  margin: 5px 0 4px 11px;
+  padding: 3px 0 3px 12px;
+  border-left: 1.5px solid color-mix(in srgb, var(--sep-2) 82%, transparent);
+}
+.ai-rail-count {
+  border: 1px solid color-mix(in srgb, var(--sep) 85%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--fill));
+}
+
+/* Completed Turn Fold Pill ("用时 X 分 Y 秒") */
+.ai-codex-fold-btn {
+  height: 29px;
+  padding: 0 11px 0 9px;
+  border: 1px solid color-mix(in srgb, var(--sep) 78%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--fill) 52%, transparent);
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 500;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+.ai-codex-fold-btn:hover,
+.ai-codex-fold.is-open > .ai-codex-fold-btn {
+  background: var(--card);
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--sep-2));
+  color: var(--t1);
+  box-shadow: 0 2px 8px -5px rgb(20 20 19 / 14%);
+}
+
+/* Signature 1-Line Live Thinking Glass Capsule */
+.ai-live-think-wrap {
+  margin-top: 3px;
+}
+.ai-ca-working.is-bottom.ai-live-think {
+  margin-top: 0;
+  padding: 6px 10px 6px 11px;
+  min-height: 34px;
+  gap: 8px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--sep));
+  background: linear-gradient(
+    95deg,
+    color-mix(in srgb, var(--accent) 6%, var(--card)) 0%,
+    var(--card) 58%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 65%),
+    0 3px 12px -8px rgb(201 100 66 / 26%);
+  transition:
+    border-color 0.18s ease,
+    border-radius 0.18s ease,
+    box-shadow 0.18s ease;
+}
+:root[data-theme='dark'] .ai-ca-working.is-bottom.ai-live-think {
+  background: linear-gradient(
+    95deg,
+    color-mix(in srgb, var(--accent) 10%, var(--card)) 0%,
+    color-mix(in srgb, var(--card) 94%, #ffffff 3%) 62%
+  );
+  border-color: color-mix(in srgb, var(--accent) 32%, var(--sep));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 6%),
+    0 6px 18px -10px rgb(0 0 0 / 58%);
+}
+.ai-ca-working.is-bottom.ai-live-think.is-open {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-color: color-mix(in srgb, var(--sep) 75%, transparent);
+}
+.ai-ca-working.is-bottom.ai-live-think.is-waiting {
+  border-color: color-mix(in srgb, var(--warn) 42%, var(--sep));
+  background: linear-gradient(
+    95deg,
+    color-mix(in srgb, var(--warn) 9%, var(--card)) 0%,
+    var(--card) 60%
+  );
+}
+.ai-live-think .ai-ca-pulse {
+  width: 7px;
+  height: 7px;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent);
+}
+.ai-live-think-tag {
+  padding: 1.5px 6.5px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  font-size: 10.5px;
+}
+.ai-live-think-drawer {
+  margin: 0;
+  padding: 10px 13px;
+  max-height: 176px;
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, var(--sep));
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+  background: color-mix(in srgb, var(--side) 76%, var(--card));
+  box-shadow: 0 8px 20px -12px rgb(20 20 19 / 14%);
+}
+:root[data-theme='dark'] .ai-live-think-drawer {
+  border-color: color-mix(in srgb, var(--accent) 30%, var(--sep));
+  background: color-mix(in srgb, var(--bg) 72%, var(--card));
+}
+
+/* Mission Plan Progress Bar */
+.ai-rail-plan {
+  border: 1px solid color-mix(in srgb, var(--sep) 85%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 86%, var(--side));
+  padding: 3px 4px;
+}
+.ai-rail-plan.is-complete {
+  border-color: color-mix(in srgb, var(--green) 26%, var(--sep));
+}
+.ai-plan-prog {
+  flex: none;
+  width: 38px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  overflow: hidden;
+}
+.ai-plan-prog > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--green));
+  transition: width 0.28s var(--ease);
+}
+.ai-rail-plan.is-complete .ai-plan-prog > i {
+  background: var(--green);
+}
+
+/* Studio Obsidian Terminal Console Cards */
+.ai-rail-console-wrap {
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 12px;
+  background: #11141b;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 5%),
+    0 10px 26px -14px rgb(0 0 0 / 48%);
+  overflow: hidden;
+}
+.ai-term-bar {
+  background: linear-gradient(180deg, #1b202b 0%, #161a24 100%);
+  border-bottom: 1px solid rgb(255 255 255 / 7%);
+  padding: 6px 10px 6px 12px;
+}
+.ai-term-dots i {
+  transition: background-color 0.16s ease, opacity 0.16s ease;
+}
+.ai-rail-console-wrap:hover .ai-term-dots i:nth-child(1) {
+  background: #ff6b6b;
+  opacity: 0.85;
+}
+.ai-rail-console-wrap:hover .ai-term-dots i:nth-child(2) {
+  background: #f8ca68;
+  opacity: 0.85;
+}
+.ai-rail-console-wrap:hover .ai-term-dots i:nth-child(3) {
+  background: #6ee7a8;
+  opacity: 0.85;
+}
+.ai-ca-console {
+  background: #11141b;
+}
+.ai-ca-console::-webkit-scrollbar,
+.ai-rail-cmd-full::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.ai-ca-console::-webkit-scrollbar-thumb,
+.ai-rail-cmd-full::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 16%);
+  border-radius: 999px;
+}
+.ai-ca-console::-webkit-scrollbar-thumb:hover,
+.ai-rail-cmd-full::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 28%);
+}
+
+/* ---------- 3. Sculpted Studio Composer, Queued Cards, Send Pill & Raycast Slash Palette ---------- */
+.ai-bottom::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -22px;
+  height: 22px;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 0%, var(--elev) 100%);
+}
+.ai-workspace .ai-bottom::before {
+  background: linear-gradient(180deg, transparent 0%, var(--bg) 100%);
+}
+
+.ai-compose-shell {
+  border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--line-2) 92%, transparent);
+  background: var(--card);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 78%),
+    0 1px 2px rgb(20 20 19 / 4%),
+    0 10px 28px -16px rgb(20 20 19 / 18%);
+  transition:
+    border-color 0.18s ease,
+    box-shadow 0.2s ease,
+    transform 0.18s ease;
+}
+:root[data-theme='dark'] .ai-compose-shell {
+  background: color-mix(in srgb, var(--card) 92%, #ffffff 4%);
+  border-color: color-mix(in srgb, var(--line-2) 94%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 14px 36px -16px rgb(0 0 0 / 68%);
+}
+.ai-compose-shell:has(.ai-compose-body textarea:focus) {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--line-2));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 80%),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 14%, transparent),
+    0 14px 34px -16px rgb(201 100 66 / 24%);
+}
+:root[data-theme='dark'] .ai-compose-shell:has(.ai-compose-body textarea:focus) {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 0 0 3.5px color-mix(in srgb, var(--accent) 20%, transparent),
+    0 16px 38px -16px rgb(0 0 0 / 76%);
+}
+
+.ai-compose-body {
+  padding: 13px 15px 9px;
+}
+.ai-compose-foot {
+  border-top: 1px solid color-mix(in srgb, var(--sep) 54%, transparent);
+  padding: 6px 10px 8px 10px;
+}
+
+/* Tactile Send & Stop Buttons */
+.ai-compose-foot .ai-send {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink) 88%, #ffffff 12%) 0%, var(--ink) 100%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 18%),
+    0 2px 6px -2px rgb(20 20 19 / 32%);
+  transition:
+    transform 0.14s var(--spring),
+    box-shadow 0.16s ease,
+    background 0.16s ease,
+    opacity 0.16s ease;
+}
+.ai-compose-foot .ai-send:not(:disabled):hover {
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 22%),
+    0 6px 14px -4px rgb(20 20 19 / 38%);
+}
+.ai-compose-foot .ai-send:not(:disabled):active {
+  transform: scale(0.94);
+}
+.ai-compose-foot .ai-send:disabled {
+  background: var(--fill);
+  color: var(--t4);
+  box-shadow: none;
+  opacity: 0.72;
+}
+.ai-compose-foot .ai-send.stop {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 92%, #fff 8%) 0%, var(--accent) 100%);
+  color: #ffffff;
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent),
+    0 4px 12px -4px rgb(201 100 66 / 44%);
+}
+
+/* Stacked Queued Message Cards */
+.ai-queue {
+  margin-bottom: 8px;
+}
+.ai-queue li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--sep-2) 82%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 92%, var(--side));
+  box-shadow: 0 2px 8px -6px rgb(20 20 19 / 14%);
+}
+.ai-queue-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  font: 600 10.5px/1.4 var(--sans);
+  font-style: normal;
+}
+
+/* Frosted Glass Anchored Popovers */
+.ai-pop-menu {
+  background: color-mix(in srgb, var(--elev) 94%, transparent);
+  backdrop-filter: blur(20px) saturate(1.38);
+  -webkit-backdrop-filter: blur(20px) saturate(1.38);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 62%),
+    0 20px 48px -12px rgb(20 20 19 / 22%),
+    0 4px 14px -4px rgb(20 20 19 / 8%);
+}
+:root[data-theme='dark'] .ai-pop-menu {
+  background: color-mix(in srgb, var(--raised) 94%, transparent);
+}
+.ai-pop-opt {
+  transition:
+    background-color 0.12s ease,
+    border-color 0.12s ease,
+    transform 0.1s ease;
+}
+.ai-pop-opt:active:not(:disabled) {
+  transform: scale(0.99);
+}
+
+/* Raycast-Grade Slash Command Palette */
+.ai-slash-pop {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--line-2);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--elev) 95%, transparent);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 64%),
+    0 20px 46px -12px rgb(20 20 19 / 22%),
+    0 4px 12px -4px rgb(20 20 19 / 8%);
+  animation: ai-pop-in 0.14s cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+:root[data-theme='dark'] .ai-slash-pop {
+  background: color-mix(in srgb, var(--raised) 95%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 7%),
+    0 24px 56px -12px rgb(0 0 0 / 74%);
+}
+.ai-slash-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--sep) 78%, transparent);
+  margin-bottom: 4px;
+}
+.ai-slash-head b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--t2);
+}
+.ai-slash-head small {
+  font: 500 10.5px/1.2 var(--sans);
+  color: var(--t4);
+}
+.ai-slash-pop .ai-slash-menu {
+  position: static;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  list-style: none;
+}
+.ai-slash-pop .ai-slash-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--t1);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+.ai-slash-pop .ai-slash-menu button:hover,
+.ai-slash-pop .ai-slash-menu button.is-active {
+  background: color-mix(in srgb, var(--accent-soft) 72%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.ai-slash-ic {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+.ai-slash-ic.is-sky {
+  background: color-mix(in srgb, #3b82f6 12%, transparent);
+  color: #3b82f6;
+}
+.ai-slash-ic.is-mint {
+  background: var(--tint-mint);
+  color: var(--green);
+}
+.ai-slash-ic.is-green {
+  background: color-mix(in srgb, var(--green) 13%, transparent);
+  color: var(--green);
+}
+.ai-slash-ic.is-rose {
+  background: var(--tint-rose);
+  color: var(--red);
+}
+.ai-slash-ic.is-amber {
+  background: var(--tint-yellow);
+  color: var(--amber);
+}
+.ai-slash-ic.is-accent {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ai-slash-pop .ai-slash-menu code {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--fill);
+  color: var(--t1);
+  font: 600 12px/1.4 var(--mono);
+}
+.ai-slash-pop .ai-slash-menu button > span:not(.ai-slash-ic) {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--t2);
+}
+.ai-slash-ret {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: var(--card);
+  color: var(--accent);
+  font: 600 10.5px/1.2 var(--mono);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.ai-slash-pop .ai-slash-menu button.is-active .ai-slash-ret,
+.ai-slash-pop .ai-slash-menu button:hover .ai-slash-ret {
+  opacity: 1;
+}
+
+/* ---------- 4. Sculpted Messages, Editorial Typography, Interactive Links & Context Meter ---------- */
+.ai-q span {
+  padding: 10px 15px;
+  border-radius: 18px 18px 6px 18px;
+  border: 1px solid color-mix(in srgb, var(--sep) 85%, transparent);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fill) 78%, var(--card)) 0%,
+    var(--fill-2) 100%
+  );
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 55%),
+    0 2px 8px -6px rgb(20 20 19 / 14%);
+  font-size: 14px;
+  line-height: 1.62;
+}
+:root[data-theme='dark'] .ai-q span {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--fill-2) 92%, #ffffff 5%) 0%,
+    var(--fill) 100%
+  );
+  border-color: color-mix(in srgb, var(--sep-2) 78%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 6%),
+    0 3px 10px -6px rgb(0 0 0 / 45%);
+}
+
+.ai-text {
+  font-size: 14.5px;
+  line-height: 1.76;
+  letter-spacing: 0.004em;
+}
+.ai-text li::marker {
+  color: color-mix(in srgb, var(--accent) 76%, var(--t3));
+}
+.ai-text h2 {
+  padding-bottom: 5px;
+  border-bottom: 1px solid color-mix(in srgb, var(--sep) 72%, transparent);
+}
+.ai-text a.ai-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in srgb, var(--sep-2) 82%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--fill) 78%, var(--card));
+  color: var(--t1);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.7;
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    color 0.14s ease;
+}
+.ai-text a.ai-link::after {
+  content: '↗';
+  font-size: 10.5px;
+  color: var(--t3);
+  transition: transform 0.14s ease, color 0.14s ease;
+}
+.ai-text a.ai-link:hover {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--sep-2));
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ai-text a.ai-link:hover::after {
+  color: var(--accent);
+  transform: translate(1px, -1px);
+}
+
+.ai-text .table-wrap {
+  margin: 10px 0;
+  border: 1px solid var(--sep);
+  border-radius: 12px;
+  background: var(--card);
+  overflow-x: auto;
+}
+.ai-text .table-wrap table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.ai-text .table-wrap th {
+  padding: 8px 11px;
+  text-align: left;
+  font-weight: 600;
+  color: var(--t2);
+  background: color-mix(in srgb, var(--side) 75%, var(--card));
+  border-bottom: 1px solid var(--sep);
+}
+.ai-text .table-wrap td {
+  padding: 7px 11px;
+  border-bottom: 1px solid color-mix(in srgb, var(--sep) 65%, transparent);
+  color: var(--t1);
+}
+.ai-text .table-wrap tr:last-child td {
+  border-bottom: 0;
+}
+.ai-text .table-wrap tbody tr:hover td {
+  background: color-mix(in srgb, var(--fill) 55%, transparent);
+}
+
+/* Telemetry Footer + Context Window Fill Micro-Meter */
+.ai-ca-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.ai-ctx-meter {
+  display: inline-block;
+  width: 28px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  overflow: hidden;
+  flex: none;
+}
+.ai-ctx-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--green);
+  transition: width 0.25s ease;
+}
+.ai-ctx-meter.is-mid > i {
+  background: var(--amber);
+}
+.ai-ctx-meter.is-high > i {
+  background: var(--red);
+}
+
+/* ---------- 5. High-Trust Approval Cards, Interactive Widgets & Receipts ---------- */
+.ai-ask {
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, var(--sep-2));
+  border-left: 3px solid var(--warn);
+  border-radius: 14px;
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--warn-soft) 36%, var(--elev)) 0%,
+    var(--elev) 48%
+  );
+  box-shadow:
+    0 1px 2px rgb(20 20 19 / 4%),
+    0 10px 28px -16px rgb(20 20 19 / 20%);
+}
+:root[data-theme='dark'] .ai-ask {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--warn) 10%, var(--card)) 0%,
+    var(--card) 52%
+  );
+}
+.ai-ask-yes {
+  box-shadow: 0 2px 8px -3px rgb(20 20 19 / 28%);
+}
+.ai-ask-session {
+  border: 1px solid color-mix(in srgb, var(--sep-2) 95%, transparent) !important;
+  background: var(--card) !important;
+  color: var(--t1) !important;
+}
+.ai-ask-session:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--sep-2)) !important;
+  color: var(--accent) !important;
+}
+
+.ai-w-strip {
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgb(20 20 19 / 3%);
+}
+.ai-w-strip:hover {
+  transform: translateY(-0.5px);
+}
+.ai-change {
+  border: 1px solid color-mix(in srgb, var(--green) 26%, transparent);
+  box-shadow: 0 1px 3px rgb(20 20 19 / 4%);
+  transition:
+    transform 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+a.ai-change:hover {
+  border-color: color-mix(in srgb, var(--green) 48%, transparent);
+  box-shadow: 0 4px 12px -6px rgb(22 163 74 / 24%);
+  transform: translateY(-1px);
+}
+
+/* ---------- 6. Welcome Hero, Sculpted 2×2 Starter Cards & Workspace Sidebar ---------- */
+.ai-hello-mark {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 66px;
+  height: 66px;
+  border-radius: 20px;
+  background: radial-gradient(
+    circle at 35% 30%,
+    color-mix(in srgb, var(--accent) 16%, var(--card)) 0%,
+    color-mix(in srgb, var(--side) 70%, var(--card)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--sep));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 72%),
+    0 10px 26px -14px rgb(201 100 66 / 32%);
+  margin: 0 0 18px 0;
+}
+:root[data-theme='dark'] .ai-hello-mark {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 12px 30px -12px rgb(0 0 0 / 60%);
+}
+
+.ai-starters button {
+  border: 1px solid color-mix(in srgb, var(--sep) 92%, transparent);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 62%),
+    0 1px 3px rgb(20 20 19 / 4%);
+  min-height: 104px;
+  gap: 12px;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    transform 0.18s var(--spring),
+    box-shadow 0.18s ease;
+}
+:root[data-theme='dark'] .ai-starters button {
+  background: color-mix(in srgb, var(--card) 94%, #ffffff 2%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 5%),
+    0 2px 8px -4px rgb(0 0 0 / 40%);
+}
+.ai-st-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+}
+.ai-st-go {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--t3);
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 0.16s ease,
+    transform 0.18s var(--spring),
+    background-color 0.14s ease,
+    color 0.14s ease;
+}
+.ai-starters button:not(:disabled):hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--sep-2));
+  background: var(--elev);
+  box-shadow:
+    0 10px 24px -14px rgb(20 20 19 / 18%),
+    0 2px 6px -2px rgb(20 20 19 / 6%);
+  transform: translateY(-2px);
+}
+.ai-starters button:not(:disabled):hover .ai-st-go {
+  opacity: 1;
+  transform: translateX(0);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.ai-starters button:not(:disabled):active {
+  transform: translateY(0) scale(0.99);
+}
+.ai-dock .ai-starters {
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 18px;
+}
+.ai-dock .ai-starters button {
+  min-height: 76px;
+  padding: 11px 13px;
+  gap: 8px;
+}
+.ai-dock .ai-st-t {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Workspace Sidebar Active Accent (clipped cleanly inside card radius, zero protrusion) */
+.ai-ws-list li[aria-current='true'] {
+  position: relative;
+  overflow: hidden;
+}
+.ai-ws-list li[aria-current='true']::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent);
+}
+.ai-ws-new {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 65%),
+    0 1px 3px rgb(20 20 19 / 5%);
+}
+
+/* ---------- 7. U46 Audit Precision Fixes (Zero Clipping Across All 10 Scenes) ---------- */
+
+/* Fix 1: Show all 6 Raycast slash commands cleanly with zero bottom clipping + crisp dark legend */
+.ai-slash-pop .ai-slash-menu {
+  max-height: min(340px, 52vh);
+  overflow-y: auto;
+}
+:root[data-theme='dark'] .ai-slash-head small {
+  color: var(--t3);
+}
+
+/* Fix 2: Footer telemetry & context micro-meter NEVER overflow or hard-clip on dock/popup/mobile */
+.ai-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+.ai-acts .icon-button {
+  flex: none;
+}
+.ai-ca-telemetry {
+  margin-left: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.ai-ca-tel-lead {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-ca-tel-sep {
+  flex: none;
+  opacity: 0.55;
+}
+.ai-ca-tel-stat {
+  flex: none;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Fix 3: Hide redundant green thread dot in floating popup (matches clean dock & mobile bar) */
+.ai-panel .ai-ctrl-thread {
+  display: none;
+}
+
+/* Fix 4: Recent Conversations popover never pushes delete icon offscreen */
+.ai-history ul {
+  min-width: 0;
+}
+.ai-history li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+.ai-history .ai-history-pick {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.ai-history .ai-history-t,
+.ai-history .ai-history-pick small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-history li .icon-button,
+.ai-history li .ai-ws-drop {
+  flex: none;
+  opacity: 0.65;
+}
+
+/* Fix 5: Effort & Model popovers expose more tiers cleanly */
+.ai-pop-list {
+  max-height: 318px;
+}
+
+/* Fix 6: Full-page #/assistant welcome hero vertical rhythm & uniform starter alignment */
+.ai-hello > p {
+  text-wrap: balance;
+}
+.ai-starters button {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 92px;
+}
+.ai-workspace .ai-hello:not(.ai-hello-setup) {
+  justify-content: center;
+  margin-top: min(6vh, 48px);
+  padding-top: 20px;
+  padding-bottom: 24px;
+}
+.ai-ws-place-row.is-mob-only {
+  display: none;
+}
+@media (max-width: 1080px) {
+  .ai-ws-place-row.is-mob-only {
+    display: grid;
+  }
+}
+
+/* Fix 7: Compact Markdown tables & thin custom horizontal scrollbar inside dock/panel/mobile */
+.ai-dock .ai-text .table-wrap,
+.ai-panel .ai-text .table-wrap {
+  max-width: 100%;
+}
+.ai-dock .ai-text .table-wrap table,
+.ai-panel .ai-text .table-wrap table {
+  font-size: 12px;
+}
+.ai-dock .ai-text .table-wrap th,
+.ai-panel .ai-text .table-wrap th {
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+.ai-dock .ai-text .table-wrap td,
+.ai-panel .ai-text .table-wrap td {
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+.ai-text .table-wrap::-webkit-scrollbar {
+  height: 5px;
+}
+.ai-text .table-wrap::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--t3) 30%, transparent);
+  border-radius: 999px;
+}
+
+/* Fix 8: Clean zero-double-truncation Live Page Awareness bar on mobile */
+@media (max-width: 520px) {
+  .ai-page-ctx-stat {
+    display: none;
+  }
+  .ai-page-ctx-name {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .ai-ca-tel-lead,
+  .ai-ca-tel-sep {
+    display: none;
+  }
+}
+
+/* Fix 9: Balanced settings description text (zero 2-char orphan wrap) */
+.set-model .set-row-t small {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ai-dock-rz::before,
+  .ai-starters button,
+  .ai-st-go,
+  .ai-plan-prog > i,
+  .ai-ctx-meter > i,
+  .ai-compose-foot .ai-send,
+  .ai-slash-pop,
+  .ai-pop-menu {
+    animation: none !important;
+    transition: none !important;
+  }
+}

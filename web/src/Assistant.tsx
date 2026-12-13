@@ -12,6 +12,7 @@ import remarkGfm from 'remark-gfm'
 import { useGate } from './access'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
+import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
 import { CopyBox } from './kit'
 import { useApp, useResource } from './state'
@@ -42,6 +43,8 @@ import './assistant.css'
 
 type SlashCommand = {
   cmd: string
+  glyph: GlyphName
+  tone: 'sky' | 'mint' | 'green' | 'rose' | 'amber' | 'accent'
   labelZh: string
   labelEn: string
   promptZh: string
@@ -51,6 +54,8 @@ type SlashCommand = {
 const SLASH_COMMANDS: SlashCommand[] = [
   {
     cmd: '/ps',
+    glyph: 'process',
+    tone: 'sky',
     labelZh: '实时高占用进程与端口（进程卡片）',
     labelEn: 'Top live processes & ports widget',
     promptZh: '查看这台电脑当前 CPU 和内存占用最高的前 12 个进程及监听端口，并输出进程可视化卡片。',
@@ -58,6 +63,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     cmd: '/ports',
+    glyph: 'plug',
+    tone: 'mint',
     labelZh: '扫描监听端口并识别未监控服务',
     labelEn: 'Scan listening ports & unmonitored services',
     promptZh: '扫描本机所有监听端口，找出还没有加入 lgmon 监控的服务并给出推荐监控项。',
@@ -65,6 +72,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     cmd: '/health',
+    glyph: 'activity',
+    tone: 'green',
     labelZh: '所有已监控服务健康体检',
     labelEn: 'Health summary of all monitored services',
     promptZh: '检查 lgmon 中所有已监控服务的实时健康状况、可用率与异常原因。',
@@ -72,6 +81,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     cmd: '/alerts',
+    glyph: 'bell',
+    tone: 'rose',
     labelZh: '当前触发告警与快捷处置卡',
     labelEn: 'Firing alerts with triage actions',
     promptZh: '列出当前触发中的告警，分析可能根因，并提供快捷确认/静音处置卡片。',
@@ -79,6 +90,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     cmd: '/devices',
+    glyph: 'computer',
+    tone: 'amber',
     labelZh: '设备 CPU / 内存 / 磁盘遥测',
     labelEn: 'Device CPU / memory / disk telemetry',
     promptZh: '查看本机及各采集设备的 CPU、内存、Swap 和磁盘使用率，检查是否存在瓶颈。',
@@ -86,6 +99,8 @@ const SLASH_COMMANDS: SlashCommand[] = [
   },
   {
     cmd: '/add',
+    glyph: 'plus',
+    tone: 'accent',
     labelZh: '发现本机服务并添加监控',
     labelEn: 'Discover local service and add monitor',
     promptZh: '请先探索这台电脑上正在监听的端口和进程，列出尚未监控的服务，等我确认或帮你挑选后直接调用 add_monitor 添加监控。',
@@ -139,10 +154,15 @@ const SANDBOX_OPTIONS: {
   },
 ]
 
-const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hintEn: string; level: number }> = {
+const EFFORT_META: Record<
+  string,
+  { zh: string; en: string; shortZh: string; shortEn: string; hintZh: string; hintEn: string; level: number }
+> = {
   '': {
     zh: '默认',
     en: 'Auto',
+    shortZh: '默认',
+    shortEn: 'Auto',
     hintZh: '跟随模型推荐的推理深度',
     hintEn: 'Follow the model default depth',
     level: 0,
@@ -150,6 +170,8 @@ const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hint
   minimal: {
     zh: '极简',
     en: 'Minimal',
+    shortZh: '极简',
+    shortEn: 'Min',
     hintZh: '几乎零思考，秒级直接回复',
     hintEn: 'Instant replies with minimal thought',
     level: 1,
@@ -157,6 +179,8 @@ const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hint
   low: {
     zh: '低 · 快速',
     en: 'Low',
+    shortZh: '低',
+    shortEn: 'Low',
     hintZh: '快速响应，适合轻量查询',
     hintEn: 'Fast responses for simple lookups',
     level: 1,
@@ -164,6 +188,8 @@ const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hint
   medium: {
     zh: '中 · 均衡',
     en: 'Medium',
+    shortZh: '中',
+    shortEn: 'Med',
     hintZh: '兼顾速度与准确度，日常首选',
     hintEn: 'Balanced speed and accuracy',
     level: 2,
@@ -171,6 +197,8 @@ const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hint
   high: {
     zh: '高 · 深度',
     en: 'High',
+    shortZh: '高',
+    shortEn: 'High',
     hintZh: '多步根因诊断与代码级排查',
     hintEn: 'Deep multi-step diagnosis',
     level: 3,
@@ -178,27 +206,35 @@ const EFFORT_META: Record<string, { zh: string; en: string; hintZh: string; hint
   xhigh: {
     zh: '极高 · 详查',
     en: 'XHigh',
+    shortZh: '极高',
+    shortEn: 'XHigh',
     hintZh: '复杂跨服务异常深度分析',
     hintEn: 'Thorough cross-service root-cause analysis',
     level: 4,
   },
   max: {
-    zh: 'Max',
+    zh: '满档 · Max',
     en: 'Max',
+    shortZh: '满档',
+    shortEn: 'Max',
     hintZh: '最大推理预算，攻克棘手故障',
     hintEn: 'Maximum reasoning budget',
     level: 4,
   },
   ultra: {
-    zh: 'Ultra',
+    zh: '极致 · Ultra',
     en: 'Ultra',
+    shortZh: '极致',
+    shortEn: 'Ultra',
     hintZh: '超高深度连续推理',
     hintEn: 'Ultra-deep sustained reasoning',
     level: 4,
   },
   persistent: {
-    zh: 'Persistent',
+    zh: '持久 · Persistent',
     en: 'Persistent',
+    shortZh: '持久',
+    shortEn: 'Persist',
     hintZh: '持续深度思考直到彻底验证',
     hintEn: 'Persistent verification until resolved',
     level: 4,
@@ -211,6 +247,8 @@ function effortMeta(effort: string) {
     EFFORT_META[key] || {
       zh: effort || '默认',
       en: effort || 'Auto',
+      shortZh: effort || '默认',
+      shortEn: effort || 'Auto',
       hintZh: '自定义推理强度档位',
       hintEn: 'Custom reasoning effort tier',
       level: 3,
@@ -1345,11 +1383,14 @@ export function Assistant({
     return result
   }, [turns])
 
+  const codexVerTag = activeTarget?.codexVersion ? `v${activeTarget.codexVersion.replace(/^v/i, '')}` : ''
   const subtitle = status.value
     ? canChat
       ? isRemoteTarget
-        ? `${en ? 'Remote' : '远端执行'} · ${activeTarget?.name} · ${activeModel || (en ? 'default' : '默认模型')}`
-        : `Codex${activeTarget?.codexVersion ? ' ' + activeTarget.codexVersion : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
+        ? `${en ? 'Remote' : '远端'} · ${activeTarget?.name}`
+        : isPage
+          ? `Codex${codexVerTag ? ' ' + codexVerTag : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
+          : `Codex${codexVerTag ? ' ' + codexVerTag : ' CLI'}`
       : guest
         ? t('bohemiaReadOnly')
         : isRemoteTarget
@@ -1470,7 +1511,12 @@ export function Assistant({
                     disabled={!canChat}
                     onClick={() => send(item.text)}
                   >
-                    <span className="ai-st-k">{item.kind}</span>
+                    <span className="ai-st-top">
+                      <span className="ai-st-k">{item.kind}</span>
+                      <span className="ai-st-go" aria-hidden="true">
+                        <Icon name="arrow" size={12} />
+                      </span>
+                    </span>
                     <span className="ai-st-t">{item.text}</span>
                   </button>
                 ))}
@@ -1535,6 +1581,7 @@ export function Assistant({
           <ul className="ai-queue" aria-label={t('aiQueueAria')}>
             {queue.map((item, index) => (
               <li key={index}>
+                <em className="ai-queue-tag">{en ? 'Queued' : '排队'}</em>
                 <span>{item}</span>
                 <button
                   aria-label={t('aiRemoveQueue')}
@@ -1549,24 +1596,34 @@ export function Assistant({
 
         <div className="ai-compose-wrap" ref={controlsRef}>
           {slashMatches.length > 0 && (
-            <ul className="ai-slash-menu" role="listbox" aria-label={en ? 'Slash commands' : '快捷命令'}>
-              {slashMatches.map((item, idx) => (
-                <li key={item.cmd} role="option" aria-selected={idx === slashIdx}>
-                  <button
-                    type="button"
-                    className={idx === slashIdx ? 'is-active' : undefined}
-                    onMouseEnter={() => setSlashIdx(idx)}
-                    onClick={() => {
-                      const expanded = en ? item.promptEn : item.promptZh
-                      send(expanded)
-                    }}
-                  >
-                    <code>{item.cmd}</code>
-                    <span>{en ? item.labelEn : item.labelZh}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <div className="ai-slash-pop" role="region" aria-label={en ? 'Slash commands' : '快捷命令'}>
+              <div className="ai-slash-head">
+                <b>{en ? 'Quick Commands' : '快捷命令'}</b>
+                <small>{en ? '↑↓ Navigate · Enter Run · Tab Fill' : '↑↓ 选择 · Enter 发送 · Tab 填入'}</small>
+              </div>
+              <ul className="ai-slash-menu" role="listbox" aria-label={en ? 'Slash commands' : '快捷命令'}>
+                {slashMatches.map((item, idx) => (
+                  <li key={item.cmd} role="option" aria-selected={idx === slashIdx}>
+                    <button
+                      type="button"
+                      className={idx === slashIdx ? 'is-active' : undefined}
+                      onMouseEnter={() => setSlashIdx(idx)}
+                      onClick={() => {
+                        const expanded = en ? item.promptEn : item.promptZh
+                        send(expanded)
+                      }}
+                    >
+                      <span className={`ai-slash-ic is-${item.tone}`} aria-hidden="true">
+                        <Glyph name={item.glyph} size={13} />
+                      </span>
+                      <code>{item.cmd}</code>
+                      <span>{en ? item.labelEn : item.labelZh}</span>
+                      <kbd className="ai-slash-ret" aria-hidden="true">↵</kbd>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           <form
@@ -1815,7 +1872,7 @@ export function Assistant({
                           onClick={() => setOpenMenu((m) => (m === 'effort' ? '' : 'effort'))}
                         >
                           <EffortMeter effort={activeEffort} size={13} />
-                          <span>{activeEffort || (en ? 'Auto' : '默认')}</span>
+                          <span>{en ? effortMeta(activeEffort).shortEn : effortMeta(activeEffort).shortZh}</span>
                           <Glyph name="chevron" size={10} className="ai-dock-chev" />
                         </button>
                         {openMenu === 'effort' && (
@@ -2084,7 +2141,7 @@ export function Assistant({
               </a>
             )}
             {(onSwitchToDock || onSwitchToPanel) && (
-              <div className="ai-ws-place-row">
+              <div className="ai-ws-place-row is-mob-only">
                 {onSwitchToDock && (
                   <button
                     type="button"
@@ -2337,6 +2394,7 @@ export function Assistant({
                   <Icon name="plus" size={17} />
                 </button>
               )}
+              <span className="ai-head-sep" aria-hidden="true" />
               {onSwitchPlacement && (
                 <button
                   type="button"
@@ -2465,6 +2523,7 @@ export function Assistant({
                 <Icon name="plus" size={17} />
               </button>
             )}
+            <span className="ai-head-sep" aria-hidden="true" />
             {onSwitchPlacement && (
               <button
                 type="button"

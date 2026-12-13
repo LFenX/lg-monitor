@@ -410,7 +410,7 @@ export function deriveLiveThinkingState(
 
   // If Codex emitted a live execution plan with an in-progress step, show that exact step.
   const activePlan = [...turn.items].reverse().find((it): it is PlanItem => it.kind === 'plan')
-  const currentStep = activePlan?.steps.find((s) => s.status === 'in_progress')
+  const currentStep = activePlan?.steps.find((s) => s.status === 'inProgress' || s.status === 'in_progress')
   if (currentStep?.step) {
     return {
       kind: 'status',
@@ -623,23 +623,31 @@ function PlanRow({ item, live }: { item: PlanItem; live: boolean }) {
   const en = lang === 'en'
   const done = item.steps.filter((s) => s.status === 'completed').length
   const total = item.steps.length
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0
   const allDone = total > 0 && done === total
   const [open, setOpen] = useState(live && !allDone)
-  const activeStep = item.steps.find((s) => s.status === 'inProgress')
+  const activeStep = item.steps.find((s) => s.status === 'inProgress' || s.status === 'in_progress')
 
   useEffect(() => {
     if (allDone && !live) setOpen(false)
   }, [allDone, live])
 
   return (
-    <div className={`ai-rail-item ai-rail-plan${open ? ' is-open' : ''}`} role="region" aria-label={en ? 'Execution plan' : '执行计划'}>
+    <div
+      className={`ai-rail-item ai-rail-plan${open ? ' is-open' : ''}${allDone ? ' is-complete' : ''}`}
+      role="region"
+      aria-label={en ? 'Execution plan' : '执行计划'}
+    >
       <button type="button" className="ai-rail-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
-        <span className="ai-rail-ic is-plan" aria-hidden="true">
-          <Glyph name="list" size={12} />
+        <span className={`ai-rail-ic is-plan${allDone ? ' is-ok' : ''}`} aria-hidden="true">
+          <Glyph name={allDone ? 'check' : 'list'} size={12} />
         </span>
         <span className="ai-rail-tag">{en ? 'Plan' : '计划'}</span>
         <span className="ai-rail-text">
           {activeStep ? activeStep.step : item.explanation || (en ? 'Execution checklist' : '执行步骤')}
+        </span>
+        <span className="ai-plan-prog" aria-hidden="true">
+          <i style={{ width: `${pct}%` }} />
         </span>
         <span className="ai-rail-meta">
           {done}/{total}
@@ -649,7 +657,7 @@ function PlanRow({ item, live }: { item: PlanItem; live: boolean }) {
       {open && (
         <ol className="ai-rail-plan-steps">
           {item.steps.map((step, i) => (
-            <li key={i} data-status={step.status}>
+            <li key={i} data-status={step.status === 'in_progress' ? 'inProgress' : step.status}>
               <span className="ai-ca-plan-dot" aria-hidden="true">
                 {step.status === 'completed' ? <Glyph name="check" size={9} /> : null}
               </span>
@@ -1773,13 +1781,27 @@ export function UsageTelemetry({
     usage && usage.contextWindow && usage.contextWindow > 0
       ? Math.min(100, Math.round((usage.totalTokens / usage.contextWindow) * 100))
       : undefined
-  const parts: string[] = []
-  if (meta?.remoteDeviceName) parts.push(meta.remoteDeviceName)
-  if (meta?.model) parts.push(meta.model + (meta.effort ? ` · ${meta.effort}` : ''))
+  const pctTone = pct === undefined ? '' : pct >= 82 ? 'is-high' : pct >= 60 ? 'is-mid' : 'is-low'
+  const leadParts: string[] = []
+  if (meta?.remoteDeviceName) leadParts.push(meta.remoteDeviceName)
+  if (meta?.model) leadParts.push(meta.model + (meta.effort ? ` · ${meta.effort}` : ''))
+  const metricParts: string[] = []
   if (usage && usage.totalTokens > 0) {
-    parts.push(`${formatTokens(usage.totalTokens)} tok${pct !== undefined ? ` (${pct}%)` : ''}`)
+    metricParts.push(`${formatTokens(usage.totalTokens)} tok${pct !== undefined ? ` (${pct}%)` : ''}`)
   }
-  if (ms && ms >= 100) parts.push(formatMs(ms))
-  if (parts.length === 0) return null
-  return <span className="ai-ca-telemetry">{parts.join(' · ')}</span>
+  if (ms && ms >= 100) metricParts.push(formatMs(ms))
+  const allParts = [...leadParts, ...metricParts]
+  if (allParts.length === 0) return null
+  return (
+    <span className="ai-ca-telemetry" title={allParts.join(' · ')}>
+      {pct !== undefined && (
+        <span className={`ai-ctx-meter ${pctTone}`} aria-hidden="true">
+          <i style={{ width: `${Math.max(4, pct)}%` }} />
+        </span>
+      )}
+      {leadParts.length > 0 && <span className="ai-ca-tel-lead">{leadParts.join(' · ')}</span>}
+      {leadParts.length > 0 && metricParts.length > 0 && <span className="ai-ca-tel-sep" aria-hidden="true">·</span>}
+      {metricParts.length > 0 && <span className="ai-ca-tel-stat">{metricParts.join(' · ')}</span>}
+    </span>
+  )
 }
