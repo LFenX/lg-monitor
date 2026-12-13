@@ -4,8 +4,17 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, expect, it, vi } from 'vitest'
 import { API } from './api'
 import { Assistant, AssistantPage } from './Assistant'
-import { resetAssistantStoreForTest } from './assistant-store'
+import {
+  getBuiltinPhraseStats,
+  pickWorkingPhrase,
+  resetPhrasePrefsForTest,
+  resolveWorkingScene,
+  updatePhrasePrefs,
+} from './assistant-phrases'
+import { resolveActivePageContext } from './assistant-page-context'
+import { resetAssistantStoreForTest, useAssistantPageActivity } from './assistant-store'
 import { AssistantSettings } from './AssistantSettings'
+import { PageAura } from './PageAura'
 import { DashboardPanel } from './DashboardPanel'
 import type { DashboardPanelDefinition } from './dashboard'
 import { display } from './format'
@@ -22,6 +31,7 @@ vi.mock('./Chart', () => ({ Chart: ({ title }: { title: string }) => <div role="
 
 beforeEach(() => {
   sessionStorage.clear()
+  resetPhrasePrefsForTest()
   refresh.mockClear()
   HTMLDialogElement.prototype.showModal = function () {
     this.setAttribute('open', '')
@@ -1233,5 +1243,163 @@ it('groups multi-phase live tool traces by narrative steps, coalesces repeated t
   streamCtrl!.enqueue(sseChunk('done', { ok: true }))
   streamCtrl!.close()
   expect(await screen.findByText('已定位到 503 根因。')).toBeVisible()
+  view.unmount()
+})
+
+it('provides 1000+ adaptive lgmon working status phrases with automatic scene switching and custom overrides', () => {
+  const stats = getBuiltinPhraseStats()
+  expect(stats.total).toBeGreaterThanOrEqual(1000)
+  expect(stats.byScene.serious).toBeGreaterThan(300)
+  expect(stats.byScene.witty).toBeGreaterThan(300)
+
+  // Automatic situational style switching
+  expect(resolveWorkingScene({ question: '为什么 Worker 容器 503 异常？' })).toBe('serious')
+  expect(resolveWorkingScene({ question: '帮我优化当前面板并补全依赖' })).toBe('edit')
+  expect(resolveWorkingScene({ question: '查看 CPU 和内存占用最高的进程' })).toBe('process')
+  expect(resolveWorkingScene({ question: '看看这台机器整体情况', isRemote: true })).toBe('remote')
+  expect(resolveWorkingScene({ question: '看看这台机器整体情况', hasError: true })).toBe('serious')
+  expect(resolveWorkingScene({ question: '巡检一下服务状态', now: new Date('2026-12-13T14:00:00') })).toBe('witty')
+
+  // Custom user phrases override cleanly when style === 'custom'
+  const custom = ['正在给 27444 端口泡一杯热茶…', '正在帮机房点名核对心跳…']
+  updatePhrasePrefs({ style: 'custom', customPhrases: custom, mixWithBuiltin: false })
+  const first = pickWorkingPhrase({ question: '看看现状' })
+  expect(custom).toContain(first.text)
+  expect(first.tone).toBe('custom')
+  const second = pickWorkingPhrase({ question: '看看现状' }, { exclude: first.text })
+  expect(custom).toContain(second.text)
+  expect(second.text).not.toBe(first.text)
+})
+
+it('supports right-dock mode, live page awareness updates, dynamic working phrases, and PageAura edit lifecycle', async () => {
+  resetAssistantStoreForTest()
+  window.location.hash = '#/boards/home'
+
+  // Verify resolveActivePageContext builds rich summaries for boards, services, cloud boards & alerts
+  const boardCtx = resolveActivePageContext({
+    hash: '#/boards/home',
+    boardList: [
+      {
+        id: 'home',
+        name: 'LFen-Home-Service',
+        description: '主站与云端服务',
+        url: '#/boards/home',
+        monitors: ['m1', 'm2'],
+        cardStyle: 'pulse',
+        summary: { services: 2, children: 0, up: 1, down: 1, unknown: 0, state: 'down', uptime: 82.6 },
+      },
+    ],
+    monitors: [
+      { id: 'm1', name: 'lfen.ink 主站', kind: 'url', state: 'up', overall: 'up', boards: ['home'] } as never,
+      {
+        id: 'm2',
+        name: 'Worker 容器',
+        kind: 'url',
+        state: 'down',
+        overall: 'down',
+        issue: 'HTTP 503',
+        boards: ['home'],
+      } as never,
+    ],
+    alerts: [],
+    remoteBoards: [],
+    cloudDevices: [],
+    lang: 'zh',
+  })
+  expect(boardCtx.name).toBe('LFen-Home-Service')
+  expect(boardCtx.issueCount).toBe(1)
+  expect(boardCtx.summary).toContain('LFen-Home-Service')
+  expect(boardCtx.summary).toContain('Worker 容器')
+  expect(boardCtx.summary).toContain('HTTP 503')
+
+  const bodies: Record<string, unknown>[] = []
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  const onSwitchPlacement = vi.fn()
+
+  api = new API(
+    'tok',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      if (String(url).endsWith('/assistant')) return Response.json(readyStatus)
+      if (String(url).endsWith('/assistant/chat')) {
+        bodies.push(JSON.parse(String(init?.body || '{}')))
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamCtrl = controller
+              controller.enqueue(sseChunk('run', { runId: 'run-u44', at: 1700000100000 }))
+              controller.enqueue(sseChunk('meta', { threadId: 'thr-u44', model: 'gpt-6.3-astra' }))
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }
+      return Response.json({})
+    }) as unknown as typeof fetch,
+  )
+
+  // Harness pairing docked Bohemia with the live PageAura overlay
+  function DockHarness() {
+    const activity = useAssistantPageActivity()
+    return (
+      <div>
+        <PageAura activity={activity} />
+        <Assistant
+          mode="dock"
+          dockWidth={420}
+          onResizeDock={() => {}}
+          onSwitchPlacement={onSwitchPlacement}
+          close={() => {}}
+        />
+      </div>
+    )
+  }
+
+  const view = render(<DockHarness />)
+  expect(view.container.querySelector('aside.ai-dock[data-mode="dock"]')).toBeTruthy()
+
+  // Live Page Awareness bar renders current page and reacts immediately to hashchange
+  const ctxBar = await screen.findByLabelText('当前页面感知')
+  expect(ctxBar).toBeVisible()
+  window.location.hash = '#/alerts'
+  fireEvent(window, new HashChangeEvent('hashchange'))
+  await waitFor(() => expect(ctxBar.textContent).toContain('告警列表'))
+  window.location.hash = '#/boards/home'
+  fireEvent(window, new HashChangeEvent('hashchange'))
+  await waitFor(() => expect(ctxBar.textContent).toContain('home'))
+
+  // Placement switcher toggles dock -> panel
+  fireEvent.click(screen.getByLabelText('切换为浮窗'))
+  expect(onSwitchPlacement).toHaveBeenCalledWith('panel')
+
+  // Custom working phrase appears instead of static "在想怎么回答…"
+  updatePhrasePrefs({ style: 'custom', customPhrases: ['波西米亚正在精修右侧看板…'], mixWithBuiltin: false })
+
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+  fireEvent.change(field, { target: { value: '帮我优化当前页面的服务说明' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  // Request includes rich page context; aura immediately enters inspecting phase; dynamic phrase renders
+  await waitFor(() => expect(bodies.length).toBe(1))
+  expect((bodies[0].page as Record<string, string>)?.path).toBe('#/boards/home')
+  expect(view.container.querySelector('.lm-ai-aura-host[data-phase="inspecting"]')).toBeTruthy()
+  expect(await screen.findByText('波西米亚正在精修右侧看板…')).toBeVisible()
+  expect(screen.queryByText('在想怎么回答…')).not.toBeInTheDocument()
+
+  // Mutating tool + change SSE escalate aura to modifying phase
+  streamCtrl!.enqueue(
+    sseChunk('tool', { id: 't-edit', name: 'edit_monitor', label: '编辑服务', detail: 'Worker 容器', change: true, state: 'running' }),
+  )
+  await waitFor(() => expect(view.container.querySelector('.lm-ai-aura-host[data-phase="modifying"]')).toBeTruthy())
+  streamCtrl!.enqueue(
+    sseChunk('change', { id: 'c-1', label: '更新服务说明', subject: 'Worker 容器', href: '#/monitors/m2' }),
+  )
+  streamCtrl!.enqueue(sseChunk('text', { delta: '已帮你优化完成。' }))
+  streamCtrl!.enqueue(sseChunk('done', { ok: true }))
+  streamCtrl!.close()
+
+  // Stream finishes cleanly with completed emerald aura state
+  await waitFor(() => expect(view.container.querySelector('.lm-ai-aura-host[data-phase="completed"]')).toBeTruthy())
+  expect(await screen.findByText('已帮你优化完成。')).toBeVisible()
   view.unmount()
 })

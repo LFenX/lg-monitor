@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -43,6 +44,11 @@ const assistantPersona = `你是「波西米亚」，住在 lgmon 里，直接�
   - 删除监控/面板、对外发通知、重启服务、改写重要本机文件等敏感操作会弹出确认卡片；若用户拒绝，立即停止并说明未执行，不重复尝试。
   - 绝不向对话输出任何密码、API Key、令牌原文或命令行里的密钥参数。
 - 时间说成本地自然说法，持续时间说成“12 分钟”，内存换算成 MB/GB，百分比保留一位小数。
+
+页面感知与侧栏同步协作：
+- 用户可能正把你固定在页面右侧分栏里，一边看左边页面一边提问。
+- 当用户提到“当前页面”“这页”“这个面板”“这个服务”“右边/左边这页”时，直接对应下面“用户正在看”与“当前页可见内容”所指的对象，不要反问用户是哪个面板或哪个服务。
+- 当用户要求修改、整理或优化当前页面内容（如修改服务说明/角色/归属/依赖、更新面板标题/简介/卡片样式、补写服务文档、确认或静音告警、新增监控或图表页）时，直接调用对应的 lgmon 工具执行，页面会自动实时刷新呈现改动。
 
 带人去别的页面：
 - 用户就在 lgmon 界面里。用户说“带我去/打开/跳到某页”时，直接调用 open_page 切换页面。
@@ -98,6 +104,11 @@ func (b *APIBackend) assistantSituation(ctx context.Context, cfg *config.Config,
 		boardNames[board.ID] = board.Name
 	}
 	text.WriteString("\n\n用户正在看：" + describePage(page, names, boardNames) + "。")
+	if page != nil {
+		if summary := strings.TrimSpace(page.Summary); summary != "" {
+			text.WriteString("\n当前页可见内容：" + summary)
+		}
+	}
 
 	now := b.options.Now()
 	text.WriteString("\n\n现在的情况（" + now.Format("15:04") + " 读取）：")
@@ -254,37 +265,100 @@ func zoneText(offset int) string {
 	return fmt.Sprintf("%s%02d:%02d", sign, offset/3600, offset%3600/60)
 }
 
+var settingsSectionNames = map[string]string{
+	"":              "通用",
+	"general":       "通用",
+	"notifications": "通知",
+	"computers":     "电脑",
+	"storage":       "存储目录",
+	"account":       "账号与同步",
+	"agent":         "Agent",
+	"assistant":     "波西米亚",
+	"access":        "访问权限",
+}
+
+func decodeSegment(raw string) string {
+	decoded, err := url.PathUnescape(raw)
+	if err != nil {
+		return raw
+	}
+	return decoded
+}
+
 func describePage(page *api.AssistantPage, monitors, boards map[string]string) string {
 	if page == nil || strings.TrimSpace(page.Path) == "" {
 		return "不知道（可能不在网页上）"
 	}
 	path := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(page.Path), "#"), "/")
 	path, _, _ = strings.Cut(path, "?")
-	parts := strings.Split(path, "/")
+	rawParts := strings.Split(path, "/")
+	parts := make([]string, len(rawParts))
+	for i, part := range rawParts {
+		parts[i] = decodeSegment(part)
+	}
 	where := ""
 	switch parts[0] {
 	case "", "boards":
 		if len(parts) > 1 && parts[1] != "" {
-			where = "面板「" + firstOf(boards[parts[1]], parts[1]) + "」"
+			where = "面板「" + firstOf(boards[parts[1]], parts[1]) + "」（id " + parts[1] + "）"
 		} else {
 			where = "首页（第一个面板）"
 		}
 	case "monitors":
-		if len(parts) > 1 {
-			where = "服务「" + firstOf(monitors[parts[1]], parts[1]) + "」的详情页"
+		if len(parts) > 1 && parts[1] != "" {
+			where = "服务「" + firstOf(monitors[parts[1]], parts[1]) + "」（id " + parts[1] + "）的详情页"
+		}
+	case "cloud":
+		title := strings.TrimSpace(page.Title)
+		switch {
+		case len(parts) >= 4 && parts[2] == "boards":
+			where = firstOf(title, "远端设备「"+parts[1]+"」的面板「"+parts[3]+"」")
+		case len(parts) >= 4 && parts[2] == "monitors":
+			where = firstOf(title, "远端设备「"+parts[1]+"」的服务「"+parts[3]+"」")
+		case len(parts) >= 3 && parts[2] == "devices":
+			where = firstOf(title, "远端设备「"+parts[1]+"」的设备监控页")
+		default:
+			where = firstOf(title, "云同步设备页")
 		}
 	case "devices":
-		where = "设备监控页"
+		if len(parts) > 1 && parts[1] != "" {
+			where = "设备「" + parts[1] + "」监控页"
+		} else {
+			where = "设备监控页"
+		}
 	case "alerts":
-		where = "告警页"
+		if len(parts) > 1 && parts[1] != "" {
+			where = "告警「" + parts[1] + "」的诊断页"
+		} else {
+			where = "告警页"
+		}
 	case "assistant":
 		where = "波西米亚对话页"
 	case "settings":
-		where = "设置"
+		sub := ""
+		if len(parts) > 1 {
+			sub = settingsSectionNames[parts[1]]
+		}
+		if sub != "" {
+			where = "设置 → " + sub
+		} else {
+			where = "设置"
+		}
 	case "views":
-		where = "自定义图表页"
+		if len(parts) > 1 && parts[1] != "" {
+			where = "自定义图表页「" + parts[1] + "」"
+		} else {
+			where = "自定义图表页"
+		}
 	case "lan":
-		where = "内网共享"
+		switch {
+		case len(parts) >= 5 && parts[1] == "remote" && parts[3] == "monitors":
+			where = firstOf(strings.TrimSpace(page.Title), "内网共享服务详情")
+		case len(parts) >= 3 && parts[1] == "remote":
+			where = firstOf(strings.TrimSpace(page.Title), "内网共享面板")
+		default:
+			where = "内网共享"
+		}
 	case "teams":
 		where = "团队与分享"
 	case "notifications":
@@ -302,6 +376,24 @@ func describePage(page *api.AssistantPage, monitors, boards map[string]string) s
 		where = firstOf(strings.TrimSpace(page.Title), "某一页")
 	}
 	return where + "（#/" + path + "）"
+}
+
+// pageTurnContext produces a compact live-page prefix for resumed Codex threads so navigating to another
+// board or service mid-conversation immediately updates the model's active page reference.
+func pageTurnContext(page *api.AssistantPage, monitors, boards map[string]string) string {
+	if page == nil {
+		return ""
+	}
+	trimmed := strings.TrimSpace(page.Path)
+	if trimmed == "" || trimmed == "#/assistant" || strings.HasPrefix(trimmed, "#/assistant?") {
+		return ""
+	}
+	desc := describePage(page, monitors, boards)
+	summary := strings.TrimSpace(page.Summary)
+	if summary != "" {
+		return "[当前页面上下文：" + desc + "；" + summary + "]"
+	}
+	return "[当前页面上下文：" + desc + "]"
 }
 
 // assistantLabels names each tool the way the chat shows it.

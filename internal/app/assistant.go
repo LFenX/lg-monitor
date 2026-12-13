@@ -643,6 +643,10 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 	prompt := lastUserText
 	if input.ThreadID == "" && len(input.Messages) > 1 {
 		prompt = fallbackPrompt
+	} else if input.ThreadID != "" {
+		if ctxNote := pageTurnContext(input.Page, turn.monitors, turn.boards); ctxNote != "" {
+			prompt = ctxNote + "\n\n" + lastUserText
+		}
 	}
 
 	model := firstOf(strings.TrimSpace(input.Model), settings.EffectiveModel())

@@ -1,8 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { edges, useFrame } from './assistant-window'
+import { resolveActivePageContext } from './assistant-page-context'
 import { suggestions } from './assistant-suggest'
 import type { SavedChat } from './assistant-history'
 import ReactMarkdown from 'react-markdown'
@@ -922,21 +923,75 @@ export function Assistant({
   close,
   mode = 'panel',
   onSwitchToPanel,
+  onSwitchToDock,
+  onSwitchPlacement,
+  dockWidth = 420,
+  onResizeDock,
 }: {
   close: () => void
-  mode?: 'panel' | 'page'
+  mode?: 'panel' | 'dock' | 'page'
   onSwitchToPanel?: () => void
+  onSwitchToDock?: () => void
+  onSwitchPlacement?: (next: 'dock' | 'panel') => void
+  dockWidth?: number
+  onResizeDock?: (nextWidth: number) => void
 }) {
   const isPage = mode === 'page'
-  const { api, version, monitors = [], boardList = [], lan, remoteBoards = [], guest } = useApp()
+  const isDock = mode === 'dock'
+  const {
+    api,
+    version,
+    data,
+    monitors = [],
+    boardList = [],
+    lan,
+    remoteBoards = [],
+    cloudDevices = [],
+    guest,
+  } = useApp()
   const { lang, t } = useI18n()
   const en = lang === 'en'
   const frame = useFrame()
 
   const store = useAssistantStore()
-  const { turns, chatId: chat, threadId, deviceId, deviceName, busy, queue, chats, modelChoice, effortChoice, sandboxChoice } = store
+  const {
+    turns,
+    chatId: chat,
+    threadId,
+    deviceId,
+    deviceName,
+    busy,
+    queue,
+    chats,
+    modelChoice,
+    effortChoice,
+    sandboxChoice,
+    pageActivity,
+  } = store
+
+  const [liveHash, setLiveHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash || '#/' : '#/'))
+  useEffect(() => {
+    const sync = () => setLiveHash(window.location.hash || '#/')
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [])
+
+  const pageCtx = useMemo(
+    () =>
+      resolveActivePageContext({
+        hash: liveHash,
+        boardList,
+        monitors,
+        alerts: data?.alerts || [],
+        remoteBoards,
+        cloudDevices,
+        lang,
+      }),
+    [liveHash, boardList, monitors, data?.alerts, remoteBoards, cloudDevices, lang],
+  )
 
   const [wsSideOpen, setWsSideOpen] = useState(false)
+  const [dockDragging, setDockDragging] = useState(false)
   const [round, setRound] = useState(0)
   const [history, setHistory] = useState(false)
   const [input, setInput] = useState('')
@@ -948,9 +1003,9 @@ export function Assistant({
   const [slashIdx, setSlashIdx] = useState(0)
 
   const starters = useMemo(
-    () => suggestions({ monitors, boardList, lan, remoteBoards, page: location.hash || '#/', lang, guest }),
+    () => suggestions({ monitors, boardList, lan, remoteBoards, page: pageCtx.path, lang, guest }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [round, monitors.length > 0, lang, guest],
+    [round, monitors.length > 0, pageCtx.path, lang, guest],
   )
   const status = useResource(
     (signal) => api.request<AssistantStatus>('/assistant', { signal }),
@@ -1117,11 +1172,43 @@ export function Assistant({
         setOpenMenu('')
         return
       }
-      if (!isPage && !busy) close()
+      if (history) {
+        setHistory(false)
+        return
+      }
+      if (!isPage && !isDock && !busy) close()
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [isPage, busy, openMenu, close])
+  }, [isPage, isDock, busy, openMenu, history, close])
+
+  const beginDockResize = useCallback(
+    (event: ReactPointerEvent<HTMLSpanElement>) => {
+      if (!onResizeDock || event.button !== 0) return
+      event.preventDefault()
+      const startX = event.clientX
+      const startW = dockWidth
+      setDockDragging(true)
+      const prevSelect = document.body.style.userSelect
+      const prevCursor = document.body.style.cursor
+      document.body.style.userSelect = 'none'
+      document.body.style.cursor = 'ew-resize'
+      const onMove = (moveEvent: PointerEvent) => {
+        const nextW = Math.max(340, Math.min(680, Math.round(startW + (startX - moveEvent.clientX))))
+        onResizeDock(nextW)
+      }
+      const onUp = () => {
+        setDockDragging(false)
+        document.body.style.userSelect = prevSelect
+        document.body.style.cursor = prevCursor
+        window.removeEventListener('pointermove', onMove)
+        window.removeEventListener('pointerup', onUp)
+      }
+      window.addEventListener('pointermove', onMove)
+      window.addEventListener('pointerup', onUp)
+    },
+    [dockWidth, onResizeDock],
+  )
 
   const [draft, setDraft] = useState('')
   useEffect(() => {
@@ -1146,11 +1233,17 @@ export function Assistant({
       sandbox: activeSandbox,
       deviceId: activeTarget?.id || '',
       deviceName: activeTarget?.name || deviceName || '',
+      pageContext: {
+        path: pageCtx.path,
+        title: pageCtx.title,
+        summary: pageCtx.summary || undefined,
+        name: pageCtx.name,
+      },
       stoppedText: t('aiStopped'),
       noReplyText: t('aiNoReply'),
       connectFailedText: t('aiConnectFailed'),
     }),
-    [activeModel, activeEffort, activeSandbox, activeTarget, deviceName, t],
+    [activeModel, activeEffort, activeSandbox, activeTarget, deviceName, pageCtx, t],
   )
 
   const send = useCallback(
@@ -1413,7 +1506,7 @@ export function Assistant({
                   copied={copied === index}
                   supersededKinds={supersededByTurn[index]}
                   onActionPrompt={triggerPrompt}
-                  onNavigate={isPage ? undefined : close}
+                  onNavigate={isPage || isDock ? undefined : close}
                   onAnswerConfirm={handleAnswerConfirm}
                   onRetry={handleRetryTurn}
                   onCopy={copy}
@@ -1991,18 +2084,35 @@ export function Assistant({
                 <Icon name="settings" size={14} />
               </a>
             )}
-            {onSwitchToPanel && (
-              <button
-                type="button"
-                className="ai-ws-float-btn"
-                onClick={() => {
-                  flushAssistantSession()
-                  onSwitchToPanel()
-                }}
-              >
-                <Glyph name="minimize" size={14} />
-                <span>{en ? 'Switch to floating popup' : '切换为浮窗模式'}</span>
-              </button>
+            {(onSwitchToDock || onSwitchToPanel) && (
+              <div className="ai-ws-place-row">
+                {onSwitchToDock && (
+                  <button
+                    type="button"
+                    className="ai-ws-float-btn"
+                    onClick={() => {
+                      flushAssistantSession()
+                      onSwitchToDock()
+                    }}
+                  >
+                    <Glyph name="panelRight" size={14} />
+                    <span>{en ? 'Dock right' : '右侧分栏'}</span>
+                  </button>
+                )}
+                {onSwitchToPanel && (
+                  <button
+                    type="button"
+                    className="ai-ws-float-btn"
+                    onClick={() => {
+                      flushAssistantSession()
+                      onSwitchToPanel()
+                    }}
+                  >
+                    <Glyph name="floatWin" size={14} />
+                    <span>{en ? 'Floating' : '浮窗模式'}</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </aside>
@@ -2045,6 +2155,21 @@ export function Assistant({
                   <Icon name="plus" size={16} />
                 </button>
               )}
+              {onSwitchToDock && (
+                <button
+                  type="button"
+                  className="ai-ws-pill-btn"
+                  title={en ? 'Pin Bohemia as a right-side column beside any page' : '固定到页面右侧单独一列，边看页面边对话'}
+                  aria-label={en ? 'Right column mode' : '右侧分栏'}
+                  onClick={() => {
+                    flushAssistantSession()
+                    onSwitchToDock()
+                  }}
+                >
+                  <Glyph name="panelRight" size={14} />
+                  <span>{en ? 'Right column' : '右侧分栏'}</span>
+                </button>
+              )}
               {onSwitchToPanel && (
                 <button
                   type="button"
@@ -2056,7 +2181,7 @@ export function Assistant({
                     onSwitchToPanel()
                   }}
                 >
-                  <Glyph name="minimize" size={14} />
+                  <Glyph name="floatWin" size={14} />
                   <span>{en ? 'Popup' : '收为浮窗'}</span>
                 </button>
               )}
@@ -2079,11 +2204,212 @@ export function Assistant({
     )
   }
 
+  const matchingCloudTarget =
+    pageCtx.cloudDeviceId && pageCtx.cloudDeviceId !== deviceId
+      ? targets.find((item) => item.id === pageCtx.cloudDeviceId && item.codexReady)
+      : undefined
+
+  const pageContextBar = !isPage && pageCtx.kind !== 'assistant' && (
+    <div
+      className={`ai-page-ctx${pageCtx.issueCount > 0 ? ' has-issue' : ''}${pageActivity.phase !== 'idle' ? ' is-editing' : ''}`}
+      data-phase={pageActivity.phase}
+      aria-label={en ? 'Current page context' : '当前页面感知'}
+    >
+      <span className="ai-page-ctx-ic" aria-hidden="true">
+        <Glyph name="compass" size={13} />
+      </span>
+      <span className="ai-page-ctx-tag">{pageCtx.tag}</span>
+      <span className="ai-page-ctx-name" title={pageCtx.summary || pageCtx.title}>
+        {pageCtx.name}
+      </span>
+      {pageCtx.detail && (
+        <span className={`ai-page-ctx-stat${pageCtx.issueCount > 0 ? ' is-bad' : ''}`}>
+          {pageCtx.detail}
+        </span>
+      )}
+      <div className="ai-page-ctx-act">
+        {pageActivity.phase !== 'idle' ? (
+          <span className={`ai-page-ctx-live is-${pageActivity.phase}`}>
+            <i aria-hidden="true" />
+            {pageActivity.phase === 'completed'
+              ? en
+                ? 'Updated'
+                : '已更新'
+              : en
+                ? 'Editing'
+                : '修改中'}
+          </span>
+        ) : matchingCloudTarget ? (
+          <button
+            type="button"
+            className="ai-page-ctx-btn is-remote"
+            title={
+              en
+                ? `Run Bohemia directly on ${matchingCloudTarget.name}`
+                : `将执行设备切换到「${matchingCloudTarget.name}」`
+            }
+            onClick={() => handleSelectDevice(matchingCloudTarget)}
+          >
+            {en ? `Run on ${matchingCloudTarget.name}` : `切到 ${matchingCloudTarget.name}`}
+          </button>
+        ) : canChat && !busy ? (
+          pageCtx.issueCount > 0 && pageCtx.quickPrompt ? (
+            <button
+              type="button"
+              className="ai-page-ctx-btn is-warn"
+              onClick={() => send(pageCtx.quickPrompt!.prompt)}
+            >
+              {pageCtx.quickPrompt.label}
+            </button>
+          ) : pageCtx.optimizePrompt ? (
+            <button
+              type="button"
+              className="ai-page-ctx-btn"
+              onClick={() => send(pageCtx.optimizePrompt!.prompt)}
+            >
+              {pageCtx.optimizePrompt.label}
+            </button>
+          ) : pageCtx.quickPrompt ? (
+            <button
+              type="button"
+              className="ai-page-ctx-btn"
+              onClick={() => send(pageCtx.quickPrompt!.prompt)}
+            >
+              {pageCtx.quickPrompt.label}
+            </button>
+          ) : null
+        ) : null}
+      </div>
+    </div>
+  )
+
+  if (isDock) {
+    return (
+      <aside
+        className={'ai-dock' + (dockDragging ? ' is-resizing' : '')}
+        aria-label={t('bohemia')}
+        data-mode="dock"
+      >
+        {onResizeDock && (
+          <span
+            className="ai-dock-rz"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={en ? 'Resize Bohemia column' : '拖拽调整波西米亚栏宽'}
+            title={en ? 'Drag to resize · Double-click to reset' : '拖拽调整栏宽 · 双击恢复默认'}
+            onPointerDown={beginDockResize}
+            onDoubleClick={() => onResizeDock(420)}
+          />
+        )}
+        <div className="ai-box" data-scrolled={scrolled || undefined}>
+          <div className={'ai-head ai-dock-head' + (busy ? ' busy' : '')}>
+            <BohemiaMark size={28} think={busy} />
+            <div className="ai-head-t">
+              <div className="ai-head-title-row">
+                <b>{t('bohemia')}</b>
+                {isRemoteTarget && (
+                  <span className="ai-head-remote-pill">
+                    <Glyph name="computer" size={10} />
+                    {activeTarget?.name}
+                  </span>
+                )}
+              </div>
+              <span className="ai-head-sub">{guest ? t('bohemiaReadOnly') : subtitle}</span>
+            </div>
+            <div className="ai-head-r">
+              <button
+                type="button"
+                className="icon-button"
+                title={t('aiHistoryTitle')}
+                aria-label={t('aiHistoryTitle')}
+                aria-expanded={history}
+                onClick={() => setHistory((value) => !value)}
+              >
+                <Icon name="clock" size={16} />
+              </button>
+              {!!turns.length && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={t('aiNewChat')}
+                  aria-label={t('aiNewChat')}
+                  onClick={startNewChat}
+                >
+                  <Icon name="plus" size={17} />
+                </button>
+              )}
+              {onSwitchPlacement && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={en ? 'Switch to floating popup' : '切换为悬浮窗模式'}
+                  aria-label={en ? 'Switch to floating popup' : '切换为浮窗'}
+                  onClick={() => {
+                    flushAssistantSession()
+                    onSwitchPlacement('panel')
+                  }}
+                >
+                  <Glyph name="floatWin" size={16} />
+                </button>
+              )}
+              <a
+                className="icon-button"
+                href="#/assistant"
+                title={en ? 'Open full-page chat workspace' : '切换为独立对话页面'}
+                aria-label={en ? 'Page mode' : '页面模式'}
+                onClick={() => {
+                  flushAssistantSession()
+                  close()
+                }}
+              >
+                <Glyph name="sidebar" size={16} />
+              </a>
+              {!guest && (
+                <a
+                  className="icon-button"
+                  title={t('settings')}
+                  aria-label={t('aiSettingsAria')}
+                  href="#/settings/assistant"
+                >
+                  <Icon name="settings" size={17} />
+                </a>
+              )}
+              <button
+                type="button"
+                className="icon-button"
+                title={en ? 'Hide right column (Ctrl+J)' : '收起右侧波西米亚栏 (Ctrl+J)'}
+                aria-label={t('aiCloseAria')}
+                onClick={close}
+              >
+                <Icon name="close" size={17} />
+              </button>
+            </div>
+            <i className="ai-head-line" aria-hidden="true" />
+          </div>
+          {pageContextBar}
+          {history && (
+            <History
+              chats={chats}
+              targets={targets}
+              activeDeviceId={deviceId}
+              current={chat}
+              close={() => setHistory(false)}
+              pick={pickSavedChat}
+              drop={dropSavedChat}
+            />
+          )}
+          {streamContent}
+        </div>
+      </aside>
+    )
+  }
+
   const placed = frame.frame
   return (
     <aside
       className={'ai-panel' + (placed ? ' placed' : '') + (frame.moving ? ' moving' : '')}
       aria-label={t('bohemia')}
+      data-mode="panel"
       style={
         placed
           ? {
@@ -2140,6 +2466,20 @@ export function Assistant({
                 <Icon name="plus" size={17} />
               </button>
             )}
+            {onSwitchPlacement && (
+              <button
+                type="button"
+                className="icon-button"
+                title={en ? 'Dock Bohemia as a right-side column' : '固定到页面右侧单独一列'}
+                aria-label={en ? 'Dock to right column' : '固定到右侧分栏'}
+                onClick={() => {
+                  flushAssistantSession()
+                  onSwitchPlacement('dock')
+                }}
+              >
+                <Glyph name="panelRight" size={16} />
+              </button>
+            )}
             <a
               className="icon-button"
               href="#/assistant"
@@ -2184,6 +2524,7 @@ export function Assistant({
           </div>
           <i className="ai-head-line" aria-hidden="true" />
         </div>
+        {pageContextBar}
         {history && (
           <History
             chats={chats}
@@ -2211,6 +2552,12 @@ export function Assistant({
   )
 }
 
-export function AssistantPage({ openPanel }: { openPanel: () => void }) {
-  return <Assistant mode="page" close={() => {}} onSwitchToPanel={openPanel} />
+export function AssistantPage({
+  openPanel,
+  openDock,
+}: {
+  openPanel: () => void
+  openDock?: () => void
+}) {
+  return <Assistant mode="page" close={() => {}} onSwitchToPanel={openPanel} onSwitchToDock={openDock} />
 }

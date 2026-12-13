@@ -835,3 +835,77 @@ func TestAssistantToolStatsAndMetaUnwrap(t *testing.T) {
 		t.Fatalf("expected single unwrapped tool event, got %v", emitted)
 	}
 }
+
+func TestAssistantPageContextAndMultiTurnInjection(t *testing.T) {
+	monitors := map[string]string{"web-1": "主站入口"}
+	boards := map[string]string{"home": "LFen-Home-Service"}
+
+	cases := []struct {
+		page *api.AssistantPage
+		want string
+	}{
+		{
+			page: &api.AssistantPage{Path: "#/boards/home"},
+			want: "面板「LFen-Home-Service」（id home）（#/boards/home）",
+		},
+		{
+			page: &api.AssistantPage{Path: "#/monitors/web-1"},
+			want: "服务「主站入口」（id web-1）的详情页（#/monitors/web-1）",
+		},
+		{
+			page: &api.AssistantPage{Path: "#/cloud/dev-2/boards/b-1", Title: "远端面板 · EchoLoop"},
+			want: "远端面板 · EchoLoop（#/cloud/dev-2/boards/b-1）",
+		},
+		{
+			page: &api.AssistantPage{Path: "#/alerts/a-9/diagnostics"},
+			want: "告警「a-9」的诊断页（#/alerts/a-9/diagnostics）",
+		},
+		{
+			page: &api.AssistantPage{Path: "#/settings/assistant"},
+			want: "设置 → 波西米亚（#/settings/assistant）",
+		},
+	}
+	for _, tc := range cases {
+		if got := describePage(tc.page, monitors, boards); got != tc.want {
+			t.Fatalf("describePage(%+v) = %q, want %q", tc.page, got, tc.want)
+		}
+	}
+
+	if got := pageTurnContext(&api.AssistantPage{Path: "#/assistant"}, monitors, boards); got != "" {
+		t.Fatalf("pageTurnContext for assistant page should be empty, got %q", got)
+	}
+	ctxNote := pageTurnContext(&api.AssistantPage{
+		Path:    "#/boards/home",
+		Summary: "共 22 项，异常 2 项：Worker 容器",
+	}, monitors, boards)
+	if !strings.Contains(ctxNote, "LFen-Home-Service") || !strings.Contains(ctxNote, "Worker 容器") {
+		t.Fatalf("unexpected pageTurnContext: %q", ctxNote)
+	}
+
+	// Verify resumed Codex thread receives live page context in Prompt and page.Summary in DeveloperInstructions.
+	f := newAPIFixture(t)
+	f.samples(t)
+	rt := &fakeCodexRuntime{probe: defaultFakeProbe()}
+	f.backend.options.Codex = rt
+	f.request(t, "PUT", "/api/v1/assistant", "config", `{"action":"auto_detect"}`, 200)
+
+	body := `{"threadId":"thr-existing","messages":[{"role":"user","text":"帮我优化当前页面"}],"page":{"path":"#/boards/main","title":"面板 · 主面板","summary":"主面板共 3 项，1 项异常"}}`
+	r := httptest.NewRequest("POST", "http://127.0.0.1:7444/api/v1/assistant/chat", strings.NewReader(body))
+	r.RemoteAddr = "127.0.0.1:12345"
+	r.Header.Set("Authorization", "Bearer fake-config")
+	w := httptest.NewRecorder()
+	f.server.ServeHTTP(w, r)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "event: done") {
+		t.Fatalf("expected 200 + done event, got status=%d body=%s", w.Code, w.Body.String())
+	}
+	if len(rt.requests) != 1 {
+		t.Fatalf("expected 1 Codex call, got %d", len(rt.requests))
+	}
+	req := rt.requests[0]
+	if !strings.Contains(req.DeveloperInstructions, "当前页可见内容：主面板共 3 项，1 项异常") {
+		t.Fatalf("DeveloperInstructions missing page summary: %s", req.DeveloperInstructions)
+	}
+	if !strings.Contains(req.Prompt, "当前页面上下文") || !strings.Contains(req.Prompt, "主面板共 3 项，1 项异常") {
+		t.Fatalf("resumed turn Prompt missing live page context: %s", req.Prompt)
+	}
+}

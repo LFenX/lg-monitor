@@ -402,8 +402,9 @@ type AssistantInput struct {
 
 // AssistantPage is where in the web panel the question was asked.
 type AssistantPage struct {
-	Path  string `json:"path" jsonschema:"maxLength=300" jsonschema_description:"网页地址 # 之后的部分，例如 #/boards/main。"`
-	Title string `json:"title,omitempty" jsonschema:"maxLength=200" jsonschema_description:"这一页给人看的名称，例如“面板 · 我的服务”。"`
+	Path    string `json:"path" jsonschema:"maxLength=300" jsonschema_description:"网页地址 # 之后的部分，例如 #/boards/main。"`
+	Title   string `json:"title,omitempty" jsonschema:"maxLength=200" jsonschema_description:"这一页给人看的名称，例如“面板 · 我的服务”。"`
+	Summary string `json:"summary,omitempty" jsonschema:"maxLength=1200" jsonschema_description:"当前页面可见内容的简短实时摘要，例如面板里的服务与异常状态。"`
 }
 
 func agentRoutes() []Route {

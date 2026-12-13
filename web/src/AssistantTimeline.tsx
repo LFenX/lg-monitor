@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { pickWorkingPhrase, usePhrasePrefs } from './assistant-phrases'
+import type { PhraseContext } from './assistant-phrases'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Icon } from './ui'
@@ -1249,6 +1251,82 @@ export function AgentTimeline({
     </div>
   )
 
+  const phrasePrefs = usePhrasePrefs()
+  const hasTraceError = useMemo(
+    () =>
+      !!turn.error ||
+      turn.items.some(
+        (it) =>
+          (it.kind === 'tool' && it.state === 'failed') ||
+          (it.kind === 'command' && (it.state === 'failed' || (typeof it.exitCode === 'number' && it.exitCode !== 0))),
+      ),
+    [turn.error, turn.items],
+  )
+  const hasTraceMutation = useMemo(
+    () =>
+      turn.changes.length > 0 ||
+      turn.items.some(
+        (it) => (it.kind === 'tool' && it.change) || it.kind === 'file_change',
+      ),
+    [turn.changes.length, turn.items],
+  )
+
+  const phraseCtxRef = useRef<PhraseContext>({})
+  phraseCtxRef.current = {
+    question: turn.question,
+    hasError: hasTraceError,
+    hasMutation: hasTraceMutation,
+    isRemote: !!turn.meta?.remoteDeviceName,
+    remoteName: turn.meta?.remoteDeviceName,
+    activeToolName: runningTool?.name,
+    lang: en ? 'en' : 'zh',
+  }
+
+  const [workingPhrase, setWorkingPhrase] = useState<{
+    text: string
+    tone: 'serious' | 'witty' | 'edit' | 'remote' | 'custom'
+  }>(() => {
+    const picked = pickWorkingPhrase(phraseCtxRef.current, { prefs: phrasePrefs })
+    return { text: picked.text, tone: picked.tone }
+  })
+
+  // Refresh immediately when the live turn starts, switches scene (error/mutation), or user updates phrase preferences.
+  useEffect(() => {
+    if (!live) return
+    setWorkingPhrase((prev) => {
+      const picked = pickWorkingPhrase(phraseCtxRef.current, {
+        prefs: phrasePrefs,
+        exclude: prev.text,
+      })
+      return { text: picked.text, tone: picked.tone }
+    })
+  }, [live, turn.at, hasTraceError, hasTraceMutation, turn.meta?.remoteDeviceName, en, phrasePrefs])
+
+  // Rotate smoothly every 4.8s during longer turns so the status bar stays alive and contextually aware.
+  useEffect(() => {
+    if (!live) return
+    const timer = window.setInterval(() => {
+      setWorkingPhrase((prev) => {
+        const picked = pickWorkingPhrase(phraseCtxRef.current, {
+          prefs: phrasePrefs,
+          exclude: prev.text,
+        })
+        return { text: picked.text, tone: picked.tone }
+      })
+    }, 4800)
+    return () => window.clearInterval(timer)
+  }, [live, phrasePrefs])
+
+  const cycleWorkingPhrase = () => {
+    setWorkingPhrase((prev) => {
+      const picked = pickWorkingPhrase(phraseCtxRef.current, {
+        prefs: phrasePrefs,
+        exclude: prev.text,
+      })
+      return { text: picked.text, tone: picked.tone }
+    })
+  }
+
   const liveHeadline = useMemo(() => {
     if (waitingAsk) return t('aiWaitingConfirm')
     if (runningCmd) {
@@ -1259,20 +1337,36 @@ export function AgentTimeline({
       const detail = runningTool.detail ? `「${clipText(runningTool.detail, 22)}」` : ''
       return en ? `${runningTool.label}${detail}…` : `正在${runningTool.label}${detail}…`
     }
-    if (runningReason) {
-      return en ? 'Thinking…' : '正在思考…'
-    }
-    return t('aiThinking')
-  }, [waitingAsk, runningCmd, runningTool, runningReason, en, t])
+    return workingPhrase.text || (runningReason ? (en ? 'Thinking…' : '正在思考…') : t('aiThinking'))
+  }, [waitingAsk, runningCmd, runningTool, runningReason, workingPhrase.text, en, t])
+
+  const isDynamicPhraseShown = !waitingAsk && !runningCmd && !runningTool
 
   return (
     <>
       {live ? (
         <div className="ai-ca-live" aria-live="polite">
           {hasTrace && renderPhaseStream(true)}
-          <div className="ai-ca-working is-bottom">
+          <div className="ai-ca-working is-bottom" data-tone={isDynamicPhraseShown ? workingPhrase.tone : undefined}>
             <i className="ai-ca-pulse" aria-hidden="true" />
-            <span className="ai-ca-working-text ai-shimmer">{liveHeadline}</span>
+            {isDynamicPhraseShown ? (
+              <button
+                type="button"
+                className="ai-ca-working-btn"
+                title={
+                  en
+                    ? 'Click for another working phrase · Customize style in Settings → Bohemia'
+                    : '点击换一句 · 可在「设置 → 波西米亚」自定义风格与提示语'
+                }
+                onClick={cycleWorkingPhrase}
+              >
+                <span key={workingPhrase.text} className="ai-ca-working-text ai-shimmer ai-phrase-swap">
+                  {liveHeadline}
+                </span>
+              </button>
+            ) : (
+              <span className="ai-ca-working-text ai-shimmer">{liveHeadline}</span>
+            )}
             {turn.meta?.remoteDeviceName && (
               <span className="ai-ca-meta-chip is-remote">{turn.meta.remoteDeviceName}</span>
             )}

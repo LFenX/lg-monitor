@@ -1,9 +1,10 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { API } from './api'
 import { initAppearance } from './appearance'
+import { useAssistantPageActivity } from './assistant-store'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
@@ -22,6 +23,7 @@ import { HostWarnings } from './Computers'
 import { BohemiaMark } from './bohemia'
 import { BrandMark, Wordmark } from './brand'
 import { AlertWatcher, NotificationBell } from './NotificationBell'
+import { PageAura } from './PageAura'
 import { SelectEnhancer } from './SelectEnhancer'
 import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
@@ -432,10 +434,36 @@ function Shell({
     { lang, setLang, t } = useI18n(),
     [hash, setHash] = useState(() => window.location.hash || '#/')
   const [assistant, setAssistant] = useState(() => stored('lgmon-assistant') === 'open'),
+    [assistantPlacement, setAssistantPlacement] = useState<'dock' | 'panel'>(() =>
+      stored('lgmon-assistant-placement') === 'panel' ? 'panel' : 'dock',
+    ),
+    [dockWidth, setDockWidth] = useState(() => {
+      const parsed = Number(stored('lgmon-assistant-dock-w'))
+      return Number.isFinite(parsed) && parsed >= 340 && parsed <= 680 ? Math.round(parsed) : 420
+    }),
     [palette, setPalette] = useState(false),
     [shortcutsOpen, setShortcutsOpen] = useState(false),
     [drawer, setDrawer] = useState(false),
     [creating, setCreating] = useState(false)
+  const pageActivity = useAssistantPageActivity()
+  const lastMutationSeqRef = useRef(pageActivity.mutationSeq)
+  useEffect(() => {
+    if (pageActivity.mutationSeq > lastMutationSeqRef.current) {
+      lastMutationSeqRef.current = pageActivity.mutationSeq
+      refresh()
+    }
+  }, [pageActivity.mutationSeq, refresh])
+  useEffect(() => {
+    const syncPlacement = () => {
+      setAssistantPlacement(stored('lgmon-assistant-placement') === 'panel' ? 'panel' : 'dock')
+    }
+    window.addEventListener('lgmon-assistant-placement', syncPlacement)
+    window.addEventListener('storage', syncPlacement)
+    return () => {
+      window.removeEventListener('lgmon-assistant-placement', syncPlacement)
+      window.removeEventListener('storage', syncPlacement)
+    }
+  }, [])
   const chordRef = useRef<{ key: string; at: number } | null>(null)
   const lastNonAssistantRef = useRef('#/')
   useEffect(() => {
@@ -458,15 +486,38 @@ function Shell({
       }),
     [],
   )
-  const switchAssistantToPanel = useCallback(() => {
+  const switchPlacement = useCallback((next: 'dock' | 'panel') => {
+    store('lgmon-assistant-placement', next)
+    setAssistantPlacement(next)
+    window.dispatchEvent(new Event('lgmon-assistant-placement'))
+  }, [])
+  const resizeDock = useCallback((nextWidth: number) => {
+    const clamped = Math.max(340, Math.min(680, Math.round(nextWidth)))
+    store('lgmon-assistant-dock-w', String(clamped))
+    setDockWidth(clamped)
+  }, [])
+  const switchAssistantFromPage = useCallback((placement: 'dock' | 'panel') => {
+    store('lgmon-assistant-placement', placement)
+    setAssistantPlacement(placement)
     store('lgmon-assistant', 'open')
     setAssistant(true)
     const back = lastNonAssistantRef.current
     window.location.hash = back && !back.startsWith('#/assistant') ? back : '#/'
   }, [])
+  const switchAssistantToPanel = useCallback(
+    () => switchAssistantFromPage('panel'),
+    [switchAssistantFromPage],
+  )
+  const switchAssistantToDock = useCallback(
+    () => switchAssistantFromPage('dock'),
+    [switchAssistantFromPage],
+  )
   const folds = useSideFolds()
   const { rail, toggle: toggleRail } = useSideRail()
   const isMobile = useIsMobile()
+  useEffect(() => {
+    setDrawer(false)
+  }, [isMobile])
   useEffect(() => {
     const isTyping = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
@@ -810,12 +861,16 @@ function Shell({
     />
   )
 
+  const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
+
   return (
     <div
       className="lm-app"
       data-drawer={drawer ? 'open' : undefined}
       data-guest={guest || undefined}
       data-side={folded ? 'rail' : undefined}
+      data-bohemia={bohemiaDocked ? 'dock' : undefined}
+      style={bohemiaDocked ? ({ '--bohemia-dock-w': `${dockWidth}px` } as CSSProperties) : undefined}
     >
       <a className="lm-skip" href="#main-content">
         {lang === 'en' ? 'Skip to content' : '跳到正文'}
@@ -838,7 +893,7 @@ function Shell({
         onToggleAssistant={() => {
           setDrawer(false)
           if (parts[0] === 'assistant') {
-            switchAssistantToPanel()
+            switchAssistantFromPage(assistantPlacement)
           } else {
             toggleAssistant()
           }
@@ -1049,7 +1104,12 @@ function Shell({
         )}
       </aside>
       <div className="lm-scrim" onClick={() => setDrawer(false)} />
-      <div className="lm-main" data-full={parts[0] === 'assistant' ? 'assistant' : undefined}>
+      <div
+        className="lm-main"
+        data-full={parts[0] === 'assistant' ? 'assistant' : undefined}
+        data-ai-phase={parts[0] !== 'assistant' && pageActivity.phase !== 'idle' ? pageActivity.phase : undefined}
+      >
+        <PageAura activity={pageActivity} hidden={parts[0] === 'assistant'} />
         <main id="main-content">
           {parts[0] !== 'assistant' && (
             <div className="lm-banners">
@@ -1092,6 +1152,7 @@ function Shell({
                   setTheme={setTheme}
                   openAssistant={() => !assistant && toggleAssistant()}
                   switchAssistantToPanel={switchAssistantToPanel}
+                  switchAssistantToDock={switchAssistantToDock}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -1116,7 +1177,13 @@ function Shell({
       </div>
       {assistant && parts[0] !== 'assistant' && (
         <Suspense fallback={null}>
-          <Assistant close={toggleAssistant} />
+          <Assistant
+            mode={assistantPlacement}
+            dockWidth={dockWidth}
+            onResizeDock={resizeDock}
+            onSwitchPlacement={switchPlacement}
+            close={toggleAssistant}
+          />
         </Suspense>
       )}
       {palette && (
@@ -1161,12 +1228,14 @@ function Route({
   setTheme,
   openAssistant,
   switchAssistantToPanel,
+  switchAssistantToDock,
 }: {
   parts: string[] | null
   themeChoice: ThemeChoice
   setTheme: (theme: ThemeChoice) => void
   openAssistant: () => void
   switchAssistantToPanel: () => void
+  switchAssistantToDock: () => void
 }) {
   const { boardList, boardsLoaded, boards: views } = useApp()
   if (!parts) return <Missing title="页面地址无效" />
@@ -1209,7 +1278,7 @@ function Route({
       if (first && second === 'devices') return <DevicesPage cloudDevice={first} />
       break
     case 'assistant':
-      return <AssistantPage openPanel={switchAssistantToPanel} />
+      return <AssistantPage openPanel={switchAssistantToPanel} openDock={switchAssistantToDock} />
     case 'settings':
       return (
         <Settings

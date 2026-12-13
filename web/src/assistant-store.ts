@@ -38,6 +38,55 @@ const STORAGE_PREFS = 'lgmon-assistant-prefs'
 
 export type SandboxMode = '' | 'read-only' | 'workspace-write' | 'danger-full-access'
 
+export type PageActivityPhase = 'idle' | 'inspecting' | 'modifying' | 'completed'
+
+export type PageActivity = {
+  phase: PageActivityPhase
+  label: string
+  detail?: string
+  pageName?: string
+  mutationSeq: number
+  touchedHrefs: string[]
+  updatedAt: number
+}
+
+export type PageContextPayload = {
+  path: string
+  title: string
+  summary?: string
+  name?: string
+}
+
+const IDLE_PAGE_ACTIVITY: PageActivity = {
+  phase: 'idle',
+  label: '',
+  mutationSeq: 0,
+  touchedHrefs: [],
+  updatedAt: 0,
+}
+
+const PAGE_MODIFY_INTENT_RE =
+  /改|修改|优化|调整|整理|美化|重命名|添加|新增|删|移除|编辑|修复|确认|静音|更新|卡片样式|活文档|写文档|依赖|补上|补齐|建一个|新建|放进|分组|归纳|edit|update|optimize|modify|fix|organize|rename|add|silence|ack|doc/i
+
+const PAGE_MUTATING_TOOLS = new Set([
+  'add_monitor',
+  'edit_monitor',
+  'remove_monitor',
+  'create_board',
+  'update_board',
+  'delete_board',
+  'put_monitor_doc',
+  'ack_alert',
+  'silence',
+  'delete_silence',
+  'put_device_alerts',
+  'create_dashboard',
+  'put_dashboard',
+  'delete_dashboard',
+  'restart_service',
+  'open_page',
+])
+
 export type AssistantStoreSnapshot = {
   turns: Turn[]
   chatId: string
@@ -53,6 +102,7 @@ export type AssistantStoreSnapshot = {
   effortChoice: string
   sandboxChoice: SandboxMode
   pendingApprovalCount: number
+  pageActivity: PageActivity
 }
 
 export type SendOptions = {
@@ -62,6 +112,7 @@ export type SendOptions = {
   sandbox?: string
   deviceId?: string
   deviceName?: string
+  pageContext?: PageContextPayload
   stoppedText?: string
   noReplyText?: string
   connectFailedText?: string
@@ -148,6 +199,7 @@ function buildInitialState(): AssistantStoreSnapshot {
         ? prefs.sandbox
         : '',
     pendingApprovalCount: countPendingApprovals(turns),
+    pageActivity: IDLE_PAGE_ACTIVITY,
   }
 }
 
@@ -162,7 +214,20 @@ let userStopped = false
 let lastSendOpts: SendOptions = {}
 let persistTimer: ReturnType<typeof setTimeout> | null = null
 let emitTimer: ReturnType<typeof setTimeout> | null = null
+let pageAuraSettleTimer: ReturnType<typeof setTimeout> | null = null
+let runHadPageMutation = false
 let lastEmitAt = 0
+
+function clearAuraSettleTimer() {
+  if (pageAuraSettleTimer !== null) {
+    clearTimeout(pageAuraSettleTimer)
+    pageAuraSettleTimer = null
+  }
+}
+
+function setPageActivity(updater: (prev: PageActivity) => PageActivity) {
+  setState((prev) => ({ ...prev, pageActivity: updater(prev.pageActivity) }))
+}
 const completedRunIds = new Set<string>()
 const listeners = new Set<() => void>()
 
@@ -485,23 +550,45 @@ function applySSEEvent(event: string, raw: string, id?: string) {
 
   if (event === 'tool' && s('id')) {
     const itemId = s('id')!
+    const toolName = s('name') || ''
+    const toolLabel = s('label') || toolName
+    const toolDetail = s('detail')
+    const toolState = (s('state') as ToolItem['state']) || 'running'
+    const isMutating = data.change === true || PAGE_MUTATING_TOOLS.has(toolName)
     updateLastTurn((last) => ({
       ...last,
       items: upsertItem<ToolItem>(last.items, 'tool', itemId, (prev) => ({
         kind: 'tool',
         id: itemId,
-        name: s('name') || prev?.name || '',
-        label: s('label') || s('name') || prev?.label || '',
-        detail: s('detail') ?? prev?.detail,
+        name: toolName || prev?.name || '',
+        label: toolLabel || prev?.label || '',
+        detail: toolDetail ?? prev?.detail,
         stat: s('stat') ?? prev?.stat,
         args: s('arguments') ?? s('args') ?? prev?.args,
         output: s('output') ?? prev?.output,
         durationMs: n('durationMs') ?? prev?.durationMs,
         change: data.change === true || prev?.change,
         server: s('server') ?? prev?.server,
-        state: (s('state') as ToolItem['state']) || prev?.state || 'running',
+        state: toolState || prev?.state || 'running',
       })),
     }))
+    if (isMutating) {
+      clearAuraSettleTimer()
+      runHadPageMutation = true
+      const actionText = toolLabel
+        ? toolDetail
+          ? `正在${toolLabel}「${toolDetail.slice(0, 24)}」…`
+          : `正在${toolLabel}…`
+        : '正在更新当前页面内容…'
+      setPageActivity((prev) => ({
+        ...prev,
+        phase: 'modifying',
+        label: actionText,
+        detail: toolDetail || prev.detail,
+        mutationSeq: toolState === 'done' ? prev.mutationSeq + 1 : prev.mutationSeq,
+        updatedAt: Date.now(),
+      }))
+    }
     return
   }
 
@@ -529,6 +616,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
 
   if (event === 'confirm' && s('id')) {
     const askId = s('id')!
+    const askLabel = s('label') || ''
     updateLastTurn((last) => {
       if (last.asks.some((a) => a.id === askId)) return last
       return {
@@ -538,7 +626,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           {
             id: askId,
             kind: (s('kind') as Ask['kind']) || 'tool',
-            label: s('label') || '',
+            label: askLabel,
             subject: s('subject'),
             consequence: s('consequence'),
             command: s('command'),
@@ -550,6 +638,14 @@ function applySSEEvent(event: string, raw: string, id?: string) {
         ],
       }
     })
+    if (state.pageActivity.phase !== 'idle') {
+      setPageActivity((prev) => ({
+        ...prev,
+        phase: 'modifying',
+        label: askLabel ? `等待你确认：${askLabel}` : '等待你确认页面操作…',
+        updatedAt: Date.now(),
+      }))
+    }
     return
   }
 
@@ -572,16 +668,36 @@ function applySSEEvent(event: string, raw: string, id?: string) {
 
   if (event === 'change' && s('id')) {
     const chId = s('id')!
+    const chLabel = s('label') || ''
+    const chSubject = s('subject')
+    const chHref = s('href')
     updateLastTurn((last) => {
       if (last.changes.some((c) => c.id === chId)) return last
       return {
         ...last,
         changes: [
           ...last.changes,
-          { id: chId, label: s('label') || '', subject: s('subject'), href: s('href') },
+          { id: chId, label: chLabel, subject: chSubject, href: chHref },
         ],
       }
     })
+    clearAuraSettleTimer()
+    runHadPageMutation = true
+    setPageActivity((prev) => ({
+      ...prev,
+      phase: 'modifying',
+      label: chLabel
+        ? chSubject
+          ? `已${chLabel}「${chSubject.slice(0, 24)}」`
+          : `已${chLabel}`
+        : '正在应用页面变更…',
+      detail: chSubject || prev.detail,
+      mutationSeq: prev.mutationSeq + 1,
+      touchedHrefs: chHref
+        ? [...new Set([...prev.touchedHrefs.slice(-11), chHref])]
+        : prev.touchedHrefs,
+      updatedAt: Date.now(),
+    }))
     return
   }
 
@@ -621,12 +737,37 @@ function finalizeRun(started: number, aborted: boolean, completedRunId?: string)
   interjectText = ''
   const wasStopped = aborted || userStopped
   userStopped = false
+  const hadMutation = runHadPageMutation
+  runHadPageMutation = false
+  clearAuraSettleTimer()
 
   setState(
     (prev) => {
       const nextQueue = nextInterject ? [nextInterject, ...prev.queue] : prev.queue
+      const nextPageActivity: PageActivity =
+        hadMutation && !wasStopped
+          ? {
+              ...prev.pageActivity,
+              phase: 'completed',
+              label: prev.pageActivity.pageName
+                ? `已更新「${prev.pageActivity.pageName}」`
+                : '已完成当前页面更新',
+              mutationSeq: prev.pageActivity.mutationSeq + 1,
+              updatedAt: Date.now(),
+            }
+          : {
+              ...IDLE_PAGE_ACTIVITY,
+              mutationSeq: prev.pageActivity.mutationSeq,
+            }
       if (!prev.turns.length) {
-        return { ...prev, busy: false, activeRunId: '', lastSeq: 0, queue: nextQueue }
+        return {
+          ...prev,
+          busy: false,
+          activeRunId: '',
+          lastSeq: 0,
+          queue: nextQueue,
+          pageActivity: nextPageActivity,
+        }
       }
       const last = prev.turns[prev.turns.length - 1]
       const updatedLast: Turn = {
@@ -658,11 +799,23 @@ function finalizeRun(started: number, aborted: boolean, completedRunId?: string)
         activeRunId: '',
         lastSeq: 0,
         queue: nextQueue,
+        pageActivity: nextPageActivity,
         turns: [...prev.turns.slice(0, -1), updatedLast],
       }
     },
     { saveHistory: true },
   )
+
+  if (hadMutation && !wasStopped) {
+    pageAuraSettleTimer = setTimeout(() => {
+      pageAuraSettleTimer = null
+      setPageActivity((prev) =>
+        prev.phase === 'completed'
+          ? { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.mutationSeq }
+          : prev,
+      )
+    }, 2800)
+  }
 
   // Drain the next queued message even if the user is browsing another page.
   if (state.queue.length > 0 && activeApi) {
@@ -695,12 +848,36 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
   const started = Date.now()
   const controller = new AbortController()
   activeController = controller
+  runHadPageMutation = false
+  clearAuraSettleTimer()
+
+  const activePath = opts.pageContext?.path || location.hash || '#/'
+  const isContentPage =
+    !activePath.startsWith('#/assistant') && !activePath.startsWith('#/start')
+  const wantsPageEdit = isContentPage && PAGE_MODIFY_INTENT_RE.test(question)
+  const initialPageActivity: PageActivity = wantsPageEdit
+    ? {
+        phase: 'inspecting',
+        label: opts.pageContext?.name
+          ? `正在审视「${opts.pageContext.name}」并准备优化…`
+          : '正在审视当前页面并准备调整…',
+        pageName: opts.pageContext?.name,
+        mutationSeq: state.pageActivity.mutationSeq,
+        touchedHrefs: [],
+        updatedAt: started,
+      }
+    : {
+        ...IDLE_PAGE_ACTIVITY,
+        pageName: opts.pageContext?.name,
+        mutationSeq: state.pageActivity.mutationSeq,
+      }
 
   setState((prev) => ({
     ...prev,
     busy: true,
     activeRunId: '',
     lastSeq: 0,
+    pageActivity: initialPageActivity,
     turns: [
       ...earlier,
       {
@@ -724,9 +901,14 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
   }))
 
   try {
+    const pagePayload: Record<string, string> = {
+      path: activePath,
+      title: opts.pageContext?.title || document.title,
+    }
+    if (opts.pageContext?.summary) pagePayload.summary = opts.pageContext.summary
     const body: Record<string, unknown> = {
       messages: [...historyMsgs, { role: 'user', text: question }],
-      page: { path: location.hash || '#/', title: document.title },
+      page: pagePayload,
     }
     if (state.threadId && earlier.length > 0) body.threadId = state.threadId
     if (targetDeviceId) body.deviceId = targetDeviceId
@@ -1024,6 +1206,11 @@ export function useAssistantIndicator() {
   }
 }
 
+/* Reactive page-manipulation aura & auto-refresh hook for the main viewport. */
+export function useAssistantPageActivity(): PageActivity {
+  return useAssistantStore().pageActivity
+}
+
 /* Test-only helper to cleanly isolate unit tests between runs. */
 export function resetAssistantStoreForTest(fromStorage = false) {
   if (persistTimer !== null) {
@@ -1034,6 +1221,8 @@ export function resetAssistantStoreForTest(fromStorage = false) {
     clearTimeout(emitTimer)
     emitTimer = null
   }
+  clearAuraSettleTimer()
+  runHadPageMutation = false
   lastEmitAt = 0
   activeController?.abort()
   activeController = null
@@ -1059,6 +1248,7 @@ export function resetAssistantStoreForTest(fromStorage = false) {
         effortChoice: '',
         sandboxChoice: '',
         pendingApprovalCount: 0,
+        pageActivity: IDLE_PAGE_ACTIVITY,
       }
   emitNow()
 }
