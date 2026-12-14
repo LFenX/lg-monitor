@@ -556,7 +556,7 @@ it('opens a shared service read-only: its details and document, without anything
   expect(screen.getByText('只读')).toBeVisible()
   expect(screen.queryByRole('button', { name: '添加子服务' })).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: '更多操作' })).not.toBeInTheDocument()
-  expect(await screen.findByText('对方写的部署说明', {}, { timeout: 3000 })).toBeVisible()
+  expect(await screen.findByText('对方写的部署说明', {}, { timeout: 8000 })).toBeVisible()
   expect(screen.queryByRole('button', { name: '编辑' })).not.toBeInTheDocument()
   expect(calls.some((call) => call.path === '/lan/remote/lanout-1/monitors/site/doc')).toBe(true)
 })

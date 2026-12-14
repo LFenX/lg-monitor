@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { Glyph } from './glyphs'
-import { memo, useEffect, useId, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
@@ -26,8 +26,18 @@ export function latencyText(value: number | null | undefined) {
   return value >= 1000 ? (value / 1000).toFixed(2) + ' s' : Math.round(value) + ' ms'
 }
 
+function pad2(n: number) {
+  return n < 10 ? '0' + n : String(n)
+}
+
 export function clock(ts: number) {
-  return new Date(ts).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
+  const d = new Date(ts)
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes())
+}
+
+function clockSeconds(ts: number) {
+  const d = new Date(ts)
+  return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
 }
 
 export function dayText(ts: number) {
@@ -102,20 +112,13 @@ function segmentTitle(segment: StatusSegment, uptime: number | null) {
     const share = uptime == null ? healthText[segment.state] : '正常 ' + percentText(uptime)
     return `${dayText(segment.from)} ${clock(segment.from)}–${clock(segment.to)} 汇总 ${share} · 未保留精确时点`
   }
-  const time = (ts: number) =>
-    new Date(ts).toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hour12: false,
-    })
   const duration = segment.to - segment.from
   return (
     dayText(segment.from) +
     ' ' +
-    time(segment.from) +
+    clockSeconds(segment.from) +
     '–' +
-    time(segment.to) +
+    clockSeconds(segment.to) +
     ' ' +
     healthText[segment.state] +
     (duration ? ' · ' + (duration / 1000).toFixed(3).replace(/\.?0+$/, '') + ' 秒' : ' · 观测时点')
@@ -137,8 +140,9 @@ export const Beats = memo(function Beats({
 }) {
   const [hover, setHover] = useState<{ idx: number; left: number; top: number } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
+  const hasHover = hover !== null
   useEffect(() => {
-    if (!hover) return
+    if (!hasHover) return
     const dismiss = () => setHover(null)
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) setHover(null)
@@ -151,49 +155,53 @@ export const Beats = memo(function Beats({
       window.removeEventListener('scroll', dismiss, true)
       window.removeEventListener('resize', dismiss)
     }
-  }, [hover])
-  const entries = slots.map((slot, slotIndex) => {
-    const end = slot.from + slot.span
-    const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
-    // Worst state records an incident; known availability says how much of the bucket was healthy.
-    const uptime =
-      (slot.state === 'up' || slot.state === 'down') &&
-      slot.uptime != null &&
-      Number.isFinite(slot.uptime)
-        ? Math.max(0, Math.min(100, slot.uptime))
-        : null
-    const timed = !!slot.segments?.length
-    const summarized = slot.segments?.some((segment) => segment.summary)
-    const summaryOnly =
-      timed && slot.segments!.every((segment) => segment.summary && segmentUptime(segment) == null)
-    const text =
-      uptime == null
-        ? summaryOnly && slot.state === 'down'
-          ? '该时段曾有异常'
-          : healthText[slot.state]
-        : '正常 ' + percentText(uptime) + ' · 异常 ' + percentText(100 - uptime)
-    const live = liveState === 'down' && slotIndex === slots.length - 1
-    const note =
-      uptime != null && !timed
-        ? '汇总占比'
-        : summaryOnly
-          ? '仅时段摘要'
-          : summarized
-            ? '部分为汇总占比'
-            : ''
-    const titleText =
-      (live ? '当前异常；' : '') +
-      range +
-      ' ' +
-      text +
-      (uptime != null && !timed ? ' · 汇总占比，未保留精确时点' : '') +
-      (summaryOnly
-        ? ' · 仅时段摘要，未保留精确时点'
-        : summarized
-          ? ' · 部分时段只有汇总占比，未保留精确时点'
-          : '')
-    return { slot, slotIndex, range, uptime, timed, text, live, note, titleText }
-  })
+  }, [hasHover])
+  const entries = useMemo(
+    () =>
+      slots.map((slot, slotIndex) => {
+        const end = slot.from + slot.span
+        const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
+        // Worst state records an incident; known availability says how much of the bucket was healthy.
+        const uptime =
+          (slot.state === 'up' || slot.state === 'down') &&
+          slot.uptime != null &&
+          Number.isFinite(slot.uptime)
+            ? Math.max(0, Math.min(100, slot.uptime))
+            : null
+        const timed = !!slot.segments?.length
+        const summarized = slot.segments?.some((segment) => segment.summary)
+        const summaryOnly =
+          timed && slot.segments!.every((segment) => segment.summary && segmentUptime(segment) == null)
+        const text =
+          uptime == null
+            ? summaryOnly && slot.state === 'down'
+              ? '该时段曾有异常'
+              : healthText[slot.state]
+            : '正常 ' + percentText(uptime) + ' · 异常 ' + percentText(100 - uptime)
+        const live = liveState === 'down' && slotIndex === slots.length - 1
+        const note =
+          uptime != null && !timed
+            ? '汇总占比'
+            : summaryOnly
+              ? '仅时段摘要'
+              : summarized
+                ? '部分为汇总占比'
+                : ''
+        const titleText =
+          (live ? '当前异常；' : '') +
+          range +
+          ' ' +
+          text +
+          (uptime != null && !timed ? ' · 汇总占比，未保留精确时点' : '') +
+          (summaryOnly
+            ? ' · 仅时段摘要，未保留精确时点'
+            : summarized
+              ? ' · 部分时段只有汇总占比，未保留精确时点'
+              : '')
+        return { slot, slotIndex, range, uptime, timed, text, live, note, titleText }
+      }),
+    [slots, size, liveState],
+  )
   const active = hover != null && hover.idx >= 0 && hover.idx < entries.length ? entries[hover.idx] : null
   const showTip = (slotIndex: number, el: HTMLElement) => {
     const rect = el.getBoundingClientRect()
@@ -314,7 +322,11 @@ export function LatencyChart({
         这个服务没有网络探测，所以没有响应时间。
       </div>
     )
-  const top = Math.max(1, ...points.map((point) => point.ms)) * 1.15
+  let maxMs = 1
+  for (let i = 0; i < points.length; i++) {
+    if (points[i].ms > maxMs) maxMs = points[i].ms
+  }
+  const top = maxMs * 1.15
   const x = (ts: number) => pad.left + ((ts - from) / Math.max(1, to - from)) * (width - pad.left - pad.right)
   const y = (ms: number) => pad.top + (1 - ms / top) * (height - pad.top - pad.bottom)
   const line = points

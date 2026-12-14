@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { Fragment, useState } from 'react'
+import { Fragment, useCallback, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Avatar, byOwner } from './avatar'
 import { byDepartment } from './departments'
@@ -37,32 +37,35 @@ function readMap(storageKey: string): Record<string, boolean> {
 
 function useStoredToggle(storageKey: string) {
   const [map, setMap] = useState(() => readMap(storageKey))
-  const toggle = (id: string) =>
-    setMap((previous) => {
-      const next = { ...previous, [id]: !previous[id] }
-      try {
-        localStorage.setItem(storageKey, JSON.stringify(next))
-      } catch {
-        // Without storage the fold still works until the page closes.
-      }
-      return next
-    })
+  const toggle = useCallback(
+    (id: string) =>
+      setMap((previous) => {
+        const next = { ...previous, [id]: !previous[id] }
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(next))
+        } catch {
+          // Without storage the fold still works until the page closes.
+        }
+        return next
+      }),
+    [storageKey],
+  )
   return { map, toggle }
 }
 
 export function useSideFolds() {
   const { map: open, toggle } = useStoredToggle(key)
-  return { open, toggle }
+  return useMemo(() => ({ open, toggle }), [open, toggle])
 }
 
 export function useDeptFolds() {
   const { map: collapsed, toggle } = useStoredToggle(deptFoldKey)
-  return { collapsed, toggle }
+  return useMemo(() => ({ collapsed, toggle }), [collapsed, toggle])
 }
 
 export function useDeviceFolds() {
   const { map: collapsed, toggle } = useStoredToggle(devFoldKey)
-  return { collapsed, toggle }
+  return useMemo(() => ({ collapsed, toggle }), [collapsed, toggle])
 }
 
 const rank = (state: string) => (state === 'down' ? 0 : state === 'up' ? 2 : 1)
@@ -117,11 +120,21 @@ function Rows({
   activeMonitorId?: string
 }) {
   const { t } = useI18n()
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, Monitor[]>()
+    for (const item of all) {
+      if (!item.parent) continue
+      const list = map.get(item.parent)
+      if (list) list.push(item)
+      else map.set(item.parent, [item])
+    }
+    return map
+  }, [all])
   if (!items.length) return <p className="lm-side-empty">{t('sideNoServices')}</p>
   return (
     <ul className="lm-side-svcs" aria-label={label}>
       {items.map((monitor) => {
-        const kids = all.filter((item) => item.parent === monitor.id)
+        const kids = childrenByParent.get(monitor.id) || []
         return (
           <li key={monitor.id} data-state={monitor.state}>
             <a

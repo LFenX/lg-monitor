@@ -5,7 +5,17 @@ import { APIError, readEvents } from './api'
 import type { API } from './api'
 import { dropChat, keepChat, newChatID, readChats } from './assistant-history'
 import type { SavedChat } from './assistant-history'
+import {
+  IDLE_PAGE_ACTIVITY,
+  publishAssistantSignals,
+  useAssistantIndicator,
+  useAssistantPageActivity,
+} from './assistant-signals'
+import type { AssistantIndicatorSnapshot, PageActivity, PageActivityPhase } from './assistant-signals'
 import { compactTurnForStorage, normalizeTurn } from './assistant-types'
+
+export { useAssistantIndicator, useAssistantPageActivity }
+export type { AssistantIndicatorSnapshot, PageActivity, PageActivityPhase }
 import type {
   Ask,
   CommandItem,
@@ -38,31 +48,11 @@ const STORAGE_PREFS = 'lgmon-assistant-prefs'
 
 export type SandboxMode = '' | 'read-only' | 'workspace-write' | 'danger-full-access'
 
-export type PageActivityPhase = 'idle' | 'inspecting' | 'modifying' | 'completed'
-
-export type PageActivity = {
-  phase: PageActivityPhase
-  label: string
-  detail?: string
-  pageName?: string
-  mutationSeq: number
-  touchedHrefs: string[]
-  updatedAt: number
-}
-
 export type PageContextPayload = {
   path: string
   title: string
   summary?: string
   name?: string
-}
-
-const IDLE_PAGE_ACTIVITY: PageActivity = {
-  phase: 'idle',
-  label: '',
-  mutationSeq: 0,
-  touchedHrefs: [],
-  updatedAt: 0,
 }
 
 const PAGE_MODIFY_INTENT_RE =
@@ -296,12 +286,24 @@ function persistHistoryIfDone() {
   state = { ...state, chats: updatedChats }
 }
 
+function syncPublishedSignals() {
+  publishAssistantSignals(
+    {
+      busy: state.busy,
+      pendingApprovalCount: state.pendingApprovalCount,
+      deviceName: state.deviceId ? state.deviceName : '',
+    },
+    state.pageActivity,
+  )
+}
+
 function emitNow() {
   if (emitTimer !== null) {
     clearTimeout(emitTimer)
     emitTimer = null
   }
   lastEmitAt = Date.now()
+  syncPublishedSignals()
   for (const listener of listeners) listener()
 }
 
@@ -731,39 +733,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
 
 let runEpoch = 0
 
-type AssistantIndicatorSnapshot = {
-  busy: boolean
-  pendingApprovalCount: number
-  deviceName: string
-}
-
-let cachedIndicator: AssistantIndicatorSnapshot = {
-  busy: false,
-  pendingApprovalCount: 0,
-  deviceName: '',
-}
-
-function getIndicatorSnapshot(): AssistantIndicatorSnapshot {
-  const nextBusy = state.busy
-  const nextPending = state.pendingApprovalCount
-  const nextDevice = state.deviceId ? state.deviceName : ''
-  if (
-    cachedIndicator.busy !== nextBusy ||
-    cachedIndicator.pendingApprovalCount !== nextPending ||
-    cachedIndicator.deviceName !== nextDevice
-  ) {
-    cachedIndicator = {
-      busy: nextBusy,
-      pendingApprovalCount: nextPending,
-      deviceName: nextDevice,
-    }
-  }
-  return cachedIndicator
-}
-
-function getPageActivitySnapshot(): PageActivity {
-  return state.pageActivity
-}
+syncPublishedSignals()
 
 function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, completedRunId?: string) {
   markRunCompleted(completedRunId || state.activeRunId)
@@ -1252,20 +1222,9 @@ export function useAssistantStore(): AssistantStoreSnapshot {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
-/* Lightweight hook for TopMenuBar to show when Bohemia is running or waiting for approval in the background. */
-export function useAssistantIndicator() {
-  return useSyncExternalStore(subscribe, getIndicatorSnapshot, getIndicatorSnapshot)
-}
-
-/* Reactive page-manipulation aura & auto-refresh hook for the main viewport. */
-export function useAssistantPageActivity(): PageActivity {
-  return useSyncExternalStore(subscribe, getPageActivitySnapshot, getPageActivitySnapshot)
-}
-
 /* Test-only helper to cleanly isolate unit tests between runs. */
 export function resetAssistantStoreForTest(fromStorage = false) {
   runEpoch++
-  cachedIndicator = { busy: false, pendingApprovalCount: 0, deviceName: '' }
   if (persistTimer !== null) {
     clearTimeout(persistTimer)
     persistTimer = null

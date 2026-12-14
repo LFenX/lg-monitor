@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useCallback, useEffect, useState } from 'react'
+import type { API } from './api'
 import { useGate } from './access'
 import { copyText } from './export'
 import { Glyph } from './glyphs'
@@ -11,6 +12,106 @@ import type { SystemUpdateState } from './types'
 
 const WEB_AUTO_CHECK_MS = 20 * 60 * 1000
 const WEB_FOCUS_RECHECK_MS = 10 * 60 * 1000
+
+type SharedUpdate = {
+  update: SystemUpdateState | null
+  actionError: string
+  handoff: 'idle' | 'pending' | 'sent'
+  lastCheck: number
+  listeners: Set<() => void>
+  autoTimer?: ReturnType<typeof setInterval>
+  pollTimer?: ReturnType<typeof setInterval>
+  onVisible?: () => void
+  inFlight?: Promise<SystemUpdateState | null>
+}
+
+const sharedUpdates = new WeakMap<API, SharedUpdate>()
+
+function getSharedUpdate(api: API): SharedUpdate {
+  let entry = sharedUpdates.get(api)
+  if (!entry) {
+    entry = { update: null, actionError: '', handoff: 'idle', lastCheck: 0, listeners: new Set() }
+    sharedUpdates.set(api, entry)
+  }
+  return entry
+}
+
+function emitUpdate(entry: SharedUpdate) {
+  for (const listener of entry.listeners) listener()
+}
+
+function stopUpdatePoll(entry: SharedUpdate) {
+  if (entry.pollTimer !== undefined) {
+    clearInterval(entry.pollTimer)
+    entry.pollTimer = undefined
+  }
+}
+
+function syncUpdatePoll(api: API, entry: SharedUpdate) {
+  if (entry.listeners.size > 0 && entry.update?.state === 'checking') {
+    if (entry.pollTimer === undefined) {
+      entry.pollTimer = setInterval(() => {
+        if (!document.hidden) void refreshSharedUpdate(api, entry)
+      }, 450)
+    }
+  } else {
+    stopUpdatePoll(entry)
+  }
+}
+
+async function refreshSharedUpdate(api: API, entry: SharedUpdate): Promise<SystemUpdateState | null> {
+  if (entry.inFlight) return entry.inFlight
+  const task = (async () => {
+    try {
+      const next = await api.request<SystemUpdateState>('/system/update')
+      entry.update = next
+      syncUpdatePoll(api, entry)
+      emitUpdate(entry)
+      return next
+    } catch {
+      return null
+    } finally {
+      entry.inFlight = undefined
+    }
+  })()
+  entry.inFlight = task
+  return task
+}
+
+async function sendSharedAction(
+  api: API,
+  entry: SharedUpdate,
+  action: 'check' | 'refresh' | 'download' | 'apply',
+  force = false,
+): Promise<SystemUpdateState | null> {
+  const isHandoff = action === 'refresh' || action === 'download' || action === 'apply'
+  if (isHandoff || force) entry.actionError = ''
+  if (isHandoff) entry.handoff = 'pending'
+  if (isHandoff || force) emitUpdate(entry)
+  try {
+    const body = force ? { action, force: true } : { action }
+    const next = await api.request<SystemUpdateState>('/system/update', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
+    if (next.state === 'window') {
+      entry.handoff = 'sent'
+    } else {
+      entry.update = next
+      if (isHandoff) entry.handoff = 'idle'
+    }
+    syncUpdatePoll(api, entry)
+    emitUpdate(entry)
+    return next
+  } catch (err: unknown) {
+    if (isHandoff || force) {
+      entry.handoff = 'idle'
+      entry.actionError = err instanceof Error ? err.message : String(err)
+      emitUpdate(entry)
+    }
+    return null
+  }
+}
 
 function parseSemver(raw?: string): [number, number, number] | null {
   if (!raw) return null
@@ -39,100 +140,67 @@ function fmtVer(raw?: string): string {
 
 export function useSystemUpdate(enabled = true) {
   const { api } = useApp()
-  const [update, setUpdate] = useState<SystemUpdateState | null>(null)
-  const [actionError, setActionError] = useState('')
-  const [handoff, setHandoff] = useState<'idle' | 'pending' | 'sent'>('idle')
+  const entry = getSharedUpdate(api)
+  const [, setTick] = useState(0)
 
-  const refreshState = useCallback(async () => {
-    if (!enabled) return null
-    try {
-      const next = await api.request<SystemUpdateState>('/system/update')
-      setUpdate(next)
-      return next
-    } catch {
-      return null
-    }
-  }, [api, enabled])
-
-  const sendAction = useCallback(
-    async (action: 'check' | 'refresh' | 'download' | 'apply', force = false) => {
-      if (!enabled) return null
-      const isHandoff = action === 'refresh' || action === 'download' || action === 'apply'
-      if (isHandoff || force) {
-        setActionError('')
-      }
-      if (isHandoff) {
-        setHandoff('pending')
-      }
-      try {
-        const body = force ? { action, force: true } : { action }
-        const next = await api.request<SystemUpdateState>('/system/update', {
-          method: 'POST',
-          body: JSON.stringify(body),
-        })
-        if (next.state === 'window') {
-          setHandoff('sent')
-        } else {
-          setUpdate(next)
-          if (isHandoff) setHandoff('idle')
-        }
-        return next
-      } catch (err: unknown) {
-        if (isHandoff || force) {
-          setHandoff('idle')
-          setActionError(err instanceof Error ? err.message : String(err))
-        }
-        return null
-      }
-    },
-    [api, enabled],
-  )
-
-  // Initial read + periodic background check every 20 minutes + focus recheck (throttled to 10 min).
   useEffect(() => {
     if (!enabled) return
-    let lastCheck = 0
-    const runCheck = (force: boolean) => {
-      const now = Date.now()
-      if (!force && now - lastCheck < WEB_FOCUS_RECHECK_MS) return
-      lastCheck = now
-      void sendAction('check')
-    }
-    void refreshState().then((cur) => {
-      if (!cur || cur.state === 'idle' || cur.state === 'none' || cur.state === 'error') {
-        runCheck(true)
+    const notify = () => setTick((v) => v + 1)
+    entry.listeners.add(notify)
+    if (entry.listeners.size === 1) {
+      const runCheck = (force: boolean) => {
+        const now = Date.now()
+        if (!force && now - entry.lastCheck < WEB_FOCUS_RECHECK_MS) return
+        entry.lastCheck = now
+        void sendSharedAction(api, entry, 'check')
       }
-    })
-    const timer = setInterval(() => {
-      if (!document.hidden) runCheck(true)
-    }, WEB_AUTO_CHECK_MS)
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') runCheck(false)
+      void refreshSharedUpdate(api, entry).then((cur) => {
+        if (entry.listeners.size > 0 && (!cur || cur.state === 'idle' || cur.state === 'none' || cur.state === 'error')) {
+          runCheck(true)
+        }
+      })
+      entry.autoTimer = setInterval(() => {
+        if (!document.hidden) runCheck(true)
+      }, WEB_AUTO_CHECK_MS)
+      entry.onVisible = () => {
+        if (document.visibilityState === 'visible') runCheck(false)
+      }
+      document.addEventListener('visibilitychange', entry.onVisible)
+      syncUpdatePoll(api, entry)
+    } else if (entry.update) {
+      notify()
     }
-    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisible)
+      entry.listeners.delete(notify)
+      if (entry.listeners.size === 0) {
+        if (entry.autoTimer !== undefined) {
+          clearInterval(entry.autoTimer)
+          entry.autoTimer = undefined
+        }
+        stopUpdatePoll(entry)
+        if (entry.onVisible) {
+          document.removeEventListener('visibilitychange', entry.onVisible)
+          entry.onVisible = undefined
+        }
+      }
     }
-  }, [enabled, refreshState, sendAction])
+  }, [api, entry, enabled])
 
-  // Poll until background release discovery settles.
-  const active = update?.state === 'checking'
-  useEffect(() => {
-    if (!enabled || !active) return
-    const timer = setInterval(() => {
-      if (!document.hidden) void refreshState()
-    }, 450)
-    return () => clearInterval(timer)
-  }, [enabled, active, refreshState])
+  const checkNow = useCallback(() => {
+    if (enabled) void sendSharedAction(api, entry, 'check', true)
+  }, [api, entry, enabled])
+
+  const applyUpdate = useCallback(() => {
+    if (enabled) void sendSharedAction(api, entry, 'apply')
+  }, [api, entry, enabled])
 
   return {
-    update,
-    actionError,
-    checkNow: () => void sendAction('check', true),
-    downloadUpdate: () => void sendAction('apply'),
-    applyUpdate: () => void sendAction('apply'),
-    handoff,
+    update: enabled ? entry.update : null,
+    actionError: enabled ? entry.actionError : '',
+    checkNow,
+    downloadUpdate: applyUpdate,
+    applyUpdate,
+    handoff: enabled ? entry.handoff : 'idle',
   }
 }
 

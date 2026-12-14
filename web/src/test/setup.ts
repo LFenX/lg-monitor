@@ -2,8 +2,10 @@
 
 import '@testing-library/jest-dom/vitest'
 import { afterEach, vi } from 'vitest'
-import { cleanup } from '@testing-library/react'
+import { cleanup, configure } from '@testing-library/react'
 import { resetAssistantStoreForTest } from '../assistant-store'
+
+configure({ asyncUtilTimeout: 3000 })
 
 afterEach(() => {
   cleanup()

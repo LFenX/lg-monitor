@@ -2,8 +2,6 @@
 
 import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
-import { AddService, AgentAdd } from './AddService'
-import { AgentCard, AgentCompactPrompt } from './AgentCard'
 import {
   BoardToolbar,
   defaultBoardFilter,
@@ -25,11 +23,7 @@ import {
   readWallboardRotate,
 } from './BoardViews'
 import type { BoardLayout } from './BoardViews'
-import { CardGallery, ServiceCard, styleOf } from './cards'
-
-const BoardDependencyMap = lazy(() =>
-  import('./DependencyMap').then((value) => ({ default: value.BoardDependencyMap })),
-)
+import { ServiceCard, styleOf } from './cards'
 import type { StyleChoice } from './cards'
 import type { ParentOption } from './AddService'
 import { Glyph, kindName } from './glyphs'
@@ -37,7 +31,7 @@ import { useI18n } from './i18n'
 import { JobBriefText, JobStatusBadge } from './Job'
 import { ago } from './kit'
 import { useGate } from './access'
-import { Dialog, Menu, dependencyPrompt, promptChoices, useAgentSetup } from './parts'
+import { Dialog, Menu } from './parts'
 import { RoleIcon, roleOf, roles } from './roles'
 import {
   Beats,
@@ -54,7 +48,14 @@ import { useMonitorHref } from './shared'
 import { PageLoading } from './loading'
 import { useApp, useResource } from './state'
 import type { BoardView, CardStyle, Monitor } from './types'
-import { ExternalNote, ExternalSection, externalGraph } from './External'
+import { ExternalNote, ExternalSection } from './External'
+
+const AddService = lazy(() => import('./AddService').then((value) => ({ default: value.AddService })))
+const AgentAdd = lazy(() => import('./AddService').then((value) => ({ default: value.AgentAdd })))
+const CardGallery = lazy(() => import('./CardGallery').then((value) => ({ default: value.CardGallery })))
+const BoardMapContent = lazy(() =>
+  import('./BoardMap').then((value) => ({ default: value.BoardMapContent })),
+)
 
 type Group = { item: Monitor; below: Monitor[] }
 type Layout = BoardLayout
@@ -121,13 +122,16 @@ function subtitle(item: Monitor, childCount: number, t: ReturnType<typeof useI18
   return parts.join(' · ')
 }
 
+const EMPTY_GUIDES: boolean[] = []
+
 export const ServiceRow = memo(function ServiceRow({
   item,
   depth = 0,
   childCount = 0,
   expanded,
   toggle,
-  guides = [],
+  onToggleExpand,
+  guides = EMPTY_GUIDES,
   last = false,
   pinned = false,
   onTogglePin,
@@ -137,19 +141,25 @@ export const ServiceRow = memo(function ServiceRow({
   childCount?: number
   expanded?: boolean
   toggle?: () => void
+  onToggleExpand?: (id: string, currentExpanded: boolean) => void
   /* For each level above this row, whether that level's line still runs on below it. */
   guides?: boolean[]
   last?: boolean
   pinned?: boolean
-  onTogglePin?: () => void
+  onTogglePin?: (id: string) => void
 }) {
   const { now } = useApp()
   const { t } = useI18n()
   const href = useMonitorHref()
   const overall = item.state
   const { beats, uptime } = item
-  const open = () => {
+  const canToggle = !!(toggle || (childCount > 0 && onToggleExpand))
+  const doToggle = () => {
     if (toggle) toggle()
+    else if (onToggleExpand) onToggleExpand(item.id, !!expanded)
+  }
+  const open = () => {
+    if (canToggle) doToggle()
     else window.location.hash = href(item.id)
   }
   const role = roleOf(item)
@@ -175,14 +185,14 @@ export const ServiceRow = memo(function ServiceRow({
         }
       }}
     >
-      {toggle ? (
+      {canToggle ? (
         <button
           className="lm-chev"
           aria-expanded={!!expanded}
           aria-label={(expanded ? '收起' : '展开') + item.name + '的子服务'}
           onClick={(event: MouseEvent) => {
             event.stopPropagation()
-            toggle()
+            doToggle()
           }}
         >
           <Glyph name="chevron" size={14} />
@@ -219,7 +229,7 @@ export const ServiceRow = memo(function ServiceRow({
               title={pinned ? '取消置顶' : '置顶到前面'}
               onClick={(event) => {
                 event.stopPropagation()
-                onTogglePin()
+                onTogglePin(item.id)
               }}
             >
               <Glyph name="pin" size={12} />
@@ -271,6 +281,9 @@ export function ServiceList({
     }
     setToggled(next)
   }
+  const handleToggleExpand = useCallback((id: string, currentExpanded: boolean) => {
+    setToggled((value) => ({ ...value, [id]: !currentExpanded }))
+  }, [])
   return (
     <div className="lm-list" role="list" aria-label="服务列表">
       {groups.map(({ item, below }) => {
@@ -284,18 +297,16 @@ export function ServiceList({
             childCount={below.length}
             expanded={expanded}
             pinned={!!pins?.has(item.id)}
-            onTogglePin={onTogglePin ? () => onTogglePin(item.id) : undefined}
-            toggle={
-              below.length ? () => setToggled((value) => ({ ...value, [item.id]: !expanded })) : undefined
-            }
+            onTogglePin={onTogglePin}
+            onToggleExpand={below.length ? handleToggleExpand : undefined}
           />,
           ...(expanded
             ? below.map((child, index) => {
                 const depth = child.depth || 1
                 // A level's line runs on while a later row still sits at that level before the tree climbs out.
                 const runs = (level: number) => {
-                  for (const next of below.slice(index + 1)) {
-                    const at = next.depth || 1
+                  for (let i = index + 1; i < below.length; i++) {
+                    const at = below[i].depth || 1
                     if (at < level) return false
                     if (at === level) return true
                   }
@@ -306,7 +317,7 @@ export function ServiceList({
                     key={child.id}
                     item={child}
                     depth={depth}
-                    guides={Array.from({ length: depth - 1 }, (_, level) => runs(level + 1))}
+                    guides={depth > 1 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : EMPTY_GUIDES}
                     last={!runs(depth)}
                   />
                 )
@@ -337,7 +348,7 @@ export function ServiceCards({
           item={item}
           below={below}
           style={styleOf(board, item.id)}
-          pick={pick ? (style) => pick(item.id, style) : undefined}
+          pick={pick}
           more={more}
         />
       ))}
@@ -398,7 +409,9 @@ function EmptyBoard({ board, manual }: { board: BoardView; manual: () => void })
           {t('boardManualCreate')}
         </button>
       </header>
-      <AgentAdd board={board} />
+      <Suspense fallback={null}>
+        <AgentAdd board={board} />
+      </Suspense>
     </section>
   )
 }
@@ -598,6 +611,27 @@ export function BoardPage({ id }: { id: string }) {
     [shown, filterState.groupBy],
   )
   const filteredActive = hasActiveBoardFilter(filterState)
+  const pickCardStyle = useCallback(
+    (service: string, style: CardStyle) => {
+      if (!board) return
+      gate('config', '修改卡片样式', () => {
+        setActionError('')
+        const undo = applyStyle({ cards: { [service]: style } })
+        api
+          .request('/boards/' + encodeURIComponent(board.id), {
+            method: 'PUT',
+            body: JSON.stringify({ cards: { [service]: style } }),
+          })
+          .then(refresh)
+          .catch((err: unknown) => {
+            undo()
+            setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
+          })
+      })
+    },
+    [api, board, gate, refresh],
+  )
+  const openCardsDialog = useCallback(() => setDialog('cards'), [])
   if (!board)
     return (
       <div className="lm-page">
@@ -798,23 +832,8 @@ export function BoardPage({ id }: { id: string }) {
                     <ServiceCards
                       groups={section.groups}
                       board={board}
-                      pick={(service, style) =>
-                        gate('config', '修改卡片样式', () => {
-                          setActionError('')
-                          const undo = applyStyle({ cards: { [service]: style } })
-                          api
-                            .request('/boards/' + encodeURIComponent(board.id), {
-                              method: 'PUT',
-                              body: JSON.stringify({ cards: { [service]: style } }),
-                            })
-                            .then(refresh)
-                            .catch((err: unknown) => {
-                              undo()
-                              setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
-                            })
-                        })
-                      }
-                      more={() => setDialog('cards')}
+                      pick={pickCardStyle}
+                      more={openCardsDialog}
                     />
                   ) : layout === 'table' ? (
                     <ServiceTable groups={section.groups} />
@@ -839,76 +858,37 @@ export function BoardPage({ id }: { id: string }) {
         </>
       )}
       {(dialog === 'add' || dialog === 'manual') && (
-        <AddService
-          board={board}
-          parents={parentOptions(board.items)}
-          manual={dialog === 'manual'}
-          close={() => setDialog('')}
-        />
+        <Suspense fallback={null}>
+          <AddService
+            board={board}
+            parents={parentOptions(board.items)}
+            manual={dialog === 'manual'}
+            close={() => setDialog('')}
+          />
+        </Suspense>
       )}
       {dialog === 'edit' && <EditBoard board={board} close={() => setDialog('')} />}
       {dialog === 'cards' && (
-        <CardGallery
-          board={board}
-          close={() => setDialog('')}
-          saved={() => choose('cards')}
-          apply={applyStyle}
-        />
+        <Suspense fallback={null}>
+          <CardGallery
+            board={board}
+            close={() => setDialog('')}
+            saved={() => choose('cards')}
+            apply={applyStyle}
+          />
+        </Suspense>
       )}
       {dialog === 'remove' && <RemoveBoard board={board} close={() => setDialog('')} />}
     </div>
   )
 }
 
-/* The board as a dependency map; with nothing linked yet, the agent card offers to work the links out. */
-/* remote: someone else's board, which carries only the relations between the services it shares. */
+/* The board as a dependency map; lazily loads prompts and AgentCard only when Map view is opened. */
 export function BoardMap({ board, remote = false }: { board: BoardView; remote?: boolean }) {
-  const { monitors, guest } = useApp()
-  const { lang, t } = useI18n()
-  const setup = useAgentSetup('all')
-  // The board's own items are freshest; the global list adds the services they link to elsewhere.
-  // Services on the account's other computers join as nodes of their own, linked from the services using them.
-  const all = useMemo(() => {
-    if (remote) return board.items
-    const graph = externalGraph(board)
-    const own = new Map(graph.items.map((item) => [item.id, item]))
-    return [...graph.items, ...monitors.filter((monitor) => !own.has(monitor.id)), ...graph.nodes]
-  }, [board, monitors, remote])
-  const boardIDs = useMemo(() => board.items.map((item) => item.id), [board.items])
-  const linked = board.items.some(
-    (item) => item.depends?.length || item.dependents?.length || item.external?.length,
-  )
+  const { t } = useI18n()
   return (
-    <div className="lm-map">
-      <Suspense fallback={<PageLoading label={t('boardMapDrawing')} />}>
-        <BoardDependencyMap
-          monitors={all}
-          boardItems={boardIDs}
-          boardGraph={board.graph}
-          label={t('boardMapLabel', { name: board.name })}
-        />
-      </Suspense>
-      {!linked && remote && <p className="lm-muted lm-small">{t('boardMapRemoteEmpty')}</p>}
-      {!remote &&
-        !guest &&
-        (linked ? (
-          <AgentCompactPrompt
-            label={t('boardMapAgentCompactLabel')}
-            title={t('boardMapAgentTitleLinked')}
-            lead={t('boardMapAgentLeadLinked')}
-            text={dependencyPrompt(board, setup, lang)}
-            choices={promptChoices(setup, true, board, lang)}
-          />
-        ) : (
-          <AgentCard
-            quiet
-            status={false}
-            title={t('boardMapAgentTitleEmpty')}
-            lead={t('boardMapAgentLeadEmpty')}
-            text={dependencyPrompt(board, setup, lang)}
-            choices={promptChoices(setup, true, board, lang)}
-          />
-        ))}
-    </div>
+    <Suspense fallback={<PageLoading label={t('boardMapDrawing')} />}>
+      <BoardMapContent board={board} remote={remote} />
+    </Suspense>
   )
 }

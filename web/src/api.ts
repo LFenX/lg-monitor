@@ -23,12 +23,19 @@ export class API {
   onUnauthorized?: () => void
   /* A beta build without a key answers license_required to everything but the gate. */
   onLicense?: () => void
+  private readonly etagCache = new Map<string, { etag: string; value: unknown }>()
   constructor(
     readonly token: string,
     readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {}
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const method = (init.method || 'GET').toUpperCase()
+    const isGet = method === 'GET'
+    if (!isGet && this.etagCache.size > 0) {
+      this.etagCache.clear()
+    }
+    const cached = isGet ? this.etagCache.get(path) : undefined
     let response: Response
     try {
       response = await this.fetcher('/api/v1' + path, {
@@ -39,6 +46,7 @@ export class API {
         headers: {
           Authorization: 'Bearer ' + this.token,
           ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+          ...(cached ? { 'If-None-Match': cached.etag } : {}),
           ...init.headers,
         },
       })
@@ -47,6 +55,9 @@ export class API {
       throw new APIError('无法连接监控器，请检查地址和网络')
     }
     this.receiveScope(response)
+    if (isGet && response.status === 304 && cached) {
+      return cached.value as T
+    }
     if (!response.ok) {
       if (response.status === 401) this.onUnauthorized?.()
       let message = '请求失败（HTTP ' + response.status + '）'
@@ -71,7 +82,18 @@ export class API {
       throw new APIError(message, response.status, issues, code)
     }
     try {
-      return (await response.json()) as T
+      const value = (await response.json()) as T
+      if (isGet) {
+        const etag = response.headers?.get?.('ETag')
+        if (etag) {
+          if (this.etagCache.size >= 128 && !this.etagCache.has(path)) {
+            const oldest = this.etagCache.keys().next().value
+            if (oldest !== undefined) this.etagCache.delete(oldest)
+          }
+          this.etagCache.set(path, { etag, value })
+        }
+      }
+      return value
     } catch {
       throw new APIError('监控器返回的数据格式无效，请重试')
     }

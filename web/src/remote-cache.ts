@@ -19,25 +19,25 @@ function notify() {
   for (const listener of listeners) listener()
 }
 
-function setMemory(api: API, board: LANRemoteBoard) {
+function setMemory(api: API, board: LANRemoteBoard, emit = true) {
   let map = memoryByAPI.get(api)
   if (!map) {
     map = new Map()
     memoryByAPI.set(api, map)
   }
   map.set(board.id, board)
-  notify()
+  if (emit) notify()
 }
 
-function deleteMemory(api: API, id: string) {
-  if (memoryByAPI.get(api)?.delete(id)) notify()
+function deleteMemory(api: API, id: string, emit = true) {
+  if (memoryByAPI.get(api)?.delete(id) && emit) notify()
 }
 
 function readMemoryOrDisk(api: API, id: string): LANRemoteBoard | undefined {
   return memoryByAPI.get(api)?.get(id) ?? readRemote(id)
 }
 
-function setOffline(api: API, id: string, offline: boolean) {
+function setOffline(api: API, id: string, offline: boolean, emit = true) {
   let set = offlineByAPI.get(api)
   if (offline) {
     if (!set) {
@@ -46,9 +46,9 @@ function setOffline(api: API, id: string, offline: boolean) {
     }
     if (!set.has(id)) {
       set.add(id)
-      notify()
+      if (emit) notify()
     }
-  } else if (set?.delete(id)) {
+  } else if (set?.delete(id) && emit) {
     notify()
   }
 }
@@ -67,23 +67,23 @@ export function readRemote(id: string): LANRemoteBoard | undefined {
   }
 }
 
-export function writeRemote(board: LANRemoteBoard) {
+export function writeRemote(board: LANRemoteBoard, emit = true) {
   if (!keepsSnapshot()) return
   try {
     localStorage.setItem(remoteKey(board.id), JSON.stringify(board))
   } catch {
     // Without storage the page still reads the owner each time.
   }
-  notify()
+  if (emit) notify()
 }
 
-export function forgetRemote(id: string) {
+export function forgetRemote(id: string, emit = true) {
   try {
     localStorage.removeItem(remoteKey(id))
   } catch {
     // Nothing kept, nothing to forget.
   }
-  notify()
+  if (emit) notify()
 }
 
 /* Ticks every few seconds while a shared board is open, pausing while the tab is hidden. */
@@ -98,7 +98,7 @@ export function useTick(ms: number, enabled = true) {
  * anything else (the owner busy, a hiccup on the network) keeps the last copy and only shows how old it is.
  */
 export function useRemoteBoard(id: string) {
-  const { api, pulse } = useApp()
+  const { api, manualRefresh } = useApp()
   const tick = useTick(5000)
   // The copy from the last visit shows at once, with its age, while the owner is asked again.
   const [copy, setCopy] = useState<RemoteCopy>(() => ({
@@ -111,17 +111,19 @@ export function useRemoteBoard(id: string) {
     api
       .request<LANRemoteBoard>('/lan/remote/' + encodeURIComponent(id), { signal: controller.signal })
       .then((board) => {
-        setOffline(api, id, false)
-        setMemory(api, board)
-        writeRemote(board)
+        setOffline(api, id, false, false)
+        setMemory(api, board, false)
+        writeRemote(board, false)
+        notify()
         setCopy({ board, gone: '', error: '' })
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted) return
         if (err instanceof APIError && (err.status === 403 || err.status === 404)) {
-          setOffline(api, id, false)
-          deleteMemory(api, id)
-          forgetRemote(id)
+          setOffline(api, id, false, false)
+          deleteMemory(api, id, false)
+          forgetRemote(id, false)
+          notify()
           setCopy({ gone: err.message, error: '' })
         } else {
           setOffline(api, id, true)
@@ -129,7 +131,7 @@ export function useRemoteBoard(id: string) {
         }
       })
     return () => controller.abort()
-  }, [api, id, pulse, tick])
+  }, [api, id, tick, manualRefresh])
   return copy
 }
 
@@ -180,15 +182,17 @@ export function usePrefetchRemote(items: LANOutgoing[]) {
               signal: controller.signal,
             })
             if (controller.signal.aborted) return
-            setOffline(api, id, false)
-            setMemory(api, board)
-            writeRemote(board)
+            setOffline(api, id, false, false)
+            setMemory(api, board, false)
+            writeRemote(board, false)
+            notify()
           } catch (err: unknown) {
             if (controller.signal.aborted) return
             if (err instanceof APIError && (err.status === 403 || err.status === 404)) {
-              setOffline(api, id, false)
-              deleteMemory(api, id)
-              forgetRemote(id)
+              setOffline(api, id, false, false)
+              deleteMemory(api, id, false)
+              forgetRemote(id, false)
+              notify()
             } else {
               setOffline(api, id, true)
             }

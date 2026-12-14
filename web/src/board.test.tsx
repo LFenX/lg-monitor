@@ -380,7 +380,7 @@ it('guides an empty board to an agent message that names the board and asks inst
   const guide = await screen.findByRole('region', { name: '空面板指引' })
   // The message is folded away: the person copies it, the agent reads it.
   expect(within(guide).queryByText(/board: main/)).not.toBeInTheDocument()
-  await userEvent.click(within(guide).getByRole('button', { name: '显示这段话' }))
+  await userEvent.click(await within(guide).findByRole('button', { name: '显示这段话' }))
   const message = within(guide).getByText(/board: main/)
   expect(message.textContent).toContain(
     "& 'C:\\Fake\\lgmon.exe' agent connect --home 'C:\\Fake Home' --tools all --elevate --json",
@@ -440,7 +440,7 @@ it('offers the entered name to the agent and closes the dialog after successful 
   render(<App />)
   await screen.findByRole('list', { name: '服务列表' })
   await userEvent.click(screen.getByRole('button', { name: '新建面板' }))
-  const dialog = screen.getByRole('dialog', { name: '新建面板' })
+  const dialog = await screen.findByRole('dialog', { name: '新建面板' })
   await userEvent.type(within(dialog).getByRole('textbox', { name: '名称' }), '数据应用部')
   await userEvent.type(within(dialog).getByRole('textbox', { name: '简介（可选）' }), '业务服务')
   const prompt = within(dialog).getByRole('region', { name: '交给 Agent 创建' })
@@ -464,7 +464,7 @@ it('retains the board dialog and inputs when creation fails and permits a succes
   await screen.findByRole('list', { name: '服务列表' })
   const initialHash = window.location.hash
   await userEvent.click(screen.getByRole('button', { name: '新建面板' }))
-  const dialog = screen.getByRole('dialog', { name: '新建面板' })
+  const dialog = await screen.findByRole('dialog', { name: '新建面板' })
   const name = within(dialog).getByRole('textbox', { name: '名称' })
   await userEvent.type(name, '业务看板')
   await userEvent.click(within(dialog).getByRole('button', { name: '新建' }))
@@ -683,7 +683,7 @@ it('shows each service in its own card style and changes one from the card or th
   // The library shows every style on sample data and says what each is for.
   await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
   await userEvent.click(screen.getByRole('button', { name: '卡片样式' }))
-  const library = screen.getByRole('dialog', { name: '卡片样式' })
+  const library = await screen.findByRole('dialog', { name: '卡片样式' })
   for (const name of ['心跳', '极简', '可用率环', '响应曲线', '30 天', '大数字'])
     expect(within(library).getByRole('region', { name: '样式 ' + name })).toBeVisible()
   expect(within(library).getByText(/适合每天跑一次的计划任务/)).toBeVisible()

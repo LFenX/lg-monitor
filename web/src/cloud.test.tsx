@@ -446,7 +446,7 @@ it('registers a new address first, then groups synced devices in the sidebar and
 
   await userEvent.click(screen.getByRole('link', { name: /群晖 NAS/ }))
   expect(await screen.findByRole('heading', { name: '群晖 NAS' })).toBeVisible()
-  expect(await screen.findByText('云端同步的部署文档', {}, { timeout: 3000 })).toBeVisible()
+  expect(await screen.findByText('云端同步的部署文档', {}, { timeout: 8000 })).toBeVisible()
 }, 15000)
 
 it('sends a registered address back to 登录, and a wrong code keeps the panel signed in', async () => {

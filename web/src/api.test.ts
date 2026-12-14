@@ -47,6 +47,25 @@ describe('HTTP authentication and errors', () => {
   it('quotes collector identities as a single SQL literal', () => {
     expect(quoteSQL("node' OR 1=1 --")).toBe("'node'' OR 1=1 --'")
   })
+  it('caches GET ETag responses, returns cached object on 304, and invalidates on mutations', async () => {
+    let call = 0
+    const fetcher = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      call++
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (init?.method === 'POST') return new Response('{"ok":true}')
+      if (headers['If-None-Match'] === 'W/"abc"') return new Response(null, { status: 304 })
+      return new Response(JSON.stringify({ n: call }), { headers: { ETag: 'W/"abc"' } })
+    })
+    const api = new API('fake', fetcher)
+    const first = await api.request<{ n: number }>('/boards')
+    const second = await api.request<{ n: number }>('/boards')
+    expect(second).toBe(first)
+    expect(fetcher.mock.calls[1][1]?.headers).toMatchObject({ 'If-None-Match': 'W/"abc"' })
+    await api.request('/boards', { method: 'POST', body: '{}' })
+    const third = await api.request<{ n: number }>('/boards')
+    expect(third).toEqual({ n: 4 })
+    expect((fetcher.mock.calls[3][1]?.headers as Record<string, string>)['If-None-Match']).toBeUndefined()
+  })
 })
 
 describe('SSE transport', () => {

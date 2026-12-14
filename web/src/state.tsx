@@ -78,6 +78,8 @@ type AppState = {
   monitorsLoaded: boolean
   /* Counts board and monitor refreshes; pages that show them reload on it. */
   pulse: number
+  /* Increments only on explicit manual refresh() calls, never on background local SSE ticks. */
+  manualRefresh: number
   lan?: LANState
   remoteBoards: LANOutgoing[]
   cloudStatus?: CloudStatus
@@ -174,6 +176,7 @@ export function State({
     [updated, setUpdated] = useState(saved?.at || 0)
   const [staleSince, setStaleSince] = useState(saved?.at || 0)
   const [version, setVersion] = useState(0)
+  const [manualRefresh, setManualRefresh] = useState(0)
   const [extra, setExtra] = useState<Extra>(() =>
     saved
       ? { ...saved.extra, cloudDevices: saved.extra.cloudDevices || [], pulse: 0 }
@@ -203,9 +206,13 @@ export function State({
   const [status, setStatus] = useState<StreamStatus>('connecting')
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const loaded = useRef(false),
-    starting = useRef(0)
+    starting = useRef(0),
+    lastLoadAt = useRef(0)
   const reload = useRef<(live?: boolean) => void>(() => {})
-  const refresh = useCallback(() => reload.current(), [])
+  const refresh = useCallback(() => {
+    setManualRefresh((v) => v + 1)
+    reload.current()
+  }, [])
   // A refresh that started before a save would bring the old avatar back for a round; the saved one wins.
   const profile = useRef<{ saved: number; value?: Pick<Profile, 'nickname' | 'avatar'> }>({ saved: 0 })
   const showProfile = useCallback((value: Pick<Profile, 'nickname' | 'avatar'>) => {
@@ -257,6 +264,7 @@ export function State({
         return
       }
       busy = true
+      lastLoadAt.current = now()
       do {
         queued = false
         const runExtras = wantExtras || now() - extrasAt >= 5000
@@ -397,6 +405,7 @@ export function State({
   useEffect(() => {
     const controller = new AbortController()
     let hiddenDirty = false
+    let skipInitialConnect = true
     const scheduleReload = () => {
       if (!pending.current)
         pending.current = setTimeout(() => {
@@ -409,6 +418,11 @@ export function State({
         }, 1000)
     }
     const invalidate = () => {
+      // Initial SSE connect runs right alongside the mount load(); skip the duplicate reload 1s later.
+      if (skipInitialConnect) {
+        skipInitialConnect = false
+        if (lastLoadAt.current > 0 && now() - lastLoadAt.current < 3000) return
+      }
       if (document.hidden) {
         hiddenDirty = true
         return
@@ -426,6 +440,7 @@ export function State({
       api,
       controller.signal,
       (next) => {
+        if (next === 'reconnecting') skipInitialConnect = false
         setStatus(next)
         publishLive({ event: 'connection', data: next })
       },
@@ -433,6 +448,7 @@ export function State({
       (id) => setDashboardChanges((values) => ({ ...values, [id]: (values[id] || 0) + 1 })),
       (ruleErrors) => setData((value) => (value ? { ...value, ruleErrors } : value)),
       (event, raw) => {
+        skipInitialConnect = false
         if (event === 'cloudSync') {
           if (!guest) reload.current(false)
           return
@@ -472,12 +488,12 @@ export function State({
         stale = true
         return
       }
-      refresh()
+      reload.current()
     }, 15000)
     const onVisibility = () => {
       if (!document.hidden && stale) {
         stale = false
-        refresh()
+        reload.current()
       }
     }
     document.addEventListener('visibilitychange', onVisibility)
@@ -485,7 +501,7 @@ export function State({
       clearInterval(timer)
       document.removeEventListener('visibilitychange', onVisibility)
     }
-  }, [refresh])
+  }, [])
   const value = useMemo<AppState>(
     () => ({
       api,
@@ -509,6 +525,7 @@ export function State({
       boardsLoaded: extra.boardsLoaded,
       monitorsLoaded: extra.monitorsLoaded,
       pulse: extra.pulse,
+      manualRefresh,
       lan: extra.lan,
       remoteBoards: extra.remoteBoards,
       cloudStatus: extra.cloudStatus,
@@ -531,6 +548,7 @@ export function State({
       dashboardChanges,
       subscribeLive,
       extra,
+      manualRefresh,
       staleSince,
     ],
   )

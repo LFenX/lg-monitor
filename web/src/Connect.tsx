@@ -5,7 +5,7 @@ import { useI18n } from './i18n'
 import { useApp } from './state'
 import { Icon } from './ui'
 import { AgentCard } from './AgentCard'
-import { agentSetup, firstPrompt } from './parts'
+import { agentSetup, firstPrompt } from './prompts'
 
 const prompts = [
   ['看看这台电脑上有什么值得监控，把最重要的几个服务加进面板。', '从零开始'],

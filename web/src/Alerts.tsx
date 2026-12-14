@@ -29,29 +29,49 @@ export function Alerts() {
   const [detail, setDetail] = useState<Alert>()
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
   const liveTick = state === 'firing' || state === 'pending' ? version : Math.floor(version / 12)
+  const reuseFiring = state === 'firing' && data !== undefined
   const resource = useResource(
     (signal) =>
-      api.request<Alert[]>(
-        '/alerts?state=' +
-          state +
-          (state === 'firing' || state === 'pending' ? '' : '&since=' + (now() - hours * 3600000)),
-        { signal },
-      ),
-    [api, state, hours, liveTick, firingKey],
+      reuseFiring
+        ? Promise.resolve(data.alerts)
+        : api.request<Alert[]>(
+            '/alerts?state=' +
+              state +
+              (state === 'firing' || state === 'pending' ? '' : '&since=' + (now() - hours * 3600000)),
+            { signal },
+          ),
+    [api, state, hours, liveTick, firingKey, reuseFiring],
     state + ':' + hours,
   )
+  const collectorNameById = useMemo(
+    () => new Map((data?.collectors || []).map((host) => [host.id, host.hostname || host.id])),
+    [data?.collectors],
+  )
+  const defTitleById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const def of data?.definitions || []) {
+      map.set(def.id, def.name || def.id)
+    }
+    return map
+  }, [data?.definitions])
   const editable = scope === 'config' || scope === 'admin'
   // Nothing firing with no filter narrowing it: that's good news, not a filter to adjust.
   const quiet = state === 'firing' && !severity && !collector && !search
-  const alerts = (resource.value || []).filter(
-    (alert) =>
-      (!severity || alert.severity === severity) &&
-      (!collector || alert.collectorId === collector) &&
-      (!search ||
-        [alert.summary, alert.targetId, title(data?.definitions || [], alert.targetId)]
-          .join(' ')
-          .toLowerCase()
-          .includes(search.toLowerCase())),
+  const sourceAlerts = reuseFiring ? data.alerts : resource.value || []
+  const qLower = search.toLowerCase()
+  const alerts = useMemo(
+    () =>
+      sourceAlerts.filter(
+        (alert) =>
+          (!severity || alert.severity === severity) &&
+          (!collector || alert.collectorId === collector) &&
+          (!qLower ||
+            [alert.summary, alert.targetId, defTitleById.get(alert.targetId) || alert.targetId]
+              .join(' ')
+              .toLowerCase()
+              .includes(qLower)),
+      ),
+    [sourceAlerts, severity, collector, qLower, defTitleById],
   )
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const visibleSelected = useMemo(
@@ -303,12 +323,11 @@ export function Alerts() {
                     </td>
                     <td>
                       <a href={hostLink(alert.collectorId)}>
-                        {data?.collectors.find((host) => host.id === alert.collectorId)?.hostname ||
-                          alert.collectorId}
+                        {collectorNameById.get(alert.collectorId) || alert.collectorId}
                       </a>
                       <p className="small">
                         <a className="muted" href={targetLink(alert.collectorId, alert.targetId)}>
-                          {title(data?.definitions || [], alert.targetId)}
+                          {defTitleById.get(alert.targetId) || alert.targetId}
                         </a>
                       </p>
                     </td>

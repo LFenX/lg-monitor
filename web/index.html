@@ -10,6 +10,7 @@
     <meta name="theme-color" content="#faf9f5" />
     <meta name="author" content="LFen (https://lfen.ink)" />
     <meta name="generator" content="lgmon by LFen (https://github.com/LFenX/lg-monitor)" />
+    <script src="/assets/boot-v1.js"></script>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -20,6 +21,17 @@
   <body>
     <!-- Shown until the app draws its first frame, so opening lgmon never starts on a blank window. -->
     <style>
+      html,
+      body {
+        margin: 0;
+        background: #faf9f5;
+        color: #141413;
+      }
+      html[data-theme='dark'],
+      html[data-theme='dark'] body {
+        background: #262624;
+        color: #faf9f5;
+      }
       .lm-splash {
         position: fixed;
         inset: 0;
@@ -72,12 +84,24 @@
           opacity: 0;
         }
       }
+      html[data-theme='dark'] .lm-splash {
+        background: #262624;
+        color: #9c9a92;
+      }
+      html[data-theme='dark'] .lm-splash b {
+        color: #faf9f5;
+      }
       @media (prefers-color-scheme: dark) {
-        .lm-splash {
-          background: #1f1e1d;
+        html:not([data-theme='light']),
+        html:not([data-theme='light']) body {
+          background: #262624;
+          color: #faf9f5;
+        }
+        html:not([data-theme='light']) .lm-splash {
+          background: #262624;
           color: #9c9a92;
         }
-        .lm-splash b {
+        html:not([data-theme='light']) .lm-splash b {
           color: #faf9f5;
         }
       }

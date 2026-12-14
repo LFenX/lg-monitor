@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
-import type { PageActivity } from './assistant-store'
+import type { PageActivity } from './assistant-signals'
 
 /*
  * Viewport-locked AI manipulation aura rendered over `.lm-main` whenever Bohemia is

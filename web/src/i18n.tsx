@@ -3,14 +3,30 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { API } from './api'
-import { defaultLang, formatMessage, isLang, locales } from './locales'
-import type { Lang, MessageKey } from './locales'
+import { defaultLang, formatMessage, isLang } from './locales/meta'
+import type { Lang } from './locales/meta'
+import { zh } from './locales/zh'
+import type { MessageKey } from './locales/zh'
 
 export type { Lang, MessageKey }
-export { langOptions } from './locales'
+export { langOptions } from './locales/meta'
 
 const langKey = 'lgmon-lang'
 const langEvent = 'lgmon:lang'
+
+let cachedEn: Record<MessageKey, string> | null = null
+let enPromise: Promise<Record<MessageKey, string>> | null = null
+
+function loadEnMessages(): Promise<Record<MessageKey, string>> {
+  if (cachedEn) return Promise.resolve(cachedEn)
+  if (!enPromise) {
+    enPromise = import('./locales/en').then((mod) => {
+      cachedEn = mod.en
+      return mod.en
+    })
+  }
+  return enPromise
+}
 
 function initialLang(): Lang {
   try {
@@ -50,29 +66,59 @@ type I18nValue = {
 const I18nContext = createContext<I18nValue>({
   lang: defaultLang,
   setLang: () => {},
-  t: (key, params) => formatMessage(locales[defaultLang][key], params),
+  t: (key, params) => formatMessage(zh[key], params),
   registerSaver: () => {},
   applyRemoteLang: () => {},
 })
 
 export function I18nProvider({ children }: { children: ReactNode }) {
-  const [lang, setLangState] = useState<Lang>(initialLang)
+  const [lang, setLangState] = useState<Lang>(() => {
+    const saved = initialLang()
+    return saved === 'en' && !cachedEn ? defaultLang : saved
+  })
+  const [enMessages, setEnMessages] = useState<Record<MessageKey, string> | null>(() => cachedEn)
   const saverRef = useRef<LangSaver | null>(null)
+  const wantedLangRef = useRef<Lang>(initialLang())
+
+  const activateLang = useCallback((next: Lang) => {
+    wantedLangRef.current = next
+    if (next === 'en' && !cachedEn) {
+      void loadEnMessages().then((dict) => {
+        setEnMessages(dict)
+        if (wantedLangRef.current === 'en') setLangState('en')
+      })
+      return
+    }
+    if (next === 'en' && cachedEn) setEnMessages(cachedEn)
+    setLangState((current) => (current === next ? current : next))
+  }, [])
+
+  useEffect(() => {
+    if (wantedLangRef.current === 'en' && !cachedEn) {
+      activateLang('en')
+    }
+  }, [activateLang])
 
   const registerSaver = useCallback((saver: LangSaver | null) => {
     saverRef.current = saver
   }, [])
 
-  const applyRemoteLang = useCallback((next: Lang) => {
-    saveLocalLang(next)
-    setLangState((current) => (current === next ? current : next))
-  }, [])
+  const applyRemoteLang = useCallback(
+    (next: Lang) => {
+      saveLocalLang(next)
+      activateLang(next)
+    },
+    [activateLang],
+  )
 
-  const setLang = useCallback((next: Lang) => {
-    saveLocalLang(next)
-    setLangState(next)
-    saverRef.current?.(next)
-  }, [])
+  const setLang = useCallback(
+    (next: Lang) => {
+      saveLocalLang(next)
+      activateLang(next)
+      saverRef.current?.(next)
+    },
+    [activateLang],
+  )
 
   useEffect(() => {
     document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN'
@@ -82,13 +128,13 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === langKey && isLang(event.newValue)) {
-        setLangState(event.newValue)
+        activateLang(event.newValue)
       }
     }
     const onServerEvent = (event: Event) => {
       const detail = (event as CustomEvent<unknown>).detail
       if (isLang(detail)) {
-        setLangState(detail)
+        activateLang(detail)
       }
     }
     window.addEventListener('storage', onStorage)
@@ -97,18 +143,18 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       window.removeEventListener('storage', onStorage)
       window.removeEventListener(langEvent, onServerEvent)
     }
-  }, [])
+  }, [activateLang])
 
-  const value = useMemo<I18nValue>(
-    () => ({
+  const value = useMemo<I18nValue>(() => {
+    const dict = lang === 'en' && enMessages ? enMessages : zh
+    return {
       lang,
       setLang,
-      t: (key, params) => formatMessage(locales[lang][key], params),
+      t: (key, params) => formatMessage(dict[key], params),
       registerSaver,
       applyRemoteLang,
-    }),
-    [lang, setLang, registerSaver, applyRemoteLang],
-  )
+    }
+  }, [lang, enMessages, setLang, registerSaver, applyRemoteLang])
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
 }
 

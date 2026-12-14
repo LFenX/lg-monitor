@@ -1207,6 +1207,8 @@ select.lm-input {
   border-top: 1px solid var(--line);
   cursor: pointer;
   transition: background 0.12s;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
 }
 .lm-row:first-child {
   border-top: 0;

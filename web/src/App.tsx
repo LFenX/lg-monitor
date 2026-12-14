@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { CSSProperties, ReactNode } from 'react'
 import { API } from './api'
 import { initAppearance } from './appearance'
-import { useAssistantPageActivity } from './assistant-store'
+import { useAssistantPageActivity } from './assistant-signals'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
@@ -15,7 +15,6 @@ import { CloudAccountPill } from './CloudAuth'
 import { Credits, Signature } from './credits'
 import { useDepartments } from './departments'
 import { LicenseGate, useLicense, useTripleClick } from './license'
-import { LANUnlockDialog } from './LANAccess'
 import { keptKey } from './tokens'
 import { PageLoading } from './loading'
 import { BoardPage } from './Board'
@@ -25,7 +24,6 @@ import { BrandMark, Wordmark } from './brand'
 import { AlertWatcher, NotificationBell } from './NotificationBell'
 import { PageAura } from './PageAura'
 import { SelectEnhancer } from './SelectEnhancer'
-import { ShortcutsDialog } from './ShortcutsDialog'
 import { ToastProvider } from './toast'
 import { TopMenuBar, useIsMobile } from './TopMenuBar'
 import {
@@ -67,9 +65,17 @@ import { Dot, percentText } from './status'
 import { ErrorNotice } from './ui'
 import { GuestVisitorBar, HostVisitorsPill } from './VisitorBar'
 import { WebUpdatePill } from './WebUpdate'
-import { NewBoard, Welcome } from './Welcome'
 import { installVisualViewportSync, isIMEEvent, lockBodyScroll } from './viewport'
 import type { Scope, Theme, ThemeChoice } from './types'
+
+const Welcome = lazy(() => import('./Welcome').then((value) => ({ default: value.Welcome })))
+const NewBoard = lazy(() => import('./Welcome').then((value) => ({ default: value.NewBoard })))
+const ShortcutsDialog = lazy(() =>
+  import('./ShortcutsDialog').then((value) => ({ default: value.ShortcutsDialog })),
+)
+const LANUnlockDialog = lazy(() =>
+  import('./LANAccess').then((value) => ({ default: value.LANUnlockDialog })),
+)
 
 const StartPage = lazy(() => import('./Start').then((value) => ({ default: value.StartPage })))
 const HostUpdateCard = lazy(() => import('./update').then((value) => ({ default: value.UpdateCard })))
@@ -337,7 +343,9 @@ export function App() {
               />
             </ToastProvider>
             {request?.lanKey && guest ? (
-              <LANUnlockDialog close={() => setRequest(null)} unlock={unlockLAN} />
+              <Suspense fallback={null}>
+                <LANUnlockDialog close={() => setRequest(null)} unlock={unlockLAN} />
+              </Suspense>
             ) : (
               request && (
                 <AccessDialog
@@ -427,6 +435,7 @@ function Shell({
       updated,
       now,
       boardList,
+      boardsLoaded,
       refresh,
       lan,
       remoteBoards,
@@ -449,6 +458,12 @@ function Shell({
     [drawer, setDrawer] = useState(false),
     [creating, setCreating] = useState(false)
   const pageActivity = useAssistantPageActivity()
+  // Only hydrate the full Bohemia store on boot if an active run needs F5 reattachment.
+  useEffect(() => {
+    if (stored('lgmon-assistant-active-run', true)) {
+      void import('./assistant-store')
+    }
+  }, [])
   const lastMutationSeqRef = useRef(pageActivity.mutationSeq)
   useEffect(() => {
     if (pageActivity.mutationSeq > lastMutationSeqRef.current) {
@@ -1051,7 +1066,7 @@ function Shell({
                     </a>
                   ))}
                 </nav>
-                {!guest && (
+                {!guest && drawer && (
                   <div className="lm-side-dock">
                     <SideAgents />
                     <HostVisitorsPill />
@@ -1141,8 +1156,14 @@ function Shell({
               <RuleErrorWarnings />
             </div>
           )}
-          {data && <BackBar />}
-          {data ? (
+          {(data || (boardsLoaded && boardList.length > 0)) && <BackBar />}
+          {data ||
+          (boardsLoaded &&
+            boardList.length > 0 &&
+            (!parts.length ||
+              ['boards', 'monitors', 'lan', 'cloud', 'assistant', 'settings', 'admin', 'devices'].includes(
+                parts[0] || '',
+              ))) ? (
             <ErrorBoundary resetKey={hash}>
               <Suspense
                 fallback={
@@ -1203,8 +1224,16 @@ function Shell({
           />
         </Suspense>
       )}
-      {shortcutsOpen && <ShortcutsDialog close={() => setShortcutsOpen(false)} />}
-      {creating && <NewBoard close={() => setCreating(false)} />}
+      {shortcutsOpen && (
+        <Suspense fallback={null}>
+          <ShortcutsDialog close={() => setShortcutsOpen(false)} />
+        </Suspense>
+      )}
+      {creating && (
+        <Suspense fallback={null}>
+          <NewBoard close={() => setCreating(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

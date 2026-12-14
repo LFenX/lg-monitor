@@ -13,7 +13,9 @@ import { APIError } from './api'
 import { ago } from './kit'
 import { useGate } from './access'
 import { AgentCard } from './AgentCard'
-import { Dialog, Menu, changePrompt, useAgentSetup } from './parts'
+import { useAgentSetup } from './agent-setup'
+import { Dialog, Menu } from './parts'
+import { changePrompt } from './prompts'
 import { RoleIcon, roleOf, roles } from './roles'
 import { ServiceDoc, ServiceRelations } from './ServiceDocs'
 import {
@@ -249,7 +251,7 @@ function entryHost(entry: string) {
  * shows everything the owner sees, without the buttons that change anything.
  */
 export function ServicePage({ id }: { id: string }) {
-  const { api, pulse, now, scope: own } = useApp()
+  const { api, pulse, manualRefresh, now, scope: own } = useApp()
   const shared = useShared()
   const href = useMonitorHref()
   // Someone else's service can only be looked at, whatever this page may do with its own services.
@@ -291,7 +293,7 @@ export function ServicePage({ id }: { id: string }) {
             throw new Error('没有找到这个服务，它可能已经被删除了。')
           throw err
         }),
-    [pulse, tick],
+    [shared ? tick : pulse, manualRefresh],
     (shared?.id || '') + '/' + id,
   )
   const [dialog, setDialog] = useState<'' | 'child' | 'edit' | 'remove'>('')

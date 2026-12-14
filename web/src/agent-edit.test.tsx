@@ -144,7 +144,7 @@ describe('Bohemian agent prompt icons and persistent edit widgets', () => {
     expect(screen.getByText('让 Agent 修改「订单接口」的依赖关系')).toBeVisible()
 
     // BoardMap compact collapsible bar stays compact until expanded.
-    expect(screen.getByText('需要增删或调整依赖图？让 Agent 来改')).toBeVisible()
+    expect(await screen.findByText('需要增删或调整依赖图？让 Agent 来改')).toBeVisible()
     expect(screen.queryByText('让 Agent 补全和核对依赖关系')).not.toBeInTheDocument()
     const expandBtn = screen.getByRole('button', { name: '展开' })
     await userEvent.click(expandBtn)

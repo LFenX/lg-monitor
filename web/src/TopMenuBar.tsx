@@ -1,9 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useAssistantIndicator } from './assistant-store'
+import { useAssistantIndicator } from './assistant-signals'
 import { BohemiaMark } from './bohemia'
 import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
@@ -341,7 +341,7 @@ function placeMenu(anchor: HTMLElement, width = 232): MenuPos {
   return { left: Math.round(left), top: Math.round(top), maxHeight: Math.max(160, Math.round(vp.bottom - top - pad)) }
 }
 
-export function TopMenuBar({
+export const TopMenuBar = memo(function TopMenuBar({
   isMobile,
   title,
   hash,
@@ -419,28 +419,42 @@ export function TopMenuBar({
   const caretRef = useRef<HTMLButtonElement | null>(null)
   const popRef = useRef<HTMLDivElement | null>(null)
 
+  const compactRef = useRef(0)
+
   useEffect(() => {
     setMenuOpen(false)
   }, [hash, isMobile, guest])
 
   useLayoutEffect(() => {
     if (isMobile) {
+      compactRef.current = 0
       setCompactLevel(0)
       return
     }
     const el = barRef.current
     if (!el) return
-    // Synchronously pick the lowest compaction tier that fits without overflow or sibling overlap.
+    // Probe incrementally from the current compaction tier to avoid 6 forced reflows on every resize tick.
     const measure = () => {
       if (el.clientWidth === 0 && el.scrollWidth === 0) return
-      let chosen = MAX_COMPACT
-      for (let level = 0; level <= MAX_COMPACT; level++) {
-        el.dataset.compact = String(level)
-        if (!hasBarOverflow(el)) {
-          chosen = level
-          break
+      let chosen = compactRef.current
+      el.dataset.compact = String(chosen)
+      if (hasBarOverflow(el)) {
+        while (chosen < MAX_COMPACT) {
+          chosen++
+          el.dataset.compact = String(chosen)
+          if (!hasBarOverflow(el)) break
+        }
+      } else {
+        while (chosen > 0) {
+          el.dataset.compact = String(chosen - 1)
+          if (hasBarOverflow(el)) {
+            el.dataset.compact = String(chosen)
+            break
+          }
+          chosen--
         }
       }
+      compactRef.current = chosen
       el.dataset.compact = String(chosen)
       setCompactLevel((prev) => (prev === chosen ? prev : chosen))
     }
@@ -461,7 +475,7 @@ export function TopMenuBar({
     const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts
     let alive = true
     void fonts?.ready?.then(() => {
-      if (alive) measure()
+      if (alive) schedule()
     })
     return () => {
       alive = false
@@ -470,7 +484,7 @@ export function TopMenuBar({
       mo?.disconnect()
       window.removeEventListener('resize', schedule)
     }
-  }, [isMobile, pages.length, guest, launcher, customChrome, lang, liveState, hash])
+  }, [isMobile, pages.length, guest, launcher, customChrome, lang, liveState])
 
   useLayoutEffect(() => {
     if (!menuOpen || !groupRef.current) return
@@ -909,4 +923,4 @@ export function TopMenuBar({
         )}
     </header>
   )
-}
+})

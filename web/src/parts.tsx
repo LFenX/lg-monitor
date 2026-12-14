@@ -7,8 +7,11 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
-import { agentSetup, quote } from './prompts'
 import { isCoarsePointer, isEditableElement, isIMEEvent, lockBodyScroll } from './viewport'
+
+export function quote(value: string) {
+  return "'" + value.replace(/'/g, "''") + "'"
+}
 
 const DialogDepthContext = createContext(0)
 type DialogEntry = { token: symbol; depth: number; seq: number }
@@ -230,33 +233,6 @@ export function CopyButton({
       {copied ? t('copied') : resolvedLabel}
     </button>
   )
-}
-
-export {
-  agentSetup,
-  alertPrompt,
-  boardPrompt,
-  changePrompt,
-  childPrompt,
-  dependencyPrompt,
-  diagnosePrompt,
-  docPrompt,
-  docsPrompt,
-  editDocPrompt,
-  editServicesPrompt,
-  feishuPrompt,
-  firstPrompt,
-  lanPrompt,
-  promptChoices,
-  quote,
-  serviceDependencyPrompt,
-  skillText,
-  startPrompt,
-} from './prompts'
-
-export function useAgentSetup(tools: 'essential' | 'all' = 'all') {
-  const { lang } = useI18n()
-  return agentSetup(useApp().guide?.install, tools, lang)
 }
 
 /* How an agent gets the MCP tools; the command uses this install's real program and data paths. */
