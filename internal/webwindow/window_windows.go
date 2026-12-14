@@ -77,7 +77,6 @@ const (
 	wmSize          = 0x0005
 	wmSetFocus      = 0x0007
 	wmClose         = 0x0010
-	wmEraseBkgnd    = 0x0014
 	wmGetMinMaxInfo = 0x0024
 	wmSetIcon       = 0x0080
 	wmNCCalcSize    = 0x0083
@@ -597,6 +596,13 @@ func colorRef(color [3]uint8) uintptr {
 	return uintptr(color[0]) | uintptr(color[1])<<8 | uintptr(color[2])<<16
 }
 
+func initialShowCommand(opts Options) uintptr {
+	if opts.Maximized && opts.Resizable && !opts.Dialog {
+		return swShowMaximized
+	}
+	return swShow
+}
+
 // Run shows the window and returns when it is closed. It must be called from the main goroutine, which the
 // WebView2 library has already locked to the main thread.
 func Run(opts Options) error {
@@ -668,10 +674,6 @@ func Run(opts Options) error {
 				window.drain()
 			}
 			return 0
-		case wmEraseBkgnd:
-			if ready {
-				return 1
-			}
 		case wmGetMinMaxInfo:
 			if opts.MinWidth > 0 {
 				dpi := windowDPI(handle)
@@ -744,6 +746,11 @@ func Run(opts Options) error {
 	if customChrome {
 		applyCustomChromeFrame(handle)
 	}
+	// Show the parent window before Embed so WebView2 initializes IsVisible=true against the final
+	// (restored or maximized) client bounds, painted in the theme-matched brush instead of white.
+	showCmd := initialShowCommand(opts)
+	procShowWindow.Call(handle, showCmd)
+	procUpdateWindow.Call(handle)
 
 	view := edge.NewChromium()
 	window.view = view
@@ -768,9 +775,12 @@ func Run(opts Options) error {
 		procDestroyWindow.Call(handle)
 		return ErrNoWebView
 	}
-	// Apply the theme-matched background color before resizing and showing the window so the first frame never flashes white.
+	// Set the theme-matched WebView2 background before resizing/showing so the first frame never flashes white.
 	view.SetBackgroundColour(background[0], background[1], background[2], 255)
 	ready = true
+	// Explicitly show the controller as defense-in-depth if the parent HWND was obscured or minimized during Embed.
+	_ = view.Show()
+	view.Resize()
 	if settings, err := view.GetSettings(); err == nil {
 		_ = settings.PutAreDefaultContextMenusEnabled(false)
 		_ = settings.PutAreDevToolsEnabled(false)
@@ -787,13 +797,6 @@ func Run(opts Options) error {
 	} else {
 		view.Navigate(opts.URL)
 	}
-	showCmd := uintptr(swShow)
-	if opts.Maximized && opts.Resizable && !opts.Dialog {
-		showCmd = swShowMaximized
-	}
-	procShowWindow.Call(handle, showCmd)
-	view.Resize()
-	procUpdateWindow.Call(handle)
 	if opts.OnReady != nil {
 		opts.OnReady(window)
 	}
