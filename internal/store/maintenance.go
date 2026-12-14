@@ -22,9 +22,12 @@ const (
 	// inventory_changes keep the live baseline and complete diff history.
 	autoInventorySnapshotKeep = 6 * time.Hour
 	// autoVacuumCooldown prevents repeated full-database VACUUM cycles under steady churn.
-	autoVacuumCooldown = 30 * time.Minute
-	autoVacuumMinFree  = 2048 // ~8 MiB at 4 KiB pages (when >= 20% of DB)
-	autoVacuumHardFree = 8192 // ~32 MiB at 4 KiB pages (regardless of ratio)
+	autoVacuumCooldown     = 30 * time.Minute
+	autoVacuumFailureDelay = 5 * time.Minute
+	autoVacuumMinFree      = 2048 // ~8 MiB at 4 KiB pages (when >= 20% of DB)
+	autoVacuumHardFree     = 8192 // ~32 MiB at 4 KiB pages (regardless of ratio)
+	archiveCleanInterval   = time.Hour
+	sqliteOptimizeInterval = 6 * time.Hour
 )
 
 func (s *Store) SetRetention(policy config.Retention) error {
@@ -143,7 +146,8 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 
 	now := s.now().UnixMilli()
 	s.rollupMu.Lock()
-	if s.lastVacuum > 0 && now-s.lastVacuum < int64(autoVacuumCooldown/time.Millisecond) {
+	if (s.lastVacuum > 0 && now-s.lastVacuum < int64(autoVacuumCooldown/time.Millisecond)) ||
+		(s.lastVacuumAttempt > 0 && now-s.lastVacuumAttempt < int64(autoVacuumFailureDelay/time.Millisecond)) {
 		s.rollupMu.Unlock()
 		return
 	}
@@ -157,7 +161,7 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 		return
 	}
 	s.rollupMu.Lock()
-	s.lastVacuum = now
+	s.lastVacuumAttempt = now
 	s.rollupMu.Unlock()
 
 	timeout := 5 * time.Minute
@@ -171,7 +175,13 @@ func (s *Store) autoVacuumIfBloated(ctx context.Context) {
 		_, err := db.ExecContext(ctx, "VACUUM")
 		return err
 	}); err == nil {
-		_ = s.truncateWALWithRetry(vacCtx)
+		s.rollupMu.Lock()
+		s.lastVacuum = now
+		s.rollupMu.Unlock()
+		// Give WAL truncation its own timeout so a long VACUUM does not starve post-VACUUM truncation.
+		walCtx, cancelWAL := context.WithTimeout(ctx, time.Minute)
+		_ = s.truncateWALWithRetry(walCtx)
+		cancelWAL()
 		s.logger.Info("Reclaimed bloated database freelist pages", "pagesBefore", pages, "freelistPages", free, "reclaimedBytes", free*pageSize)
 	} else if ctx.Err() == nil {
 		s.logger.Warn("Automatic database vacuum did not complete; will retry later", "pages", pages, "freelistPages", free, "error", err)
@@ -270,7 +280,20 @@ func (s *Store) purgeLegacyIdleNetworkMetrics(ctx context.Context, force bool) e
 
 func (s *Store) trimOldInventorySnapshots(ctx context.Context, now int64) error {
 	invCutoff := now - int64(autoInventorySnapshotKeep/time.Millisecond)
+	if !s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM inventory_snapshots WHERE ts<?)`, invCutoff) {
+		return nil
+	}
 	return s.maintenanceBatches(ctx, `DELETE FROM inventory_snapshots WHERE rowid IN (SELECT s.rowid FROM inventory_snapshots s WHERE s.ts<? AND s.ts<(SELECT max(l.ts) FROM inventory_snapshots l WHERE l.collector_id=s.collector_id AND l.kind=s.kind AND l.scope=s.scope) LIMIT 5000)`, invCutoff)
+}
+
+// hasMatchingRows checks on the read-only maintenance connection whether a cleanup table has any rows
+// before acquiring the single writer lock, avoiding ~15 idle BEGIN IMMEDIATE transactions every minute.
+func (s *Store) hasMatchingRows(ctx context.Context, existsQuery string, args ...any) bool {
+	var found bool
+	if err := s.maintenanceView.db.QueryRowContext(ctx, existsQuery, args...).Scan(&found); err != nil {
+		return true
+	}
+	return found
 }
 
 func (s *Store) truncateWALWithRetry(ctx context.Context) error {
@@ -459,18 +482,31 @@ func (s *Store) cleanExpired(ctx context.Context, now int64) error {
 	minuteCutoff := floorBucket(now-policy.Minute.Milliseconds(), hourMS)
 	hourCutoff := floorBucket(now-policy.Hour.Milliseconds(), hourMS)
 	archiving := !s.disableArchive && s.archiveDir != "" && policy.Archive > 0
+	wroteArchive := false
 	// Active cards keep their deduplication receipts even when raw observations expire.
-	if err := s.maintenanceBatches(ctx, `DELETE FROM card_action_events WHERE rowid IN (SELECT e.rowid FROM card_action_events e WHERE e.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=e.alert_id AND a.state='firing') LIMIT 5000)`, rawCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM card_action_events WHERE ts<?)`, rawCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM card_action_events WHERE rowid IN (SELECT e.rowid FROM card_action_events e WHERE e.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=e.alert_id AND a.state='firing') LIMIT 5000)`, rawCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM silences WHERE rowid IN (SELECT rowid FROM silences WHERE origin='feishu_card' AND ends_at<? LIMIT 5000)`, rawCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM silences WHERE ends_at<?)`, rawCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM silences WHERE rowid IN (SELECT rowid FROM silences WHERE origin='feishu_card' AND ends_at<? LIMIT 5000)`, rawCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM silences WHERE rowid IN (SELECT rowid FROM silences WHERE ends_at<? LIMIT 5000)`, minuteCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM silences WHERE ends_at<?)`, minuteCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM silences WHERE rowid IN (SELECT rowid FROM silences WHERE ends_at<? LIMIT 5000)`, minuteCutoff); err != nil {
+			return err
+		}
 	}
 	// Batch job events are business history: kept for a year and a month whatever the raw policy.
-	if err := s.maintenanceBatches(ctx, `DELETE FROM job_events WHERE (job_id,event_id) IN (SELECT job_id,event_id FROM job_events WHERE received_at<? LIMIT 5000)`, now-jobEventRetention.Milliseconds()); err != nil {
+	jobCutoff := now - jobEventRetention.Milliseconds()
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM job_events WHERE received_at<?)`, jobCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM job_events WHERE (job_id,event_id) IN (SELECT job_id,event_id FROM job_events WHERE received_at<? LIMIT 5000)`, jobCutoff); err != nil {
+			return err
+		}
+	}
+	if err := s.trimOldInventorySnapshots(ctx, now); err != nil {
 		return err
 	}
 	for _, table := range []string{"probe_results", "process_samples", "system_metrics", "disk_metrics", "network_metrics", "script_metrics", "target_status", "collector_events", "eventlog_events", "inventory_snapshots", "inventory_changes"} {
@@ -495,6 +531,7 @@ func (s *Store) cleanExpired(ctx context.Context, now int64) error {
 					}
 					break
 				}
+				wroteArchive = true
 				if err := s.cleanRawTableBounded(ctx, table, rawCutoff, maxID, false); err != nil {
 					return fmt.Errorf("清理 %s 原始数据失败：%w", table, err)
 				}
@@ -508,16 +545,20 @@ func (s *Store) cleanExpired(ctx context.Context, now int64) error {
 			return fmt.Errorf("清理 %s 原始数据失败：%w", table, err)
 		}
 	}
-	if err := s.maintenanceBatches(ctx, `UPDATE rollup_state SET finalized=1 WHERE rowid IN
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_state s JOIN raw_watermarks w ON w.table_name=s.source_table WHERE s.level='minute' AND s.finalized=0 AND s.ts+60000<=w.raw_complete_from)`) {
+		if err := s.maintenanceBatches(ctx, `UPDATE rollup_state SET finalized=1 WHERE rowid IN
 (SELECT s.rowid FROM rollup_state s JOIN raw_watermarks w ON w.table_name=s.source_table
 WHERE s.level='minute' AND s.finalized=0 AND s.ts+60000<=w.raw_complete_from LIMIT 5000)`); err != nil {
-		return err
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `UPDATE rollup_state SET finalized=1 WHERE rowid IN
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_state s WHERE s.level='hour' AND s.finalized=0 AND s.ts+3600000<=?)`, minuteCutoff) {
+		if err := s.maintenanceBatches(ctx, `UPDATE rollup_state SET finalized=1 WHERE rowid IN
 (SELECT s.rowid FROM rollup_state s WHERE s.level='hour' AND s.finalized=0 AND s.ts+3600000<=?
 AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table AND
 ((d.level='hour' AND d.ts=s.ts) OR (d.level='minute' AND d.ts>=s.ts AND d.ts<s.ts+3600000))) LIMIT 5000)`, minuteCutoff); err != nil {
-		return err
+			return err
+		}
 	}
 	if archiving {
 		for {
@@ -528,6 +569,7 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 			if len(archivedIDs) == 0 || count == 0 {
 				break
 			}
+			wroteArchive = true
 			// Delete only the exact rowids verified in the archive chunk so a newly inserted service row
 			// arriving mid-archive can never cause an older unarchived row to be deleted.
 			for start := 0; start < len(archivedIDs); start += 500 {
@@ -549,7 +591,7 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 				break
 			}
 		}
-	} else {
+	} else if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM service_status WHERE ts<?)`, rawCutoff) {
 		if err := s.maintenanceBatches(ctx, `DELETE FROM service_status WHERE rowid IN
 (SELECT s.rowid FROM service_status s WHERE ts<? AND ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name) LIMIT 5000)`, rawCutoff); err != nil {
 			return err
@@ -570,6 +612,7 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 				if maxID < 0 || count == 0 {
 					break
 				}
+				wroteArchive = true
 				if err := s.maintenanceBatches(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT r.rowid FROM `+table+` r WHERE r.rowid<=? AND `+where+` LIMIT 5000)`, maxID, minuteCutoff); err != nil {
 					return err
 				}
@@ -577,7 +620,7 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 					break
 				}
 			}
-		} else {
+		} else if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE ts<?)`, minuteCutoff) {
 			if err := s.maintenanceBatches(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT r.rowid FROM `+table+` r WHERE `+where+` LIMIT 5000)`, minuteCutoff); err != nil {
 				return err
 			}
@@ -592,6 +635,7 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 			if maxID < 0 || count == 0 {
 				break
 			}
+			wroteArchive = true
 			if err := s.maintenanceBatches(ctx, `DELETE FROM task_status WHERE rowid IN (SELECT rowid FROM task_status WHERE rowid<=? AND ts<? LIMIT 5000)`, maxID, rawCutoff); err != nil {
 				return err
 			}
@@ -599,51 +643,95 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 				break
 			}
 		}
-	} else {
+	} else if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM task_status WHERE ts<?)`, rawCutoff) {
 		if err := s.maintenanceBatches(ctx, `DELETE FROM task_status WHERE rowid IN (SELECT rowid FROM task_status WHERE ts<? LIMIT 5000)`, rawCutoff); err != nil {
 			return err
 		}
 	}
 	for _, table := range []string{"metric_hour", "probe_hour", "status_hour"} {
-		if err := s.maintenanceBatches(ctx, "DELETE FROM "+table+" WHERE rowid IN (SELECT rowid FROM "+table+" WHERE ts<? LIMIT 5000)", hourCutoff); err != nil {
-			return err
+		if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE ts<?)`, hourCutoff) {
+			if err := s.maintenanceBatches(ctx, "DELETE FROM "+table+" WHERE rowid IN (SELECT rowid FROM "+table+" WHERE ts<? LIMIT 5000)", hourCutoff); err != nil {
+				return err
+			}
 		}
 	}
 	// Drop minute-level rollup_state rows once metric_minute expired and their containing hour is finalized (saves millions of rows over a year).
-	if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_state WHERE level='minute' AND finalized=1 AND ts<?)`, minuteCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
 (SELECT s.rowid FROM rollup_state s WHERE s.level='minute' AND s.ts<? AND s.finalized=1
 AND EXISTS(SELECT 1 FROM rollup_state h WHERE h.source_table=s.source_table AND h.level='hour' AND h.ts=s.ts/3600000*3600000 AND h.finalized=1)
 AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table AND d.level='minute' AND d.ts=s.ts) LIMIT 5000)`, minuteCutoff); err != nil {
-		return err
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_state WHERE ts<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM rollup_state WHERE rowid IN
 (SELECT s.rowid FROM rollup_state s WHERE ts<? AND NOT EXISTS
 (SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table AND d.level=s.level AND d.ts=s.ts) LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+			return err
+		}
 	}
 	// Cap lifetime growth of resolved alerts, notification audit logs, ended pauses, and completed operation requests at hourCutoff.
-	if err := s.maintenanceBatches(ctx, `DELETE FROM notifications WHERE rowid IN (SELECT n.rowid FROM notifications n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM notifications WHERE ts<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM notifications WHERE rowid IN (SELECT n.rowid FROM notifications n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM notification_events WHERE rowid IN (SELECT n.rowid FROM notification_events n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM notification_events WHERE ts<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM notification_events WHERE rowid IN (SELECT n.rowid FROM notification_events n WHERE n.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=n.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM alert_events WHERE rowid IN (SELECT e.rowid FROM alert_events e WHERE e.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=e.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM alert_events WHERE ts<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM alert_events WHERE rowid IN (SELECT e.rowid FROM alert_events e WHERE e.ts<? AND NOT EXISTS(SELECT 1 FROM alerts a WHERE a.id=e.alert_id AND a.state='firing') LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts WHERE state='resolved' AND coalesce(resolved_at,started_at)<? LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM alerts WHERE state='resolved' AND started_at<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM alerts WHERE rowid IN (SELECT rowid FROM alerts WHERE state='resolved' AND coalesce(resolved_at,started_at)<? LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM notification_pauses WHERE rowid IN (SELECT rowid FROM notification_pauses WHERE resumed_at IS NOT NULL AND resumed_at>0 AND resumed_at<? LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM notification_pauses WHERE resumed_at IS NOT NULL AND resumed_at>0 AND resumed_at<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM notification_pauses WHERE rowid IN (SELECT rowid FROM notification_pauses WHERE resumed_at IS NOT NULL AND resumed_at>0 AND resumed_at<? LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM alert_groups WHERE rowid IN (SELECT rowid FROM alert_groups WHERE flapping=0 AND changed_at<? LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM alert_groups WHERE flapping=0 AND changed_at<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM alert_groups WHERE rowid IN (SELECT rowid FROM alert_groups WHERE flapping=0 AND changed_at<? LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	if err := s.maintenanceBatches(ctx, `DELETE FROM operation_requests WHERE rowid IN (SELECT rowid FROM operation_requests WHERE finished_at>0 AND finished_at<? LIMIT 5000)`, hourCutoff); err != nil {
-		return err
+	if s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM operation_requests WHERE finished_at>0 AND finished_at<?)`, hourCutoff) {
+		if err := s.maintenanceBatches(ctx, `DELETE FROM operation_requests WHERE rowid IN (SELECT rowid FROM operation_requests WHERE finished_at>0 AND finished_at<? LIMIT 5000)`, hourCutoff); err != nil {
+			return err
+		}
 	}
-	return s.cleanExpiredArchives(ctx, policy.Archive, now)
+	// Run PRAGMA optimize periodically so SQLite populates sqlite_stat1 for optimal index selection.
+	s.rollupMu.Lock()
+	dueOptimize := s.lastOptimize == 0 || now-s.lastOptimize >= int64(sqliteOptimizeInterval/time.Millisecond)
+	dueArchiveClean := wroteArchive || s.lastArchiveClean == 0 || s.lastArchiveTTL != policy.Archive || now-s.lastArchiveClean >= int64(archiveCleanInterval/time.Millisecond)
+	s.rollupMu.Unlock()
+	if dueOptimize {
+		_ = s.rawMaintenanceOperation(ctx, func(ctx context.Context, db *sql.DB) error {
+			_, err := db.ExecContext(ctx, "PRAGMA optimize")
+			return err
+		})
+		s.rollupMu.Lock()
+		s.lastOptimize = now
+		s.rollupMu.Unlock()
+	}
+	if !dueArchiveClean {
+		return nil
+	}
+	err := s.cleanExpiredArchives(ctx, policy.Archive, now)
+	if err == nil {
+		s.rollupMu.Lock()
+		s.lastArchiveClean = now
+		s.lastArchiveTTL = policy.Archive
+		s.rollupMu.Unlock()
+	}
+	return err
 }
 
 func (s *Store) effectiveRawCleanupCutoff(ctx context.Context, table string, cutoff int64) (int64, bool, error) {
@@ -669,8 +757,21 @@ func (s *Store) cleanRawTable(ctx context.Context, table string, cutoff int64) e
 }
 
 func (s *Store) cleanRawTableBounded(ctx context.Context, table string, cutoff, maxRowID int64, skipDelete bool) error {
+	// Skip taking the writer lock when the watermark is already at or past cutoff and nothing needs deleting.
+	if maxRowID < 0 {
+		s.watermarkMu.RLock()
+		loaded := s.watermarksLoaded
+		wm, known := s.watermarks[table]
+		s.watermarkMu.RUnlock()
+		if loaded && known && wm >= cutoff {
+			if skipDelete || !s.hasMatchingRows(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE ts<?)`, wm) {
+				return nil
+			}
+		}
+	}
 	for {
 		var affected int64
+		var advanced bool
 		if err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 			var dirty bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rollup_dirty WHERE source_table=? AND level='minute' AND ts<?)`, table, cutoff).Scan(&dirty); err != nil {
@@ -682,6 +783,7 @@ func (s *Store) cleanRawTableBounded(ctx context.Context, table string, cutoff, 
 			if _, err := tx.ExecContext(ctx, `INSERT INTO raw_watermarks(table_name,raw_complete_from) VALUES(?,?) ON CONFLICT(table_name) DO UPDATE SET raw_complete_from=max(raw_complete_from,excluded.raw_complete_from)`, table, cutoff); err != nil {
 				return fmt.Errorf("保存原始数据完整起点失败：%w", err)
 			}
+			advanced = true
 			if skipDelete {
 				return nil
 			}
@@ -702,6 +804,9 @@ func (s *Store) cleanRawTableBounded(ctx context.Context, table string, cutoff, 
 			return nil
 		}); err != nil {
 			return err
+		}
+		if advanced {
+			s.advanceWatermark(table, cutoff)
 		}
 		if affected == 0 {
 			return nil

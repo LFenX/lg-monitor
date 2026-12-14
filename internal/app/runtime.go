@@ -209,11 +209,18 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 	if opts.MinimumAlertDuration != nil {
 		minimumAlertDuration = *opts.MinimumAlertDuration
 	}
+	type hostnameStore interface {
+		CollectorHostname(context.Context, string) (string, error)
+	}
+	hostnameLookup := func(ctx context.Context, id string) (string, error) {
+		if fast, ok := opts.Store.(hostnameStore); ok {
+			return fast.CollectorHostname(ctx, id)
+		}
+		identity, _, err := opts.Store.Collector(ctx, id)
+		return identity.Hostname, err
+	}
 	engine, err := rules.New(ioCtx, rules.Options{Config: initial, Repository: opts.Store, Notifications: queue, Now: opts.Now, Clock: opts.Clock, Logger: opts.Logger, Collectors: opts.Collectors, Queries: opts.Queries, Observer: opts.Observer, MinimumFor: minimumAlertDuration,
-		CollectorHostname: func(ctx context.Context, id string) (string, error) {
-			identity, _, err := opts.Store.Collector(ctx, id)
-			return identity.Hostname, err
-		}})
+		CollectorHostname: hostnameLookup})
 	if err != nil {
 		return err
 	}
@@ -269,6 +276,19 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 		}
 		return err
 	}
+	applyBatch := func(batch []pipeline.Message) error {
+		if len(batch) == 0 {
+			return nil
+		}
+		for _, message := range batch {
+			queue.observe(message)
+		}
+		err := engine.HandleBatch(ioCtx, batch)
+		if rules.OnlyPendingNotifications(err) {
+			return nil
+		}
+		return err
+	}
 	applyPending := func(id string) error {
 		if storage, ok := opts.Store.(batchPersistence); ok {
 			for {
@@ -276,10 +296,8 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 				if err != nil || pending.Through == 0 {
 					return err
 				}
-				for _, message := range pending.Messages {
-					if err := applyMessage(message); err != nil {
-						return err
-					}
+				if err := applyBatch(pending.Messages); err != nil {
+					return err
 				}
 				if err := storage.CompleteIngressBatch(ioCtx, id, pending.Through); err != nil {
 					return err
@@ -431,11 +449,7 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 					var accepted store.IngressBatch
 					accepted, err = storage.IngestBatch(ioCtx, packet)
 					if err == nil {
-						for _, message := range accepted.Messages {
-							if err = applyMessage(message); err != nil {
-								break
-							}
-						}
+						err = applyBatch(accepted.Messages)
 						if err == nil {
 							err = storage.CompleteIngressBatch(ioCtx, id, accepted.Through)
 						}

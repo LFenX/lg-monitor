@@ -106,193 +106,238 @@ SELECT samples.* FROM sampled_collectors CROSS JOIN ` + source + ` AS samples
 WHERE samples.collector_id=sampled_collectors.id AND ` + condition
 }
 
-// VisitMonitorSamples reads a history source once in per-(collector, target) time order via covering indexes.
-// The caller summarizes the stream without going through the row limit for user-supplied SQL queries.
+func sampledCollectors(ctx context.Context, tx *sql.Tx, source string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE sampled_collectors(id) AS (
+ SELECT MIN(collector_id) FROM `+source+`
+ UNION ALL
+ SELECT (SELECT MIN(collector_id) FROM `+source+` WHERE collector_id>sampled_collectors.id)
+ FROM sampled_collectors WHERE id IS NOT NULL
+) SELECT id FROM sampled_collectors WHERE id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// VisitMonitorSamples reads a history source once in per-(collector, target) time order via covering indexes,
+// iterating sorted collectors and targets directly so SQLite never allocates a temporary B-tree for ORDER BY.
 func (v *View) VisitMonitorSamples(ctx context.Context, source string, ids []string, from, until int64, visit func(string, string, int64, string)) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	if source != "target_status" && source != "task_status" && source != "probe_results" {
+		return fmt.Errorf("无效的监控历史来源 %q", source)
+	}
 	unique := slices.Clone(ids)
 	slices.Sort(unique)
 	unique = slices.Compact(unique)
-	filter, err := json.Marshal(unique)
+
+	tx, err := v.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return fmt.Errorf("编码监控历史目标失败：%w", err)
+		return fmt.Errorf("打开监控历史快照失败：%w", err)
 	}
-	collectorsCTE := `WITH RECURSIVE sampled_collectors(id) AS (
- SELECT MIN(collector_id) FROM ` + source + `
- UNION ALL
- SELECT (SELECT MIN(collector_id) FROM ` + source + ` WHERE collector_id>sampled_collectors.id)
- FROM sampled_collectors WHERE id IS NOT NULL
-) `
+	defer tx.Rollback()
+
+	collectors, err := sampledCollectors(ctx, tx, source)
+	if err != nil {
+		return fmt.Errorf("查询监控历史采样失败：%w", err)
+	}
+	if len(collectors) == 0 {
+		return nil
+	}
+
 	switch source {
 	case "target_status", "task_status":
-		query := collectorsCTE + `SELECT samples.target_id, samples.collector_id, samples.ts, samples.state
-FROM sampled_collectors
-CROSS JOIN json_each(?) AS wanted
-CROSS JOIN ` + source + ` AS samples
-WHERE samples.collector_id = sampled_collectors.id
-  AND samples.target_id = wanted.value
-  AND samples.ts >= ? AND samples.ts <= ?
-ORDER BY samples.collector_id, samples.target_id, samples.ts`
-		rows, err := v.db.QueryContext(ctx, query, string(filter), from, until)
+		stmt, err := tx.PrepareContext(ctx, `SELECT ts, state FROM `+source+` WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
 		if err != nil {
 			return fmt.Errorf("查询监控历史采样失败：%w", err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var target, collector, state string
-			var at int64
-			if err := rows.Scan(&target, &collector, &at, &state); err != nil {
-				return fmt.Errorf("读取监控历史采样失败：%w", err)
+		defer stmt.Close()
+		for _, collector := range collectors {
+			for _, target := range unique {
+				rows, err := stmt.QueryContext(ctx, collector, target, from, until)
+				if err != nil {
+					return fmt.Errorf("查询监控历史采样失败：%w", err)
+				}
+				for rows.Next() {
+					var at int64
+					var state string
+					if err := rows.Scan(&at, &state); err != nil {
+						rows.Close()
+						return fmt.Errorf("读取监控历史采样失败：%w", err)
+					}
+					visit(target, collector, at, state)
+				}
+				iterErr := rows.Err()
+				rows.Close()
+				if iterErr != nil {
+					return fmt.Errorf("遍历监控历史采样失败：%w", iterErr)
+				}
 			}
-			visit(target, collector, at, state)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("遍历监控历史采样失败：%w", err)
 		}
 		return nil
 	case "probe_results":
-		query := collectorsCTE + `SELECT samples.target_id, samples.collector_id, samples.ts, samples.ok
-FROM sampled_collectors
-CROSS JOIN json_each(?) AS wanted
-CROSS JOIN probe_results AS samples
-WHERE samples.collector_id = sampled_collectors.id
-  AND samples.target_id = wanted.value
-  AND samples.ts >= ? AND samples.ts <= ?
-ORDER BY samples.collector_id, samples.target_id, samples.ts`
-		rows, err := v.db.QueryContext(ctx, query, string(filter), from, until)
+		stmt, err := tx.PrepareContext(ctx, `SELECT ts, ok FROM probe_results WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
 		if err != nil {
 			return fmt.Errorf("查询监控历史采样失败：%w", err)
 		}
-		defer rows.Close()
-		var have bool
-		var curTarget, curCollector string
-		var curTS int64
-		var curOK int64
-		flush := func() {
-			if !have {
-				return
-			}
-			state := "down"
-			if curOK == 1 {
-				state = "up"
-			}
-			visit(curTarget, curCollector, curTS, state)
-			have = false
-		}
-		for rows.Next() {
-			var target, collector string
-			var at, okVal int64
-			if err := rows.Scan(&target, &collector, &at, &okVal); err != nil {
-				return fmt.Errorf("读取监控历史采样失败：%w", err)
-			}
-			if have && target == curTarget && collector == curCollector && at == curTS {
-				if okVal == 0 {
-					curOK = 0
+		defer stmt.Close()
+		for _, collector := range collectors {
+			for _, target := range unique {
+				rows, err := stmt.QueryContext(ctx, collector, target, from, until)
+				if err != nil {
+					return fmt.Errorf("查询监控历史采样失败：%w", err)
 				}
-				continue
+				var have bool
+				var curTS, curOK int64
+				flush := func() {
+					if !have {
+						return
+					}
+					state := "down"
+					if curOK == 1 {
+						state = "up"
+					}
+					visit(target, collector, curTS, state)
+					have = false
+				}
+				for rows.Next() {
+					var at, okVal int64
+					if err := rows.Scan(&at, &okVal); err != nil {
+						rows.Close()
+						return fmt.Errorf("读取监控历史采样失败：%w", err)
+					}
+					if have && at == curTS {
+						if okVal == 0 {
+							curOK = 0
+						}
+						continue
+					}
+					flush()
+					curTS, curOK, have = at, okVal, true
+				}
+				flush()
+				iterErr := rows.Err()
+				rows.Close()
+				if iterErr != nil {
+					return fmt.Errorf("遍历监控历史采样失败：%w", iterErr)
+				}
 			}
-			flush()
-			curTarget, curCollector, curTS, curOK, have = target, collector, at, okVal, true
-		}
-		flush()
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("遍历监控历史采样失败：%w", err)
 		}
 		return nil
-	default:
-		return fmt.Errorf("无效的监控历史来源 %q", source)
 	}
+	return nil
 }
 
-// VisitTargetSamples streams one target's samples in ascending time order per collector using covering indexes.
+// VisitTargetSamples streams one target's samples in ascending time order per collector using covering indexes
+// without allocating a temporary B-tree sort.
 func (v *View) VisitTargetSamples(ctx context.Context, source, targetID string, from, until int64, visit func(string, int64, string)) error {
 	if targetID == "" {
 		return nil
 	}
-	collectorsCTE := `WITH RECURSIVE sampled_collectors(id) AS (
- SELECT MIN(collector_id) FROM ` + source + `
- UNION ALL
- SELECT (SELECT MIN(collector_id) FROM ` + source + ` WHERE collector_id>sampled_collectors.id)
- FROM sampled_collectors WHERE id IS NOT NULL
-) `
+	if source != "target_status" && source != "task_status" && source != "probe_results" {
+		return fmt.Errorf("无效的监控历史来源 %q", source)
+	}
+	tx, err := v.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("打开目标历史快照失败：%w", err)
+	}
+	defer tx.Rollback()
+
+	collectors, err := sampledCollectors(ctx, tx, source)
+	if err != nil {
+		return fmt.Errorf("查询目标历史采样失败：%w", err)
+	}
+	if len(collectors) == 0 {
+		return nil
+	}
+
 	switch source {
 	case "target_status", "task_status":
-		query := collectorsCTE + `SELECT samples.collector_id, samples.ts, samples.state
-FROM sampled_collectors
-CROSS JOIN ` + source + ` AS samples
-WHERE samples.collector_id = sampled_collectors.id
-  AND samples.target_id = ?
-  AND samples.ts >= ? AND samples.ts <= ?
-ORDER BY samples.collector_id, samples.ts`
-		rows, err := v.db.QueryContext(ctx, query, targetID, from, until)
+		stmt, err := tx.PrepareContext(ctx, `SELECT ts, state FROM `+source+` WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
 		if err != nil {
 			return fmt.Errorf("查询目标历史采样失败：%w", err)
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var collector, state string
-			var at int64
-			if err := rows.Scan(&collector, &at, &state); err != nil {
-				return fmt.Errorf("读取目标历史采样失败：%w", err)
+		defer stmt.Close()
+		for _, collector := range collectors {
+			rows, err := stmt.QueryContext(ctx, collector, targetID, from, until)
+			if err != nil {
+				return fmt.Errorf("查询目标历史采样失败：%w", err)
 			}
-			visit(collector, at, state)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("遍历目标历史采样失败：%w", err)
+			for rows.Next() {
+				var at int64
+				var state string
+				if err := rows.Scan(&at, &state); err != nil {
+					rows.Close()
+					return fmt.Errorf("读取目标历史采样失败：%w", err)
+				}
+				visit(collector, at, state)
+			}
+			iterErr := rows.Err()
+			rows.Close()
+			if iterErr != nil {
+				return fmt.Errorf("遍历目标历史采样失败：%w", iterErr)
+			}
 		}
 		return nil
 	case "probe_results":
-		query := collectorsCTE + `SELECT samples.collector_id, samples.ts, samples.ok
-FROM sampled_collectors
-CROSS JOIN probe_results AS samples
-WHERE samples.collector_id = sampled_collectors.id
-  AND samples.target_id = ?
-  AND samples.ts >= ? AND samples.ts <= ?
-ORDER BY samples.collector_id, samples.ts`
-		rows, err := v.db.QueryContext(ctx, query, targetID, from, until)
+		stmt, err := tx.PrepareContext(ctx, `SELECT ts, ok FROM probe_results WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
 		if err != nil {
 			return fmt.Errorf("查询目标探测历史采样失败：%w", err)
 		}
-		defer rows.Close()
-		var have bool
-		var curCollector string
-		var curTS, curOK int64
-		flush := func() {
-			if !have {
-				return
+		defer stmt.Close()
+		for _, collector := range collectors {
+			rows, err := stmt.QueryContext(ctx, collector, targetID, from, until)
+			if err != nil {
+				return fmt.Errorf("查询目标探测历史采样失败：%w", err)
 			}
-			state := "down"
-			if curOK == 1 {
-				state = "up"
-			}
-			visit(curCollector, curTS, state)
-			have = false
-		}
-		for rows.Next() {
-			var collector string
-			var at, okVal int64
-			if err := rows.Scan(&collector, &at, &okVal); err != nil {
-				return fmt.Errorf("读取目标探测历史采样失败：%w", err)
-			}
-			if have && collector == curCollector && at == curTS {
-				if okVal == 0 {
-					curOK = 0
+			var have bool
+			var curTS, curOK int64
+			flush := func() {
+				if !have {
+					return
 				}
-				continue
+				state := "down"
+				if curOK == 1 {
+					state = "up"
+				}
+				visit(collector, curTS, state)
+				have = false
+			}
+			for rows.Next() {
+				var at, okVal int64
+				if err := rows.Scan(&at, &okVal); err != nil {
+					rows.Close()
+					return fmt.Errorf("读取目标探测历史采样失败：%w", err)
+				}
+				if have && at == curTS {
+					if okVal == 0 {
+						curOK = 0
+					}
+					continue
+				}
+				flush()
+				curTS, curOK, have = at, okVal, true
 			}
 			flush()
-			curCollector, curTS, curOK, have = collector, at, okVal, true
-		}
-		flush()
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("遍历目标探测历史采样失败：%w", err)
+			iterErr := rows.Err()
+			rows.Close()
+			if iterErr != nil {
+				return fmt.Errorf("遍历目标探测历史采样失败：%w", iterErr)
+			}
 		}
 		return nil
-	default:
-		return fmt.Errorf("无效的监控历史来源 %q", source)
 	}
+	return nil
 }
 
 // TargetSampleReason fetches the reason recorded at one specific failure sample without scanning healthy rows.
@@ -452,53 +497,95 @@ func (s *Store) rollupStatus(ctx context.Context, now int64) error {
 	s.retentionMu.RLock()
 	raw := s.retention.Raw
 	s.retentionMu.RUnlock()
-	err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		start := floorBucket(now-3*hourMS, hourMS)
-		var seeded bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM status_hour)`).Scan(&seeded); err != nil {
-			return fmt.Errorf("检查小时状态汇总失败：%w", err)
+	// Compute hourly aggregates on the read-only maintenance snapshot so window-function scans never
+	// hold the single SQLite writer lock.
+	start := floorBucket(now-3*hourMS, hourMS)
+	var seeded bool
+	if err := s.maintenanceView.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM status_hour)`).Scan(&seeded); err != nil {
+		return fmt.Errorf("检查小时状态汇总失败：%w", err)
+	}
+	if !seeded || firstRun {
+		start = floorBucket(now-raw.Milliseconds(), hourMS) + hourMS
+	}
+	excluded := ""
+	if len(tasks) > 0 {
+		marks := make([]string, 0, len(tasks))
+		for target := range tasks {
+			marks = append(marks, "'"+strings.ReplaceAll(target, "'", "''")+"'")
 		}
-		if !seeded || firstRun {
-			start = floorBucket(now-raw.Milliseconds(), hourMS) + hourMS
+		excluded = " AND target_id NOT IN (" + strings.Join(marks, ",") + ")"
+	}
+	maxGap := 3 * time.Minute
+	for _, target := range healthTargets {
+		if gap := HealthGap(target); gap > maxGap {
+			maxGap = gap
 		}
-		excluded := ""
-		if len(tasks) > 0 {
-			marks := make([]string, 0, len(tasks))
-			for target := range tasks {
-				marks = append(marks, "'"+strings.ReplaceAll(target, "'", "''")+"'")
-			}
-			excluded = " AND target_id NOT IN (" + strings.Join(marks, ",") + ")"
+	}
+	lookbackSpan := max(4*time.Minute, maxGap+config.FailureConfirmation)
+	lookback := start - lookbackSpan.Milliseconds()
+	var sources []string
+	activeFilter := ""
+	if len(healthTargets) > 0 {
+		var ids []string
+		for _, target := range healthTargets {
+			ids = append(ids, "'"+strings.ReplaceAll(target.ID, "'", "''")+"'")
+			sources = append(sources, "SELECT * FROM ("+HealthSamplesSQL(target, lookback, now)+")")
 		}
+		activeFilter = " AND target_id NOT IN (" + strings.Join(ids, ",") + ")"
+	}
+	// Retired monitors still own history even though they no longer appear in the active configuration.
+	for _, source := range []struct {
+		table, filter string
+		gap           time.Duration
+	}{{"target_status", excluded + activeFilter, 30 * time.Second}, {"task_status", activeFilter, 3 * time.Minute}} {
+		observations := fmt.Sprintf("SELECT collector_id,target_id,ts,state FROM %s WHERE ts>=%d AND ts<=%d%s", source.table, lookback, now, source.filter)
+		sources = append(sources, "SELECT * FROM ("+ConfirmedSamplesSQL(observations, source.gap.Milliseconds(), now)+")")
+	}
+	type statusHourRow struct {
+		collector, target string
+		bucket, up, total int64
+		worst             int64
+	}
+	var computed []statusHourRow
+	rows, err := s.maintenanceView.db.QueryContext(ctx, `SELECT collector_id,target_id,ts/3600000*3600000,
+       sum(CASE WHEN state='up' THEN 1 ELSE 0 END),
+       sum(CASE WHEN state IN ('up','down') THEN 1 ELSE 0 END),
+       min(CASE state WHEN 'down' THEN 0 WHEN 'up' THEN 2 ELSE 1 END)
+FROM (`+strings.Join(sources, " UNION ALL ")+`) WHERE ts>=?
+GROUP BY 1,2,3`, start)
+	if err != nil {
+		return fmt.Errorf("计算小时状态汇总失败：%w", err)
+	}
+	for rows.Next() {
+		var r statusHourRow
+		if scanErr := rows.Scan(&r.collector, &r.target, &r.bucket, &r.up, &r.total, &r.worst); scanErr != nil {
+			rows.Close()
+			return fmt.Errorf("读取小时状态汇总失败：%w", scanErr)
+		}
+		computed = append(computed, r)
+	}
+	iterErr := rows.Err()
+	rows.Close()
+	if iterErr != nil {
+		return fmt.Errorf("遍历小时状态汇总失败：%w", iterErr)
+	}
+
+	err = s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM status_hour WHERE ts>=?`, start); err != nil {
 			return fmt.Errorf("替换小时状态汇总失败：%w", err)
 		}
-		lookback := start - 4*time.Minute.Milliseconds()
-		var sources []string
-		activeFilter := ""
-		if len(healthTargets) > 0 {
-			var ids []string
-			for _, target := range healthTargets {
-				ids = append(ids, "'"+strings.ReplaceAll(target.ID, "'", "''")+"'")
-				sources = append(sources, "SELECT * FROM ("+HealthSamplesSQL(target, lookback, now)+")")
+		if len(computed) == 0 {
+			return nil
+		}
+		stmt, err := tx.PrepareContext(ctx, `INSERT INTO status_hour(collector_id,target_id,ts,up,total,worst,confirmation_ms) VALUES(?,?,?,?,?,?,60000)`)
+		if err != nil {
+			return fmt.Errorf("准备小时状态汇总写入失败：%w", err)
+		}
+		defer stmt.Close()
+		for _, r := range computed {
+			if _, err := stmt.ExecContext(ctx, r.collector, r.target, r.bucket, r.up, r.total, r.worst); err != nil {
+				return fmt.Errorf("保存小时状态汇总失败：%w", err)
 			}
-			activeFilter = " AND target_id NOT IN (" + strings.Join(ids, ",") + ")"
-		}
-		// Retired monitors still own history even though they no longer appear in the active configuration.
-		for _, source := range []struct {
-			table, filter string
-			gap           time.Duration
-		}{{"target_status", excluded + activeFilter, 30 * time.Second}, {"task_status", activeFilter, 3 * time.Minute}} {
-			observations := fmt.Sprintf("SELECT collector_id,target_id,ts,state FROM %s WHERE ts>=%d AND ts<=%d%s", source.table, lookback, now, source.filter)
-			sources = append(sources, "SELECT * FROM ("+ConfirmedSamplesSQL(observations, source.gap.Milliseconds(), now)+")")
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO status_hour(collector_id,target_id,ts,up,total,worst,confirmation_ms)
-SELECT collector_id,target_id,ts/3600000*3600000,
-       sum(CASE WHEN state='up' THEN 1 ELSE 0 END),
-       sum(CASE WHEN state IN ('up','down') THEN 1 ELSE 0 END),
-       min(CASE state WHEN 'down' THEN 0 WHEN 'up' THEN 2 ELSE 1 END),60000
-FROM (`+strings.Join(sources, " UNION ALL ")+`) WHERE ts>=?
-GROUP BY 1,2,3`, start); err != nil {
-			return fmt.Errorf("计算小时状态汇总失败：%w", err)
 		}
 		return nil
 	})

@@ -96,18 +96,28 @@ type Store struct {
 	rollupMu            sync.Mutex
 	lastRollup          int64
 	lastVacuum          int64
+	lastVacuumAttempt   int64
 	lastIdleNetClean    int64
+	lastArchiveClean    int64
+	lastArchiveTTL      time.Duration
+	lastOptimize        int64
 	lastPruneAt         int64
 	lastArchiveAt       int64
 	lastArchivedRecords int
 	vacuuming           atomic.Bool
+	watermarkMu         sync.RWMutex
+	watermarks          map[string]int64
+	watermarksLoaded    bool
+	hostnameMu          sync.RWMutex
+	hostnames           map[string]string
 	archiveDir          string
 	disableArchive      bool
 	maxArchiveBytes     int64
 	// checkpointer copies the write-ahead log into the database file off the writer's path; see checkpoint.go.
-	checkpointer   *sql.DB
-	checkpointStop chan struct{}
-	checkpointDone chan struct{}
+	checkpointer     *sql.DB
+	checkpointStop   chan struct{}
+	checkpointCancel context.CancelFunc
+	checkpointDone   chan struct{}
 }
 
 func Open(ctx context.Context, options Options) (*Store, error) {
@@ -191,13 +201,15 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		archiveDir = filepath.Join(filepath.Dir(path), "archives")
 	}
 	maintenanceCtx, cancel := context.WithCancel(context.Background())
+	checkpointCtx, checkpointCancel := context.WithCancel(context.Background())
 	s := &Store{path: path, db: db, now: options.Now, clock: options.Clock, requests: make(chan request, 2048), stopping: make(chan struct{}), done: make(chan struct{}), logger: options.Logger, maxPending: options.MaxPending,
 		maintenance: make(chan request, 1), maintenanceGate: make(chan struct{}, 1), maintenanceDone: make(chan struct{}), maintenanceCancel: cancel, maintenanceView: view, aggregates: sqliteAggregates{db: view.db}, retention: retention, ruleErrorChanges: make(chan struct{}, 1), tasksArrived: make(chan struct{}, 1),
+		watermarks: make(map[string]int64), hostnames: make(map[string]string),
 		archiveDir: archiveDir, disableArchive: options.DisableArchive, maxArchiveBytes: defaultMaxArchiveBytes,
-		checkpointer: checkpointer, checkpointStop: make(chan struct{}), checkpointDone: make(chan struct{})}
+		checkpointer: checkpointer, checkpointStop: make(chan struct{}), checkpointCancel: checkpointCancel, checkpointDone: make(chan struct{})}
 	flushTicker := s.clock.NewTicker(500 * time.Millisecond)
 	go s.writeLoop(flushTicker)
-	go s.checkpointLoop(time.NewTicker(checkpointInterval))
+	go s.checkpointLoop(checkpointCtx, time.NewTicker(checkpointInterval))
 	if options.DisableMaintenance {
 		close(s.maintenanceDone)
 	} else {
@@ -272,6 +284,7 @@ func (s *Store) Close() error {
 		close(s.requests)
 		s.mu.Unlock()
 		<-s.done
+		s.checkpointCancel()
 		close(s.checkpointStop)
 		<-s.checkpointDone
 		// Close our own maintenance reader before truncating so it cannot hold a read mark against WAL truncation.

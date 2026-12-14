@@ -181,6 +181,16 @@ func (s *Store) archiveExpiredBatchWithIDs(ctx context.Context, tier, table, whe
 	if err != nil {
 		return -1, nil, 0, fmt.Errorf("打开归档只读快照失败：%w", err)
 	}
+	// Fast O(log N) existence check via the table's ts index avoids a full-table ORDER BY rowid scan
+	// when no rows have expired yet (which is the case on ~59/60 maintenance ticks and for the first
+	// 14 days of minute tables).
+	if len(args) > 0 && (strings.HasPrefix(whereClause, "ts<?") || strings.HasPrefix(whereClause, "s.ts<?") || strings.HasPrefix(whereClause, "r.ts<?")) {
+		var hasExpired bool
+		if checkErr := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM `+table+` WHERE ts<?)`, args[0]).Scan(&hasExpired); checkErr == nil && !hasExpired {
+			_ = tx.Rollback()
+			return -1, nil, 0, nil
+		}
+	}
 	records, maxID, err := readArchivableRows(ctx, tx, table, whereClause, args, limit)
 	// Release the read snapshot before compressing/fsyncing to avoid blocking WAL checkpoints.
 	_ = tx.Rollback()
@@ -741,7 +751,7 @@ func verifyArchiveFileCtx(ctx context.Context, gzPath string, meta ArchiveChunkM
 			continue
 		}
 		header.Table = ""
-		if !json.Valid(line) || json.Unmarshal(line, &header) != nil {
+		if json.Unmarshal(line, &header) != nil {
 			return fmt.Errorf("解析第 %d 条归档记录失败", count+1)
 		}
 		if header.Table == "" {
@@ -890,14 +900,20 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 				}
 			}
 		}
-		// Clean orphan .jsonl.gz files left behind by interrupted commits (only after 1 hour).
+		// Clean orphan .jsonl.gz and interrupted .tmp files left behind by crashed commits (only after 1 hour).
 		orphanBefore := time.UnixMilli(nowMS).Add(-archiveOrphanMaxAge)
 		for _, f := range files {
-			if f.IsDir() || !strings.HasSuffix(f.Name(), ".jsonl.gz") {
+			if f.IsDir() {
 				continue
 			}
-			full, err := filepath.Abs(filepath.Join(dayDir, f.Name()))
-			if err != nil || referenced[filepath.Clean(full)] {
+			name := f.Name()
+			isGZ := strings.HasSuffix(name, ".jsonl.gz")
+			isTmp := strings.HasSuffix(name, ".jsonl.gz.tmp") || strings.HasSuffix(name, ".meta.json.tmp")
+			if !isGZ && !isTmp {
+				continue
+			}
+			full, err := filepath.Abs(filepath.Join(dayDir, name))
+			if err != nil || (isGZ && referenced[filepath.Clean(full)]) {
 				continue
 			}
 			if info, statErr := f.Info(); statErr == nil && info.ModTime().Before(orphanBefore) {

@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 )
 
 type DatabaseSchema struct {
@@ -33,7 +34,12 @@ type ColumnSchema struct {
 
 type schemaDocs struct{ tables, columns map[string]string }
 
-var schemaIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+var (
+	schemaIdentifier      = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+	embeddedMigrationDocs = sync.OnceValues(func() (schemaDocs, error) {
+		return migrationDocs(migrations)
+	})
+)
 
 func migrationDocs(fsys fs.FS) (schemaDocs, error) {
 	result := schemaDocs{tables: map[string]string{}, columns: map[string]string{}}
@@ -90,7 +96,7 @@ func migrationDocs(fsys fs.FS) (schemaDocs, error) {
 
 func (v *View) Schema(parent context.Context) (DatabaseSchema, error) {
 	result := DatabaseSchema{Tables: []TableSchema{}}
-	docs, err := migrationDocs(migrations)
+	docs, err := embeddedMigrationDocs()
 	if err != nil {
 		return result, err
 	}

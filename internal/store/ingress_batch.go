@@ -42,13 +42,7 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		if message.CollectorID != id || i > 0 && message.Seq <= input[i-1].Seq {
 			return result, fmt.Errorf("采集批次的身份不一致或序号未递增")
 		}
-		payload, err := json.Marshal(message)
-		if err != nil {
-			return result, fmt.Errorf("复制接收批次失败：%w", err)
-		}
-		if err := json.Unmarshal(payload, &owned[i]); err != nil {
-			return result, fmt.Errorf("解码接收批次副本失败：%w", err)
-		}
+		owned[i] = message.Clone()
 	}
 	result.Through = input[len(input)-1].Seq
 	err := s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
@@ -102,7 +96,7 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		if len(fresh) == 0 {
 			return nil
 		}
-		accepted, err := appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
+		accepted, err := s.appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
 		if err != nil {
 			return err
 		}

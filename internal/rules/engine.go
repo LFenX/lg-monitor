@@ -183,6 +183,9 @@ type Engine struct {
 	rulePrunePending   bool
 	eventLogs          EventLogQueries
 	eventLogEvaluating *EventLogDetails
+	eventLogGen        map[string]uint64
+	eventLogCleanGen   map[key]uint64
+	eventLogCleanAt    map[key]int64
 }
 
 func New(ctx context.Context, options Options) (*Engine, error) {
@@ -213,6 +216,9 @@ func New(ctx context.Context, options Options) (*Engine, error) {
 		e.eventLogs, _ = options.Repository.(EventLogQueries)
 	}
 	e.capabilityErrors = map[string]RuleError{}
+	e.eventLogGen = map[string]uint64{}
+	e.eventLogCleanGen = map[key]uint64{}
+	e.eventLogCleanAt = map[key]int64{}
 	e.rulePrunePending = true
 	e.collectorHostname, e.hostnames = options.CollectorHostname, make(map[string]string)
 	e.collectorSource = options.Collectors
@@ -399,6 +405,8 @@ func (e *Engine) UpdateConfigContext(ctx context.Context, cfg *config.Config) er
 	e.rulePrunePending = true
 	pruneErr := e.pruneRuleErrors(ctx)
 	e.dataWindows, e.resumeSince = make(map[key]dataWindow), make(map[key]time.Time)
+	e.backfillHeld = make(map[key]time.Time)
+	e.eventLogCleanGen, e.eventLogCleanAt = make(map[key]uint64), make(map[key]int64)
 	for id := range e.sql {
 		delete(e.sql, id)
 	}
@@ -431,6 +439,17 @@ func (e *Engine) markRetired(next []ruleSpec) {
 	for id := range e.resumeSince {
 		if !active(id) {
 			delete(e.resumeSince, id)
+		}
+	}
+	for id := range e.backfillHeld {
+		if !active(id) {
+			delete(e.backfillHeld, id)
+		}
+	}
+	for id := range e.eventLogCleanAt {
+		if !active(id) {
+			delete(e.eventLogCleanAt, id)
+			delete(e.eventLogCleanGen, id)
 		}
 	}
 	at := e.now().UTC().UnixMilli()
@@ -567,6 +586,11 @@ func (e *Engine) observe(ctx context.Context, message pipeline.Message) error {
 			old.CPUPercent, old.RSS = sample.CPUPercent, sample.RSS
 			e.processes[id][sample.PID] = old
 		}
+	case pipeline.KindEventLog:
+		if e.eventLogGen == nil {
+			e.eventLogGen = map[string]uint64{}
+		}
+		e.eventLogGen[message.CollectorID]++
 	default:
 		return nil
 	}

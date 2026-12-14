@@ -98,13 +98,7 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 	}, db.LastCommitted)
 	receiver.SetConfigDelivery(transport.ConfigDelivery{Source: manager, Logger: opts.Logger})
 	receiver.SetHeartbeat(func(ctx context.Context, hello transport.Hello) error {
-		if err := db.Heartbeat(ctx, hello.CollectorID, hello.Cache); err != nil {
-			return err
-		}
-		if hello.ClockKnown {
-			return db.SetClockOffset(ctx, hello.CollectorID, hello.ClockOffsetMS)
-		}
-		return nil
+		return db.HeartbeatWithClock(ctx, hello.CollectorID, hello.Cache, hello.ClockKnown, hello.ClockOffsetMS)
 	})
 	if opts.ServiceIdentity == "LocalSystem" {
 		receiver.SetServiceTest(serviceTestHandler(opts, manager, db, vault))

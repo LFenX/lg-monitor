@@ -73,8 +73,14 @@ func NewToastClient(options ToastOptions) ToastClient {
 }
 
 func truncateToastRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	runes := []rune(value)
 	if len(runes) > limit {
+		if limit == 1 {
+			return "…"
+		}
 		return string(runes[:limit-1]) + "…"
 	}
 	return value

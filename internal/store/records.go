@@ -97,7 +97,9 @@ func encodeRecord(message pipeline.Message) (record, error) {
 }
 
 func (s *Store) appendBatch(ctx context.Context, batch []record) error {
-	if err := s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error { return appendRecords(ctx, tx, batch, s.now().UnixMilli()) }); err != nil {
+	if err := s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return s.appendRecords(ctx, tx, batch, s.now().UnixMilli())
+	}); err != nil {
 		return err
 	}
 	if !s.tasksNoticed.Load() {
@@ -230,11 +232,20 @@ func (s *Store) RegisterCollector(ctx context.Context, collector CollectorRecord
 	if collector.ID == "" {
 		return fmt.Errorf("采集器 ID 不能为空")
 	}
-	return s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	err := s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO collectors(id,hostname,first_seen,last_seen,version) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname,version=excluded.version,first_seen=min(coalesce(first_seen,excluded.first_seen),excluded.first_seen),last_seen=excluded.last_seen,cache_bytes=NULL,cache_max_bytes=NULL,cache_bytes_per_hour=NULL`, collector.ID, collector.Hostname, collector.FirstSeen, collector.LastSeen, collector.Version)
 		if err != nil {
 			return fmt.Errorf("保存采集器信息失败：%w", err)
 		}
 		return nil
 	})
+	if err == nil {
+		s.hostnameMu.Lock()
+		if s.hostnames == nil {
+			s.hostnames = make(map[string]string)
+		}
+		s.hostnames[collector.ID] = collector.Hostname
+		s.hostnameMu.Unlock()
+	}
+	return err
 }

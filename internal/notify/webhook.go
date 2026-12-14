@@ -86,6 +86,22 @@ func WebhookID(alertID, state, eventKey, channel string) string {
 	return feishu.MessageUUID(alertID, state, channel)
 }
 
+// sharedWebhookClient reuses keep-alive TCP/TLS connections across webhook deliveries instead of
+// creating and tearing down a fresh http.Transport on every alert.
+var sharedWebhookClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 8,
+	},
+	Timeout:       15 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func NewJSONWebhookClient(endpoint, secret []byte, options JSONWebhookOptions) (JSONWebhookClient, error) {
 	if err := ValidateWebhookURL(endpoint); err != nil {
 		return nil, err
@@ -106,9 +122,7 @@ func NewJSONWebhookClient(endpoint, secret []byte, options JSONWebhookOptions) (
 	}
 	closeClient := func() {}
 	if options.HTTPClient == nil {
-		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second}
-		options.HTTPClient = &http.Client{Transport: transport, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		closeClient = transport.CloseIdleConnections
+		options.HTTPClient = sharedWebhookClient
 	}
 	return &jsonWebhookClient{endpoint: string(endpoint), key: key, options: options, close: closeClient}, nil
 }

@@ -67,12 +67,49 @@ func (b *APIBackend) deviceHistories(ctx context.Context, devices []api.Device) 
 	return values
 }
 
+type deviceSystemHistoryReader interface {
+	ReadDeviceSystemHistory(ctx context.Context, collectorID string, rawFrom, minFrom, hourFrom, to int64) (store.DeviceSystemSeries, error)
+}
+
 func readDeviceHistory(ctx context.Context, source metricHistories, collector string, now time.Time) (*api.DeviceHistory, error) {
-	history := &api.DeviceHistory{Series: []api.DeviceSeries{}}
+	history := &api.DeviceHistory{Series: make([]api.DeviceSeries, 0, len(deviceSpans))}
+	to := now.UnixMilli()
+	if fast, ok := source.(deviceSystemHistoryReader); ok {
+		rawFrom := (to - deviceSpans[0].length.Milliseconds()) / deviceSpans[0].bucket.Milliseconds() * deviceSpans[0].bucket.Milliseconds()
+		minFrom := (to - deviceSpans[2].length.Milliseconds()) / deviceSpans[2].bucket.Milliseconds() * deviceSpans[2].bucket.Milliseconds()
+		hourFrom := (to - deviceSpans[3].length.Milliseconds()) / deviceSpans[3].bucket.Milliseconds() * deviceSpans[3].bucket.Milliseconds()
+		all, err := fast.ReadDeviceSystemHistory(ctx, collector, rawFrom, minFrom, hourFrom, to)
+		if err != nil {
+			return nil, err
+		}
+		buildSeries := func(span string, length, bucket time.Duration, cpuPts, memPts, swapPts []store.MetricPoint) api.DeviceSeries {
+			step := bucket.Milliseconds()
+			from := (to - length.Milliseconds()) / step * step
+			count := int((to-from)/step) + 1
+			s := api.DeviceSeries{
+				Span:   span,
+				From:   from,
+				Step:   step,
+				CPU:    bucketPoints(cpuPts, from, step, count),
+				Memory: bucketPoints(memPts, from, step, count),
+				Swap:   bucketPoints(swapPts, from, step, count),
+			}
+			if allMissing(s.Swap) {
+				s.Swap = nil
+			}
+			return s
+		}
+		history.Series = append(history.Series,
+			buildSeries(deviceSpans[0].span, deviceSpans[0].length, deviceSpans[0].bucket, all.RawCPU, all.RawMem, all.RawSwap),
+			buildSeries(deviceSpans[1].span, deviceSpans[1].length, deviceSpans[1].bucket, all.MinCPU, all.MinMem, all.MinSwap),
+			buildSeries(deviceSpans[2].span, deviceSpans[2].length, deviceSpans[2].bucket, all.MinCPU, all.MinMem, all.MinSwap),
+			buildSeries(deviceSpans[3].span, deviceSpans[3].length, deviceSpans[3].bucket, all.HourCPU, all.HourMem, all.HourSwap),
+		)
+		return history, nil
+	}
 	names := []string{"system.cpu_percent", "system.memory_percent", "system.swap_percent"}
 	for _, span := range deviceSpans {
 		step := span.bucket.Milliseconds()
-		to := now.UnixMilli()
 		from := (to - span.length.Milliseconds()) / step * step
 		series := api.DeviceSeries{Span: span.span, From: from, Step: step}
 		lists := make([][]float64, len(names))

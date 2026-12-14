@@ -13,6 +13,7 @@ import (
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/blueprint"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/rules"
 	"github.com/LFenX/lg-monitor/internal/store"
 )
 
@@ -188,14 +189,15 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 	}
 
 	var selfDownRuns []downRun
+	var prefetchedAlerts []rules.Alert
 	haveSelfDownRuns := false
 	if visitor, ok := b.options.SQL.(targetSampleVisitor); ok {
 		if target.Job == nil {
-			runs, err := b.fillMonitorDetailStream(ctx, visitor, &detail, target, source, now, since, span)
+			runs, alerts, err := b.fillMonitorDetailStream(ctx, visitor, &detail, target, source, now, since, span)
 			if err != nil {
 				return nil, err
 			}
-			selfDownRuns, haveSelfDownRuns = runs, true
+			selfDownRuns, prefetchedAlerts, haveSelfDownRuns = runs, alerts, true
 		} else {
 			history, err := b.dayHistory(ctx, target, now, false)
 			if err != nil {
@@ -266,7 +268,7 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 		}
 	}
 
-	if err := b.monitorIncidentsWithSelf(ctx, &detail, targets, selfDownRuns, haveSelfDownRuns); err != nil {
+	if err := b.monitorIncidentsWithSelf(ctx, &detail, targets, selfDownRuns, haveSelfDownRuns, prefetchedAlerts); err != nil {
 		return nil, err
 	}
 	return detail, nil
@@ -274,7 +276,7 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 
 // fillMonitorDetailStream computes 24h slots, 30d raw hours, state-change events, compacted timeline
 // segments and self outage runs in a single covering-index pass over the target's raw samples.
-func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor targetSampleVisitor, detail *api.MonitorDetail, target config.Target, source string, now time.Time, since, span int64) ([]downRun, error) {
+func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor targetSampleVisitor, detail *api.MonitorDetail, target config.Target, source string, now time.Time, since, span int64) ([]downRun, []rules.Alert, error) {
 	nowMS := now.UnixMilli()
 	local := now.Local()
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
@@ -421,7 +423,7 @@ func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor target
 		}
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	finishRun(nowMS)
 
@@ -470,7 +472,7 @@ func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor target
 FROM (` + hourRange + `)`
 		rows, err := b.options.SQL.Query(ctx, bind(hourQuery, map[string]any{"target": target.ID, "first": firstDayMS, "rawStart": rawStart}))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, row := range rows.Rows {
 			ts, _ := row[0].(int64)
@@ -507,7 +509,7 @@ FROM (` + hourRange + `)`
 	// Attach alerts to 24h events.
 	alerts, err := b.options.Read.AlertHistory(ctx, "all", now.Add(-detailDays*24*time.Hour).UnixMilli())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, alert := range alerts {
 		if alert.TargetID != detail.Monitor.ID {
@@ -548,12 +550,12 @@ FROM (` + hourRange + `)`
 		}
 		reason, err := visitor.TargetSampleReason(ctx, source, run.collector, target.ID, run.start)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		run.reason = reason
 		qualifying = append(qualifying, run)
 	}
-	return qualifying, nil
+	return qualifying, alerts, nil
 }
 
 // monitorSegments compacts consecutive samples in SQL before the read-only row limit applies.
@@ -746,16 +748,32 @@ const (
 // monitorIncidents lists outages of this service and everything below it, newest first. A recovered outage
 // counts once it lasted the confirmation minute; one still going counts at once, like the live badge.
 func (b *APIBackend) monitorIncidents(ctx context.Context, detail *api.MonitorDetail, targets map[string]config.Target) error {
-	return b.monitorIncidentsWithSelf(ctx, detail, targets, nil, false)
+	return b.monitorIncidentsWithSelf(ctx, detail, targets, nil, false, nil)
 }
 
-func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.MonitorDetail, targets map[string]config.Target, selfRuns []downRun, haveSelf bool) error {
+func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.MonitorDetail, targets map[string]config.Target, selfRuns []downRun, haveSelf bool, prefetchedAlerts []rules.Alert) error {
 	now := b.options.Now().UnixMilli()
 	first := now - incidentWindow.Milliseconds()
 	members := append([]api.Monitor{detail.Monitor}, detail.Children...)
-	alerts, err := b.options.Read.AlertHistory(ctx, "all", first)
-	if err != nil {
-		return err
+	var alerts []rules.Alert
+	if prefetchedAlerts != nil {
+		// Reuse the 30-day alerts already read by fillMonitorDetailStream (strict superset of 7d incidentWindow).
+		alerts = make([]rules.Alert, 0, len(prefetchedAlerts))
+		for _, alert := range prefetchedAlerts {
+			if alert.StartedAt >= first {
+				alerts = append(alerts, alert)
+			}
+		}
+	} else {
+		var err error
+		alerts, err = b.options.Read.AlertHistory(ctx, "all", first)
+		if err != nil {
+			return err
+		}
+	}
+	alertsByTarget := make(map[string][]rules.Alert, len(members))
+	for _, alert := range alerts {
+		alertsByTarget[alert.TargetID] = append(alertsByTarget[alert.TargetID], alert)
 	}
 	incidents := []api.MonitorIncident{}
 	for _, member := range members {
@@ -772,6 +790,7 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 			depth = member.Depth
 		}
 		var runs []downRun
+		var err error
 		if member.ID == detail.Monitor.ID && haveSelf {
 			runs = selfRuns
 		} else {
@@ -780,7 +799,8 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 				return err
 			}
 		}
-		used := map[int]bool{}
+		memberAlerts := alertsByTarget[member.ID]
+		used := make([]bool, len(memberAlerts))
 		for _, run := range runs {
 			ongoing := member.State == "down" && run.end >= now-healthGap(target).Milliseconds()
 			if !ongoing && run.end-run.start < config.FailureConfirmation.Milliseconds() {
@@ -791,8 +811,8 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 				item.To = 0
 			}
 			item.DurationMS = cmp.Or(item.To, now) - item.From
-			for index, alert := range alerts {
-				if alert.TargetID == member.ID && alert.StartedAt >= item.From-config.FailureConfirmation.Milliseconds() && alert.StartedAt <= cmp.Or(item.To, now) {
+			for index, alert := range memberAlerts {
+				if alert.StartedAt >= item.From-config.FailureConfirmation.Milliseconds() && alert.StartedAt <= cmp.Or(item.To, now) {
 					item.Alerts = append(item.Alerts, api.IncidentAlert{StartedAt: alert.StartedAt, ResolvedAt: alert.ResolvedAt, Severity: alert.Severity, Summary: cmp.Or(alert.Summary, "告警触发")})
 					used[index] = true
 				}
@@ -800,8 +820,8 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 			incidents = append(incidents, item)
 		}
 		// Alerts with no outage around them (a certificate about to expire, say) still belong in the history.
-		for index, alert := range alerts {
-			if alert.TargetID != member.ID || used[index] || alert.StartedAt < first {
+		for index, alert := range memberAlerts {
+			if used[index] || alert.StartedAt < first {
 				continue
 			}
 			end := alert.ResolvedAt

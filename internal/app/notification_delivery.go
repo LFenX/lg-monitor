@@ -39,7 +39,10 @@ type notificationDeliveryQueue struct {
 }
 
 // notificationLanes is how many alerts one channel sends at the same time.
-const notificationLanes = 4
+const (
+	notificationLanes      = 4
+	maxPendingNotification = 4096
+)
 
 func newNotificationDeliveryQueue() *notificationDeliveryQueue {
 	return &notificationDeliveryQueue{ready: make(chan struct{}, notificationLanes), inflight: map[string]bool{}, clients: map[string]cachedClient{}}
@@ -71,7 +74,13 @@ func (q *notificationDeliveryQueue) wake() {
 }
 func (q *notificationDeliveryQueue) push(item notificationDelivery) {
 	q.mu.Lock()
-	q.pending = append(q.pending, item)
+	if len(q.pending) >= maxPendingNotification {
+		// Drop the oldest queued delivery so a permanently wedged webhook cannot exhaust memory.
+		copy(q.pending, q.pending[1:])
+		q.pending[len(q.pending)-1] = item
+	} else {
+		q.pending = append(q.pending, item)
+	}
 	q.mu.Unlock()
 	q.wake()
 }
@@ -95,7 +104,9 @@ func (q *notificationDeliveryQueue) next(ctx context.Context) (notificationDeliv
 				blocked[id] = true
 				continue
 			}
-			q.pending = append(q.pending[:index:index], q.pending[index+1:]...)
+			copy(q.pending[index:], q.pending[index+1:])
+			q.pending[len(q.pending)-1] = notificationDelivery{}
+			q.pending = q.pending[:len(q.pending)-1]
 			if len(q.pending) == 0 {
 				q.pending = nil
 			}

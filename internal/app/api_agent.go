@@ -566,7 +566,11 @@ func (b *APIBackend) probeStates(ctx context.Context, cfg *config.Config) (map[[
 		return result, nil
 	}
 	probeRange := store.MonitorSampleRangeSQL("probe_results", `target_id IN (`+strings.Join(ids, ",")+`)`)
-	rows, err := b.options.SQL.Query(ctx, `SELECT p.collector_id, p.target_id, p.ok, COALESCE(NULLIF(p.error, ''), NULLIF(p.message, ''), '') AS reason, p.ts FROM (`+probeRange+`) p WHERE p.ts = (SELECT max(n.ts) FROM probe_results n WHERE n.collector_id = p.collector_id AND n.target_id = p.target_id AND n.probe = p.probe)`)
+	// Aggregate the latest timestamp per (collector, target, probe) once and join on the covering
+	// (collector_id, target_id, probe, ts DESC) index instead of a correlated subquery per row.
+	rows, err := b.options.SQL.Query(ctx, `SELECT p.collector_id, p.target_id, p.ok, COALESCE(NULLIF(p.error, ''), NULLIF(p.message, ''), '') AS reason, p.ts
+FROM (SELECT collector_id, target_id, probe, MAX(ts) AS max_ts FROM (`+probeRange+`) GROUP BY collector_id, target_id, probe) latest
+JOIN probe_results p ON p.collector_id = latest.collector_id AND p.target_id = latest.target_id AND p.probe = latest.probe AND p.ts = latest.max_ts`)
 	if err != nil {
 		return nil, err
 	}

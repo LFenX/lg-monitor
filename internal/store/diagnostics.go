@@ -127,14 +127,17 @@ type DiagnosticPackage struct {
 }
 
 func diagnosticText(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
 	if len(value) <= limit {
 		return value
 	}
-	value = value[:limit]
-	for !utf8.ValidString(value) {
-		value = value[:len(value)-1]
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(value[cut]) {
+		cut--
 	}
-	return value
+	return value[:cut]
 }
 
 type diagnosticRead struct {

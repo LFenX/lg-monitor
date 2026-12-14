@@ -41,7 +41,7 @@ func readNotificationPause(ctx context.Context, db pauseQuery, now int64) (Notif
 }
 
 func (s *Store) NotificationPause(ctx context.Context) (NotificationPause, error) {
-	return readNotificationPause(ctx, s.db, s.now().UnixMilli())
+	return readNotificationPause(ctx, s.maintenanceView.db, s.now().UnixMilli())
 }
 func (v *View) NotificationPause(ctx context.Context) (NotificationPause, error) {
 	return readNotificationPause(ctx, v.db, v.now().UnixMilli())
@@ -118,15 +118,24 @@ VALUES(?,?,?,?,'paused',?) ON CONFLICT(alert_id,event_key) DO UPDATE SET suppres
 
 func (s *Store) PreparePauseResumes(ctx context.Context) error {
 	at := s.now().UnixMilli()
+	// Fast read-only guard avoids acquiring the writer lock every 5 seconds when no pause needs expiry or catch-up.
+	var needsWork bool
+	if err := s.maintenanceView.db.QueryRowContext(ctx,
+		"SELECT EXISTS(SELECT 1 FROM notification_pauses WHERE (ended_at IS NULL AND until<=?) OR (ended_at IS NOT NULL AND resumed_at IS NULL))", at).Scan(&needsWork); err == nil && !needsWork {
+		return nil
+	}
 	return s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE notification_pauses SET ended_at=until WHERE ended_at IS NULL AND until<=?", at); err != nil {
 			return fmt.Errorf("处理暂停到期失败：%w", err)
 		}
 		// Catch-up has its own durable identity; it does not add another alert lifecycle transition.
+		// Drive the join from ended/unresumed pauses -> paused notification_events -> alerts to avoid scanning all alerts.
 		_, err := tx.ExecContext(ctx, `INSERT INTO notification_events(alert_id,event_key,state,ts,resume_pause_id)
-SELECT a.id,'resume:'||p.id,a.state,?,p.id FROM notification_pauses p JOIN alerts a
+SELECT DISTINCT a.id,'resume:'||p.id,a.state,?,p.id
+FROM notification_pauses p
+CROSS JOIN notification_events pe ON pe.pause_id=p.id AND pe.suppressed='paused'
+JOIN alerts a ON a.id=pe.alert_id
 WHERE p.ended_at IS NOT NULL AND p.resumed_at IS NULL
-AND EXISTS(SELECT 1 FROM notification_events e WHERE e.pause_id=p.id AND e.alert_id=a.id AND e.suppressed='paused')
 AND (a.state='firing' OR (a.state='resolved' AND EXISTS(SELECT 1 FROM notifications n WHERE n.alert_id=a.id AND n.state='firing' AND n.ok=1 AND n.ts<p.started_at)))
 AND coalesce((SELECT kind FROM alert_events e WHERE e.alert_id=a.id ORDER BY e.rowid DESC LIMIT 1),'')!='closed'
 ON CONFLICT(alert_id,event_key) DO NOTHING`, at)
@@ -185,10 +194,10 @@ func (s *Store) PendingPauseNotifications(ctx context.Context) ([]PauseNotificat
 }
 
 func (s *Store) PendingPauseNotificationsAfter(ctx context.Context, after int64) ([]PauseNotification, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,e.state,a.severity,a.started_at,coalesce(a.resolved_at,0),
+	rows, err := s.maintenanceView.db.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,e.state,a.severity,a.started_at,coalesce(a.resolved_at,0),
 coalesce(a.last_notified_at,0),a.summary,a.instance_key,a.acknowledged_at,e.ts,e.event_key,p.started_at
 FROM notification_events e JOIN alerts a ON a.id=e.alert_id JOIN notification_pauses p ON p.id=e.resume_pause_id
-WHERE e.completed_at IS NULL AND e.rowid>? ORDER BY e.rowid LIMIT 256`, after)
+WHERE e.resume_pause_id!='' AND e.completed_at IS NULL AND e.rowid>? ORDER BY e.rowid LIMIT 256`, after)
 	if err != nil {
 		return nil, fmt.Errorf("查询暂停补发失败：%w", err)
 	}
@@ -214,7 +223,7 @@ WHERE e.completed_at IS NULL AND e.rowid>? ORDER BY e.rowid LIMIT 256`, after)
 	}
 	for i := range result {
 		item := &result[i]
-		attempts, err := s.db.QueryContext(ctx, "SELECT notifier_id,max(ok),max(skipped),max(rowid) FROM notifications WHERE alert_id=? AND event_key=? GROUP BY notifier_id", item.Alert.ID, item.Alert.NotificationKey)
+		attempts, err := s.maintenanceView.db.QueryContext(ctx, "SELECT notifier_id,max(ok),max(skipped),max(rowid) FROM notifications WHERE alert_id=? AND event_key=? GROUP BY notifier_id", item.Alert.ID, item.Alert.NotificationKey)
 		if err != nil {
 			return nil, fmt.Errorf("查询暂停补发发送记录失败：%w", err)
 		}
@@ -240,7 +249,7 @@ WHERE e.completed_at IS NULL AND e.rowid>? ORDER BY e.rowid LIMIT 256`, after)
 			return nil, fmt.Errorf("遍历暂停补发发送记录失败：%w", err)
 		}
 		if item.Alert.State == rules.StateResolved {
-			channels, err := s.db.QueryContext(ctx, "SELECT DISTINCT notifier_id FROM notifications WHERE alert_id=? AND state='firing' AND ok=1 AND ts<?", item.Alert.ID, starts[i])
+			channels, err := s.maintenanceView.db.QueryContext(ctx, "SELECT DISTINCT notifier_id FROM notifications WHERE alert_id=? AND state='firing' AND ok=1 AND ts<?", item.Alert.ID, starts[i])
 			if err != nil {
 				return nil, fmt.Errorf("查询暂停前触发渠道失败：%w", err)
 			}

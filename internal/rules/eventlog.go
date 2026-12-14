@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"sort"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/collector"
@@ -63,10 +64,68 @@ func EventLogWindowMatches(event collector.EventLogRecord, window EventLogWindow
 	return false
 }
 
-type replayEventLogQueries struct{ messages []pipeline.Message }
+type replayEventLogQueries struct {
+	messages    []pipeline.Message
+	byCollector map[string][]pipeline.Message
+}
+
+func newReplayEventLogQueries(messages []pipeline.Message) replayEventLogQueries {
+	byCollector := make(map[string][]pipeline.Message)
+	for _, msg := range messages {
+		if msg.EventLog == nil {
+			continue
+		}
+		byCollector[msg.CollectorID] = append(byCollector[msg.CollectorID], msg)
+	}
+	for id, list := range byCollector {
+		slices.SortStableFunc(list, func(a, b pipeline.Message) int {
+			if a.EventLog.TS < b.EventLog.TS {
+				return -1
+			}
+			if a.EventLog.TS > b.EventLog.TS {
+				return 1
+			}
+			return 0
+		})
+		byCollector[id] = list
+	}
+	return replayEventLogQueries{messages: messages, byCollector: byCollector}
+}
 
 func (s replayEventLogQueries) QueryEventLog(ctx context.Context, window EventLogWindow) (EventLogSnapshot, error) {
 	var result EventLogSnapshot
+	if s.byCollector != nil {
+		list := s.byCollector[window.CollectorID]
+		if len(list) == 0 {
+			return result, nil
+		}
+		// Binary search to the first event with EventLog.TS > window.From so replay stays O(T log N + matches).
+		start := sort.Search(len(list), func(i int) bool {
+			return list[i].EventLog.TS > window.From
+		})
+		for i := start; i < len(list); i++ {
+			if i&255 == 0 {
+				if err := ctx.Err(); err != nil {
+					return result, err
+				}
+			}
+			message := list[i]
+			if message.EventLog.TS > window.To {
+				break
+			}
+			if !EventLogWindowMatches(*message.EventLog, window) {
+				continue
+			}
+			result.Count++
+			if result.Count == int64(window.Threshold) {
+				result.ThresholdTS = message.TS
+			}
+			copy := *message.EventLog
+			copy.Presets, copy.Targets = slices.Clone(copy.Presets), slices.Clone(copy.Targets)
+			result.Latest = &copy
+		}
+		return result, nil
+	}
 	for _, message := range s.messages {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -97,6 +156,15 @@ func (e *Engine) evaluateEventLog(ctx context.Context, spec ruleSpec, collectorI
 	identity := key{rule: spec.rule.ID, collector: collectorID, target: spec.target.ID}
 	state := e.states[identity]
 	firing := state != nil && state.phase == StateFiring
+	// When an eventlog rule is quiescent (OK, no pending transition) and no new eventlog record has arrived
+	// for this collector, the count in the sliding window cannot increase; throttle idle DB queries to 1/60s.
+	gen := e.eventLogGen[collectorID]
+	nowMS := now.UnixMilli()
+	if !e.replay && (state == nil || (state.phase == StateOK && state.next == nil && !state.closing)) {
+		if lastAt, ok := e.eventLogCleanAt[identity]; ok && e.eventLogCleanGen[identity] == gen && nowMS-lastAt >= 0 && nowMS-lastAt < 60_000 {
+			return nil
+		}
+	}
 	window, _ := spec.rule.EventLogWindow()
 	until := clockOriginalTime(now, e.clockOffset(collectorID))
 	request := EventLogWindow{CollectorID: collectorID, TargetID: spec.rule.Target, Preset: spec.rule.Preset, From: until.Add(-window).UnixMilli(), To: until.UnixMilli(), Threshold: spec.rule.EventLogCount()}
@@ -110,6 +178,17 @@ func (e *Engine) evaluateEventLog(ctx context.Context, spec ruleSpec, collectorI
 	met := snapshot.Count >= int64(spec.rule.EventLogCount())
 	if firing {
 		met = snapshot.Count > 0
+	}
+	if !e.replay && !firing && !met {
+		if e.eventLogCleanGen == nil {
+			e.eventLogCleanGen = map[key]uint64{}
+			e.eventLogCleanAt = map[key]int64{}
+		}
+		e.eventLogCleanGen[identity] = gen
+		e.eventLogCleanAt[identity] = nowMS
+	} else {
+		delete(e.eventLogCleanAt, identity)
+		delete(e.eventLogCleanGen, identity)
 	}
 	reason := ""
 	var details *EventLogDetails

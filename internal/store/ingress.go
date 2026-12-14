@@ -46,7 +46,7 @@ func (s *Store) Ingest(ctx context.Context, message pipeline.Message) (pipeline.
 	return batch.Messages[0], true, nil
 }
 func (s *Store) PendingCollectors(ctx context.Context) ([]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT collector_id FROM collector_inbox ORDER BY collector_id`)
+	rows, err := s.maintenanceView.db.QueryContext(ctx, `SELECT DISTINCT collector_id FROM collector_inbox ORDER BY collector_id`)
 	if err != nil {
 		return nil, fmt.Errorf("查询待应用采集器失败：%w", err)
 	}

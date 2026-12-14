@@ -11,7 +11,33 @@ import (
 )
 
 func (s *Store) Collector(ctx context.Context, id string) (CollectorRecord, bool, error) {
-	return collectorRecord(ctx, s.db, id, true)
+	return collectorRecord(ctx, s.maintenanceView.db, id, true)
+}
+
+// CollectorHostname returns a collector's hostname from an in-memory cache populated on miss and kept
+// up to date by RegisterCollector/EnsureCollector, eliminating millions of writer-DB reads per day.
+func (s *Store) CollectorHostname(ctx context.Context, id string) (string, error) {
+	s.hostnameMu.RLock()
+	if name, ok := s.hostnames[id]; ok {
+		s.hostnameMu.RUnlock()
+		return name, nil
+	}
+	s.hostnameMu.RUnlock()
+
+	rec, found, err := collectorRecord(ctx, s.maintenanceView.db, id, false)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", nil
+	}
+	s.hostnameMu.Lock()
+	if s.hostnames == nil {
+		s.hostnames = make(map[string]string)
+	}
+	s.hostnames[id] = rec.Hostname
+	s.hostnameMu.Unlock()
+	return rec.Hostname, nil
 }
 
 func (v *View) Collector(ctx context.Context, id string) (CollectorRecord, bool, error) {
@@ -38,7 +64,7 @@ type TargetRecord struct {
 }
 
 func (s *Store) CurrentTargets(ctx context.Context) ([]TargetRecord, error) {
-	return currentTargets(ctx, s.db)
+	return currentTargets(ctx, s.maintenanceView.db)
 }
 
 func currentTargets(ctx context.Context, db *sql.DB) ([]TargetRecord, error) {

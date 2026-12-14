@@ -96,19 +96,21 @@ func (s *Store) checkpointAndTruncateIfOversized(ctx context.Context) {
 }
 
 // checkpointLoop keeps a wall-clock ticker of its own: it is housekeeping, not something tests step through.
-func (s *Store) checkpointLoop(ticker *time.Ticker) {
+func (s *Store) checkpointLoop(ctx context.Context, ticker *time.Ticker) {
 	defer close(s.checkpointDone)
 	defer ticker.Stop()
 	// Reclaim a legacy oversized WAL file right after boot/upgrade instead of waiting for write activity.
 	if s.walFileSize() >= walTruncateBytes {
-		s.checkpointAndTruncateIfOversized(context.Background())
+		s.checkpointAndTruncateIfOversized(ctx)
 	}
 	for {
 		select {
+		case <-ctx.Done():
+			return
 		case <-s.checkpointStop:
 			return
 		case <-ticker.C:
-			s.checkpointAndTruncateIfOversized(context.Background())
+			s.checkpointAndTruncateIfOversized(ctx)
 		}
 	}
 }

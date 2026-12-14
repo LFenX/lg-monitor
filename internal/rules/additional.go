@@ -36,11 +36,12 @@ type QueryExecutor interface {
 	QueryRule(context.Context, string, int64) (QueryResult, error)
 }
 type sqlSnapshot struct {
-	next      time.Time
-	known     bool
-	rows      map[string]string
-	inFlight  bool
-	lastError RuleError
+	next          time.Time
+	known         bool
+	rows          map[string]string
+	inFlight      bool
+	lastError     RuleError
+	recordedClean bool
 }
 
 func cloneMetrics(values map[string]float64) map[string]float64 { return maps.Clone(values) }
@@ -338,8 +339,10 @@ func (e *Engine) runSQL(ctx context.Context, jobs []sqlJob) error {
 		}
 		snapshot := job.snapshot
 		snapshot.inFlight = false
+		prevActive := snapshot.lastError.Active
 		if queryErr != nil {
 			snapshot.known = false
+			snapshot.recordedClean = false
 			for id, state := range e.states {
 				if id.rule == job.spec.rule.ID && state.phase == StatePending {
 					state.phase, state.pendingAt = StateOK, time.Time{}
@@ -356,9 +359,17 @@ func (e *Engine) runSQL(ctx context.Context, jobs []sqlJob) error {
 			}
 		}
 		status := snapshot.lastError
-		if recorder, ok := e.repository.(RuleErrorRecorder); ok {
-			if err := recorder.RecordRuleEvaluation(ctx, status); err != nil {
-				failures = append(failures, fmt.Errorf("保存 SQL 规则最近错误失败：%w", err))
+		// Persist rule evaluation state only when failing, recovering from a failure, or recording the first
+		// clean run after start/reload (clears any pre-restart error row without writing on every steady-state tick).
+		if queryErr != nil || prevActive || !snapshot.recordedClean {
+			if recorder, ok := e.repository.(RuleErrorRecorder); ok {
+				if err := recorder.RecordRuleEvaluation(ctx, status); err != nil {
+					failures = append(failures, fmt.Errorf("保存 SQL 规则最近错误失败：%w", err))
+				} else if queryErr == nil {
+					snapshot.recordedClean = true
+				}
+			} else if queryErr == nil {
+				snapshot.recordedClean = true
 			}
 		}
 		e.mu.Unlock()

@@ -46,70 +46,93 @@ func appendInventory(ctx context.Context, tx *sql.Tx, row record, receivedAt int
 		}
 		return cutoff, err
 	}
-	if snapshot.Kind == "startup" && initialized == 1 && epoch == snapshot.Epoch {
-		old := map[string]collector.InventoryEntry{}
-		rows, err := tx.QueryContext(ctx, `SELECT id,detail FROM inventory_current WHERE collector_id=? AND kind=? AND scope=?`, key...)
-		if err != nil {
-			return fmt.Errorf("读取启动项旧状态失败：%w", err)
-		}
-		for rows.Next() {
-			var id, detail string
-			if err := rows.Scan(&id, &detail); err != nil {
-				rows.Close()
-				return err
-			}
-			var entry collector.InventoryEntry
-			if err := json.Unmarshal([]byte(detail), &entry); err != nil {
-				rows.Close()
-				return err
-			}
-			old[id] = entry
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		cutoff, err := historyCutoff("inventory_changes")
-		if err != nil {
-			return fmt.Errorf("读取启动项变化保留水位失败：%w", err)
-		}
-		change := func(entry collector.InventoryEntry, kind, before, after string) error {
-			if row.ts < cutoff {
-				return nil
-			}
-			_, err := tx.ExecContext(ctx, `INSERT INTO inventory_changes(collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, row.collector, snapshot.Kind, snapshot.Scope, row.seq, row.ts, strings.ToLower(entry.ID), entry.Name, kind, before, after)
-			return err
-		}
-		for _, entry := range snapshot.Entries {
-			id := strings.ToLower(entry.ID)
-			previous, exists := old[id]
-			if !exists {
-				err = change(entry, "added", "", entry.Fingerprint)
-			} else if previous.Fingerprint != entry.Fingerprint {
-				err = change(entry, "changed", previous.Fingerprint, entry.Fingerprint)
-			}
+	entries := snapshot.Entries
+	if entries == nil {
+		entries = []collector.InventoryEntry{}
+	}
+	data, err := json.Marshal(entries)
+	if err != nil {
+		return err
+	}
+	entriesJSON := string(data)
+	var prevTS int64
+	var prevEntries string
+	prevSnapErr := tx.QueryRowContext(ctx, `SELECT ts,entries FROM inventory_snapshots WHERE collector_id=? AND kind=? AND scope=? ORDER BY ts DESC LIMIT 1`, row.collector, snapshot.Kind, snapshot.Scope).Scan(&prevTS, &prevEntries)
+	unchanged := initialized == 1 && epoch == snapshot.Epoch && prevSnapErr == nil && prevEntries == entriesJSON
+
+	if !unchanged {
+		if snapshot.Kind == "startup" && initialized == 1 && epoch == snapshot.Epoch {
+			old := map[string]collector.InventoryEntry{}
+			rows, err := tx.QueryContext(ctx, `SELECT id,detail FROM inventory_current WHERE collector_id=? AND kind=? AND scope=?`, key...)
 			if err != nil {
-				return fmt.Errorf("写入启动项变化失败：%w", err)
+				return fmt.Errorf("读取启动项旧状态失败：%w", err)
 			}
-			delete(old, id)
-		}
-		for _, entry := range old {
-			if err := change(entry, "removed", entry.Fingerprint, ""); err != nil {
-				return fmt.Errorf("写入启动项删除变化失败：%w", err)
+			for rows.Next() {
+				var id, detail string
+				if err := rows.Scan(&id, &detail); err != nil {
+					rows.Close()
+					return err
+				}
+				var entry collector.InventoryEntry
+				if err := json.Unmarshal([]byte(detail), &entry); err != nil {
+					rows.Close()
+					return err
+				}
+				old[id] = entry
+			}
+			err = rows.Err()
+			rows.Close()
+			if err != nil {
+				return err
+			}
+			cutoff, err := historyCutoff("inventory_changes")
+			if err != nil {
+				return fmt.Errorf("读取启动项变化保留水位失败：%w", err)
+			}
+			change := func(entry collector.InventoryEntry, kind, before, after string) error {
+				if row.ts < cutoff {
+					return nil
+				}
+				_, err := tx.ExecContext(ctx, `INSERT INTO inventory_changes(collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, row.collector, snapshot.Kind, snapshot.Scope, row.seq, row.ts, strings.ToLower(entry.ID), entry.Name, kind, before, after)
+				return err
+			}
+			for _, entry := range snapshot.Entries {
+				id := strings.ToLower(entry.ID)
+				previous, exists := old[id]
+				if !exists {
+					err = change(entry, "added", "", entry.Fingerprint)
+				} else if previous.Fingerprint != entry.Fingerprint {
+					err = change(entry, "changed", previous.Fingerprint, entry.Fingerprint)
+				}
+				if err != nil {
+					return fmt.Errorf("写入启动项变化失败：%w", err)
+				}
+				delete(old, id)
+			}
+			for _, entry := range old {
+				if err := change(entry, "removed", entry.Fingerprint, ""); err != nil {
+					return fmt.Errorf("写入启动项删除变化失败：%w", err)
+				}
 			}
 		}
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM inventory_current WHERE collector_id=? AND kind=? AND scope=?`, key...); err != nil {
-		return fmt.Errorf("替换清单当前值失败：%w", err)
-	}
-	for _, entry := range snapshot.Entries {
-		detail, err := json.Marshal(entry)
-		if err != nil {
-			return fmt.Errorf("编码清单当前值失败：%w", err)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM inventory_current WHERE collector_id=? AND kind=? AND scope=?`, key...); err != nil {
+			return fmt.Errorf("替换清单当前值失败：%w", err)
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inventory_current(collector_id,kind,scope,id,name,ts,detail) VALUES(?,?,?,?,?,?,?)`, row.collector, snapshot.Kind, snapshot.Scope, strings.ToLower(entry.ID), entry.Name, row.ts, string(detail)); err != nil {
-			return fmt.Errorf("写入清单当前值失败：%w", err)
+		if len(snapshot.Entries) > 0 {
+			stmt, err := tx.PrepareContext(ctx, `INSERT INTO inventory_current(collector_id,kind,scope,id,name,ts,detail) VALUES(?,?,?,?,?,?,?)`)
+			if err != nil {
+				return fmt.Errorf("准备清单当前值写入失败：%w", err)
+			}
+			defer stmt.Close()
+			for _, entry := range snapshot.Entries {
+				detail, err := json.Marshal(entry)
+				if err != nil {
+					return fmt.Errorf("编码清单当前值失败：%w", err)
+				}
+				if _, err := stmt.ExecContext(ctx, row.collector, snapshot.Kind, snapshot.Scope, strings.ToLower(entry.ID), entry.Name, row.ts, string(detail)); err != nil {
+					return fmt.Errorf("写入清单当前值失败：%w", err)
+				}
+			}
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO inventory_scopes(collector_id,kind,scope,seq,ts,last_success,epoch,error_code,initialized) VALUES(?,?,?,?,?,?,?,'',1) ON CONFLICT(collector_id,kind,scope) DO UPDATE SET seq=excluded.seq,ts=excluded.ts,last_success=excluded.last_success,epoch=excluded.epoch,error_code='',initialized=1`, row.collector, snapshot.Kind, snapshot.Scope, row.seq, row.ts, row.ts, snapshot.Epoch); err != nil {
@@ -120,20 +143,10 @@ func appendInventory(ctx context.Context, tx *sql.Tx, row record, receivedAt int
 		return fmt.Errorf("读取清单历史保留水位失败：%w", err)
 	}
 	if row.ts >= cutoff {
-		entries := snapshot.Entries
-		if entries == nil {
-			entries = []collector.InventoryEntry{}
-		}
-		data, err := json.Marshal(entries)
-		if err != nil {
-			return err
-		}
-		var prevTS int64
-		var prevEntries string
-		if prevErr := tx.QueryRowContext(ctx, `SELECT ts,entries FROM inventory_snapshots WHERE collector_id=? AND kind=? AND scope=? ORDER BY ts DESC LIMIT 1`, row.collector, snapshot.Kind, snapshot.Scope).Scan(&prevTS, &prevEntries); prevErr == nil && prevEntries == string(data) && row.ts >= prevTS && row.ts-prevTS < inventorySnapshotDedupWindow {
+		if prevSnapErr == nil && prevEntries == entriesJSON && row.ts >= prevTS && row.ts-prevTS < inventorySnapshotDedupWindow {
 			return nil
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO inventory_snapshots(collector_id,kind,scope,seq,ts,entries) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, row.collector, snapshot.Kind, snapshot.Scope, row.seq, row.ts, string(data)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO inventory_snapshots(collector_id,kind,scope,seq,ts,entries) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING`, row.collector, snapshot.Kind, snapshot.Scope, row.seq, row.ts, entriesJSON); err != nil {
 			return fmt.Errorf("写入清单历史失败：%w", err)
 		}
 	} else {

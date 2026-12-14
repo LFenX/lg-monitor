@@ -256,7 +256,7 @@ SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value
 			args = append(args, collectorID)
 		}
 		if targetID != "" {
-			query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes')`
+			query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes') AND resource='' AND probe=''`
 			args = append(args, targetID)
 		}
 		if name != "" {
@@ -289,6 +289,86 @@ SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value
 		return nil, fmt.Errorf("遍历指标历史失败：%w", err)
 	}
 	return result, nil
+}
+
+// DeviceSystemSeries groups CPU, memory, and swap points fetched in a single pass per resolution.
+type DeviceSystemSeries struct {
+	RawCPU, RawMem, RawSwap    []MetricPoint
+	MinCPU, MinMem, MinSwap    []MetricPoint
+	HourCPU, HourMem, HourSwap []MetricPoint
+}
+
+// ReadDeviceSystemHistory fetches raw (1h), minute (24h, covering both 6h and 24h), and hour (7d)
+// CPU/memory/swap histories for one collector in 3 indexed scans instead of 12 separate MetricHistory queries.
+func (v *View) ReadDeviceSystemHistory(ctx context.Context, collectorID string, rawFrom, minFrom, hourFrom, to int64) (DeviceSystemSeries, error) {
+	var out DeviceSystemSeries
+	ctx, cancel := context.WithTimeout(ctx, QueryBudget)
+	defer cancel()
+	nowMS := v.now().UnixMilli()
+
+	// 1) Raw 1h system_metrics in a single covering scan.
+	rawRows, err := v.db.QueryContext(ctx,
+		`SELECT ts, cpu, memory_percent, CASE WHEN json_extract(detail,'$.swapTotal')>0 THEN json_extract(detail,'$.swapPercent') END FROM system_metrics WHERE collector_id=? AND ts>=? AND ts<=? ORDER BY ts`,
+		collectorID, rawFrom, to)
+	if err != nil {
+		return out, fmt.Errorf("查询设备原始系统指标失败：%w", err)
+	}
+	for rawRows.Next() {
+		var ts int64
+		var cpuVal, memVal float64
+		var swapVal sql.NullFloat64
+		if err := rawRows.Scan(&ts, &cpuVal, &memVal, &swapVal); err != nil {
+			rawRows.Close()
+			return out, fmt.Errorf("读取设备原始系统指标失败：%w", err)
+		}
+		out.RawCPU = append(out.RawCPU, MetricPoint{TS: ts, Samples: 1, Sum: cpuVal, Max: cpuVal, Average: cpuVal})
+		out.RawMem = append(out.RawMem, MetricPoint{TS: ts, Samples: 1, Sum: memVal, Max: memVal, Average: memVal})
+		if swapVal.Valid {
+			out.RawSwap = append(out.RawSwap, MetricPoint{TS: ts, Samples: 1, Sum: swapVal.Float64, Max: swapVal.Float64, Average: swapVal.Float64})
+		}
+	}
+	if err := rawRows.Err(); err != nil {
+		rawRows.Close()
+		return out, fmt.Errorf("遍历设备原始系统指标失败：%w", err)
+	}
+	rawRows.Close()
+
+	// 2) Minute (24h, reused for both 6h and 24h) and 3) Hour (7d) rollups.
+	loadRollup := func(table string, width, from int64, cpuDst, memDst, swapDst *[]MetricPoint) error {
+		rows, err := v.db.QueryContext(ctx,
+			`SELECT name, ts, samples, sum_value, max_value FROM `+table+` WHERE source_table='system_metrics' AND collector_id=? AND target_id='' AND name IN ('system.cpu_percent','system.memory_percent','system.swap_percent') AND resource='' AND probe='' AND ts>=? AND ts<=? AND ts<=?-? ORDER BY ts`,
+			collectorID, from, to, nowMS, width)
+		if err != nil {
+			return fmt.Errorf("查询设备汇总指标失败：%w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var name string
+			var p MetricPoint
+			if err := rows.Scan(&name, &p.TS, &p.Samples, &p.Sum, &p.Max); err != nil {
+				return fmt.Errorf("读取设备汇总指标失败：%w", err)
+			}
+			if p.Samples > 0 {
+				p.Average = p.Sum / float64(p.Samples)
+			}
+			switch name {
+			case "system.cpu_percent":
+				*cpuDst = append(*cpuDst, p)
+			case "system.memory_percent":
+				*memDst = append(*memDst, p)
+			case "system.swap_percent":
+				*swapDst = append(*swapDst, p)
+			}
+		}
+		return rows.Err()
+	}
+	if err := loadRollup("metric_minute", minuteMS, minFrom, &out.MinCPU, &out.MinMem, &out.MinSwap); err != nil {
+		return out, err
+	}
+	if err := loadRollup("metric_hour", hourMS, hourFrom, &out.HourCPU, &out.HourMem, &out.HourSwap); err != nil {
+		return out, err
+	}
+	return out, nil
 }
 
 const rawMetricPoints = `

@@ -237,7 +237,7 @@ func Replay(parent context.Context, opts ReplayOptions) (result ReplayResult, re
 	now := opts.Since
 	repository := &replayRepository{events: []ReplayEvent{}, active: map[string]Alert{}}
 	var sequence int
-	engine, err := New(ctx, Options{Config: &cfg, Repository: repository, Notifications: replayNotifications{}, Replay: true, MinimumFor: opts.MinimumFor, Now: func() time.Time { return now }, Queries: queries, EventLogs: replayEventLogQueries{messages: data.Messages}, NewID: func() string { sequence++; return fmt.Sprintf("replay-%d", sequence) }, CollectorHostname: func(_ context.Context, id string) (string, error) { return data.Hostnames[id], nil }})
+	engine, err := New(ctx, Options{Config: &cfg, Repository: repository, Notifications: replayNotifications{}, Replay: true, MinimumFor: opts.MinimumFor, Now: func() time.Time { return now }, Queries: queries, EventLogs: newReplayEventLogQueries(data.Messages), NewID: func() string { sequence++; return fmt.Sprintf("replay-%d", sequence) }, CollectorHostname: func(_ context.Context, id string) (string, error) { return data.Hostnames[id], nil }})
 	if err != nil {
 		return result, err
 	}

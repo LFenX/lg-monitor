@@ -48,12 +48,18 @@ func (o recordOperation) table() string {
 type lateGroup struct{ collector, table string }
 type lateCount struct{ count, first, last int64 }
 
-func appendRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) error {
-	_, err := appendRecordsChecked(ctx, tx, batch, receivedAt)
-	return err
-}
+func (s *Store) loadWatermarks(ctx context.Context, tx *sql.Tx) (map[string]int64, error) {
+	s.watermarkMu.RLock()
+	if s.watermarksLoaded {
+		out := make(map[string]int64, len(s.watermarks))
+		for k, v := range s.watermarks {
+			out[k] = v
+		}
+		s.watermarkMu.RUnlock()
+		return out, nil
+	}
+	s.watermarkMu.RUnlock()
 
-func appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) ([]bool, error) {
 	watermarks := map[string]int64{}
 	rows, err := tx.QueryContext(ctx, `SELECT table_name,raw_complete_from FROM raw_watermarks`)
 	if err != nil {
@@ -72,6 +78,37 @@ func appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []record, recei
 	rows.Close()
 	if err != nil {
 		return nil, fmt.Errorf("遍历完整起点失败：%w", err)
+	}
+	s.watermarkMu.Lock()
+	s.watermarks = make(map[string]int64, len(watermarks))
+	for k, v := range watermarks {
+		s.watermarks[k] = v
+	}
+	s.watermarksLoaded = true
+	s.watermarkMu.Unlock()
+	return watermarks, nil
+}
+
+func (s *Store) advanceWatermark(table string, cutoff int64) {
+	s.watermarkMu.Lock()
+	if s.watermarks == nil {
+		s.watermarks = make(map[string]int64)
+	}
+	if prev, ok := s.watermarks[table]; !ok || cutoff > prev {
+		s.watermarks[table] = cutoff
+	}
+	s.watermarkMu.Unlock()
+}
+
+func (s *Store) appendRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) error {
+	_, err := s.appendRecordsChecked(ctx, tx, batch, receivedAt)
+	return err
+}
+
+func (s *Store) appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) ([]bool, error) {
+	watermarks, err := s.loadWatermarks(ctx, tx)
+	if err != nil {
+		return nil, err
 	}
 	dropped := map[lateGroup]lateCount{}
 	keep := func(row record, table string) bool {

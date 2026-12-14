@@ -56,6 +56,22 @@ func ValidateWebhookURL(value []byte) error {
 	return nil
 }
 
+// sharedFeishuWebhookClient pools HTTP/2 and TLS connections to open.feishu.cn/open.larksuite.com
+// across webhook sends instead of allocating and tearing down a transport per card.
+var sharedFeishuWebhookClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		MaxIdleConns:        20,
+		MaxIdleConnsPerHost: 10,
+	},
+	Timeout:       20 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func NewWebhookClient(endpoint, signingSecret []byte, options WebhookOptions) (WebhookClient, error) {
 	if err := ValidateWebhookURL(endpoint); err != nil {
 		return nil, err
@@ -65,9 +81,7 @@ func NewWebhookClient(endpoint, signingSecret []byte, options WebhookOptions) (W
 	}
 	closeClient := func() {}
 	if options.HTTPClient == nil {
-		transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second}).DialContext, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 10 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 20}
-		options.HTTPClient = &http.Client{Transport: transport, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		closeClient = transport.CloseIdleConnections
+		options.HTTPClient = sharedFeishuWebhookClient
 	}
 	return &webhookClient{endpoint: string(endpoint), secret: bytes.Clone(signingSecret), client: options.HTTPClient, now: options.Now, close: closeClient}, nil
 }
