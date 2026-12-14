@@ -704,6 +704,13 @@ details[open] > summary::before {
   min-width: 0;
 }
 
+@media (max-width: 820px) {
+  /* flex-direction flips to column at <=820px; reset flex-basis so it never reserves 260px of vertical height. */
+  .lm-head > div:first-child {
+    flex: 0 0 auto;
+  }
+}
+
 .lm-title {
   font-size: 28px;
   line-height: 1.2;
