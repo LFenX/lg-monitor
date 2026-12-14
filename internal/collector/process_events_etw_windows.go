@@ -109,26 +109,32 @@ type etwProcessConsumer struct {
 	failures   chan error
 }
 
-func etwProperty(record *etwRecord, property string, limit uint32) ([]byte, error) {
-	name, err := windows.UTF16FromString(property)
-	if err != nil {
-		return nil, err
-	}
-	defer runtime.KeepAlive(name)
+var (
+	etwPropProcessID, _     = windows.UTF16FromString("ProcessId")
+	etwPropImageFileName, _ = windows.UTF16FromString("ImageFileName")
+)
+
+func etwPropertyInto(record *etwRecord, name []uint16, label string, limit uint32, scratch []byte) ([]byte, error) {
 	descriptor := etwPropertyDescriptor{Name: uint64(uintptr(unsafe.Pointer(&name[0]))), ArrayIndex: math.MaxUint32}
 	var size uint32
 	status, _, _ := etwPropertySize.Call(uintptr(unsafe.Pointer(record)), 0, 0, 1, uintptr(unsafe.Pointer(&descriptor)), uintptr(unsafe.Pointer(&size)))
 	if status != 0 {
-		return nil, fmt.Errorf("读取 ETW %s 大小失败：%w", property, windows.Errno(status))
+		return nil, fmt.Errorf("读取 ETW %s 大小失败：%w", label, windows.Errno(status))
 	}
 	if size == 0 || size > limit {
-		return nil, fmt.Errorf("ETW %s 大小无效：%d", property, size)
+		return nil, fmt.Errorf("ETW %s 大小无效：%d", label, size)
 	}
-	data := make([]byte, size)
+	var data []byte
+	if int(size) <= len(scratch) {
+		data = scratch[:size]
+	} else {
+		data = make([]byte, size)
+	}
 	status, _, _ = etwReadProperty.Call(uintptr(unsafe.Pointer(record)), 0, 0, 1, uintptr(unsafe.Pointer(&descriptor)), uintptr(size), uintptr(unsafe.Pointer(&data[0])))
 	if status != 0 {
-		return nil, fmt.Errorf("读取 ETW %s 失败：%w", property, windows.Errno(status))
+		return nil, fmt.Errorf("读取 ETW %s 失败：%w", label, windows.Errno(status))
 	}
+	runtime.KeepAlive(name)
 	return data, nil
 }
 
@@ -158,7 +164,8 @@ func etwReceiveRecord(record *etwRecord) uintptr {
 	default:
 		return 0
 	}
-	data, err := etwProperty(record, "ProcessId", 4)
+	var pidBuf [4]byte
+	data, err := etwPropertyInto(record, etwPropProcessID, "ProcessId", 4, pidBuf[:])
 	if err != nil || len(data) != 4 {
 		if err == nil {
 			err = fmt.Errorf("ETW 进程 PID 大小无效")
@@ -173,7 +180,8 @@ func etwReceiveRecord(record *etwRecord) uintptr {
 	if pid == 0 || pid > math.MaxInt32 {
 		return 0
 	}
-	image, err := etwProperty(record, "ImageFileName", 4096)
+	var imgBuf [260]byte
+	image, err := etwPropertyInto(record, etwPropImageFileName, "ImageFileName", 4096, imgBuf[:])
 	if err != nil {
 		select {
 		case consumer.failures <- err:

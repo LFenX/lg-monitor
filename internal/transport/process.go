@@ -70,9 +70,11 @@ func (source SnapshotResponder) Answer(ctx context.Context, query *lgmonv1.Proce
 			return result
 		}
 		includeWorkDir = spec.WorkDir != ""
-		found := matcher.Match(processes, snapshot.Ports)[0]
+		var found match.Result
 		if snapshot.ServicesKnown {
 			found = matcher.MatchWithServices(processes, snapshot.Ports, snapshot.Services)[0]
+		} else {
+			found = matcher.Match(processes, snapshot.Ports)[0]
 		}
 		processes, result.Reason = found.Processes, found.Reason
 	}
@@ -86,8 +88,7 @@ func (source SnapshotResponder) Answer(ctx context.Context, query *lgmonv1.Proce
 			services[service.PID] = append(services[service.PID], service.Name)
 		}
 	}
-	processes = slices.Clone(processes)
-	slices.SortFunc(processes, func(a, b collector.Process) int {
+	if !slices.IsSortedFunc(processes, func(a, b collector.Process) int {
 		if a.PID < b.PID {
 			return -1
 		}
@@ -95,7 +96,18 @@ func (source SnapshotResponder) Answer(ctx context.Context, query *lgmonv1.Proce
 			return 1
 		}
 		return 0
-	})
+	}) {
+		processes = slices.Clone(processes)
+		slices.SortFunc(processes, func(a, b collector.Process) int {
+			if a.PID < b.PID {
+				return -1
+			}
+			if a.PID > b.PID {
+				return 1
+			}
+			return 0
+		})
+	}
 	size := proto.Size(result)
 	for _, process := range processes {
 		if ctx.Err() != nil {

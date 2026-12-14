@@ -243,8 +243,10 @@ func saveKey(ctx context.Context, keys KeyStore, random io.Reader, key *ecdsa.Pr
 	return name, nil
 }
 
+var transportKeyPattern = regexp.MustCompile(`^transport-key-[a-f0-9]{32}$`)
+
 func loadKey(ctx context.Context, keys KeyStore, name string) (*ecdsa.PrivateKey, error) {
-	if !regexp.MustCompile(`^transport-key-[a-f0-9]{32}$`).MatchString(name) {
+	if !transportKeyPattern.MatchString(name) {
 		return nil, fmt.Errorf("证书私钥引用无效")
 	}
 	der, err := keys.Get(ctx, name)
@@ -342,7 +344,7 @@ func (a *Authority) SignCSR(der []byte) (string, []byte, error) {
 	}
 	id := request.Subject.CommonName
 	public, ok := request.PublicKey.(*ecdsa.PublicKey)
-	if !ok || public.Curve != elliptic.P256() || !regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`).MatchString(id) || id == adminName {
+	if !ok || public.Curve != elliptic.P256() || !collectorIDPattern.MatchString(id) || id == adminName {
 		return "", nil, fmt.Errorf("采集器申请需要有效身份和 ECDSA P-256 公钥")
 	}
 	certificate, err := issueCertificate(a.options, a.ca, a.key, id, public, x509.ExtKeyUsageClientAuth, SANs{})

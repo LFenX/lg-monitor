@@ -159,7 +159,7 @@ func (s nativeProcessEvents) RunWithInterest(ctx context.Context, interested fun
 	}()
 	notify(ProcessEvent{Kind: ProcessEventsReady, TS: s.now().UnixMilli(), Session: name})
 	var lost uint64
-	flush := time.NewTicker(200 * time.Millisecond)
+	flush := time.NewTicker(time.Second)
 	defer flush.Stop()
 	for {
 		select {

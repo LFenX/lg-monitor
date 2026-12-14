@@ -32,25 +32,40 @@ func (p *Outbox) pruneAge(ctx context.Context) error {
 	if p.minQueuedValid && p.minQueuedAt >= cutoff {
 		return nil
 	}
+	// Compute the expiration boundary once rather than re-scanning the entire BLOB table every 128 rows.
+	var last, oldest sql.NullInt64
+	if err := p.db.QueryRowContext(ctx, `SELECT max(CASE WHEN queued_at<? THEN seq END), min(queued_at) FROM outbox_records`, cutoff).Scan(&last, &oldest); err != nil {
+		return fmt.Errorf("查找过期离线数据失败：%w", err)
+	}
+	if !last.Valid {
+		if oldest.Valid {
+			p.minQueuedValid, p.minQueuedAt = true, oldest.Int64
+		} else {
+			p.minQueuedValid = true
+			p.minQueuedAt = p.options.Now().UnixMilli()
+		}
+		return nil
+	}
+	p.minQueuedValid = false
+	through := uint64(last.Int64)
 	for {
-		var last, oldest sql.NullInt64
-		if err := p.db.QueryRowContext(ctx, `SELECT max(CASE WHEN queued_at<? THEN seq END), min(queued_at) FROM outbox_records`, cutoff).Scan(&last, &oldest); err != nil {
-			return fmt.Errorf("查找过期离线数据失败：%w", err)
-		}
-		if !last.Valid {
-			if oldest.Valid {
-				p.minQueuedValid, p.minQueuedAt = true, oldest.Int64
-			} else {
-				p.minQueuedValid = true
-				p.minQueuedAt = p.options.Now().UnixMilli()
-			}
-			return nil
-		}
-		p.minQueuedValid = false
-		if _, err := p.dropPrefix(ctx, uint64(last.Int64), 128); err != nil {
+		dropped, err := p.dropPrefix(ctx, through, 256)
+		if err != nil {
 			return err
 		}
+		if !dropped {
+			break
+		}
 	}
+	var nextOldest sql.NullInt64
+	if err := p.db.QueryRowContext(ctx, `SELECT min(queued_at) FROM outbox_records`).Scan(&nextOldest); err == nil {
+		if nextOldest.Valid {
+			p.minQueuedValid, p.minQueuedAt = true, nextOldest.Int64
+		} else {
+			p.minQueuedValid, p.minQueuedAt = true, p.options.Now().UnixMilli()
+		}
+	}
+	return nil
 }
 
 func (p *Outbox) freeCapacity(ctx context.Context, needed int64) error {
@@ -150,6 +165,75 @@ func (p *Outbox) Next(ctx context.Context) (pipeline.Message, bool, error) {
 
 func (p *Outbox) NextBatch(ctx context.Context) ([]pipeline.Message, error) {
 	return p.nextBatch(ctx, MaxBatchRecords)
+}
+
+// NextRawBatch reads up to MaxBatchRecords directly as protobuf Records for gRPC transmission,
+// eliminating the redundant Decode -> Validate -> Encode -> Validate round-trip on the hot delivery path.
+func (p *Outbox) NextRawBatch(ctx context.Context) ([]*lgmonv1.Record, uint64, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return nil, 0, fmt.Errorf("离线缓存已关闭：%w", io.ErrClosedPipe)
+	}
+	if err := p.pruneAge(ctx); err != nil {
+		return nil, 0, err
+	}
+	state, err := cacheState(ctx, p.db)
+	if err != nil {
+		return nil, 0, err
+	}
+	records := make([]*lgmonv1.Record, 0, 16)
+	next, size := state.Acked+1, 6
+	var lastSeq uint64
+	if state.GapTo > state.Acked {
+		gap := &pipeline.DataGap{FromSeq: state.Acked + 1, ToSeq: state.GapTo, Dropped: state.GapTo - state.Acked, Reason: "离线缓存超过保留时间或磁盘上限，已丢弃最旧数据"}
+		message := pipeline.Message{CollectorID: p.options.CollectorID, Seq: state.GapTo, TS: state.GapTS, Kind: pipeline.KindDataGap, DataGap: gap}
+		record, err := Encode(message)
+		if err != nil {
+			return nil, 0, err
+		}
+		records = append(records, record)
+		lastSeq = state.GapTo
+		next, size = state.GapTo+1, size+proto.Size(record)+6
+	}
+	if len(records) == MaxBatchRecords {
+		return records, lastSeq, nil
+	}
+	rows, err := p.db.QueryContext(ctx, `SELECT seq,payload FROM outbox_records WHERE seq>=? ORDER BY seq LIMIT ?`, next, MaxBatchRecords-len(records))
+	if err != nil {
+		return nil, 0, fmt.Errorf("读取待补发批次失败：%w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var seq uint64
+		var payload []byte
+		if err := rows.Scan(&seq, &payload); err != nil {
+			return nil, 0, fmt.Errorf("读取缓存批次记录失败：%w", err)
+		}
+		if seq != next {
+			return nil, 0, fmt.Errorf("缓存序号不连续且没有缺口记录，请恢复缓存")
+		}
+		if len(records) > 0 && size+len(payload)+6 > MaxBatchBytes {
+			break
+		}
+		var record lgmonv1.Record
+		if err := proto.Unmarshal(payload, &record); err != nil {
+			return nil, 0, fmt.Errorf("缓存消息损坏，请恢复备份：%w", err)
+		}
+		if record.Seq != seq {
+			return nil, 0, fmt.Errorf("缓存记录头与索引序号不符")
+		}
+		records = append(records, &record)
+		lastSeq = seq
+		next, size = seq+1, size+len(payload)+6
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, fmt.Errorf("遍历缓存批次失败：%w", err)
+	}
+	if len(records) == 0 && state.Allocated != state.Acked {
+		return nil, 0, fmt.Errorf("缓存序号存在但记录和缺口均缺失，请恢复完整缓存")
+	}
+	return records, lastSeq, nil
 }
 
 func (p *Outbox) nextBatch(ctx context.Context, limit int) ([]pipeline.Message, error) {
@@ -273,6 +357,7 @@ func (p *Outbox) Realign(ctx context.Context, next uint64) (CacheState, error) {
 	if err := tx.Commit(); err != nil {
 		return prev, fmt.Errorf("提交缓存水位对齐失败：%w", err)
 	}
+	p.minQueuedValid = false
 	p.applyEmptyLimit(ctx)
 	p.signal()
 	return prev, nil

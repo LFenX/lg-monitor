@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -93,21 +94,47 @@ func (s *serviceSource) read(ctx context.Context, names []string, enumerate bool
 	}
 	defer session.Close()
 	if enumerate {
+		if bulk, ok := session.(interface {
+			ReadAll(context.Context) ([]Service, bool, error)
+		}); ok {
+			rows, used, err := bulk.ReadAll(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("枚举 Windows 服务失败：%w", err)
+			}
+			if used {
+				return finalizeServices(rows)
+			}
+		}
 		names, err = session.Names(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("枚举 Windows 服务失败：%w", err)
 		}
 	}
-	slices.SortFunc(names, func(a, b string) int { return strings.Compare(strings.ToLower(a), strings.ToLower(b)) })
-	unique := make([]string, 0, len(names))
-	seen := make(map[string]bool, len(names))
+	caseSensitive := runtime.GOOS != "windows"
+	type keyedName struct {
+		name string
+		key  string
+	}
+	keyed := make([]keyedName, 0, len(names))
 	for _, name := range names {
-		key := strings.ToLower(name)
-		if key == "" || seen[key] {
+		if name == "" {
 			continue
 		}
-		seen[key] = true
-		unique = append(unique, name)
+		key := name
+		if !caseSensitive {
+			key = strings.ToLower(name)
+		}
+		keyed = append(keyed, keyedName{name: name, key: key})
+	}
+	slices.SortFunc(keyed, func(a, b keyedName) int { return strings.Compare(a.key, b.key) })
+	unique := make([]string, 0, len(keyed))
+	seen := make(map[string]bool, len(keyed))
+	for _, item := range keyed {
+		if seen[item.key] {
+			continue
+		}
+		seen[item.key] = true
+		unique = append(unique, item.name)
 	}
 	var preloaded map[string]Service
 	if batch, ok := session.(interface {
@@ -141,4 +168,34 @@ func (s *serviceSource) read(ctx context.Context, names []string, enumerate bool
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+func finalizeServices(raw []Service) ([]Service, error) {
+	caseSensitive := runtime.GOOS != "windows"
+	type keyedService struct {
+		row Service
+		key string
+	}
+	keyed := make([]keyedService, 0, len(raw))
+	for _, row := range raw {
+		if err := row.Validate(); err != nil {
+			return nil, err
+		}
+		key := row.Name
+		if !caseSensitive {
+			key = strings.ToLower(row.Name)
+		}
+		keyed = append(keyed, keyedService{row: row, key: key})
+	}
+	slices.SortFunc(keyed, func(a, b keyedService) int { return strings.Compare(a.key, b.key) })
+	out := make([]Service, 0, len(keyed))
+	seen := make(map[string]bool, len(keyed))
+	for _, item := range keyed {
+		if seen[item.key] {
+			continue
+		}
+		seen[item.key] = true
+		out = append(out, item.row)
+	}
+	return out, nil
 }

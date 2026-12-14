@@ -208,15 +208,19 @@ func (c *Collector) Run(parent context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		results := matcher.Match(processes, ports)
+		var results []match.Result
 		if snapshot.ServicesKnown {
 			results = matcher.MatchWithServices(processes, ports, snapshot.Services)
+		} else {
+			results = matcher.Match(processes, ports)
 		}
 		if processEvents != nil {
 			// Arm exits for a newly matched PID before a monitor can observe its up state.
 			processEvents.update(newProcessInterest(active.Targets, results))
 		}
 		next := make(map[string]match.Result, len(results))
+		batch := make([]pipeline.Message, 0, len(results)*2)
+		ts := at.UTC().UnixMilli()
 		for _, result := range results {
 			previous, exists := last[result.TargetID]
 			if full || !exists || !sameTargetStatus(previous, result) {
@@ -225,19 +229,20 @@ func (c *Collector) Run(parent context.Context) (err error) {
 					refs = append(refs, pipeline.Ref(process))
 				}
 				status := &pipeline.TargetStatus{TargetID: result.TargetID, State: result.State, Process: result.Process, Port: result.Port, Reason: result.Reason, Processes: refs, Ports: result.Ports, Full: full, Service: result.Service, ServiceName: result.ServiceName}
-				if err := emitter.Emit(ctx, pipeline.Message{Kind: pipeline.KindTargetStatus, TS: at.UTC().UnixMilli(), TargetStatus: status}); err != nil {
-					return err
-				}
+				batch = append(batch, pipeline.Message{Kind: pipeline.KindTargetStatus, TS: ts, TargetStatus: status})
 			}
 			if sampleProcesses {
 				for _, process := range result.Processes {
 					sample := &pipeline.ProcessSample{TargetID: result.TargetID, PID: process.PID, CreatedAt: process.CreatedAt, CPUPercent: process.CPUPercent, RSS: process.RSS, IntervalMillis: options.Interval.Milliseconds()}
-					if err := emitter.Emit(ctx, pipeline.Message{Kind: pipeline.KindProcessSample, TS: at.UTC().UnixMilli(), ProcessSample: sample}); err != nil {
-						return err
-					}
+					batch = append(batch, pipeline.Message{Kind: pipeline.KindProcessSample, TS: ts, ProcessSample: sample})
 				}
 			}
 			next[result.TargetID] = result
+		}
+		if len(batch) > 0 {
+			if err := emitter.EmitBatch(ctx, batch); err != nil {
+				return err
+			}
 		}
 		last = next
 		if full {

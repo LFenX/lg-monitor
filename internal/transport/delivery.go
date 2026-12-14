@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	mathrand "math/rand/v2"
+	"runtime"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/collector"
@@ -103,8 +104,12 @@ func (d *Delivery) Run(ctx context.Context) error {
 			var connection RPCConnection
 			connection, err = opts.Connector.Connect(ctx, opts.Identity.Monitor, opts.Identity.TLS())
 			if err == nil {
+				caps := []string{MatchDirectoryCapability, HTTPChecksCapability, JobFileCapability}
+				if runtime.GOOS == "windows" {
+					caps = append(caps, EventLogCapability, InventoryCapability)
+				}
 				var writer *Writer
-				writer, err = NewWriterWithOperations(ctx, connection, Hello{CollectorID: opts.Identity.ID, Hostname: opts.Hostname, Version: opts.Version, LastAckedSeq: state.Acked, Capabilities: []string{MatchDirectoryCapability, HTTPChecksCapability, EventLogCapability, InventoryCapability, JobFileCapability}}, opts.Config, opts.Processes, opts.ServiceSwitch, opts.Operations, opts.Outbox.options.Now)
+				writer, err = NewWriterWithOperations(ctx, connection, Hello{CollectorID: opts.Identity.ID, Hostname: opts.Hostname, Version: opts.Version, LastAckedSeq: state.Acked, Capabilities: caps}, opts.Config, opts.Processes, opts.ServiceSwitch, opts.Operations, opts.Outbox.options.Now)
 				if err == nil {
 					err = opts.Outbox.SyncResume(ctx, writer.ResumeFrom())
 					if errors.Is(err, ErrCacheDiverged) && opts.RealignOnDivergence {
@@ -161,15 +166,15 @@ func (d *Delivery) deliver(ctx context.Context, writer *Writer) (bool, error) {
 	defer ticker.Stop()
 	progress := false
 	for {
-		messages, err := opts.Outbox.NextBatch(ctx)
+		records, lastSeq, err := opts.Outbox.NextRawBatch(ctx)
 		if err != nil {
 			return progress, err
 		}
-		if len(messages) > 0 {
-			if err := writer.WriteBatch(ctx, messages); err != nil {
+		if len(records) > 0 {
+			if err := writer.WriteProtoBatch(ctx, records); err != nil {
 				return progress, err
 			}
-			if err := opts.Outbox.Acknowledge(ctx, messages[len(messages)-1].Seq); err != nil {
+			if err := opts.Outbox.Acknowledge(ctx, lastSeq); err != nil {
 				return progress, err
 			}
 			progress = true

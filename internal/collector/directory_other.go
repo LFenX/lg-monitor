@@ -7,8 +7,21 @@ package collector
 import (
 	"context"
 	"fmt"
+
+	gprocess "github.com/shirou/gopsutil/v4/process"
 )
 
-func (nativeWorkingDirectoryReader) ReadDirectory(context.Context, ProcessIdentity) (string, error) {
-	return "", fmt.Errorf("当前平台不支持读取 Windows 进程的工作目录")
+func (nativeWorkingDirectoryReader) ReadDirectory(ctx context.Context, identity ProcessIdentity) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	proc := &gprocess.Process{Pid: identity.PID}
+	created, err := proc.CreateTimeWithContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if identity.CreatedAt > 0 && created != identity.CreatedAt {
+		return "", fmt.Errorf("进程身份已变化")
+	}
+	return proc.CwdWithContext(ctx)
 }

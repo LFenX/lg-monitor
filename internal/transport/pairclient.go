@@ -19,7 +19,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -93,7 +92,7 @@ func (c *ClientIdentity) TLS() *tls.Config {
 }
 
 func NewClientRequest(id string, random io.Reader) (*ecdsa.PrivateKey, []byte, error) {
-	if !regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`).MatchString(id) || id == adminName {
+	if !collectorIDPattern.MatchString(id) || id == adminName {
 		return nil, nil, fmt.Errorf("采集器身份无效")
 	}
 	if random == nil {

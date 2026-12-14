@@ -122,30 +122,62 @@ func (s *systemdSession) ReadBatch(ctx context.Context, names []string) (map[str
 		chunk := names[start:end]
 		args := make([]string, 0, len(chunk)+3)
 		args = append(args, "show")
+		unitToName := make(map[string]string, len(chunk))
+		validNames := make([]string, 0, len(chunk))
 		for _, name := range chunk {
 			unit := systemdUnitName(name)
 			if unit != "" {
 				args = append(args, unit)
+				unitToName[unit] = name
+				validNames = append(validNames, name)
 			}
+		}
+		if len(validNames) == 0 {
+			continue
 		}
 		args = append(args, "--property=Id,LoadState,ActiveState,UnitFileState,MainPID,Description", "--no-pager")
 		out, err := s.run(ctx, args...)
 		if err != nil {
 			return nil, false
 		}
-		blocks := strings.Split(strings.ReplaceAll(strings.TrimSpace(out), "\r\n", "\n"), "\n\n")
-		if len(blocks) != len(chunk) {
+		// Split by Id= markers rather than blank lines so unit Descriptions containing newlines
+		// never trigger a fallback to hundreds of individual systemctl subprocess calls.
+		normalized := strings.ReplaceAll(out, "\r\n", "\n")
+		var blocks []string
+		var cur strings.Builder
+		for _, line := range strings.Split(normalized, "\n") {
+			if strings.HasPrefix(line, "Id=") && cur.Len() > 0 {
+				blocks = append(blocks, cur.String())
+				cur.Reset()
+			}
+			if line != "" || cur.Len() > 0 {
+				cur.WriteString(line)
+				cur.WriteByte('\n')
+			}
+		}
+		if cur.Len() > 0 {
+			blocks = append(blocks, cur.String())
+		}
+		if len(blocks) != len(validNames) {
 			return nil, false
 		}
 		for i, block := range blocks {
-			row, parseErr := parseSystemdService(chunk[i], block)
+			targetName := validNames[i]
+			if idLine, _, ok := strings.Cut(block, "\n"); ok {
+				if unitID, hasID := strings.CutPrefix(strings.TrimSpace(idLine), "Id="); hasID {
+					if mapped, found := unitToName[unitID]; found {
+						targetName = mapped
+					}
+				}
+			}
+			row, parseErr := parseSystemdService(targetName, block)
 			if parseErr != nil {
-				row = Service{Name: chunk[i], DisplayName: chunk[i], State: ServiceUnknown, StartType: "unknown", Error: "服务状态读取失败，请检查访问权限"}
+				row = Service{Name: targetName, DisplayName: targetName, State: ServiceUnknown, StartType: "unknown", Error: "服务状态读取失败，请检查访问权限"}
 				if parseErr == errServiceMissing {
 					row.State, row.Error = ServiceMissing, "服务不存在"
 				}
 			}
-			results[chunk[i]] = row
+			results[targetName] = row
 		}
 	}
 	return results, true

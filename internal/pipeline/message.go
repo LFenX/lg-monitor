@@ -151,6 +151,11 @@ func (m Message) Validate() error {
 			default:
 				return fmt.Errorf("端口分项事实必须为 listening、closed、unknown 或空")
 			}
+			for _, proc := range m.TargetStatus.Processes {
+				if math.IsNaN(proc.CPUPercent) || math.IsInf(proc.CPUPercent, 0) || proc.CPUPercent < 0 || proc.CPUPercent > 100 || proc.RSS > math.MaxInt64 {
+					return fmt.Errorf("目标状态进程 CPU 或 RSS 无效")
+				}
+			}
 			switch m.TargetStatus.State {
 			case collector.StateUp, collector.StateDown, collector.StateUnknown:
 				return nil
@@ -260,6 +265,7 @@ func (m Message) clone() Message {
 type Sink interface {
 	Write(context.Context, Message) error
 }
+
 type Source interface {
 	Read(context.Context) (Message, error)
 }
@@ -300,5 +306,56 @@ func (e *Emitter) Emit(ctx context.Context, message Message) error {
 		return fmt.Errorf("发送采集消息失败：%w", err)
 	}
 	e.seq = message.Seq
+	return nil
+}
+
+// EmitBatch assigns contiguous sequence numbers to a slice of messages and delivers them in one batch
+// when the underlying Sink implements BatchSink, eliminating per-message SQLite commit overhead.
+func (e *Emitter) EmitBatch(ctx context.Context, messages []Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	if len(messages) == 1 {
+		return e.Emit(ctx, messages[0])
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("采集消息发送已取消：%w", err)
+	}
+	if uint64(len(messages)) > MaxSequence-e.seq {
+		return fmt.Errorf("采集消息序号已耗尽")
+	}
+	nowMS := e.now().UTC().UnixMilli()
+	prepared := make([]Message, len(messages))
+	for i, msg := range messages {
+		msg.CollectorID = e.id
+		msg.Seq = e.seq + uint64(i) + 1
+		if msg.TS == 0 {
+			msg.TS = nowMS
+		}
+		if err := msg.Validate(); err != nil {
+			return err
+		}
+		prepared[i] = msg
+	}
+	if batchSink, ok := e.sink.(BatchSink); ok {
+		const maxChunk = 256
+		for start := 0; start < len(prepared); start += maxChunk {
+			end := min(start+maxChunk, len(prepared))
+			chunk := prepared[start:end]
+			if err := batchSink.WriteBatch(ctx, chunk); err != nil {
+				return fmt.Errorf("发送采集消息失败：%w", err)
+			}
+			e.seq = chunk[len(chunk)-1].Seq
+		}
+		return nil
+	}
+	for _, msg := range prepared {
+		if err := e.sink.Write(ctx, msg); err != nil {
+			return fmt.Errorf("发送采集消息失败：%w", err)
+		}
+		e.seq = msg.Seq
+	}
 	return nil
 }

@@ -37,7 +37,10 @@ type processBackend interface {
 	LogicalProcessors() uint32
 }
 
-type nativeProcesses struct{ buffer []uint64 }
+type nativeProcesses struct {
+	buffer           []uint64
+	shrinkCandidates int
+}
 
 type cpuSample struct {
 	seconds float64
@@ -85,6 +88,7 @@ func (s *processSource) Snapshot(ctx context.Context) ([]Process, error) {
 	if processors == 0 {
 		return nil, fmt.Errorf("无法读取逻辑处理器数量，请检查系统处理器信息")
 	}
+	sampleAt := s.now()
 	result := make([]Process, 0, len(entries))
 	next := make(map[ProcessIdentity]cpuSample, len(entries))
 	nextDetails := make(map[ProcessIdentity]processDetails, len(entries))
@@ -103,7 +107,9 @@ func (s *processSource) Snapshot(ctx context.Context) ([]Process, error) {
 		row.ParentPID = available(entry.reader.PpidWithContext(ctx))
 		row.Name = available(entry.reader.NameWithContext(ctx))
 		row.Threads = available(entry.reader.NumThreadsWithContext(ctx))
-		if memory := available(entry.reader.MemoryInfoWithContext(ctx)); memory != nil {
+		if rssReader, ok := entry.reader.(interface{ RSS() uint64 }); ok {
+			row.RSS = rssReader.RSS()
+		} else if memory := available(entry.reader.MemoryInfoWithContext(ctx)); memory != nil {
 			row.RSS = memory.RSS
 		}
 		key := row.Identity()
@@ -121,7 +127,7 @@ func (s *processSource) Snapshot(ctx context.Context) ([]Process, error) {
 		if times := available(entry.reader.TimesWithContext(ctx)); times != nil {
 			total := times.User + times.System
 			if total >= 0 && !math.IsNaN(total) && !math.IsInf(total, 0) {
-				current := cpuSample{seconds: total, at: s.now()}
+				current := cpuSample{seconds: total, at: sampleAt}
 				if previous, ok := s.previous[key]; ok {
 					elapsed, used := current.at.Sub(previous.at).Seconds(), current.seconds-previous.seconds
 					if elapsed > 0 && used >= 0 {

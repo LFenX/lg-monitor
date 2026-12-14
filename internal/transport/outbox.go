@@ -5,7 +5,6 @@ package transport
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -122,7 +121,7 @@ func OpenOutbox(ctx context.Context, options OutboxOptions) (*Outbox, error) {
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
 	maxPages := (options.MaxBytes - cacheWALReserve) / cachePageSize
-	uri.RawQuery = url.Values{"_pragma": {"page_size(4096)", "journal_mode(WAL)", "busy_timeout(5000)", "synchronous(FULL)", fmt.Sprintf("max_page_count(%d)", maxPages), "wal_autocheckpoint(64)", "journal_size_limit(1048576)", "secure_delete(OFF)"}, "_txlock": {"immediate"}}.Encode()
+	uri.RawQuery = url.Values{"_pragma": {"page_size(4096)", "journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", fmt.Sprintf("max_page_count(%d)", maxPages), "wal_autocheckpoint(64)", "journal_size_limit(1048576)", "secure_delete(OFF)"}, "_txlock": {"immediate"}}.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		lease.Close()
@@ -155,6 +154,8 @@ func (p *Outbox) initialize(ctx context.Context) error {
 	p.maxPages = actualLimit
 	_, err := p.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS outbox_meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),collector TEXT NOT NULL,allocated INTEGER NOT NULL,acked INTEGER NOT NULL,gap_from INTEGER NOT NULL,gap_to INTEGER NOT NULL,gap_ts INTEGER NOT NULL,bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS outbox_records(seq INTEGER PRIMARY KEY,queued_at INTEGER NOT NULL,payload BLOB NOT NULL,size INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS eventlog_checkpoints(channel TEXT PRIMARY KEY,bookmark TEXT NOT NULL,fences BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS job_file_checkpoints(job_id TEXT PRIMARY KEY,path TEXT NOT NULL,offset INTEGER NOT NULL,line INTEGER NOT NULL,head_len INTEGER NOT NULL,head_hash TEXT NOT NULL,failing INTEGER NOT NULL);
 INSERT OR IGNORE INTO outbox_meta(singleton,collector,allocated,acked,gap_from,gap_to,gap_ts,bytes) VALUES(1,?,0,0,0,0,0,0);`, p.options.CollectorID)
 	if err != nil {
 		return fmt.Errorf("初始化离线缓存失败：%w", err)
@@ -206,12 +207,6 @@ func (p *Outbox) Write(ctx context.Context, message pipeline.Message) error {
 	}
 	if message.CollectorID != p.options.CollectorID || message.Kind == pipeline.KindDataGap {
 		return fmt.Errorf("缓存消息身份不符，或调用方试图自行分配缺口")
-	}
-	// Inventory snapshots contain only strings/ints; skip throwaway 100-300 KiB JSON encoding on them.
-	if message.Kind != pipeline.KindInventory {
-		if _, err := json.Marshal(message); err != nil {
-			return fmt.Errorf("采集消息不能安全持久化：%w", err)
-		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -301,6 +296,118 @@ func (p *Outbox) signal() {
 func (p *Outbox) Changes() <-chan struct{} { return p.changed }
 func (p *Outbox) Done() <-chan struct{}    { return p.done }
 
+// WriteBatch persists multiple collector messages in a single SQLite transaction,
+// cutting per-tick transaction overhead from O(N) to O(1).
+func (p *Outbox) WriteBatch(ctx context.Context, messages []pipeline.Message) error {
+	if len(messages) == 0 {
+		return nil
+	}
+	if len(messages) == 1 {
+		return p.Write(ctx, messages[0])
+	}
+	for _, message := range messages {
+		if err := message.Validate(); err != nil {
+			return err
+		}
+		if message.CollectorID != p.options.CollectorID || message.Kind == pipeline.KindDataGap {
+			return fmt.Errorf("缓存消息身份不符，或调用方试图自行分配缺口")
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return fmt.Errorf("离线缓存已关闭：%w", io.ErrClosedPipe)
+	}
+	if err := p.pruneAge(ctx); err != nil {
+		return err
+	}
+	for attempts := 0; attempts < 4; attempts++ {
+		state, err := cacheState(ctx, p.db)
+		if err != nil {
+			return err
+		}
+		if uint64(len(messages)) > pipeline.MaxSequence-state.Allocated {
+			return fmt.Errorf("离线缓存序号已耗尽")
+		}
+		encoded := make([][]byte, len(messages))
+		var total int64
+		for i, message := range messages {
+			message.Seq = state.Allocated + uint64(i) + 1
+			record, err := Encode(message)
+			if err != nil {
+				return err
+			}
+			data, err := proto.Marshal(record)
+			if err != nil {
+				return fmt.Errorf("编码离线记录失败：%w", err)
+			}
+			if len(data)+32 > MaxMessageSize {
+				return fmt.Errorf("离线记录超过 4 MiB 发送上限")
+			}
+			encoded[i] = data
+			total += int64(len(data))
+		}
+		err = p.insertBatch(ctx, state.Allocated, encoded, total)
+		if err == nil {
+			now := p.options.Now()
+			for _, data := range encoded {
+				p.writes.record(now, int64(len(data))+cacheRecordOverhead)
+			}
+			p.saveRateSnapshot(ctx)
+			p.signal()
+			return nil
+		}
+		var sqliteError *sqlite.Error
+		if !errors.As(err, &sqliteError) || sqliteError.Code()&255 != 13 {
+			return err
+		}
+		var pages, free int64
+		if queryErr := p.db.QueryRowContext(ctx, `PRAGMA page_count`).Scan(&pages); queryErr != nil {
+			return fmt.Errorf("读取缓存容量失败：%w", queryErr)
+		}
+		if queryErr := p.db.QueryRowContext(ctx, `PRAGMA freelist_count`).Scan(&free); queryErr != nil {
+			return fmt.Errorf("读取缓存空闲页失败：%w", queryErr)
+		}
+		needed := (total+4079)/4080 + int64(len(encoded)) + 8
+		if p.maxPages-(pages-free) >= needed {
+			return fmt.Errorf("缓存写入磁盘失败，请检查磁盘可用空间：%w", err)
+		}
+		if err := p.freeCapacity(ctx, needed); err != nil {
+			return err
+		}
+	}
+	return fmt.Errorf("缓存容量整理后仍无法写入，请检查磁盘状态")
+}
+
+func (p *Outbox) insertBatch(ctx context.Context, allocated uint64, encoded [][]byte, total int64) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始缓存事务失败：%w", err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO outbox_records(seq,queued_at,payload,size) VALUES(?,?,?,?)`)
+	if err != nil {
+		return fmt.Errorf("准备写入未确认消息失败：%w", err)
+	}
+	defer stmt.Close()
+	queuedAt := p.options.Now().UnixMilli()
+	for i, data := range encoded {
+		if _, err := stmt.ExecContext(ctx, allocated+uint64(i)+1, queuedAt, data, len(data)); err != nil {
+			return fmt.Errorf("写入未确认消息失败：%w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE outbox_meta SET allocated=?,bytes=bytes+? WHERE singleton=1`, allocated+uint64(len(encoded)), total); err != nil {
+		return fmt.Errorf("保存缓存连续序号失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交离线消息失败：%w", err)
+	}
+	if p.minQueuedValid && queuedAt < p.minQueuedAt {
+		p.minQueuedAt = queuedAt
+	}
+	return nil
+}
+
 func (p *Outbox) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -309,5 +416,6 @@ func (p *Outbox) Close() error {
 	}
 	p.closed = true
 	close(p.done)
+	_, _ = p.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return errors.Join(p.db.Close(), p.lease.Close())
 }

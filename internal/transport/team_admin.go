@@ -16,11 +16,13 @@ func (r *Receiver) SetTeamAdmin(handler func(context.Context, *lgmonv1.TeamAdmin
 	r.teamAdmin = handler
 }
 
+var teamAdminOpPattern = regexp.MustCompile(`^[a-z_]{1,80}$`)
+
 func (s *PairService) TeamAdmin(request *lgmonv1.TeamAdminRequest, stream grpc.ServerStreamingServer[lgmonv1.TeamAdminResponse]) error {
 	if err := s.admin(stream.Context()); err != nil {
 		return err
 	}
-	if request == nil || !regexp.MustCompile(`^[a-z_]{1,80}$`).MatchString(request.Operation) || len(request.Params) > 8 || len(request.BodyJson) > 1024*1024 {
+	if request == nil || !teamAdminOpPattern.MatchString(request.Operation) || len(request.Params) > 8 || len(request.BodyJson) > 1024*1024 {
 		return status.Error(codes.InvalidArgument, "团队管理请求格式无效")
 	}
 	parameterBytes := 0

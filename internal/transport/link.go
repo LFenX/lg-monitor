@@ -86,8 +86,10 @@ type Receiver struct {
 	cacheStates  map[string]*pipeline.CacheUsage
 }
 
+var collectorIDPattern = regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`)
+
 func NewReceiver(register func(context.Context, Hello) error, authorize ...func(context.Context, Hello) error) *Receiver {
-	receiver := &Receiver{queue: pipeline.NewBatchChannel(1), register: register, active: make(map[string]*linkSession), pending: make(map[receiptKey]*commitReceipt), now: time.Now, clocks: map[string]*clockEstimate{}, configStates: map[string]CollectorConfigState{}, capabilities: map[string][]string{}, cacheStates: map[string]*pipeline.CacheUsage{}}
+	receiver := &Receiver{queue: pipeline.NewBatchChannel(16), register: register, active: make(map[string]*linkSession), pending: make(map[receiptKey]*commitReceipt), now: time.Now, clocks: map[string]*clockEstimate{}, configStates: map[string]CollectorConfigState{}, capabilities: map[string][]string{}, cacheStates: map[string]*pipeline.CacheUsage{}}
 	if len(authorize) > 0 {
 		receiver.authorize = authorize[0]
 	}
@@ -100,6 +102,10 @@ func (r *Receiver) Revoke(id string) {
 	if session := r.active[id]; session != nil {
 		session.cancel()
 	}
+	delete(r.configStates, id)
+	delete(r.clocks, id)
+	delete(r.capabilities, id)
+	delete(r.cacheStates, id)
 }
 
 func NewServer(receiver *Receiver, options ...grpc.ServerOption) *grpc.Server {
@@ -148,27 +154,37 @@ func (r *Receiver) Close() error {
 
 func (r *Receiver) Acknowledge(message pipeline.Message, err error) {
 	r.mu.Lock()
-	completion, exists := r.pending[receiptKey{message.CollectorID, message.Seq}]
-	if exists {
-		delete(r.pending, receiptKey{message.CollectorID, message.Seq})
-		completion.remaining--
-		if err != nil || completion.remaining == 0 {
-			for _, key := range completion.keys {
-				delete(r.pending, key)
-			}
-			completion.session.pending--
-			if !completion.session.connected && completion.session.pending == 0 {
-				delete(r.active, message.CollectorID)
-			}
-			completion.done <- err
-		}
-	}
+	r.acknowledgeLocked(message, err)
 	r.mu.Unlock()
 }
 
 func (r *Receiver) AcknowledgeBatch(messages []pipeline.Message, err error) {
+	if len(messages) == 0 {
+		return
+	}
+	r.mu.Lock()
 	for _, message := range messages {
-		r.Acknowledge(message, err)
+		r.acknowledgeLocked(message, err)
+	}
+	r.mu.Unlock()
+}
+
+func (r *Receiver) acknowledgeLocked(message pipeline.Message, err error) {
+	completion, exists := r.pending[receiptKey{message.CollectorID, message.Seq}]
+	if !exists {
+		return
+	}
+	delete(r.pending, receiptKey{message.CollectorID, message.Seq})
+	completion.remaining--
+	if err != nil || completion.remaining == 0 {
+		for _, key := range completion.keys {
+			delete(r.pending, key)
+		}
+		completion.session.pending--
+		if !completion.session.connected && completion.session.pending == 0 {
+			delete(r.active, message.CollectorID)
+		}
+		completion.done <- err
 	}
 }
 
@@ -186,7 +202,7 @@ func (r *Receiver) Connect(stream grpc.BidiStreamingServer[lgmonv1.CollectorMess
 		return err
 	}
 	hello := first.GetHello()
-	if hello == nil || !regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`).MatchString(hello.CollectorId) || len(hello.Hostname) > 255 || len(hello.Version) > 128 || hello.LastAckedSeq > pipeline.MaxSequence || hello.CurrentTime < 0 {
+	if hello == nil || !collectorIDPattern.MatchString(hello.CollectorId) || len(hello.Hostname) > 255 || len(hello.Version) > 128 || hello.LastAckedSeq > pipeline.MaxSequence || hello.CurrentTime < 0 {
 		return status.Error(codes.InvalidArgument, "首条消息必须为有效的 Hello")
 	}
 	identity := Hello{CollectorID: hello.CollectorId, Hostname: hello.Hostname, Version: hello.Version, LastAckedSeq: hello.LastAckedSeq, Capabilities: slices.Clone(hello.Capabilities)}
@@ -693,12 +709,52 @@ func (w *Writer) WriteBatch(ctx context.Context, messages []pipeline.Message) er
 		next = message.Seq + 1
 	}
 	envelope := &lgmonv1.CollectorMessage{Body: &lgmonv1.CollectorMessage_Batch{Batch: batch}}
-	if proto.Size(envelope) > MaxMessageSize {
+	encodedSize := proto.Size(envelope)
+	if encodedSize > MaxMessageSize {
 		return fmt.Errorf("采集消息超过 4 MiB 上限")
 	}
-	if len(messages) > 1 && proto.Size(envelope) > MaxBatchBytes {
+	if len(messages) > 1 && encodedSize > MaxBatchBytes {
 		return fmt.Errorf("采集批次超过 1 MiB 上限")
 	}
+	return w.sendBatchLocked(ctx, envelope, next)
+}
+
+// WriteProtoBatch sends already-encoded protobuf Records directly without re-decoding and re-encoding.
+func (w *Writer) WriteProtoBatch(ctx context.Context, records []*lgmonv1.Record) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return fmt.Errorf("采集连接已经关闭：%w", io.ErrClosedPipe)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("发送采集记录已取消：%w", err)
+	}
+	if len(records) == 0 || len(records) > MaxBatchRecords {
+		return fmt.Errorf("采集批次须包含 1～256 条记录")
+	}
+	next := w.next
+	for _, record := range records {
+		if record == nil {
+			return fmt.Errorf("采集记录不能为空")
+		}
+		gap := record.GetDataGap()
+		if record.Seq != next && !(gap != nil && gap.FromSeq == next && record.Seq >= next) {
+			return fmt.Errorf("采集身份不符或序号不连续")
+		}
+		next = record.Seq + 1
+	}
+	envelope := &lgmonv1.CollectorMessage{Body: &lgmonv1.CollectorMessage_Batch{Batch: &lgmonv1.Batch{Records: records}}}
+	encodedSize := proto.Size(envelope)
+	if encodedSize > MaxMessageSize {
+		return fmt.Errorf("采集消息超过 4 MiB 上限")
+	}
+	if len(records) > 1 && encodedSize > MaxBatchBytes {
+		return fmt.Errorf("采集批次超过 1 MiB 上限")
+	}
+	return w.sendBatchLocked(ctx, envelope, next)
+}
+
+func (w *Writer) sendBatchLocked(ctx context.Context, envelope *lgmonv1.CollectorMessage, next uint64) error {
 	stopCancellation := context.AfterFunc(ctx, w.cancel)
 	defer stopCancellation()
 	if err := w.send(envelope); err != nil {

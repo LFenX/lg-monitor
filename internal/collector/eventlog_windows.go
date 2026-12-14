@@ -262,16 +262,49 @@ func renderWindowsEvent(handle, flags uintptr) (string, error) {
 	return windows.UTF16ToString(buffer), nil
 }
 
+var (
+	pubMetaMu    sync.Mutex
+	pubMetaCache = map[string]uintptr{}
+)
+
 func formatWindowsEvent(provider string, event uintptr) string {
-	wide, err := windows.UTF16PtrFromString(provider)
-	if err != nil {
+	if provider == "" {
 		return ""
 	}
-	metadata, _, _ := eventPublisherOpen.Call(0, uintptr(unsafe.Pointer(wide)), 0, 0, 0)
+	pubMetaMu.Lock()
+	metadata, cached := pubMetaCache[provider]
+	pubMetaMu.Unlock()
+	if !cached {
+		wide, err := windows.UTF16PtrFromString(provider)
+		if err != nil {
+			return ""
+		}
+		opened, _, _ := eventPublisherOpen.Call(0, uintptr(unsafe.Pointer(wide)), 0, 0, 0)
+		pubMetaMu.Lock()
+		if existing, exists := pubMetaCache[provider]; exists {
+			if opened != 0 {
+				eventClose.Call(opened)
+			}
+			metadata = existing
+		} else {
+			if len(pubMetaCache) >= 64 {
+				// Evict oldest handles if provider cardinality grows unusually large.
+				for k, h := range pubMetaCache {
+					if h != 0 {
+						eventClose.Call(h)
+					}
+					delete(pubMetaCache, k)
+					break
+				}
+			}
+			pubMetaCache[provider] = opened
+			metadata = opened
+		}
+		pubMetaMu.Unlock()
+	}
 	if metadata == 0 {
 		return ""
 	}
-	defer eventClose.Call(metadata)
 	var used uint32
 	ok, _, err := eventMessageFormat.Call(metadata, event, 0, 0, 0, 1, 0, 0, uintptr(unsafe.Pointer(&used)))
 	if ok == 0 && !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) || used == 0 || used > 512*1024 {

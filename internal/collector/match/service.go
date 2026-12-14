@@ -15,6 +15,14 @@ func (m *Matcher) MatchWithServices(processes []collector.Process, ports []colle
 	for _, service := range services {
 		known[strings.ToLower(service.Name)] = service
 	}
+	byPID := make(map[int32][]collector.Process, len(processes))
+	for _, process := range processes {
+		byPID[process.PID] = append(byPID[process.PID], process)
+	}
+	portsByPID := make(map[int32][]collector.Port, len(ports))
+	for _, port := range ports {
+		portsByPID[port.PID] = append(portsByPID[port.PID], port)
+	}
 	for i, rule := range m.conditions {
 		if rule.service == "" {
 			continue
@@ -23,7 +31,13 @@ func (m *Matcher) MatchWithServices(processes []collector.Process, ports []colle
 		if !exists {
 			service = collector.Service{Name: rule.service, State: collector.ServiceMissing}
 		}
-		results[i] = serviceResult(rule, service, processes, ports)
+		var svcProcs []collector.Process
+		var svcPorts []collector.Port
+		if service.PID > 0 {
+			svcProcs = byPID[service.PID]
+			svcPorts = portsByPID[service.PID]
+		}
+		results[i] = serviceResult(rule, service, svcProcs, svcPorts)
 	}
 	return results
 }

@@ -57,11 +57,18 @@ func NewTeamID(prefix string, random io.Reader) (string, error) {
 	return prefix + "-" + hex.EncodeToString(value[:]), nil
 }
 
+var (
+	teamIDPattern          = regexp.MustCompile(`^team-[a-z0-9-]{1,120}$`)
+	teamFingerprintPattern = regexp.MustCompile(`^[A-Fa-f0-9]{16}$`)
+	teamInviteCodePattern  = regexp.MustCompile(`^team-[a-z0-9-]{1,120}\.[A-HJ-NP-Z2-9-]{12,18}$`)
+	memberCNPattern        = regexp.MustCompile(`^member-[a-f0-9]{32}$`)
+)
+
 func NewTeamInvitation(address, fingerprint, team string, random io.Reader) (string, string, error) {
 	if err := ValidateTeamAddress(address); err != nil {
 		return "", "", err
 	}
-	if !regexp.MustCompile(`^team-[a-z0-9-]{1,120}$`).MatchString(team) || len(fingerprint) != 64 {
+	if !teamIDPattern.MatchString(team) || len(fingerprint) != 64 {
 		return "", "", fmt.Errorf("团队身份或 CA 指纹无效")
 	}
 	if random == nil {
@@ -100,7 +107,7 @@ func ParseTeamInvitation(text string) (TeamInvitation, error) {
 	if err := ValidateTeamAddress(value.Address); err != nil {
 		return value, err
 	}
-	if !regexp.MustCompile(`^[A-Fa-f0-9]{16}$`).MatchString(value.Fingerprint) || !regexp.MustCompile(`^team-[a-z0-9-]{1,120}\.[A-HJ-NP-Z2-9-]{12,18}$`).MatchString(value.Code) {
+	if !teamFingerprintPattern.MatchString(value.Fingerprint) || !teamInviteCodePattern.MatchString(value.Code) {
 		return value, fmt.Errorf("团队邀请的指纹或邀请码格式无效")
 	}
 	return value, nil
@@ -202,6 +209,10 @@ type pooledTransport struct {
 }
 
 func teamTransport(configuration *tls.Config) *http.Transport {
+	if configuration == nil || configuration.InsecureSkipVerify {
+		// One-shot pairing/authority probes should never pollute the shared transport pool.
+		return &http.Transport{TLSClientConfig: configuration, Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
+	}
 	teamPool.Lock()
 	defer teamPool.Unlock()
 	at := time.Now()
@@ -213,6 +224,20 @@ func teamTransport(configuration *tls.Config) *http.Transport {
 	}
 	item := teamPool.items[configuration]
 	if item == nil {
+		// Cap pool entries to prevent unbounded growth across ephemeral TLS configs.
+		if len(teamPool.items) >= 32 {
+			var oldestKey *tls.Config
+			var oldestTime time.Time
+			for k, v := range teamPool.items {
+				if oldestKey == nil || v.used.Before(oldestTime) {
+					oldestKey, oldestTime = k, v.used
+				}
+			}
+			if oldestKey != nil {
+				teamPool.items[oldestKey].transport.CloseIdleConnections()
+				delete(teamPool.items, oldestKey)
+			}
+		}
 		item = &pooledTransport{transport: &http.Transport{TLSClientConfig: configuration, Proxy: nil, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 2, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}}
 		teamPool.items[configuration] = item
 	}
@@ -246,7 +271,7 @@ func (a *Authority) SignTeamCSR(der []byte) (string, []byte, error) {
 		return "", nil, fmt.Errorf("成员证书申请过大")
 	}
 	csr, err := x509.ParseCertificateRequest(der)
-	if err != nil || !regexp.MustCompile(`^member-[a-f0-9]{32}$`).MatchString(csr.Subject.CommonName) {
+	if err != nil || !memberCNPattern.MatchString(csr.Subject.CommonName) {
 		return "", nil, fmt.Errorf("成员证书身份无效")
 	}
 	return a.SignCSR(der)
@@ -312,7 +337,7 @@ func LoadTeamTLS(ctx context.Context, keys KeyStore, caPEM, certificatePEM []byt
 	if err != nil {
 		return nil, err
 	}
-	if !regexp.MustCompile(`^member-[a-f0-9]{32}$`).MatchString(identity.Leaf.Subject.CommonName) {
+	if !memberCNPattern.MatchString(identity.Leaf.Subject.CommonName) {
 		return nil, fmt.Errorf("本机证书不是团队成员身份")
 	}
 	roots := x509.NewCertPool()

@@ -130,7 +130,7 @@ var interpreters = map[string]bool{
 // programDetail is the script or module an interpreter was started with: "35-sync-mailbox-read-model.ts",
 // "app.serve", "server.py". It is empty for any other program.
 func programDetail(name, cmdline string) string {
-	key := strings.ToLower(strings.TrimSuffix(strings.ToLower(name), ".exe"))
+	key := strings.TrimSuffix(strings.ToLower(name), ".exe")
 	if !interpreters[key] && !strings.HasPrefix(key, "python3.") {
 		return ""
 	}
@@ -171,11 +171,14 @@ func launcherScript(path string) bool {
 }
 
 func firstField(value string) string {
-	fields := strings.Fields(value)
-	if len(fields) == 0 {
+	value = strings.TrimLeft(value, " \t\r\n")
+	if value == "" {
 		return ""
 	}
-	return strings.Trim(fields[0], "\"'")
+	if i := strings.IndexAny(value, " \t\r\n"); i >= 0 {
+		value = value[:i]
+	}
+	return strings.Trim(value, "\"'")
 }
 
 func baseName(path string) string {
@@ -260,14 +263,21 @@ func (d *DockerCLI) Containers(ctx context.Context) ([]ContainerUsage, error) {
 		return nil, err
 	}
 	parsed, err := ParseDockerStats(out)
-	if err == nil {
+	if err != nil {
 		d.mu.Lock()
-		d.failures = 0
-		d.retryAt = time.Time{}
-		d.lastError = nil
+		d.failures++
+		backoff := min(time.Minute<<min(d.failures-1, 4), 10*time.Minute)
+		d.retryAt = d.nowTime().Add(backoff)
+		d.lastError = err
 		d.mu.Unlock()
+		return nil, err
 	}
-	return parsed, err
+	d.mu.Lock()
+	d.failures = 0
+	d.retryAt = time.Time{}
+	d.lastError = nil
+	d.mu.Unlock()
+	return parsed, nil
 }
 
 func runDockerStats(ctx context.Context, path string) ([]byte, error) {
@@ -343,6 +353,11 @@ func percentValue(text string) float64 {
 	return value
 }
 
+var dockerSizeUnits = map[string]float64{
+	"": 1, "b": 1, "kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30, "tib": 1 << 40,
+	"kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12,
+}
+
 // parseSize reads docker's sizes, binary (KiB, MiB) and decimal (kB, MB) alike.
 func parseSize(text string) uint64 {
 	text = strings.TrimSpace(text)
@@ -354,8 +369,7 @@ func parseSize(text string) uint64 {
 	if err != nil || !finite(value) || value < 0 {
 		return 0
 	}
-	units := map[string]float64{"": 1, "b": 1, "kib": 1 << 10, "mib": 1 << 20, "gib": 1 << 30, "tib": 1 << 40, "kb": 1e3, "mb": 1e6, "gb": 1e9, "tb": 1e12}
-	scale, ok := units[strings.ToLower(strings.TrimSpace(text[end:]))]
+	scale, ok := dockerSizeUnits[strings.ToLower(strings.TrimSpace(text[end:]))]
 	if !ok {
 		return 0
 	}

@@ -71,9 +71,20 @@ func (s InventorySnapshot) Validate() error {
 			return fmt.Errorf("计划任务状态无效或包含非白名单指纹")
 		}
 	}
-	data, err := json.Marshal(s)
-	if err != nil || len(data) > MaxInventoryBytes {
+	// Estimate serialized JSON size in O(N) without allocating 100-300 KiB per Validate call.
+	// Only fall back to exact json.Marshal near the 768 KiB boundary.
+	est := 96 + len(s.Kind) + len(s.Scope) + len(s.Epoch) + len(s.ErrorCode)
+	for _, e := range s.Entries {
+		est += 120 + len(e.ID) + len(e.Name) + len(e.Fingerprint) + len(e.State)
+	}
+	if est > MaxInventoryBytes*2 {
 		return fmt.Errorf("清单快照超过 768 KiB 或无法编码")
+	}
+	if est > MaxInventoryBytes*3/4 {
+		data, err := json.Marshal(s)
+		if err != nil || len(data) > MaxInventoryBytes {
+			return fmt.Errorf("清单快照超过 768 KiB 或无法编码")
+		}
 	}
 	return nil
 }
@@ -136,6 +147,8 @@ func (s *inventorySource) Snapshot(ctx context.Context) ([]InventorySnapshot, er
 		}
 		if !current[scope] {
 			snapshot.ErrorCode = "source_unavailable"
+			// Evict vanished scopes (e.g. logged-out user SIDs) after reporting source_unavailable once.
+			delete(s.seen, scope)
 		} else {
 			s.seen[scope] = true
 			entries, err := s.backend.Read(ctx, scope)
@@ -146,7 +159,7 @@ func (s *inventorySource) Snapshot(ctx context.Context) ([]InventorySnapshot, er
 				}
 			} else {
 				snapshot.Entries = entries
-				slices.SortFunc(snapshot.Entries, func(a, b InventoryEntry) int { return strings.Compare(strings.ToLower(a.ID), strings.ToLower(b.ID)) })
+				slices.SortFunc(snapshot.Entries, func(a, b InventoryEntry) int { return strings.Compare(a.ID, b.ID) })
 				if err := snapshot.Validate(); err != nil {
 					snapshot.Entries, snapshot.ErrorCode = []InventoryEntry{}, "limit_exceeded"
 				}

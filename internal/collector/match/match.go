@@ -27,13 +27,15 @@ type Result struct {
 }
 
 type condition struct {
-	id      string
-	process string
-	cmdline *regexp.Regexp
-	port    int
-	service string
-	exeDir  string
-	workDir string
+	id              string
+	process         string
+	processLower    string
+	processExeLower string
+	cmdline         *regexp.Regexp
+	port            int
+	service         string
+	exeDir          string
+	workDir         string
 }
 
 type Matcher struct{ conditions []condition }
@@ -47,6 +49,12 @@ func New(targets []config.Target) (*Matcher, error) {
 		}
 		seen[target.ID] = true
 		rule := condition{id: target.ID, process: target.Match.Process, service: target.Match.Service}
+		if rule.process != "" {
+			rule.processLower = strings.ToLower(rule.process)
+			if path.Ext(rule.processLower) == "" {
+				rule.processExeLower = rule.processLower + ".exe"
+			}
+		}
 		for _, directory := range []struct {
 			value  string
 			output *string
@@ -85,19 +93,36 @@ func New(targets []config.Target) (*Matcher, error) {
 
 func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) []Result {
 	knownPIDs := make(map[int32]bool, len(processes))
-	for _, process := range processes {
-		knownPIDs[process.PID] = true
+	byName := make(map[string][]int, len(processes))
+	for i := range processes {
+		knownPIDs[processes[i].PID] = true
+		lower := strings.ToLower(processes[i].Name)
+		byName[lower] = append(byName[lower], i)
 	}
-	owned := make(map[int32][]collector.Port)
+	owned := make(map[int32][]collector.Port, len(ports))
+	byPort := make(map[uint32][]collector.Port, len(ports))
 	for _, port := range ports {
 		owned[port.PID] = append(owned[port.PID], port)
+		byPort[port.Port] = append(byPort[port.Port], port)
 	}
 	results := make([]Result, 0, len(m.conditions))
 	for _, rule := range m.conditions {
+		hasProcess := rule.hasProcess()
 		result := Result{TargetID: rule.id, State: collector.StateDown, Processes: []collector.Process{}, Ports: []collector.Port{}, Reason: "没有找到匹配的进程"}
-		result.Process, result.Port = componentFacts(rule, processes, ports, owned)
+		if hasProcess {
+			result.Process = collector.ProcessMissing
+		}
+		if rule.port != 0 {
+			result.Port = collector.PortClosed
+		}
 		if rule.service != "" {
 			result.State = collector.StateUnknown
+			if hasProcess {
+				result.Process = collector.ProcessUnknown
+			}
+			if rule.port != 0 {
+				result.Port = collector.PortUnknown
+			}
 			result.Service, result.ServiceName = collector.ServiceUnknown, rule.service
 			result.Reason = "服务状态不可读取，请检查采集器的服务查询权限"
 			results = append(results, result)
@@ -105,11 +130,8 @@ func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) [
 		}
 		best := -1
 		unknownReason := ""
-		for _, process := range processes {
+		evalCandidate := func(process collector.Process) {
 			score := 0
-			if rule.process != "" && !matchesProcessName(rule.process, process.Name) {
-				continue
-			}
 			if rule.process != "" {
 				score++
 			}
@@ -122,7 +144,7 @@ func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) [
 					}
 					best = score
 				}
-				continue
+				return
 			}
 			if rule.cmdline != nil && !cmdlineUnknown {
 				score++
@@ -132,12 +154,29 @@ func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) [
 				if score >= best {
 					result.Reason, best = "进程目录不匹配", score
 				}
-				continue
+				return
 			}
-			matchedPorts := make([]collector.Port, 0)
+			unknown := cmdlineUnknown || directoryUnknown != ""
+			if hasProcess {
+				if unknown {
+					if result.Process != collector.ProcessFound {
+						result.Process = collector.ProcessUnknown
+					}
+				} else {
+					result.Process = collector.ProcessFound
+				}
+			}
+			var matchedPorts []collector.Port
 			for _, port := range owned[process.PID] {
 				if rule.port == 0 || port.Port == uint32(rule.port) {
 					matchedPorts = append(matchedPorts, port)
+				}
+			}
+			if rule.port != 0 && len(matchedPorts) > 0 {
+				if !unknown {
+					result.Port = collector.PortListening
+				} else if result.Port != collector.PortListening {
+					result.Port = collector.PortUnknown
 				}
 			}
 			if rule.port != 0 && len(matchedPorts) == 0 {
@@ -149,24 +188,58 @@ func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) [
 					result.Reason = fmt.Sprintf("%s没有在监听 %d", prefix, rule.port)
 					best = score
 				}
-				continue
+				return
 			}
 			if cmdlineUnknown {
 				unknownReason = fmt.Sprintf("进程 %s（PID %d）的命令行读取不到（权限不足）：请以管理员身份运行，或者去掉 cmdline 条件", process.Name, process.PID)
-				continue
+				return
 			}
 			if directoryUnknown != "" {
 				unknownReason = fmt.Sprintf("进程 %s（PID %d）的 %s 条件读取不到：请以服务身份运行采集器，或者去掉该条件", process.Name, process.PID, directoryUnknown)
-				continue
+				return
 			}
 			result.Processes = append(result.Processes, process)
 			result.Ports = append(result.Ports, matchedPorts...)
 		}
+		if rule.process != "" {
+			for _, idx := range byName[rule.processLower] {
+				evalCandidate(processes[idx])
+			}
+			if rule.processExeLower != "" {
+				for _, idx := range byName[rule.processExeLower] {
+					evalCandidate(processes[idx])
+				}
+			}
+		} else if !hasProcess && rule.port != 0 {
+			// Port-only rule: inspect only listeners on this exact port.
+			listeners := byPort[uint32(rule.port)]
+			if len(listeners) > 0 {
+				result.Port = collector.PortListening
+			}
+			seenPID := make(map[int32]bool, len(listeners))
+			for _, listener := range listeners {
+				if !knownPIDs[listener.PID] || seenPID[listener.PID] {
+					continue
+				}
+				seenPID[listener.PID] = true
+			}
+			if len(seenPID) > 0 {
+				for _, process := range processes {
+					if seenPID[process.PID] {
+						evalCandidate(process)
+					}
+				}
+			}
+		} else {
+			for _, process := range processes {
+				evalCandidate(process)
+			}
+		}
 		var unavailablePIDs []int32
-		if !rule.hasProcess() && rule.port != 0 {
+		if !hasProcess && rule.port != 0 {
 			seen := make(map[int32]bool)
-			for _, listener := range ports {
-				if listener.Port != uint32(rule.port) || knownPIDs[listener.PID] {
+			for _, listener := range byPort[uint32(rule.port)] {
+				if knownPIDs[listener.PID] {
 					continue
 				}
 				result.Ports = append(result.Ports, listener)
@@ -215,64 +288,4 @@ func (m *Matcher) Match(processes []collector.Process, ports []collector.Port) [
 
 func matchesProcessName(pattern, name string) bool {
 	return strings.EqualFold(pattern, name) || (path.Ext(pattern) == "" && strings.EqualFold(pattern+".exe", name))
-}
-
-func componentFacts(rule condition, processes []collector.Process, ports []collector.Port, owned map[int32][]collector.Port) (process, port string) {
-	hasProcess := rule.hasProcess()
-	if hasProcess {
-		process = collector.ProcessMissing
-	}
-	if rule.port != 0 {
-		port = collector.PortClosed
-	}
-	if rule.service != "" {
-		if hasProcess {
-			process = collector.ProcessUnknown
-		}
-		if rule.port != 0 {
-			port = collector.PortUnknown
-		}
-		return process, port
-	}
-	if !hasProcess {
-		for _, listener := range ports {
-			if rule.port != 0 && listener.Port == uint32(rule.port) {
-				port = collector.PortListening
-				break
-			}
-		}
-		return process, port
-	}
-	for _, candidate := range processes {
-		if rule.process != "" && !matchesProcessName(rule.process, candidate.Name) {
-			continue
-		}
-		unknown := rule.cmdline != nil && candidate.CmdlineUnavailable
-		if rule.cmdline != nil && !unknown && !rule.cmdline.MatchString(candidate.Cmdline) {
-			continue
-		}
-		directoryMatches, directoryUnknown := matchingDirectories(rule, candidate)
-		if !directoryMatches {
-			continue
-		}
-		unknown = unknown || directoryUnknown != ""
-		if unknown {
-			if process != collector.ProcessFound {
-				process = collector.ProcessUnknown
-			}
-		} else {
-			process = collector.ProcessFound
-		}
-		for _, listener := range owned[candidate.PID] {
-			if rule.port == 0 || listener.Port != uint32(rule.port) {
-				continue
-			}
-			if !unknown {
-				port = collector.PortListening
-			} else if port != collector.PortListening {
-				port = collector.PortUnknown
-			}
-		}
-	}
-	return process, port
 }

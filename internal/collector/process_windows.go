@@ -37,7 +37,20 @@ func (s *nativeProcesses) Processes(ctx context.Context) ([]processEntry, error)
 		}
 		err := windows.NtQuerySystemInformation(windows.SystemProcessInformation, unsafe.Pointer(&buffer[0]), uint32(len(buffer)*8), &length)
 		if err == nil {
-			s.buffer = buffer
+			// Shrink oversized buffer after sustained low usage so transient process spikes do not hold 64 MiB forever.
+			if len(buffer)*8 > 4<<20 && uint64(length)*4 < uint64(len(buffer))*8 {
+				s.shrinkCandidates++
+				if s.shrinkCandidates >= 10 {
+					targetBytes := max(uint32(1<<20), length*2)
+					s.buffer = make([]uint64, (targetBytes+7)/8)
+					s.shrinkCandidates = 0
+				} else {
+					s.buffer = buffer
+				}
+			} else {
+				s.shrinkCandidates = 0
+				s.buffer = buffer
+			}
 			break
 		}
 		if !errors.Is(err, windows.STATUS_INFO_LENGTH_MISMATCH) {
@@ -83,6 +96,7 @@ func (p *nativeProcess) CreateTimeWithContext(context.Context) (int64, error) {
 func (p *nativeProcess) TimesWithContext(context.Context) (*cpu.TimesStat, error) {
 	return &p.times, nil
 }
+func (p *nativeProcess) RSS() uint64 { return p.row.RSS }
 func (p *nativeProcess) MemoryInfoWithContext(context.Context) (*gprocess.MemoryInfoStat, error) {
 	return &gprocess.MemoryInfoStat{RSS: p.row.RSS}, nil
 }
@@ -116,8 +130,15 @@ func (p *nativeProcess) ExeWithContext(ctx context.Context) (string, error) {
 		return "", err
 	}
 	defer windows.CloseHandle(handle)
+	var stackBuf [512]uint16
+	size := uint32(len(stackBuf))
+	if err := windows.QueryFullProcessImageName(handle, 0, &stackBuf[0], &size); err == nil {
+		return windows.UTF16ToString(stackBuf[:size]), nil
+	} else if !errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) {
+		return "", err
+	}
 	buffer := make([]uint16, 32768)
-	size := uint32(len(buffer))
+	size = uint32(len(buffer))
 	if err := windows.QueryFullProcessImageName(handle, 0, &buffer[0], &size); err != nil {
 		return "", err
 	}

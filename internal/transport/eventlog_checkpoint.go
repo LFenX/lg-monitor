@@ -31,13 +31,6 @@ func (p *Outbox) EventLogCheckpointState(ctx context.Context, channel string) (p
 	if p.closed {
 		return checkpoint, false, fmt.Errorf("离线缓存已关闭：%w", io.ErrClosedPipe)
 	}
-	var exists int
-	if err := p.db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='eventlog_checkpoints'`).Scan(&exists); err != nil {
-		return checkpoint, false, fmt.Errorf("检查事件日志书签表失败：%w", err)
-	}
-	if exists == 0 {
-		return checkpoint, false, nil
-	}
 	var fences []byte
 	err := p.db.QueryRowContext(ctx, `SELECT bookmark,fences FROM eventlog_checkpoints WHERE channel=?`, channel).Scan(&checkpoint.Bookmark, &fences)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -64,9 +57,6 @@ func (p *Outbox) WriteEventLogCheckpoint(ctx context.Context, messages []pipelin
 		return fmt.Errorf("编码事件日志订阅边界失败：%w", err)
 	}
 	return p.writeWithState(ctx, "事件日志", messages, int64(len(checkpoint.Bookmark)+len(fences)), func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS eventlog_checkpoints(channel TEXT PRIMARY KEY,bookmark TEXT NOT NULL,fences BLOB NOT NULL)`); err != nil {
-			return fmt.Errorf("初始化事件日志书签表失败：%w", err)
-		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO eventlog_checkpoints(channel,bookmark,fences) VALUES(?,?,?) ON CONFLICT(channel) DO UPDATE SET bookmark=excluded.bookmark,fences=excluded.fences`, checkpoint.Channel, checkpoint.Bookmark, fences); err != nil {
 			return fmt.Errorf("保存事件日志书签失败：%w", err)
 		}
@@ -86,9 +76,6 @@ func (p *Outbox) writeWithState(ctx context.Context, label string, messages []pi
 		}
 		if message.CollectorID != p.options.CollectorID || message.Kind == pipeline.KindDataGap {
 			return fmt.Errorf("%s缓存消息身份不符或包含自行分配的缺口", label)
-		}
-		if _, err := json.Marshal(message); err != nil {
-			return fmt.Errorf("%s消息不能安全持久化：%w", label, err)
 		}
 	}
 	p.mu.Lock()
@@ -163,8 +150,9 @@ func (p *Outbox) insertWithState(ctx context.Context, label string, allocated ui
 		return fmt.Errorf("开始%s缓存事务失败：%w", label, err)
 	}
 	defer tx.Rollback()
+	queuedAt := p.options.Now().UnixMilli()
 	for index, record := range data {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_records(seq,queued_at,payload,size) VALUES(?,?,?,?)`, allocated+uint64(index)+1, p.options.Now().UnixMilli(), record, len(record)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO outbox_records(seq,queued_at,payload,size) VALUES(?,?,?,?)`, allocated+uint64(index)+1, queuedAt, record, len(record)); err != nil {
 			return fmt.Errorf("写入%s缓存记录失败：%w", label, err)
 		}
 	}
@@ -176,6 +164,9 @@ func (p *Outbox) insertWithState(ctx context.Context, label string, allocated ui
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("提交%s和读取位置失败：%w", label, err)
+	}
+	if len(data) > 0 && p.minQueuedValid && queuedAt < p.minQueuedAt {
+		p.minQueuedAt = queuedAt
 	}
 	return nil
 }
