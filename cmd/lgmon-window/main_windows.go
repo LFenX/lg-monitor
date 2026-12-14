@@ -121,8 +121,8 @@ func run(args []string, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updates := &updater{current: version, feed: updateFeed(), dir: updateDir(), client: updateClient()}
-	// Reclaim legacy unused WebView2 caches before Embed locks files, and prune user-session installers/temp files off-thread.
-	webwindow.PruneWebViewCache(opts.data)
+	// Prune user-session installers/temp files off-thread; WebView2 cache pruning runs after exit (gated
+	// to once per 24h) so cold start never blocks on recursive directory walks.
 	go func() {
 		if updates.dir != "" {
 			_, _ = update.PruneInstallers(updates.dir, "", version)
@@ -251,12 +251,12 @@ func run(args []string, stderr io.Writer) int {
 					window.ResizeTo(compactWidth, compactHeight)
 				case "desktop":
 					stateMu.Lock()
-					targetW, targetH := saved.Width, saved.Height
+					targetW, targetH, targetMax := saved.Width, saved.Height, saved.Maximized
 					wasCompact := compact
 					compact = false
 					stateMu.Unlock()
 					if wasCompact {
-						window.ResizeTo(targetW, targetH)
+						window.ResizeToWithMaximized(targetW, targetH, targetMax)
 					}
 				}
 				return
@@ -297,6 +297,7 @@ func run(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return fallback(start.String())
 	}
+	webwindow.PruneWebViewCacheIfStale(opts.data, 24*time.Hour)
 	return 0
 }
 

@@ -28,6 +28,7 @@ var (
 	kernel32 = windows.NewLazySystemDLL("kernel32.dll")
 
 	procRegisterClassExW              = user32.NewProc("RegisterClassExW")
+	procUnregisterClassW              = user32.NewProc("UnregisterClassW")
 	procCreateWindowExW               = user32.NewProc("CreateWindowExW")
 	procDefWindowProcW                = user32.NewProc("DefWindowProcW")
 	procGetMessageW                   = user32.NewProc("GetMessageW")
@@ -60,6 +61,7 @@ var (
 	procReleaseCapture                = user32.NewProc("ReleaseCapture")
 	procGetCursorPos                  = user32.NewProc("GetCursorPos")
 	procCreateIconIndirect            = user32.NewProc("CreateIconIndirect")
+	procDestroyIcon                   = user32.NewProc("DestroyIcon")
 	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
 	procCreateBitmap                  = gdi32.NewProc("CreateBitmap")
 	procCreateSolidBrush              = gdi32.NewProc("CreateSolidBrush")
@@ -75,6 +77,7 @@ const (
 	wmSize          = 0x0005
 	wmSetFocus      = 0x0007
 	wmClose         = 0x0010
+	wmEraseBkgnd    = 0x0014
 	wmGetMinMaxInfo = 0x0024
 	wmSetIcon       = 0x0080
 	wmNCCalcSize    = 0x0083
@@ -403,7 +406,7 @@ func (w *Window) startNCHit(hit uintptr) {
 		var pt point
 		procGetCursorPos.Call(uintptr(unsafe.Pointer(&pt)))
 		procReleaseCapture.Call()
-		procPostMessageW.Call(w.handle, wmNCLButtonDown, hit, packCursorLParam(pt.X, pt.Y))
+		procSendMessageW.Call(w.handle, wmNCLButtonDown, hit, packCursorLParam(pt.X, pt.Y))
 	})
 }
 
@@ -433,6 +436,11 @@ func (w *Window) SetTitle(title string) {
 
 // ResizeTo resizes the window to logical client pixels, un-maximizing first and clamping inside the active monitor.
 func (w *Window) ResizeTo(logicalWidth, logicalHeight int) {
+	w.ResizeToWithMaximized(logicalWidth, logicalHeight, false)
+}
+
+// ResizeToWithMaximized restores a window to logical client bounds and optionally re-maximizes it.
+func (w *Window) ResizeToWithMaximized(logicalWidth, logicalHeight int, maximized bool) {
 	if logicalWidth <= 0 || logicalHeight <= 0 {
 		return
 	}
@@ -446,6 +454,9 @@ func (w *Window) ResizeTo(logicalWidth, logicalHeight int) {
 		x := area.Left + (area.Right-area.Left-width)/2
 		y := area.Top + (area.Bottom-area.Top-height)/2
 		procSetWindowPos.Call(w.handle, 0, uintptr(x), uintptr(y), uintptr(width), uintptr(height), swpNoZOrder|swpShowWindow)
+		if maximized {
+			procShowWindow.Call(w.handle, swShowMaximized)
+		}
 		if w.view != nil {
 			w.view.Resize()
 		}
@@ -657,21 +668,23 @@ func Run(opts Options) error {
 				window.drain()
 			}
 			return 0
+		case wmEraseBkgnd:
+			if ready {
+				return 1
+			}
 		case wmGetMinMaxInfo:
 			if opts.MinWidth > 0 {
-				dpi, _, _ := procGetDpiForWindow.Call(handle)
-				if dpi == 0 {
-					dpi = 96
-				}
+				dpi := windowDPI(handle)
+				addW, addH := frameExtras(style, customChrome, dpi)
 				info := *(**minMaxInfo)(unsafe.Pointer(&lParam))
-				info.MinTrackSize = point{scaled(opts.MinWidth, uint32(dpi)), scaled(opts.MinHeight, uint32(dpi))}
+				info.MinTrackSize = point{scaled(opts.MinWidth, dpi) + addW, scaled(opts.MinHeight, dpi) + addH}
 			}
 			return 0
 		case wmDpiChanged:
-			// Windows suggests where the window should be at the new scale; take it as given.
+			// Windows suggests where the window should be at the new scale; include SWP_FRAMECHANGED so custom chrome updates cleanly.
 			suggested := *(**rect)(unsafe.Pointer(&lParam))
 			procSetWindowPos.Call(handle, 0, uintptr(suggested.Left), uintptr(suggested.Top),
-				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate)
+				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate|swpFrameChanged)
 			return 0
 		case wmClose:
 			if opts.OnClose != nil {
@@ -695,14 +708,24 @@ func Run(opts Options) error {
 		dpi = 96
 	}
 	bigIcon, smallIcon := createIcon(int(scaled(32, uint32(dpi)))), createIcon(int(scaled(16, uint32(dpi))))
+	if bigIcon != 0 {
+		defer procDestroyIcon.Call(bigIcon)
+	}
+	if smallIcon != 0 {
+		defer procDestroyIcon.Call(smallIcon)
+	}
 	cursor, _, _ := procLoadCursorW.Call(0, idcArrow)
 	brush, _, _ := procCreateSolidBrush.Call(colorRef(background))
+	if brush != 0 {
+		defer procDeleteObject.Call(brush)
+	}
 	name, _ := windows.UTF16PtrFromString(opts.ClassName)
 	class := windowClass{Procedure: procedure, Instance: instance, Icon: bigIcon, Cursor: cursor, Background: brush, ClassName: name, SmallIcon: smallIcon}
 	class.Size = uint32(unsafe.Sizeof(class))
 	if atom, _, err := procRegisterClassExW.Call(uintptr(unsafe.Pointer(&class))); atom == 0 {
 		return fmt.Errorf("注册 lgmon 窗口失败：%w", err)
 	}
+	defer procUnregisterClassW.Call(uintptr(unsafe.Pointer(name)), instance)
 
 	area := workAreaFor(0)
 	width, height := clampFrame(opts.Width, opts.Height, style, customChrome, uint32(dpi), area)
@@ -721,12 +744,6 @@ func Run(opts Options) error {
 	if customChrome {
 		applyCustomChromeFrame(handle)
 	}
-	showCmd := uintptr(swShow)
-	if opts.Maximized && opts.Resizable && !opts.Dialog {
-		showCmd = swShowMaximized
-	}
-	procShowWindow.Call(handle, showCmd)
-	procUpdateWindow.Call(handle)
 
 	view := edge.NewChromium()
 	window.view = view
@@ -751,8 +768,9 @@ func Run(opts Options) error {
 		procDestroyWindow.Call(handle)
 		return ErrNoWebView
 	}
+	// Apply the theme-matched background color before resizing and showing the window so the first frame never flashes white.
+	view.SetBackgroundColour(background[0], background[1], background[2], 255)
 	ready = true
-	view.Resize()
 	if settings, err := view.GetSettings(); err == nil {
 		_ = settings.PutAreDefaultContextMenusEnabled(false)
 		_ = settings.PutAreDevToolsEnabled(false)
@@ -761,7 +779,6 @@ func Run(opts Options) error {
 		_ = settings.PutIsPinchZoomEnabled(false)
 		_ = settings.PutIsSwipeNavigationEnabled(false)
 	}
-	view.SetBackgroundColour(background[0], background[1], background[2], 255)
 	if opts.Script != "" {
 		view.Init(opts.Script)
 	}
@@ -770,6 +787,13 @@ func Run(opts Options) error {
 	} else {
 		view.Navigate(opts.URL)
 	}
+	showCmd := uintptr(swShow)
+	if opts.Maximized && opts.Resizable && !opts.Dialog {
+		showCmd = swShowMaximized
+	}
+	procShowWindow.Call(handle, showCmd)
+	view.Resize()
+	procUpdateWindow.Call(handle)
 	if opts.OnReady != nil {
 		opts.OnReady(window)
 	}
@@ -835,6 +859,19 @@ func createIcon(size int) uintptr {
 }
 
 const webViewCacheCapBytes = 16 * 1024 * 1024
+
+// PruneWebViewCacheIfStale runs PruneWebViewCache at most once per interval using a stamp file in dataDir.
+func PruneWebViewCacheIfStale(dataDir string, interval time.Duration) {
+	if dataDir == "" {
+		return
+	}
+	stamp := filepath.Join(filepath.Clean(dataDir), ".prune-stamp")
+	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < interval {
+		return
+	}
+	PruneWebViewCache(dataDir)
+	_ = os.WriteFile(stamp, []byte("ok"), 0o600)
+}
 
 // PruneWebViewCache removes previously downloaded unused Chromium component directories, old crash
 // dumps, regenerable GPU shader caches, and oversized WebView2 caches under dataDir\EBWebView

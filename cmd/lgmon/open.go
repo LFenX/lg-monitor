@@ -125,6 +125,17 @@ func panelAddress(configDir fs.FS) (string, error) {
 	return app.TrayMonitorURL(settings.HTTPAddress())
 }
 
+// localProbeClient reuses direct loopback connections without consulting any system HTTP proxy.
+var localProbeClient = &http.Client{
+	Transport: &http.Transport{
+		Proxy:               nil,
+		DialContext:         (&net.Dialer{Timeout: 300 * time.Millisecond}).DialContext,
+		MaxIdleConns:        8,
+		MaxIdleConnsPerHost: 4,
+		IdleConnTimeout:     30 * time.Second,
+	},
+}
+
 // lgmonAnswers asks the address for lgmon's local session, which only lgmon answers with this shape.
 func lgmonAnswers(ctx context.Context, address string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -133,9 +144,7 @@ func lgmonAnswers(ctx context.Context, address string) bool {
 	if err != nil {
 		return false
 	}
-	// The check is about this computer; a proxy must not answer for it.
-	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
-	response, err := client.Do(request)
+	response, err := localProbeClient.Do(request)
 	if err != nil {
 		return false
 	}
@@ -156,6 +165,10 @@ func findPanel(ctx context.Context, address string, alive func(context.Context, 
 	if alive(ctx, address) {
 		return address, true
 	}
+	return findFallbackPanel(ctx, address, alive)
+}
+
+func findFallbackPanel(ctx context.Context, address string, alive func(context.Context, string) bool) (string, bool) {
 	parsed, err := url.Parse(address)
 	if err != nil {
 		return "", false
@@ -185,7 +198,7 @@ func reachablePanel(ctx context.Context, address string) string {
 		_ = connection.Close()
 		return address
 	}
-	if found, ok := findPanel(ctx, address, lgmonAnswers); ok {
+	if found, ok := findFallbackPanel(ctx, address, lgmonAnswers); ok {
 		return found
 	}
 	return address

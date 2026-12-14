@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
-	"golang.org/x/text/encoding/unicode"
 )
 
 // LastFailure is why the service failed within the last two minutes, or "". The service log is private, but the
@@ -33,7 +32,7 @@ func LastFailure(parent context.Context) string {
 		return ""
 	}
 	// Redirected output is UTF-16; the mark at its start decides the byte order.
-	text, err := unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewDecoder().Bytes(output)
+	text, err := decodeUTF16(output, false)
 	if err != nil {
 		return ""
 	}

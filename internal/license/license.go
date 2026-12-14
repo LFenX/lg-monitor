@@ -19,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -532,21 +531,34 @@ func (m *Manager) MarginTicket(ctx context.Context) (string, error) {
 	var reply struct {
 		Ticket string `json:"ticket"`
 	}
-	if json.Unmarshal(data, &reply) != nil || !ticketShape.MatchString(reply.Ticket) {
+	if json.Unmarshal(data, &reply) != nil || !validTicketShape(reply.Ticket) {
 		return "", fmt.Errorf("授权服务回复无效")
 	}
 	return reply.Ticket, nil
 }
 
-// ticketShape is base64url, a dot, base64url: the only text that may follow 留白's entry address.
-var ticketShape = regexp.MustCompile(`^[A-Za-z0-9_-]{16,1000}\.[A-Za-z0-9_-]{86}$`)
+func isBase64URL(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+// validTicketShape is base64url (16..1000), a dot, base64url (86): the only text that may follow 留白's entry address.
+func validTicketShape(ticket string) bool {
+	body, sig, ok := strings.Cut(ticket, ".")
+	return ok && len(body) >= 16 && len(body) <= 1000 && len(sig) == 86 && isBase64URL(body) && isBase64URL(sig)
+}
 
 // MarginEntry is 留白's door for lgmon; the ticket rides in the fragment, so it never reaches a server log.
 const MarginEntry = "https://margin.lfen.ink/lgmon#ticket="
 
 // MarginURL is the entry address for a ticket, or "" for anything that is not one.
 func MarginURL(ticket string) string {
-	if !ticketShape.MatchString(ticket) {
+	if !validTicketShape(ticket) {
 		return ""
 	}
 	return MarginEntry + ticket
@@ -555,7 +567,7 @@ func MarginURL(ticket string) string {
 // IsMarginURL reports whether an address is 留白's entry with a ticket and nothing else.
 func IsMarginURL(address string) bool {
 	ticket, ok := strings.CutPrefix(address, MarginEntry)
-	return ok && ticketShape.MatchString(ticket)
+	return ok && validTicketShape(ticket)
 }
 
 // ForgetAdmin drops this computer's admin license once the owner took it off the list.

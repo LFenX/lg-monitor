@@ -74,6 +74,7 @@ func FocusMarked(ctx context.Context, marker string, wait time.Duration) bool {
 type windowSearch struct {
 	marker string
 	found  uintptr
+	buffer [1024]uint16
 }
 
 // Windows callbacks are never freed by Go. Reuse one across clicks and polls.
@@ -82,9 +83,8 @@ var findMarked = syscall.NewCallback(func(window, param uintptr) uintptr {
 	if visible, _, _ := procIsWindowVisible.Call(window); visible == 0 {
 		return 1
 	}
-	buffer := make([]uint16, 1024)
-	length, _, _ := procGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&buffer[0])), uintptr(len(buffer)))
-	if length > 0 && strings.Contains(windows.UTF16ToString(buffer[:length]), search.marker) {
+	length, _, _ := procGetWindowTextW.Call(window, uintptr(unsafe.Pointer(&search.buffer[0])), uintptr(len(search.buffer)))
+	if length > 0 && strings.Contains(windows.UTF16ToString(search.buffer[:length]), search.marker) {
 		search.found = window
 		return 0
 	}

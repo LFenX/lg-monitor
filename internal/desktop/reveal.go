@@ -3,11 +3,21 @@
 package desktop
 
 import (
-	"regexp"
 	"strings"
 )
 
-var revealNonce = regexp.MustCompile(`^[0-9a-f]{4}$`)
+func validRevealNonce(nonce string) bool {
+	if len(nonce) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		c := nonce[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
 
 // Invisible characters, written as code points so the source shows them.
 const (
@@ -20,7 +30,7 @@ const (
 // a word joiner and the nonce's 16 bits as zero-width spaces (0) and non-joiners (1). Browsers keep these in the
 // window title, so the window can be found without the person seeing anything. web/src/reveal.ts must match.
 func RevealMarker(nonce string) string {
-	if !revealNonce.MatchString(nonce) {
+	if !validRevealNonce(nonce) {
 		return ""
 	}
 	var b strings.Builder

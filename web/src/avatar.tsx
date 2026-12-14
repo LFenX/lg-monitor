@@ -17,7 +17,7 @@ import './avatar.css'
  * small data URL.
  */
 
-const files = import.meta.glob('./avatars/*.{jpg,gif,svg}', {
+const files = import.meta.glob('./avatars/*.{webp,jpg,gif,svg}', {
   eager: true,
   query: '?url',
   import: 'default',

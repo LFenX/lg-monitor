@@ -4,13 +4,48 @@ package winsvc
 
 import (
 	"bufio"
+	"encoding/binary"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
-
-	"golang.org/x/text/encoding/unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 )
+
+// decodeUTF16 decodes a UTF-16 byte slice (honoring a BOM when present, defaulting to little-endian)
+// using only the Go standard library so small launcher/installer binaries avoid pulling in x/text tables.
+func decodeUTF16(raw []byte, requireLEBOM bool) ([]byte, error) {
+	var order binary.ByteOrder = binary.LittleEndian
+	if requireLEBOM {
+		if len(raw) < 2 || raw[0] != 0xFF || raw[1] != 0xFE {
+			return nil, errors.New("missing UTF-16LE BOM")
+		}
+		raw = raw[2:]
+	} else if len(raw) >= 2 {
+		if raw[0] == 0xFF && raw[1] == 0xFE {
+			order = binary.LittleEndian
+			raw = raw[2:]
+		} else if raw[0] == 0xFE && raw[1] == 0xFF {
+			order = binary.BigEndian
+			raw = raw[2:]
+		}
+	}
+	if len(raw)%2 != 0 {
+		return nil, errors.New("truncated UTF-16 sequence")
+	}
+	units := make([]uint16, len(raw)/2)
+	for i := range units {
+		units[i] = order.Uint16(raw[i*2:])
+	}
+	runes := utf16.Decode(units)
+	out := make([]byte, 0, len(runes))
+	for _, r := range runes {
+		out = utf8.AppendRune(out, r)
+	}
+	return out, nil
+}
 
 // SetupMetadataFile is the ownership file the Inno installer writes next to lgmon.exe.
 const SetupMetadataFile = "setup.ini"
@@ -29,8 +64,15 @@ func ReadSetupMetadata(directory string) (SetupMetadata, bool) {
 		return SetupMetadata{}, false
 	}
 	defer file.Close()
-	decoder := unicode.UTF16(unicode.LittleEndian, unicode.ExpectBOM).NewDecoder()
-	lines := bufio.NewScanner(decoder.Reader(io.LimitReader(file, 64<<10)))
+	raw, err := io.ReadAll(io.LimitReader(file, 64<<10))
+	if err != nil {
+		return SetupMetadata{}, false
+	}
+	decoded, err := decodeUTF16(raw, true)
+	if err != nil {
+		return SetupMetadata{}, false
+	}
+	lines := bufio.NewScanner(strings.NewReader(string(decoded)))
 	if !lines.Scan() || lines.Text() != "[Setup]" {
 		return SetupMetadata{}, false
 	}

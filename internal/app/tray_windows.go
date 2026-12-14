@@ -262,9 +262,10 @@ func (d *nativeTrayDriver) Update(view TrayView) error {
 	} else {
 		d.pause.Disable()
 	}
-	d.pause.SetTitle("暂停通知 1 小时")
 	if view.Until != 0 {
 		d.pause.SetTitle("恢复通知（已暂停到 " + time.UnixMilli(view.Until).In(time.Local).Format("15:04") + "）")
+	} else {
+		d.pause.SetTitle("暂停通知 1 小时")
 	}
 	if view.Help != "" {
 		d.help.SetTitle(view.Help)

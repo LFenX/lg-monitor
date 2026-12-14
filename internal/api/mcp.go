@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
@@ -17,10 +16,8 @@ import (
 	"github.com/LFenX/lg-monitor/internal/blueprint"
 
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	validator "github.com/santhosh-tekuri/jsonschema/v6"
-	"golang.org/x/text/language"
-	"golang.org/x/text/message"
 )
 
 type MCPResponse struct {
@@ -376,7 +373,7 @@ type mcpTool struct {
 	binding  mcpBinding
 	tool     *mcp.Tool
 	schema   map[string]any
-	compiled *validator.Schema
+	compiled *jsonschema.Resolved
 	readOnly bool
 }
 
@@ -389,20 +386,15 @@ func compileMCPTools() ([]mcpTool, error) {
 		if err != nil {
 			return nil, err
 		}
-		compiler := validator.NewCompiler()
-		location := "https://lgmon.invalid/mcp/" + binding.name
 		encoded, err := json.Marshal(schema)
 		if err != nil {
 			return nil, fmt.Errorf("编码 MCP 工具 %s 的参数 Schema 失败：%w", binding.name, err)
 		}
-		document, err := validator.UnmarshalJSON(bytes.NewReader(encoded))
-		if err != nil {
+		var js jsonschema.Schema
+		if err := json.Unmarshal(encoded, &js); err != nil {
 			return nil, fmt.Errorf("读取 MCP 工具 %s 的参数 Schema 失败：%w", binding.name, err)
 		}
-		if err := compiler.AddResource(location, document); err != nil {
-			return nil, fmt.Errorf("注册 MCP 工具 %s 的参数 Schema 失败：%w", binding.name, err)
-		}
-		compiled, err := compiler.Compile(location)
+		compiled, err := js.Resolve(nil)
 		if err != nil {
 			return nil, fmt.Errorf("编译 MCP 工具 %s 的参数 Schema 失败：%w", binding.name, err)
 		}
@@ -430,8 +422,8 @@ func (t mcpTool) run(ctx context.Context, caller MCPCaller, raw json.RawMessage)
 	if t.binding.operation != ValidateConfig && len(raw) > MaxRequestBody {
 		return mcpError("request_too_large", "工具参数不能超过 1 MiB")
 	}
-	value, err := validator.UnmarshalJSON(bytes.NewReader(raw))
-	if err != nil {
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
 		return mcpError("invalid_arguments", "工具参数必须是一个 JSON 对象")
 	}
 	if err := t.compiled.Validate(value); err != nil {
@@ -541,13 +533,17 @@ func mcpConfigOperation(kind string, write bool) Operation {
 	return ops[kind][index]
 }
 
-func mcpRoute(op Operation) Route {
-	for _, route := range Routes() {
-		if route.ID == op {
-			return route
-		}
+var routeByOp = sync.OnceValue(func() map[Operation]Route {
+	routes := Routes()
+	index := make(map[Operation]Route, len(routes))
+	for _, route := range routes {
+		index[route.ID] = route
 	}
-	return Route{}
+	return index
+})
+
+func mcpRoute(op Operation) Route {
+	return routeByOp()[op]
 }
 
 func mcpError(code, message string) *mcp.CallToolResult {
@@ -557,29 +553,24 @@ func mcpError(code, message string) *mcp.CallToolResult {
 
 // schemaProblems names the offending fields, so a caller can fix the arguments instead of guessing.
 func schemaProblems(err error) string {
-	var failure *validator.ValidationError
-	if !errors.As(err, &failure) {
+	if err == nil {
 		return "请检查必填字段、类型和允许值"
 	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "请检查必填字段、类型和允许值"
+	}
+	parts := strings.Split(msg, "\n")
 	var lines []string
-	var walk func(*validator.ValidationError)
-	walk = func(item *validator.ValidationError) {
-		if len(item.Causes) > 0 {
-			for _, cause := range item.Causes {
-				walk(cause)
-			}
-			return
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
 		}
-		location := strings.Join(item.InstanceLocation, ".")
-		if location == "" {
-			location = "参数"
-		}
-		line := location + "：" + item.ErrorKind.LocalizedString(message.NewPrinter(language.English))
-		if len(lines) < 6 && !slices.Contains(lines, line) {
-			lines = append(lines, line)
+		if len(lines) < 6 && !slices.Contains(lines, part) {
+			lines = append(lines, part)
 		}
 	}
-	walk(failure)
 	if len(lines) == 0 {
 		return "请检查必填字段、类型和允许值"
 	}

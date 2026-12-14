@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -24,7 +23,37 @@ const githubReleases = "https://github.com/LFenX/lg-monitor/releases"
 // DefaultFeed resolves the latest stable release through GitHub's public page without using the REST API.
 const DefaultFeed = githubReleases + "/latest"
 
-var releaseTag = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+func isStableReleaseTag(tag string) bool {
+	if len(tag) < 6 || tag[0] != 'v' {
+		return false
+	}
+	rest := tag[1:]
+	for part := 0; part < 3; part++ {
+		var seg string
+		if part < 2 {
+			dot := strings.IndexByte(rest, '.')
+			if dot <= 0 {
+				return false
+			}
+			seg = rest[:dot]
+			rest = rest[dot+1:]
+		} else {
+			if len(rest) == 0 {
+				return false
+			}
+			seg = rest
+		}
+		if len(seg) > 1 && seg[0] == '0' {
+			return false
+		}
+		for i := 0; i < len(seg); i++ {
+			if seg[i] < '0' || seg[i] > '9' {
+				return false
+			}
+		}
+	}
+	return true
+}
 
 // Release is a published version and the installer that brings a computer to it.
 type Release struct {
@@ -160,7 +189,7 @@ func latestFromPublicPage(ctx context.Context, client *http.Client, fileFor func
 	}
 	page := location.String()
 	tag, ok := strings.CutPrefix(page, githubReleases+"/tag/")
-	if !ok || !releaseTag.MatchString(tag) {
+	if !ok || !isStableReleaseTag(tag) {
 		return Release{}, fmt.Errorf("GitHub 公开发布页未指向有效的正式版本")
 	}
 	version := strings.TrimPrefix(tag, "v")

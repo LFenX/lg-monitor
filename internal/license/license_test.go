@@ -183,7 +183,7 @@ func TestATicketForMarginIsNeverALicense(t *testing.T) {
 		t.Fatal(err)
 	}
 	ticket, err := m.MarginTicket(context.Background())
-	if err != nil || !ticketShape.MatchString(ticket) {
+	if err != nil || !validTicketShape(ticket) {
 		t.Fatalf("ticket=%q err=%v", ticket, err)
 	}
 	if sent := service.devices[len(service.devices)-1]; sent.ID != m.Status().Device || sent.ID == "" {

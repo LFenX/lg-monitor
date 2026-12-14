@@ -294,10 +294,18 @@ func run(args []string, stderr io.Writer) int {
 		return 1
 	}
 	defer removeAllRetry(work)
-	enginePath, err := prepareEngine(work, opts.engine)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+	// Extract the embedded Inno Setup engine lazily only when install/wizard actually executes so the
+	// setup UI opens instantaneously instead of blocking on a ~20 MiB temp write first.
+	var (
+		engineOnce sync.Once
+		enginePath string
+		engineErr  error
+	)
+	ensureEngine := func() (string, error) {
+		engineOnce.Do(func() {
+			enginePath, engineErr = prepareEngine(work, opts.engine)
+		})
+		return enginePath, engineErr
 	}
 	found := findInstalled()
 	if opts.update {
@@ -305,8 +313,13 @@ func run(args []string, stderr io.Writer) int {
 	}
 	logs := newLogs(work)
 	if opts.silent {
+		ep, err := ensureEngine()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 		log := logs.next()
-		code, err := install(enginePath, opts.choice, log, nil)
+		code, err := install(ep, opts.choice, log, nil)
 		if err != nil {
 			fmt.Fprintln(stderr, "安装程序没有运行：", err)
 			return 1
@@ -319,7 +332,12 @@ func run(args []string, stderr io.Writer) int {
 	}
 	// Without WebView2 the engine's own wizard does the whole job.
 	if !webwindow.Available() {
-		return wizard(enginePath, stderr)
+		ep, err := ensureEngine()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return wizard(ep, stderr)
 	}
 	var installing atomic.Bool
 	state := map[string]any{
@@ -360,8 +378,13 @@ func run(args []string, stderr io.Writer) int {
 				}
 				go func() {
 					defer installing.Store(false)
+					ep, prepErr := ensureEngine()
+					if prepErr != nil {
+						window.Send(map[string]any{"type": "failed", "message": prepErr.Error()})
+						return
+					}
 					log := logs.next()
-					code, err := install(enginePath, c, log, func(current stage) {
+					code, err := install(ep, c, log, func(current stage) {
 						window.Send(map[string]any{"type": "progress", "percent": current.Percent, "step": current.Step})
 					})
 					switch {
@@ -384,11 +407,16 @@ func run(args []string, stderr io.Writer) int {
 				}()
 			case "wizard":
 				// Pairing a collector needs the one-time code and fingerprint; the engine's wizard asks for them.
-				wizard := []string{"/LGMONROLE=collector"}
-				if message.Choice.Home != "" {
-					wizard = append(wizard, "/LGMONHOME="+message.Choice.Home)
+				ep, prepErr := ensureEngine()
+				if prepErr != nil {
+					window.Send(map[string]any{"type": "failed", "message": prepErr.Error()})
+					return
 				}
-				if process, err := launch(enginePath, wizard, 1); err == nil {
+				wizardArgs := []string{"/LGMONROLE=collector"}
+				if message.Choice.Home != "" {
+					wizardArgs = append(wizardArgs, "/LGMONHOME="+message.Choice.Home)
+				}
+				if process, err := launch(ep, wizardArgs, 1); err == nil {
 					go func() {
 						_, _ = windows.WaitForSingleObject(process, windows.INFINITE)
 						windows.CloseHandle(process)
@@ -419,7 +447,12 @@ func run(args []string, stderr io.Writer) int {
 	})
 	if errors.Is(err, webwindow.ErrNoWebView) {
 		// The runtime is there but broken for this user; the wizard still installs everything.
-		return wizard(enginePath, stderr)
+		ep, prepErr := ensureEngine()
+		if prepErr != nil {
+			fmt.Fprintln(stderr, prepErr)
+			return 1
+		}
+		return wizard(ep, stderr)
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)
