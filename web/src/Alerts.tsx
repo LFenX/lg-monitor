@@ -27,6 +27,10 @@ export function Alerts() {
     [error, setError] = useState(''),
     [silence, setSilence] = useState<Alert>()
   const [detail, setDetail] = useState<Alert>()
+  const [optimisticAcked, setOptimisticAcked] = useState<Set<string>>(() => new Set())
+  useEffect(() => {
+    setOptimisticAcked((prev) => (prev.size > 0 ? new Set() : prev))
+  }, [data?.alerts])
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
   const liveTick = state === 'firing' || state === 'pending' ? version : Math.floor(version / 12)
   const reuseFiring = state === 'firing' && data !== undefined
@@ -61,17 +65,21 @@ export function Alerts() {
   const qLower = search.toLowerCase()
   const alerts = useMemo(
     () =>
-      sourceAlerts.filter(
-        (alert) =>
-          (!severity || alert.severity === severity) &&
-          (!collector || alert.collectorId === collector) &&
-          (!qLower ||
-            [alert.summary, alert.targetId, defTitleById.get(alert.targetId) || alert.targetId]
-              .join(' ')
-              .toLowerCase()
-              .includes(qLower)),
-      ),
-    [sourceAlerts, severity, collector, qLower, defTitleById],
+      sourceAlerts
+        .map((alert) =>
+          optimisticAcked.has(alert.id) && !alert.acknowledgedAt ? { ...alert, acknowledgedAt: now() } : alert,
+        )
+        .filter(
+          (alert) =>
+            (!severity || alert.severity === severity) &&
+            (!collector || alert.collectorId === collector) &&
+            (!qLower ||
+              [alert.summary, alert.targetId, defTitleById.get(alert.targetId) || alert.targetId]
+                .join(' ')
+                .toLowerCase()
+                .includes(qLower)),
+        ),
+    [sourceAlerts, optimisticAcked, now, severity, collector, qLower, defTitleById],
   )
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const visibleSelected = useMemo(
@@ -90,11 +98,17 @@ export function Alerts() {
   const ack = async (alert: Alert) => {
     setBusy(alert.id)
     setError('')
+    setOptimisticAcked((prev) => new Set(prev).add(alert.id))
     try {
       await api.request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
       toast.success(t('alertsAckSuccess'), alert.summary || alert.ruleId)
       refresh()
     } catch (err) {
+      setOptimisticAcked((prev) => {
+        const next = new Set(prev)
+        next.delete(alert.id)
+        return next
+      })
       setError(err instanceof Error ? err.message : '确认失败，请重试')
     } finally {
       setBusy('')
@@ -108,11 +122,27 @@ export function Alerts() {
     }
     setBulkBusy(true)
     setError('')
+    setOptimisticAcked((prev) => {
+      const next = new Set(prev)
+      for (const a of targets) next.add(a.id)
+      return next
+    })
     const settled = await Promise.allSettled(
       targets.map((a) => api.request('/alerts/' + encodeURIComponent(a.id) + '/ack', { method: 'POST' })),
     )
-    const okCount = settled.filter((r) => r.status === 'fulfilled').length
-    const failCount = settled.length - okCount
+    const failedIds = new Set<string>()
+    settled.forEach((r, idx) => {
+      if (r.status === 'rejected') failedIds.add(targets[idx].id)
+    })
+    if (failedIds.size > 0) {
+      setOptimisticAcked((prev) => {
+        const next = new Set(prev)
+        for (const id of failedIds) next.delete(id)
+        return next
+      })
+    }
+    const okCount = targets.length - failedIds.size
+    const failCount = failedIds.size
     setSelectedIds([])
     setBulkBusy(false)
     if (okCount > 0) toast.success(`已批量确认 ${okCount} 条告警`, failCount ? `另有 ${failCount} 条失败` : undefined)

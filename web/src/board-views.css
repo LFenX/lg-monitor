@@ -237,10 +237,11 @@
 .lm-mtile-tip {
   display: none;
   position: absolute;
-  left: 0;
+  left: 50%;
+  transform: translateX(-50%);
   bottom: calc(100% + 6px);
   min-width: 190px;
-  max-width: 260px;
+  max-width: min(260px, calc(100vw - 24px));
   padding: 8px 10px;
   border: 1px solid var(--line-2);
   border-radius: 9px;
@@ -256,6 +257,12 @@
 .lm-mtile:focus-visible .lm-mtile-tip {
   display: grid;
   gap: 2px;
+}
+@media (hover: none) {
+  .lm-mtile:hover .lm-mtile-tip,
+  .lm-mtile:focus-visible .lm-mtile-tip {
+    display: none;
+  }
 }
 
 /* Synchronized live sparkline metrics wall */

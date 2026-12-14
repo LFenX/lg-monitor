@@ -3530,10 +3530,14 @@ select.lm-input {
   }
 }
 
-/* Keep compact latency visible below 980px when space permits */
-@media (max-width: 980px) and (min-width: 560px) {
+/* Keep compact latency aligned in a proper 5th grid track between 621px and 980px without wrapping. */
+@media (max-width: 980px) and (min-width: 621px) {
+  .lm-row {
+    grid-template-columns: 22px 64px minmax(140px, 1fr) minmax(72px, 0.7fr) 56px;
+  }
   .lm-row .lm-latency {
-    display: inline-flex !important;
+    display: inline-flex;
+    justify-content: flex-end;
     font-size: 11.5px;
     opacity: 0.85;
   }

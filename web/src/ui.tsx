@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
 import { targetState } from './model'
+import { isIMEEvent, lockBodyScroll } from './viewport'
 
 export type IconName =
   | 'maximize'
@@ -314,12 +315,30 @@ export function Panel({
 }
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
+  const closing = useRef(close)
+  useEffect(() => {
+    closing.current = close
+  })
   useEffect(() => {
     const dialog = ref.current
     if (!dialog) return
+    const opener = document.activeElement as HTMLElement | null
+    const releaseScroll = lockBodyScroll()
     if (!dialog.open) dialog.showModal()
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isIMEEvent(event)) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        closing.current()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
     return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      releaseScroll()
       if (dialog.open) dialog.close()
+      if (opener && opener.isConnected && opener.focus) opener.focus({ preventScroll: true })
     }
   }, [])
   return (
@@ -329,7 +348,18 @@ export function Modal({ title, close, children }: { title: string; close: () => 
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault()
-        close()
+        closing.current()
+      }}
+      onMouseDown={(event) => {
+        if (event.target !== ref.current) return
+        const rect = ref.current.getBoundingClientRect()
+        if (rect.width === 0 && rect.height === 0) return
+        const outside =
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        if (outside) closing.current()
       }}
     >
       <div className="modal-heading">

@@ -152,6 +152,7 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
   const { t } = useI18n()
   const resolvedLabel = label ?? t('moreActions')
   const box = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     if (!open) return
     const outside = (event: Event) => {
@@ -162,6 +163,7 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
       if (event.key === 'Escape') {
         event.stopPropagation()
         setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
       }
     }
     document.addEventListener('pointerdown', outside)
@@ -176,6 +178,7 @@ export function Menu({ children, label }: { children: ReactNode; label?: string 
   return (
     <div className="lm-menu" ref={box}>
       <button
+        ref={triggerRef}
         className="lm-btn icon"
         aria-label={resolvedLabel}
         title={resolvedLabel}

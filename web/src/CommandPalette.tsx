@@ -65,12 +65,22 @@ export function CommandPalette({
     const opener = document.activeElement as HTMLElement | null
     const releaseScroll = lockBodyScroll()
     input.current?.focus({ preventScroll: true })
+    const onEscape = (event: KeyboardEvent) => {
+      if (ime.isComposing(event)) return
+      if (event.key === 'Escape') {
+        event.stopPropagation()
+        close()
+      }
+    }
+    window.addEventListener('keydown', onEscape)
     return () => {
+      window.removeEventListener('keydown', onEscape)
       releaseScroll()
       if (opener && opener.isConnected && opener.focus && !(isCoarsePointer() && isEditableElement(opener))) {
         opener.focus({ preventScroll: true })
       }
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   const keyword = query.trim().toLowerCase()
   const canEdit = !guest && allows(scope, 'config')
@@ -81,7 +91,8 @@ export function CommandPalette({
     const controller = new AbortController()
     // Services and ports live on the collector, so they are searched only after the user pauses.
     const timer = setTimeout(() => {
-      for (const kind of ['services', 'ports'] as const)
+      for (const kind of ['services', 'ports'] as const) {
+        const itemKind = kind === 'services' ? 'service' : 'port'
         void api
           .request<ExploreResult>(
             '/explore?' + new URLSearchParams({ kind, q: keyword, limit: '6' }).toString(),
@@ -89,12 +100,10 @@ export function CommandPalette({
           )
           .then((result) => {
             if (!controller.signal.aborted)
-              setRemote((items) => [
-                ...items.filter((item) => item.kind !== result.items[0]?.kind),
-                ...result.items,
-              ])
+              setRemote((items) => [...items.filter((item) => item.kind !== itemKind), ...result.items])
           })
           .catch(() => {})
+      }
     }, 250)
     return () => {
       clearTimeout(timer)

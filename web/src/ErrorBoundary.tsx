@@ -53,10 +53,11 @@ export class ErrorBoundary extends Component<Props, State> {
       <div className="lm-page" role="alert" style={{ maxWidth: 640, margin: '48px auto', padding: '0 20px' }}>
         <div
           style={{
-            border: '1px solid var(--lm-line, var(--border, #e5e2d9))',
+            border: '1px solid var(--line, var(--border, #e5e2d9))',
             borderRadius: 14,
             padding: 24,
-            background: 'var(--lm-paper, var(--surface, #fff))',
+            background: 'var(--card, var(--surface, #fff))',
+            color: 'var(--text, inherit)',
             display: 'grid',
             gap: 14,
           }}
@@ -70,7 +71,7 @@ export class ErrorBoundary extends Component<Props, State> {
               margin: 0,
               padding: 12,
               borderRadius: 8,
-              background: 'var(--lm-wash, rgba(128,128,128,0.08))',
+              background: 'var(--fill, rgba(128,128,128,0.08))',
               fontSize: 12,
               overflowX: 'auto',
               whiteSpace: 'pre-wrap',

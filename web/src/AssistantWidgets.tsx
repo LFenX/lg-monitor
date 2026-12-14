@@ -73,9 +73,9 @@ function formatBytes(bytes?: number): string {
   return `${val >= 100 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
 }
 
-function formatDurationMs(startedAt?: number): string {
+function formatDurationMs(startedAt?: number, nowMs = Date.now()): string {
   if (!startedAt || startedAt <= 0) return ''
-  const sec = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
+  const sec = Math.max(0, Math.floor((nowMs - startedAt) / 1000))
   if (sec < 60) return `${sec}s`
   if (sec < 3600) return `${Math.floor(sec / 60)}m`
   if (sec < 86400) return `${Math.floor(sec / 3600)}h ${Math.floor((sec % 3600) / 60)}m`
@@ -525,7 +525,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
 /* ---------- 3. Alert Triage & Diagnostic Widget ---------- */
 
 function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
-  const { api, guest } = useApp()
+  const { api, guest, now } = useApp()
   const { lang } = useI18n()
   const en = lang === 'en'
   const items = useMemo(() => asArray(widget.data.items ?? widget.data.alerts), [widget.data.items, widget.data.alerts])
@@ -634,7 +634,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onNavigate }:
                 </span>
                 {targetId && <span className="ai-w-tag">{targetId}</span>}
                 {startedAt && state === 'firing' && (
-                  <span className="ai-w-mono">{formatDurationMs(startedAt)}</span>
+                  <span className="ai-w-mono">{formatDurationMs(startedAt, now())}</span>
                 )}
               </div>
               <p className="ai-w-alert-sum">{summary}</p>

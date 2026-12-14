@@ -507,7 +507,7 @@ export function WallboardOverlay({
   }, [board.items])
 
   return createPortal(
-    <div className="lm-wallboard" role="region" aria-label={board.name + ' 大屏模式'}>
+    <div className="lm-wallboard" role="dialog" aria-modal="true" aria-label={board.name + ' 大屏模式'}>
       <header className="lm-wb-head">
         <div className="lm-wb-title">
           <Dot state={stats.down > 0 ? 'down' : stats.up > 0 ? 'up' : 'unknown'} />

@@ -323,8 +323,8 @@ const TOOL_ITEMS: QuickItem[] = [
   {
     href: '#/explore',
     glyph: 'table',
-    zh: 'SQL 数据查询',
-    en: 'SQL Explore',
+    zh: '探索端口与进程',
+    en: 'Explore Host',
     match: (h) => h.startsWith('#/explore'),
   },
 ]
@@ -563,25 +563,6 @@ export const TopMenuBar = memo(function TopMenuBar({
             <Glyph name="search" size={16} />
           </button>
           <NotificationBell placement="top" />
-          <button
-            type="button"
-            className="lm-btn ghost small icon"
-            onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-            title={t('langSwitchTitle')}
-            aria-label={t('langSwitchTitle')}
-            style={{ fontSize: 11.5, fontWeight: 600 }}
-          >
-            {lang === 'zh' ? 'EN' : '中'}
-          </button>
-          <button
-            type="button"
-            className="lm-btn ghost small icon"
-            onClick={onToggleTheme}
-            title={theme === 'light' ? t('toDark') : t('toLight')}
-            aria-label={theme === 'light' ? t('toDark') : t('toLight')}
-          >
-            <Glyph name={theme === 'light' ? 'moon' : 'sun'} size={16} />
-          </button>
           <button
             type="button"
             className="lm-btn ghost small icon lm-mb-bohemia"

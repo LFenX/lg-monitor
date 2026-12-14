@@ -423,6 +423,7 @@ function RenameProgram({ item, close, saved }: { item: ProcessUsage; close: () =
 }
 
 function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
+  const { now } = useApp()
   const L = useL()
   const gate = useGate()
   const [renaming, setRenaming] = useState<ProcessUsage>()
@@ -473,10 +474,16 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
       return (numVal(a.rss) - numVal(b.rss)) * dir || na.localeCompare(nb)
     })
   }, [usage?.top, q, sortBy, dir])
-  const maxMem = Math.max(
-    1,
-    ...(tab === 'containers' ? sortedContainers.map((c) => c.memoryUsed) : sortedPrograms.map((p) => p.rss)),
-  )
+  let maxMem = 1
+  if (tab === 'containers') {
+    for (const c of sortedContainers) {
+      if (c.memoryUsed > maxMem) maxMem = c.memoryUsed
+    }
+  } else {
+    for (const p of sortedPrograms) {
+      if (p.rss > maxMem) maxMem = p.rss
+    }
+  }
   if (!usage) return null
   const share = (value: number) => (total ? ((value / total) * 100).toFixed(1) + '%' : '—')
   const arrow = (col: 'memory' | 'cpu' | 'name') => (sortBy === col ? (sortAsc ? ' ↑' : ' ↓') : '')
@@ -486,7 +493,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
         <h3>{L('内存去向', 'Where the memory goes')}</h3>
         <small>
           {L('约 30 秒采样 · ', 'Sampled about every 30 s · ')}
-          {ago(usage.ts, Date.now())}
+          {ago(usage.ts, now())}
         </small>
         <input
           type="search"
@@ -801,6 +808,7 @@ function DeviceSection({
   synced?: boolean
   renamed?: () => void
 }) {
+  const { now } = useApp()
   const L = useL()
   const system = device.system
   return (
@@ -813,7 +821,7 @@ function DeviceSection({
           <Dot state={device.online ? 'up' : 'unknown'} />
           {device.online
             ? L('在线', 'Online')
-            : L('离线 · ', 'Offline · ') + (device.lastSeen ? ago(device.lastSeen, Date.now()) : '')}
+            : L('离线 · ', 'Offline · ') + (device.lastSeen ? ago(device.lastSeen, now()) : '')}
         </span>
         {alerts.map((alert) => (
           <a
@@ -1116,9 +1124,12 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
       </header>
       {!value ? (
         resource.error ? (
-          <p className="lm-note" data-tone="down">
-            {resource.error}
-          </p>
+          <div className="lm-note" data-tone="down">
+            <span>{resource.error}</span>
+            <button type="button" className="lm-btn small" onClick={resource.reload}>
+              {L('重试', 'Retry')}
+            </button>
+          </div>
         ) : (
           <PageLoading label={L('正在读取设备…', 'Loading devices…')} />
         )
@@ -1212,9 +1223,12 @@ function LocalDevicesPage({
       )}
       {!resource.value ? (
         resource.error ? (
-          <p className="lm-note" data-tone="down">
-            {resource.error}
-          </p>
+          <div className="lm-note" data-tone="down">
+            <span>{resource.error}</span>
+            <button type="button" className="lm-btn small" onClick={resource.reload}>
+              {L('重试', 'Retry')}
+            </button>
+          </div>
         ) : (
           <PageLoading label={L('正在读取设备…', 'Loading devices…')} />
         )

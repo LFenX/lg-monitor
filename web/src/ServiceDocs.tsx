@@ -267,9 +267,12 @@ export function ServiceDoc({ monitor }: { monitor: Monitor }) {
           <DocView markdown={text} monitors={monitors} focus={monitor.id} />
         </Suspense>
       ) : resource.error ? (
-        <p className="lm-note" data-tone="down">
-          {resource.error}
-        </p>
+        <div className="lm-note" data-tone="down">
+          <span>{resource.error}</span>
+          <button type="button" className="lm-btn small" onClick={resource.reload}>
+            {lang === 'en' ? 'Retry' : '重试'}
+          </button>
+        </div>
       ) : (
         !monitor.hasDoc &&
         (shared ? (

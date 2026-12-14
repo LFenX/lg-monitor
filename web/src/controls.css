@@ -1122,6 +1122,8 @@ details[open] > summary::before {
   .lm-btool .lm-btool-search input[type='search'].lm-input,
   .lm-btool .lm-btool-search input[type='search'].lm-input:focus {
     width: 100%;
+    height: 38px;
+    min-height: 38px;
   }
 }
 

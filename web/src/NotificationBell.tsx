@@ -182,14 +182,29 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const [historyError, setHistoryError] = useState('')
   const [prefs, setPrefs] = useState<BrowserAlertPrefs>(readPrefs)
   const [pos, setPos] = useState<CSSProperties>({})
+  const [optimisticAcked, setOptimisticAcked] = useState<Set<string>>(() => new Set())
+  const [optimisticPause, setOptimisticPause] = useState<boolean | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
 
+  useEffect(() => {
+    setOptimisticPause(null)
+  }, [data?.pause?.paused, data?.pause?.until])
+
+  useEffect(() => {
+    setOptimisticAcked((prev) => (prev.size > 0 ? new Set() : prev))
+  }, [data?.alerts])
+
   const firing = useMemo(
-    () => (data?.alerts || []).filter((item) => item.state === 'firing'),
-    [data?.alerts],
+    () =>
+      (data?.alerts || [])
+        .filter((item) => item.state === 'firing')
+        .map((item) =>
+          optimisticAcked.has(item.id) && !item.acknowledgedAt ? { ...item, acknowledgedAt: now() } : item,
+        ),
+    [data?.alerts, optimisticAcked, now],
   )
-  const paused = !!data?.pause?.paused
+  const paused = optimisticPause !== null ? optimisticPause : !!data?.pause?.paused
   const canEdit = !guest && allows(scope, 'config')
 
   const loadHistory = useCallback(
@@ -253,6 +268,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
       if (event.key === 'Escape') {
         event.stopPropagation()
         setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
       }
     }
     const onHash = () => setOpen(false)
@@ -274,6 +290,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
 
   const pauseFor = (duration: string, label: string) => {
     setBusy('pause:' + duration)
+    setOptimisticPause(true)
     void api
       .request('/notifications/pause', {
         method: 'PUT',
@@ -283,37 +300,46 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         toast.success(en ? `Notifications paused (${label})` : `已暂停告警通知（${label}）`)
         refresh()
       })
-      .catch((err: unknown) =>
-        toast.error(en ? 'Pause failed' : '暂停通知失败', err instanceof Error ? err.message : undefined),
-      )
+      .catch((err: unknown) => {
+        setOptimisticPause(null)
+        toast.error(en ? 'Pause failed' : '暂停通知失败', err instanceof Error ? err.message : undefined)
+      })
       .finally(() => setBusy(''))
   }
 
   const resume = () => {
     setBusy('resume')
+    setOptimisticPause(false)
     void api
       .request('/notifications/pause', { method: 'DELETE' })
       .then(() => {
         toast.success(en ? 'Notifications resumed' : '已恢复告警通知')
         refresh()
       })
-      .catch((err: unknown) =>
-        toast.error(en ? 'Resume failed' : '恢复通知失败', err instanceof Error ? err.message : undefined),
-      )
+      .catch((err: unknown) => {
+        setOptimisticPause(null)
+        toast.error(en ? 'Resume failed' : '恢复通知失败', err instanceof Error ? err.message : undefined)
+      })
       .finally(() => setBusy(''))
   }
 
   const ackAlert = (alert: Alert) => {
     setBusy('ack:' + alert.id)
+    setOptimisticAcked((prev) => new Set(prev).add(alert.id))
     void api
       .request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
       .then(() => {
         toast.success(en ? 'Alert acknowledged' : '已确认告警', alert.summary || alert.ruleId)
         refresh()
       })
-      .catch((err: unknown) =>
-        toast.error(en ? 'Ack failed' : '确认告警失败', err instanceof Error ? err.message : undefined),
-      )
+      .catch((err: unknown) => {
+        setOptimisticAcked((prev) => {
+          const next = new Set(prev)
+          next.delete(alert.id)
+          return next
+        })
+        toast.error(en ? 'Ack failed' : '确认告警失败', err instanceof Error ? err.message : undefined)
+      })
       .finally(() => setBusy(''))
   }
 
@@ -419,7 +445,10 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   type="button"
                   className="lm-btn ghost small icon"
                   aria-label={en ? 'Close' : '关闭'}
-                  onClick={() => setOpen(false)}
+                  onClick={() => {
+                    setOpen(false)
+                    triggerRef.current?.focus({ preventScroll: true })
+                  }}
                 >
                   <Glyph name="close" size={15} />
                 </button>
@@ -568,7 +597,17 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
 
               {tab === 'history' &&
                 (historyError ? (
-                  <div className="lm-nc-empty">{historyError}</div>
+                  <div className="lm-nc-empty">
+                    <span>{historyError}</span>
+                    <button
+                      type="button"
+                      className="lm-btn small"
+                      style={{ marginTop: 8 }}
+                      onClick={() => loadHistory()}
+                    >
+                      {en ? 'Retry' : '重试'}
+                    </button>
+                  </div>
                 ) : history === null ? (
                   <div className="lm-nc-empty">{en ? 'Loading…' : '正在读取发送记录…'}</div>
                 ) : history.length ? (

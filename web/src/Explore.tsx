@@ -46,7 +46,7 @@ function initialTab(): ExploreKind {
 }
 
 export function Explore() {
-  const { api, data, version } = useApp()
+  const { api, data, version, now } = useApp()
   const [kind, setKind] = useState<ExploreKind>(initialTab),
     [input, setInput] = useState(() => hashParam('q')),
     [query, setQuery] = useState(() => hashParam('q').trim()),
@@ -190,7 +190,7 @@ export function Explore() {
       </div>
       <p className="muted small" style={{ margin: '0 0 12px' }}>
         {tab.hint}
-        {value?.collectedAt ? ' 数据采集于 ' + ago(value.collectedAt, Date.now()) + '。' : ''}
+        {value?.collectedAt ? ' 数据采集于 ' + ago(value.collectedAt, now()) + '。' : ''}
       </p>
       <ErrorNotice message={result.error} />
       {value?.notes
@@ -233,7 +233,11 @@ export function Explore() {
               </thead>
               <tbody>
                 {value.items.map((item, index) => (
-                  <Row key={item.kind + item.name + index} item={item} add={setAdding} />
+                  <Row
+                    key={`${item.kind}:${item.port ?? ''}:${item.pid ?? ''}:${item.address ?? ''}:${item.name}:${index}`}
+                    item={item}
+                    add={setAdding}
+                  />
                 ))}
               </tbody>
             </table>
