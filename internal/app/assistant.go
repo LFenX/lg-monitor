@@ -569,8 +569,9 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		return err
 	}
 	cfg := b.options.Config.Snapshot()
-	// Security: Read-only LAN guests must never execute local or remote Codex CLI commands.
-	if guestScopeFor(ctx, cfg) != nil {
+	// Security: Read-only LAN guests must never execute local or remote Codex CLI commands,
+	// regardless of whether webBoards/webServices narrowing is configured.
+	if principal, ok := api.CurrentPrincipal(ctx); ok && principal.Guest {
 		return &api.Fault{
 			Status:  403,
 			Code:    "guest_codex_forbidden",
@@ -651,8 +652,19 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 
 	model := firstOf(strings.TrimSpace(input.Model), settings.EffectiveModel())
 	effort := firstOf(strings.TrimSpace(input.ReasoningEffort), settings.EffectiveReasoningEffort())
-	sandbox := firstOf(strings.TrimSpace(input.Sandbox), settings.EffectiveSandbox())
-	approval := firstOf(strings.TrimSpace(input.ApprovalPolicy), settings.EffectiveApprovalPolicy())
+	defaultSandbox := settings.EffectiveSandbox()
+	defaultApproval := settings.EffectiveApprovalPolicy()
+	sandbox := firstOf(strings.TrimSpace(input.Sandbox), defaultSandbox)
+	approval := firstOf(strings.TrimSpace(input.ApprovalPolicy), defaultApproval)
+	// Remote read-only tokens must not escalate Codex sandbox or approval policy beyond configured defaults.
+	if p, ok := api.CurrentPrincipal(ctx); ok && !p.Local && !p.LANFull && !p.Scope.Allows(api.ScopeConfig) {
+		if sandboxRank(sandbox) > sandboxRank(defaultSandbox) {
+			sandbox = defaultSandbox
+		}
+		if approvalRank(approval) > approvalRank(defaultApproval) {
+			approval = defaultApproval
+		}
+	}
 
 	req := codex.TurnRequest{
 		Launch:                b.launchConfig(settings),
@@ -1119,6 +1131,32 @@ func (b *APIBackend) ModelOffer(_ context.Context) (string, bool) {
 
 func (b *APIBackend) ForwardChat(_ context.Context, _ []byte, _ http.ResponseWriter) error {
 	return &api.Fault{Status: 404, Code: "assistant_not_shared", Message: "波西米亚已切换为本机 Codex CLI 模式，不再通过内网共享云端模型"}
+}
+
+func sandboxRank(mode string) int {
+	switch mode {
+	case "read-only":
+		return 0
+	case "workspace-write":
+		return 1
+	case "danger-full-access":
+		return 2
+	default:
+		return 1
+	}
+}
+
+func approvalRank(policy string) int {
+	switch policy {
+	case "untrusted":
+		return 0
+	case "on-request":
+		return 1
+	case "never":
+		return 2
+	default:
+		return 1
+	}
 }
 
 // Ensure slices import stays used when needed.

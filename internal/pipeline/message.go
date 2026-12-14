@@ -203,6 +203,9 @@ func (m Message) Validate() error {
 	return fmt.Errorf("采集消息类型与数据不符，或目标、状态、进程身份无效")
 }
 
+// Clone returns a deep copy of the message so concurrent producers and consumers do not share slices or maps.
+func (m Message) Clone() Message { return m.clone() }
+
 func (m Message) clone() Message {
 	if m.TargetStatus != nil {
 		copy := *m.TargetStatus
@@ -225,6 +228,7 @@ func (m Message) clone() Message {
 	if m.SystemMetrics != nil {
 		copy := *m.SystemMetrics
 		copy.Disks, copy.Networks, copy.Errors = slices.Clone(copy.Disks), slices.Clone(copy.Networks), slices.Clone(copy.Errors)
+		copy.CorePercent, copy.Top, copy.Containers = slices.Clone(copy.CorePercent), slices.Clone(copy.Top), slices.Clone(copy.Containers)
 		m.SystemMetrics = &copy
 	}
 	if m.ServiceStatus != nil {

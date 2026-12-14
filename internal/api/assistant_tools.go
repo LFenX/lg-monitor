@@ -205,7 +205,11 @@ type AssistantDecision struct {
 	Scope   string `json:"scope,omitempty" jsonschema:"enum=,enum=once,enum=session" jsonschema_description:"可选范围：once（仅本次，默认）或 session（本次对话同类操作直接放行）。"`
 }
 
-func (s *Server) assistantDecide(w http.ResponseWriter, request Request) {
+func (s *Server) assistantDecide(w http.ResponseWriter, r *http.Request, request Request) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法审批波西米亚操作")
+		return
+	}
 	var input AssistantDecision
 	if err := DecodeBody(request.Body, &input); err != nil {
 		s.failure(w, AssistantConfirmStep, err)

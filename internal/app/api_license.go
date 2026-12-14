@@ -76,6 +76,9 @@ func (b *APIBackend) licenseOperation(ctx context.Context, op api.Operation, r a
 		}
 		return map[string]bool{"ok": true}, nil
 	case api.MarginEntry:
+		if p, ok := api.CurrentPrincipal(ctx); ok && p.Guest {
+			return nil, guestForbidden()
+		}
 		ticket, err := gate.MarginTicket(ctx)
 		if err != nil {
 			return nil, marginFault(err)
@@ -96,6 +99,9 @@ func (b *APIBackend) licenseOperation(ctx context.Context, op api.Operation, r a
 			return nil, licenseFault(err)
 		}
 		return status, nil
+	}
+	if p, ok := api.CurrentPrincipal(ctx); ok && p.Guest {
+		return nil, guestForbidden()
 	}
 	var input api.LicenseAdminInput
 	if err := api.DecodeBody(r.Body, &input); err != nil {

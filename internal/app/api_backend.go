@@ -256,18 +256,25 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		return nil, err
 	}
 	cfg := b.options.Config.Snapshot()
-	share := guestScopeFor(ctx, cfg)
-	if share != nil {
+	principal, hasPrincipal := api.CurrentPrincipal(ctx)
+	isGuest := hasPrincipal && principal.Guest
+	var share *guestScope
+	if isGuest {
+		share = configuredGuestScope(cfg)
 		id := r.Params["id"]
 		switch op {
+		case api.ListCloudDevices, api.GetCloudDeviceBoard, api.GetCloudDeviceMonitor, api.GetCloudDeviceDoc, api.GetCloudDeviceJobDays, api.GetCloudDeviceJobDay:
+			return b.cloudGuestOperation(ctx, cfg, op, r)
 		case api.ListMonitors, api.GetMonitor, api.ListBoards, api.GetBoard:
-			return b.guestView(ctx, cfg, share, op, id)
+			if share != nil {
+				return b.guestView(ctx, cfg, share, op, id)
+			}
 		case api.GetMonitorDoc, api.ListJobDays, api.GetJobDay:
-			if !share.visible[id] {
+			if share != nil && !share.visible[id] {
 				return nil, guestForbidden()
 			}
 		case api.TargetHistory:
-			if !share.visible[r.Params["target"]] {
+			if share != nil && !share.visible[r.Params["target"]] {
 				return nil, guestForbidden()
 			}
 		case api.GetLAN:
@@ -277,7 +284,7 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 			}
 			state := value.(api.LANState)
 			return api.LANState{Name: state.Name, Avatar: state.Avatar, Hostname: state.Hostname, Visible: state.Visible, Web: state.Web}, nil
-		case api.GetLicense, api.GetAssistant, api.ListTargets, api.GetTargetsConfig, api.ListAlerts:
+		case api.GetLicense, api.GetAssistant, api.ListTargets, api.GetTargetsConfig, api.ListAlerts, api.ListSilences, api.ListNotificationHistory:
 		default:
 			return nil, guestForbidden()
 		}
@@ -538,7 +545,7 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		}
 		return api.Confirmation{OK: true, Message: "告警已确认"}, nil
 	case api.ListSilences:
-		if share != nil {
+		if isGuest {
 			return []store.Silence{}, nil
 		}
 		reader, ok := b.options.Read.(interface {
@@ -549,7 +556,7 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		}
 		return reader.ActiveSilences(ctx, b.options.Now().UTC().UnixMilli())
 	case api.ListNotificationHistory:
-		if share != nil {
+		if isGuest {
 			return []store.NotificationLogEntry{}, nil
 		}
 		limit := 50

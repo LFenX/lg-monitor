@@ -2700,6 +2700,7 @@ type ProcessUsage struct {
 	Pid           int32                  `protobuf:"varint,3,opt,name=pid,proto3" json:"pid,omitempty"`
 	CpuPercent    float64                `protobuf:"fixed64,4,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
 	Rss           uint64                 `protobuf:"varint,5,opt,name=rss,proto3" json:"rss,omitempty"`
+	Detail        string                 `protobuf:"bytes,6,opt,name=detail,proto3" json:"detail,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2767,6 +2768,13 @@ func (x *ProcessUsage) GetRss() uint64 {
 		return x.Rss
 	}
 	return 0
+}
+
+func (x *ProcessUsage) GetDetail() string {
+	if x != nil {
+		return x.Detail
+	}
+	return ""
 }
 
 type ContainerUsage struct {
@@ -3343,14 +3351,15 @@ const file_lgmon_v1_collector_proto_rawDesc = "" +
 	"\n" +
 	"containers\x18\x16 \x03(\v2\x18.lgmon.v1.ContainerUsageR\n" +
 	"containers\x12'\n" +
-	"\x0fcontainer_error\x18\x17 \x01(\tR\x0econtainerError\"}\n" +
+	"\x0fcontainer_error\x18\x17 \x01(\tR\x0econtainerError\"\x95\x01\n" +
 	"\fProcessUsage\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05count\x18\x02 \x01(\rR\x05count\x12\x10\n" +
 	"\x03pid\x18\x03 \x01(\x05R\x03pid\x12\x1f\n" +
 	"\vcpu_percent\x18\x04 \x01(\x01R\n" +
 	"cpuPercent\x12\x10\n" +
-	"\x03rss\x18\x05 \x01(\x04R\x03rss\"\xd4\x01\n" +
+	"\x03rss\x18\x05 \x01(\x04R\x03rss\x12\x16\n" +
+	"\x06detail\x18\x06 \x01(\tR\x06detail\"\xd4\x01\n" +
 	"\x0eContainerUsage\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1f\n" +

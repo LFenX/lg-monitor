@@ -62,6 +62,7 @@ type notificationQueue struct {
 	targets            map[targetKey]pipeline.TargetStatus
 	probes             map[targetKey]map[int]pipeline.ProbeResult
 	clients            map[string]cachedClient
+	retiredClients     []feishu.Client
 	clientsMu          *sync.Mutex
 	pauseFlights       map[string]bool
 	pauseCursor        int64
@@ -315,7 +316,8 @@ func (q *notificationQueue) getClient(ctx context.Context, app config.FeishuApp)
 		if cached.fingerprint == fingerprint {
 			return cached.client, nil
 		}
-		_ = cached.client.Close()
+		// Defer closing rotated clients until queue shutdown so concurrent lanes mid-Send cannot hit use-after-close.
+		q.retiredClients = append(q.retiredClients, cached.client)
 		delete(q.clients, app.ID)
 	}
 	client, err := q.factory(app, secret)
@@ -339,6 +341,16 @@ func (q *notificationQueue) run(ctx context.Context) error {
 			worker.close()
 		}
 		running.Wait()
+		if q.clientsMu != nil {
+			q.clientsMu.Lock()
+		}
+		for _, client := range q.retiredClients {
+			_ = client.Close()
+		}
+		q.retiredClients = nil
+		if q.clientsMu != nil {
+			q.clientsMu.Unlock()
+		}
 	}()
 	for {
 		select {

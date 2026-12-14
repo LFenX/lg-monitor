@@ -13,6 +13,10 @@ import (
 )
 
 func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Request) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法使用 Codex CLI 驱动的波西米亚")
+		return
+	}
 	if s.options.Assistant == nil {
 		writeError(w, 503, "assistant_unavailable", "AI 助手在这个角色上不可用")
 		return

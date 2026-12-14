@@ -124,25 +124,35 @@ func (c *jsonWebhookClient) Close() error {
 
 func (c *jsonWebhookClient) Send(parent context.Context, id string, body json.RawMessage) (int, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.closed || id == "" || strings.ContainsAny(id, ".\r\n") || !json.Valid(body) {
+	closed := c.closed
+	endpoint := c.endpoint
+	var keyCopy []byte
+	if len(c.key) > 0 {
+		keyCopy = append([]byte(nil), c.key...)
+	}
+	httpClient := c.options.HTTPClient
+	nowFn := c.options.Now
+	version := c.options.Version
+	c.mu.RUnlock()
+	defer clear(keyCopy)
+	if closed || id == "" || strings.ContainsAny(id, ".\r\n") || !json.Valid(body) {
 		return 0, &WebhookError{Message: "Webhook 客户端、投递编号或 JSON 请求体无效"}
 	}
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, &WebhookError{Message: "创建 Webhook 请求失败，请由管理员检查地址", cause: err}
 	}
-	timestamp := strconv.FormatInt(c.options.Now().Unix(), 10)
+	timestamp := strconv.FormatInt(nowFn().Unix(), 10)
 	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("User-Agent", "lg-monitor/"+c.options.Version)
+	request.Header.Set("User-Agent", "lg-monitor/"+version)
 	request.Header.Set("webhook-id", id)
 	request.Header.Set("webhook-timestamp", timestamp)
-	if len(c.key) > 0 {
-		request.Header.Set("webhook-signature", WebhookSignature(c.key, id, timestamp, body))
+	if len(keyCopy) > 0 {
+		request.Header.Set("webhook-signature", WebhookSignature(keyCopy, id, timestamp, body))
 	}
-	response, err := c.options.HTTPClient.Do(request)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		if response != nil && response.Body != nil {
 			response.Body.Close()

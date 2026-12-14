@@ -286,6 +286,7 @@ message ProcessUsage {
   int32 pid = 3;
   double cpu_percent = 4;
   uint64 rss = 5;
+  string detail = 6;
 }
 
 message ContainerUsage {

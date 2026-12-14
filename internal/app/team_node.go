@@ -245,7 +245,9 @@ func (n *TeamNode) syncDiscovery(ctx context.Context, settings config.Settings) 
 	want := settings.LAN.Present() && up
 	if !want {
 		n.stopDiscovery()
+		n.mu.Lock()
 		n.discoveryErr = nil
+		n.mu.Unlock()
 		return
 	}
 	if n.discoveryStop != nil {
@@ -268,13 +270,18 @@ func (n *TeamNode) syncDiscovery(ctx context.Context, settings config.Settings) 
 	}
 	conn, err := packets.ListenPacket(ctx, net.JoinHostPort(bind, strconv.Itoa(port)))
 	if err != nil {
-		if n.discoveryErr == nil {
+		n.mu.Lock()
+		firstFail := n.discoveryErr == nil
+		n.discoveryErr = fmt.Errorf("内网发现端口 %d 打不开：%w", port, err)
+		n.mu.Unlock()
+		if firstFail {
 			n.logger.Warn("LAN discovery could not start; retrying", "error", err)
 		}
-		n.discoveryErr = fmt.Errorf("内网发现端口 %d 打不开：%w", port, err)
 		return
 	}
+	n.mu.Lock()
 	n.discoveryErr = nil
+	n.mu.Unlock()
 	discovery, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	n.discoveryStop, n.discoveryDone = stop, done

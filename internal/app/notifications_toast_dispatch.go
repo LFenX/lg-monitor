@@ -218,11 +218,12 @@ func (q *notificationQueue) runToastDelivery(ctx context.Context, queue *notific
 			continue
 		}
 
-		// Cancel transient firing+resolved transitions of the exact same alert inside one batch window.
+		// Cancel transient firing+resolved transitions of the exact same alert inside one batch window,
+		// excluding renotify reminders so a long-firing alert's recovery toast is never swallowed.
 		hasFiring := map[string]bool{}
 		hasResolved := map[string]bool{}
 		for _, c := range candidates {
-			if c.job.input.Alert.State == rules.StateFiring {
+			if c.job.input.Alert.State == rules.StateFiring && !strings.HasPrefix(c.job.input.Alert.NotificationKey, "renotify:") {
 				hasFiring[c.job.input.Alert.ID] = true
 			} else if c.job.input.Alert.State == rules.StateResolved {
 				hasResolved[c.job.input.Alert.ID] = true
@@ -291,12 +292,25 @@ func (q *notificationQueue) runToastDelivery(ctx context.Context, queue *notific
 			toast.SuppressPopup = true
 		}
 
+		if q.allow != nil {
+			allowed, allowErr := q.allow(ctx)
+			if allowErr != nil || !allowed {
+				for _, c := range active {
+					q.recordChannelSkip(ctx, c.job.input.Alert, c.channel, "通知当前已暂停")
+					q.completeDeliveryBatch(c.item, true)
+					queue.done(c.item)
+				}
+				continue
+			}
+		}
+
 		result, err := q.toast.Show(ctx, toast)
 		if err == nil && !result.Skipped && !toast.Silent {
 			lastAudible = now
 		}
 
-		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		auditTimeout := max(5*time.Second, time.Duration(len(active))*250*time.Millisecond)
+		auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), auditTimeout)
 		ts := q.now().UTC().UnixMilli()
 		for _, c := range active {
 			attempt := notify.Attempt{

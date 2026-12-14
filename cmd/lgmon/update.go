@@ -144,12 +144,15 @@ func newUpdateCommand(deps updateDependencies) *cobra.Command {
 		if err != nil {
 			return finish(fmt.Errorf("找不到当前程序：%w", err))
 		}
-		dir := filepath.Join(os.TempDir(), "lgmon-update")
+		dir, err := os.MkdirTemp("", "lgmon-update-*")
+		if err != nil {
+			return finish(fmt.Errorf("创建临时更新目录失败：%w", err))
+		}
+		defer os.RemoveAll(dir)
 		archive, err := deps.Download(cmd.Context(), release, dir)
 		if err != nil {
 			return finish(err)
 		}
-		defer os.Remove(archive)
 		if err := replaceProgram(cmd.Context(), archive, executable, deps.Verify); err != nil {
 			return finish(err)
 		}
@@ -213,6 +216,7 @@ func replaceProgram(ctx context.Context, archive, executable string, verify func
 	if err != nil {
 		return fmt.Errorf("更新包不是有效的 tar.gz：%w", err)
 	}
+	defer unzipped.Close()
 	reader := tar.NewReader(unzipped)
 	staged := filepath.Join(filepath.Dir(executable), ".lgmon-update-"+fmt.Sprint(os.Getpid()))
 	found := false

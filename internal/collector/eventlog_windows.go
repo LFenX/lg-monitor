@@ -221,8 +221,15 @@ func (r *windowsEventLogReader) drain(ctx context.Context, channel string, subsc
 			return false
 		}
 		item, readErr := readWindowsEventLog(channel, handle, book)
+		if readErr != nil {
+			// Advance the bookmark past an unreadable/oversized single event so re-subscribing
+			// never loops forever on the exact same poison-pill record.
+			_, _, _ = eventBookmarkUpdate.Call(book, handle)
+			eventClose.Call(handle)
+			continue
+		}
 		eventClose.Call(handle)
-		if !r.deliver(ctx, eventLogResult{item: item, err: readErr}) || readErr != nil {
+		if !r.deliver(ctx, eventLogResult{item: item}) {
 			return false
 		}
 	}

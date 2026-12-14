@@ -56,7 +56,7 @@ func Encode(message pipeline.Message) (*lgmonv1.Record, error) {
 		body.SwapTotal, body.SwapUsed, body.SwapPercent, body.MemoryCached = m.SwapTotal, m.SwapUsed, m.SwapPercent, m.MemoryCached
 		body.ProcessCount, body.ContainerError = uint32(max(m.ProcessCount, 0)), m.ContainerError
 		for _, p := range m.Top {
-			body.Top = append(body.Top, &lgmonv1.ProcessUsage{Name: p.Name, Count: uint32(max(p.Count, 0)), Pid: p.PID, CpuPercent: p.CPUPercent, Rss: p.RSS})
+			body.Top = append(body.Top, &lgmonv1.ProcessUsage{Name: p.Name, Detail: p.Detail, Count: uint32(max(p.Count, 0)), Pid: p.PID, CpuPercent: p.CPUPercent, Rss: p.RSS})
 		}
 		for _, c := range m.Containers {
 			body.Containers = append(body.Containers, &lgmonv1.ContainerUsage{Id: c.ID, Name: c.Name, CpuPercent: c.CPUPercent, MemoryUsed: c.MemoryUsed, MemoryLimit: c.MemoryLimit, MemoryPercent: c.MemoryPercent, Pids: uint32(max(c.PIDs, 0))})
@@ -157,7 +157,7 @@ func Decode(collectorID string, record *lgmonv1.Record) (pipeline.Message, error
 			if p == nil {
 				return message, fmt.Errorf("进程占用不能为空")
 			}
-			metrics.Top = append(metrics.Top, collector.ProcessUsage{Name: p.Name, Count: int(p.Count), PID: p.Pid, CPUPercent: p.CpuPercent, RSS: p.Rss})
+			metrics.Top = append(metrics.Top, collector.ProcessUsage{Name: p.Name, Detail: p.Detail, Count: int(p.Count), PID: p.Pid, CPUPercent: p.CpuPercent, RSS: p.Rss})
 		}
 		for _, c := range m.Containers {
 			if c == nil {

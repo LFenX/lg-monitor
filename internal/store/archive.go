@@ -39,6 +39,7 @@ type ArchiveRecord struct {
 	CollectorID string         `json:"collectorId,omitempty"`
 	TargetID    string         `json:"targetId,omitempty"`
 	Row         map[string]any `json:"row"`
+	rowID       int64
 }
 
 // ArchiveChunkMeta describes one verified gzip-compressed archive chunk and its checksums.
@@ -160,41 +161,53 @@ func safeArchivePath(archiveDir, relFile string) (string, error) {
 // so deleting WHERE rowid <= maxRowID can never remove an unarchived row), returning the maximum rowid
 // safely verified and committed on disk (and -1 if nothing matched).
 func (s *Store) archiveExpiredForTable(ctx context.Context, tier, table, whereClause string, args []any, nowMS int64) (maxRowID int64, archived int, err error) {
-	return s.archiveExpiredBatch(ctx, tier, table, whereClause, args, nowMS, archiveBatchLimit)
+	maxRowID, _, archived, err = s.archiveExpiredBatchWithIDs(ctx, tier, table, whereClause, args, nowMS, archiveBatchLimit)
+	return maxRowID, archived, err
 }
 
 func (s *Store) archiveExpiredBatch(ctx context.Context, tier, table, whereClause string, args []any, nowMS int64, limit int) (maxRowID int64, archived int, err error) {
+	maxRowID, _, archived, err = s.archiveExpiredBatchWithIDs(ctx, tier, table, whereClause, args, nowMS, limit)
+	return maxRowID, archived, err
+}
+
+func (s *Store) archiveExpiredBatchWithIDs(ctx context.Context, tier, table, whereClause string, args []any, nowMS int64, limit int) (maxRowID int64, rowIDs []int64, archived int, err error) {
 	if s.disableArchive || s.archiveDir == "" {
-		return -1, 0, nil
+		return -1, nil, 0, nil
 	}
 	if limit <= 0 {
 		limit = archiveBatchLimit
 	}
 	tx, err := s.maintenanceView.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return -1, 0, fmt.Errorf("打开归档只读快照失败：%w", err)
+		return -1, nil, 0, fmt.Errorf("打开归档只读快照失败：%w", err)
 	}
 	records, maxID, err := readArchivableRows(ctx, tx, table, whereClause, args, limit)
 	// Release the read snapshot before compressing/fsyncing to avoid blocking WAL checkpoints.
 	_ = tx.Rollback()
 	if err != nil {
-		return -1, 0, err
+		return -1, nil, 0, err
 	}
 	if len(records) == 0 {
-		return -1, 0, nil
+		return -1, nil, 0, nil
 	}
 	chunks, err := writeVerifiedArchiveChunks(ctx, s.archiveDir, tier, records, nowMS)
 	if err != nil {
-		return -1, 0, err
+		return -1, nil, 0, err
 	}
 	if len(chunks) == 0 {
-		return -1, 0, nil
+		return -1, nil, 0, nil
+	}
+	ids := make([]int64, 0, len(records))
+	for _, rec := range records {
+		if rec.rowID > 0 {
+			ids = append(ids, rec.rowID)
+		}
 	}
 	s.rollupMu.Lock()
 	s.lastArchiveAt = nowMS
 	s.lastArchivedRecords += len(records)
 	s.rollupMu.Unlock()
-	return maxID, len(records), nil
+	return maxID, ids, len(records), nil
 }
 
 func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause string, args []any, limit int) ([]ArchiveRecord, int64, error) {
@@ -352,6 +365,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"collector_id": collectorID, "name": name, "ts": ts,
 					"state": state, "start_type": startType, "pid": pid, "detail": detail,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
@@ -1065,7 +1079,7 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 		if pathErr != nil {
 			return ArchiveExtractResult{}, pathErr
 		}
-		if err := readArchiveChunkRecords(ctx, gzPath, func(rec ArchiveRecord) error {
+		if err := readArchiveChunkRecords(ctx, gzPath, func(rec ArchiveRecord, rawLine []byte) error {
 			if q.From > 0 && rec.TS < q.From {
 				return nil
 			}
@@ -1081,8 +1095,7 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 			if q.TargetID != "" && rec.TargetID != q.TargetID {
 				return nil
 			}
-			rowJSON, _ := json.Marshal(rec)
-			dedupKey := sha256.Sum256(rowJSON)
+			dedupKey := sha256.Sum256(rawLine)
 			if _, exists := seenKeys[dedupKey]; exists {
 				return nil
 			}
@@ -1124,7 +1137,7 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 	}, nil
 }
 
-func readArchiveChunkRecords(ctx context.Context, gzPath string, visit func(ArchiveRecord) error) error {
+func readArchiveChunkRecords(ctx context.Context, gzPath string, visit func(ArchiveRecord, []byte) error) error {
 	f, err := os.Open(gzPath)
 	if err != nil {
 		return fmt.Errorf("打开归档文件失败：%w", err)
@@ -1149,7 +1162,7 @@ func readArchiveChunkRecords(ctx context.Context, gzPath string, visit func(Arch
 		if err := json.Unmarshal(line, &rec); err != nil {
 			return fmt.Errorf("解析归档记录失败：%w", err)
 		}
-		if err := visit(rec); err != nil {
+		if err := visit(rec, line); err != nil {
 			return err
 		}
 	}

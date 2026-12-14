@@ -362,11 +362,11 @@ func (s *Server) handle(route Route) http.Handler {
 			return
 		}
 		if route.ID == AssistantConfirmStep {
-			s.assistantDecide(w, request)
+			s.assistantDecide(w, r, request)
 			return
 		}
 		if route.ID == RevealPages {
-			s.reveal(w, request, localRequest(r))
+			s.reveal(w, r, request, localRequest(r))
 			return
 		}
 		if route.ID == ListLANVisitors {

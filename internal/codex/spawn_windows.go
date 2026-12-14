@@ -297,12 +297,8 @@ func buildEnvSlice(base []string, executable string, cfg LaunchConfig) []string 
 		}
 	}
 	if proxy := strings.TrimSpace(cfg.Proxy); proxy != "" {
-		if get("HTTPS_PROXY") == "" {
-			set("HTTPS_PROXY", proxy)
-		}
-		if get("HTTP_PROXY") == "" {
-			set("HTTP_PROXY", proxy)
-		}
+		set("HTTPS_PROXY", proxy)
+		set("HTTP_PROXY", proxy)
 	}
 	// Ensure executable's directory is on PATH.
 	exeDir := filepath.Dir(executable)

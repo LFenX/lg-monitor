@@ -169,11 +169,12 @@ const (
 // rotatingLogFile wraps the service log file so continuous runs trim oversized logs in-place
 // without requiring a service restart.
 type rotatingLogFile struct {
-	mu      sync.Mutex
-	path    string
-	file    *os.File
-	written int64
-	closed  bool
+	mu           sync.Mutex
+	path         string
+	file         *os.File
+	written      int64
+	lastTrimFail time.Time
+	closed       bool
 }
 
 func openRotatingLogFile(logPath string) (*rotatingLogFile, error) {
@@ -209,10 +210,14 @@ func (l *rotatingLogFile) Write(p []byte) (int, error) {
 	}
 	n, err := l.file.Write(p)
 	l.written += int64(n)
-	if err == nil && l.written > serviceLogMaxBytes {
+	if err == nil && l.written > serviceLogMaxBytes && (l.lastTrimFail.IsZero() || time.Since(l.lastTrimFail) >= time.Minute) {
 		_ = l.file.Close()
 		l.file = nil
-		trimLogFileIfOversized(l.path)
+		if !trimLogFileIfOversized(l.path) {
+			l.lastTrimFail = time.Now()
+		} else {
+			l.lastTrimFail = time.Time{}
+		}
 		reopened, openErr := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if openErr == nil {
 			l.file = reopened
@@ -238,24 +243,24 @@ func (l *rotatingLogFile) Close() error {
 	return err
 }
 
-func trimLogFileIfOversized(logPath string) {
+func trimLogFileIfOversized(logPath string) bool {
 	info, err := os.Stat(logPath)
 	if err != nil || info.Size() <= serviceLogMaxBytes {
-		return
+		return true
 	}
-	file, err := os.OpenFile(logPath, os.O_RDWR, 0o600)
+	file, err := os.Open(logPath)
 	if err != nil {
-		return
+		return false
 	}
-	defer file.Close()
 	offset := info.Size() - serviceLogKeepBytes
 	if offset < 0 {
 		offset = 0
 	}
 	tail := make([]byte, info.Size()-offset)
-	n, err := file.ReadAt(tail, offset)
-	if err != nil && n == 0 {
-		return
+	n, readErr := file.ReadAt(tail, offset)
+	_ = file.Close()
+	if readErr != nil && n == 0 {
+		return false
 	}
 	tail = tail[:n]
 	for i, b := range tail {
@@ -264,9 +269,17 @@ func trimLogFileIfOversized(logPath string) {
 			break
 		}
 	}
-	if _, err := file.WriteAt(tail, 0); err == nil {
-		_ = file.Truncate(int64(len(tail)))
+	// Write the retained tail to a temp file and atomically swap it into place to avoid mid-write corruption.
+	tmpPath := logPath + ".trim.tmp"
+	if err := os.WriteFile(tmpPath, tail, 0o600); err != nil {
+		_ = os.Remove(tmpPath)
+		return false
 	}
+	if err := os.Rename(tmpPath, logPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return false
+	}
+	return true
 }
 
 func openServiceLog(home string, level slog.Level) (*slog.Logger, io.Closer, error) {

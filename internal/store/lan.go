@@ -175,8 +175,13 @@ func (s *AuthDB) AddTeamMember(ctx context.Context, value TeamMember) (TeamMembe
 }
 
 func (s *AuthDB) AddLANGrant(ctx context.Context, value LANGrant) (LANGrant, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return value, fmt.Errorf("保存授权失败：%w", err)
+	}
+	defer tx.Rollback()
 	var existing string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM lan_grants WHERE member_id=? AND board_id=? AND revoked_at=0`, value.MemberID, value.BoardID).Scan(&existing)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM lan_grants WHERE member_id=? AND board_id=? AND revoked_at=0`, value.MemberID, value.BoardID).Scan(&existing)
 	if err == nil {
 		value.ID = existing
 		return value, nil
@@ -185,7 +190,10 @@ func (s *AuthDB) AddLANGrant(ctx context.Context, value LANGrant) (LANGrant, err
 		return value, fmt.Errorf("检查已有授权失败：%w", err)
 	}
 	value.CreatedAt = s.now().UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO lan_grants(id,member_id,board_id,device_name,hostname,created_at,avatar) VALUES(?,?,?,?,?,?,?)`, value.ID, value.MemberID, value.BoardID, value.DeviceName, value.Hostname, value.CreatedAt, value.Avatar); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO lan_grants(id,member_id,board_id,device_name,hostname,created_at,avatar) VALUES(?,?,?,?,?,?,?)`, value.ID, value.MemberID, value.BoardID, value.DeviceName, value.Hostname, value.CreatedAt, value.Avatar); err != nil {
+		return value, fmt.Errorf("保存授权失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return value, fmt.Errorf("保存授权失败：%w", err)
 	}
 	return value, nil

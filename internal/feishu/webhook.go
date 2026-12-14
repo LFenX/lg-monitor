@@ -83,8 +83,17 @@ func (c *webhookClient) Close() error {
 
 func (c *webhookClient) SendCard(parent context.Context, message CardMessage) (SendResult, error) {
 	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if c.closed {
+	closed := c.closed
+	endpoint := c.endpoint
+	var secretCopy []byte
+	if len(c.secret) > 0 {
+		secretCopy = append([]byte(nil), c.secret...)
+	}
+	nowFn := c.now
+	httpClient := c.client
+	c.mu.RUnlock()
+	defer clear(secretCopy)
+	if closed {
 		return SendResult{}, &Error{Kind: API, Message: "飞书 Webhook 客户端已关闭"}
 	}
 	var card map[string]json.RawMessage
@@ -97,9 +106,9 @@ func (c *webhookClient) SendCard(parent context.Context, message CardMessage) (S
 		Timestamp string          `json:"timestamp,omitempty"`
 		Sign      string          `json:"sign,omitempty"`
 	}{Type: "interactive", Card: message.Card}
-	if len(c.secret) > 0 {
-		body.Timestamp = strconv.FormatInt(c.now().Unix(), 10)
-		key := append([]byte(body.Timestamp+"\n"), c.secret...)
+	if len(secretCopy) > 0 {
+		body.Timestamp = strconv.FormatInt(nowFn().Unix(), 10)
+		key := append([]byte(body.Timestamp+"\n"), secretCopy...)
 		mac := hmac.New(sha256.New, key)
 		clear(key)
 		body.Sign = base64.StdEncoding.EncodeToString(mac.Sum(nil))
@@ -110,12 +119,12 @@ func (c *webhookClient) SendCard(parent context.Context, message CardMessage) (S
 	}
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(data))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
 	if err != nil {
 		return SendResult{}, &Error{Kind: API, Message: "创建飞书 Webhook 请求失败，请重新保存地址", cause: err}
 	}
 	request.Header.Set("Content-Type", "application/json")
-	response, err := c.client.Do(request)
+	response, err := httpClient.Do(request)
 	if err != nil {
 		if response != nil && response.Body != nil {
 			response.Body.Close()
@@ -127,6 +136,7 @@ func (c *webhookClient) SendCard(parent context.Context, message CardMessage) (S
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
 		return SendResult{}, webhookFailure(response.StatusCode, 0)
 	}
 	data, err = io.ReadAll(io.LimitReader(response.Body, 64*1024+1))

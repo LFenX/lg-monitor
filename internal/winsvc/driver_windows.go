@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/secrets"
@@ -233,13 +234,16 @@ func (nativeEvents) Install() error {
 		return err
 	}
 	defer root.Close()
-	key, existed, err := registry.CreateKey(root, Name, registry.SET_VALUE)
+	key, existed, err := registry.CreateKey(root, Name, registry.QUERY_VALUE|registry.SET_VALUE)
 	if err != nil {
 		return err
 	}
 	if existed {
-		key.Close()
-		return fmt.Errorf("事件来源 lgmon 已经存在，不会覆盖，请检查原安装")
+		existingFile, _, readErr := key.GetStringValue("EventMessageFile")
+		if readErr != nil || !strings.EqualFold(existingFile, `%SystemRoot%\System32\EventCreate.exe`) {
+			key.Close()
+			return fmt.Errorf("事件来源 lgmon 已经存在，不会覆盖，请检查原安装")
+		}
 	}
 	err = key.SetDWordValue("CustomSource", 1)
 	if err == nil {

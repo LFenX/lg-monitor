@@ -143,16 +143,38 @@ func (m *Manager) Watch(ctx context.Context, source ChangeSource) (err error) {
 
 func (c *Config) clone() *Config {
 	copy := *c
+	copy.Settings.ProgramNames = slices.Clone(c.Settings.ProgramNames)
+	copy.Settings.CollectorMonitors = slices.Clone(c.Settings.CollectorMonitors)
+	for i := range copy.Settings.CollectorMonitors {
+		if copy.Settings.CollectorMonitors[i].Enabled != nil {
+			v := *copy.Settings.CollectorMonitors[i].Enabled
+			copy.Settings.CollectorMonitors[i].Enabled = &v
+		}
+	}
 	copy.Settings.LAN.WebBoards = slices.Clone(c.Settings.LAN.WebBoards)
+	copy.Settings.LAN.Peers = slices.Clone(c.Settings.LAN.Peers)
 	copy.Settings.LAN.WebServices = maps.Clone(c.Settings.LAN.WebServices)
 	copy.Settings.LAN.WebDeviceBoards = maps.Clone(c.Settings.LAN.WebDeviceBoards)
+	copy.Settings.LAN.WebDeviceServices = maps.Clone(c.Settings.LAN.WebDeviceServices)
 	for device, ids := range copy.Settings.LAN.WebDeviceBoards {
 		copy.Settings.LAN.WebDeviceBoards[device] = slices.Clone(ids)
 	}
 	for board, ids := range copy.Settings.LAN.WebServices {
 		copy.Settings.LAN.WebServices[board] = slices.Clone(ids)
 	}
+	for device, boardMap := range copy.Settings.LAN.WebDeviceServices {
+		clonedBoards := maps.Clone(boardMap)
+		for board, ids := range clonedBoards {
+			clonedBoards[board] = slices.Clone(ids)
+		}
+		copy.Settings.LAN.WebDeviceServices[device] = clonedBoards
+	}
 	copy.Settings.RemoteOperations.Services = slices.Clone(c.Settings.RemoteOperations.Services)
+	copy.Boards = slices.Clone(c.Boards)
+	for i := range copy.Boards {
+		copy.Boards[i].Monitors = slices.Clone(copy.Boards[i].Monitors)
+		copy.Boards[i].Cards = maps.Clone(copy.Boards[i].Cards)
+	}
 	copy.Targets = slices.Clone(c.Targets)
 	copy.Docs = maps.Clone(c.Docs)
 	for i := range copy.Targets {
@@ -181,6 +203,16 @@ func (c *Config) clone() *Config {
 		if target.Job != nil {
 			value := *target.Job
 			value.Stages, value.Production = slices.Clone(value.Stages), slices.Clone(value.Production)
+			for k := range value.Stages {
+				if value.Stages[k].Critical != nil {
+					b := *value.Stages[k].Critical
+					value.Stages[k].Critical = &b
+				}
+				if value.Stages[k].Receipt != nil {
+					b := *value.Stages[k].Receipt
+					value.Stages[k].Receipt = &b
+				}
+			}
 			value.Schedule.Days, value.Schedule.Skip = slices.Clone(value.Schedule.Days), slices.Clone(value.Schedule.Skip)
 			target.Job = &value
 		}
@@ -203,6 +235,18 @@ func (c *Config) clone() *Config {
 	}
 	copy.FeishuApps, copy.Notifiers = slices.Clone(c.FeishuApps), slices.Clone(c.Notifiers)
 	for i := range copy.Notifiers {
+		if copy.Notifiers[i].Enabled != nil {
+			v := *copy.Notifiers[i].Enabled
+			copy.Notifiers[i].Enabled = &v
+		}
+		if copy.Notifiers[i].NotifyResolved != nil {
+			v := *copy.Notifiers[i].NotifyResolved
+			copy.Notifiers[i].NotifyResolved = &v
+		}
+		if copy.Notifiers[i].QuietHours != nil {
+			v := *copy.Notifiers[i].QuietHours
+			copy.Notifiers[i].QuietHours = &v
+		}
 		if filter := copy.Notifiers[i].Filter; filter != nil {
 			value := *filter
 			value.Severity, value.Tags, value.Collectors = slices.Clone(filter.Severity), slices.Clone(filter.Tags), slices.Clone(filter.Collectors)
@@ -213,6 +257,21 @@ func (c *Config) clone() *Config {
 	copy.Dashboards = slices.Clone(c.Dashboards)
 	for i := range copy.Dashboards {
 		copy.Dashboards[i].Panels = slices.Clone(copy.Dashboards[i].Panels)
+		for j := range copy.Dashboards[i].Panels {
+			p := &copy.Dashboards[i].Panels[j]
+			if p.Max != nil {
+				v := *p.Max
+				p.Max = &v
+			}
+			if p.Warn != nil {
+				v := *p.Warn
+				p.Warn = &v
+			}
+			if p.Critical != nil {
+				v := *p.Critical
+				p.Critical = &v
+			}
+		}
 	}
 	copy.DashboardStates = slices.Clone(c.DashboardStates)
 	for i := range copy.DashboardStates {

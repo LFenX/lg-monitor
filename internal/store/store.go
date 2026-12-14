@@ -243,7 +243,7 @@ func (s *Store) submit(ctx context.Context, req request) error {
 
 func (s *Store) operation(ctx context.Context, action func(context.Context, *sql.Tx) error) error {
 	done := make(chan error, 1)
-	if err := s.submit(ctx, request{action: action, done: done}); err != nil {
+	if err := s.submit(ctx, request{ctx: ctx, action: action, done: done}); err != nil {
 		return err
 	}
 	select {
@@ -309,7 +309,7 @@ func (s *Store) writeLoop(flushTicker Ticker) {
 		err := s.appendBatch(context.Background(), batch.ordered())
 		if err != nil {
 			s.fail(err)
-			s.logger.Warn("Raw sample batch failed; retaining records for retry", "pending", len(batch.rows), "retryDelay", delay)
+			s.logger.Warn("Raw sample batch failed; retaining records for retry", "pending", len(batch.rows), "retryDelay", delay, "error", err)
 			stopRetry()
 			retry = s.clock.NewTicker(delay)
 			retryTicks = retry.Ticks()
@@ -339,14 +339,28 @@ func (s *Store) writeLoop(flushTicker Ticker) {
 				err = flush(false)
 			}
 		} else {
-			err = flush(false)
-			if err == nil && req.action != nil {
-				err = s.transaction(context.Background(), req.action)
+			if req.ctx != nil && req.ctx.Err() != nil {
+				req.done <- req.ctx.Err()
+				return false
+			}
+			if req.action == nil {
+				err = flush(false)
+			} else {
+				// Best-effort flush raw samples only when not in retry backoff, so transient raw-sample
+				// write errors never paralyze alert transitions, heartbeats, or notification audits.
+				if retryTicks == nil {
+					_ = flush(false)
+				}
+				txCtx := req.ctx
+				if txCtx == nil {
+					txCtx = context.Background()
+				}
+				err = s.transaction(txCtx, req.action)
 			}
 			req.done <- err
 		}
 		if err != nil {
-			s.logger.Warn("Storage operation failed; writer remains active")
+			s.logger.Warn("Storage operation failed; writer remains active", "error", err)
 		}
 		return false
 	}
@@ -395,7 +409,7 @@ func (s *Store) writeLoop(flushTicker Ticker) {
 			err = flush(true)
 		}
 		if err != nil {
-			s.logger.Warn("Storage operation failed; writer remains active")
+			s.logger.Warn("Storage operation failed; writer remains active", "error", err)
 		}
 	}
 }

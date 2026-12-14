@@ -162,13 +162,21 @@ func (s *AuthDB) SaveDepartment(ctx context.Context, value Department, creator *
 }
 
 func (s *AuthDB) DeleteDepartment(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("删除部门失败：%w", err)
+	}
+	defer tx.Rollback()
 	for _, statement := range []string{`DELETE FROM department_requests WHERE department=?`, `DELETE FROM department_people WHERE department=?`, `DELETE FROM departments WHERE id=?`} {
-		if _, err := s.db.ExecContext(ctx, statement, id); err != nil {
+		if _, err := tx.ExecContext(ctx, statement, id); err != nil {
 			return fmt.Errorf("删除部门失败：%w", err)
 		}
 	}
 	// Sub-departments here move up to the top level rather than pointing at nothing.
-	if _, err := s.db.ExecContext(ctx, `UPDATE departments SET parent='' WHERE parent=? OR parent LIKE ?`, id, "%:"+id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE departments SET parent='' WHERE parent=? OR parent LIKE ?`, id, "%:"+id); err != nil {
+		return fmt.Errorf("删除部门失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("删除部门失败：%w", err)
 	}
 	return nil
@@ -210,17 +218,25 @@ func (s *AuthDB) RemoveDepartmentPerson(ctx context.Context, department, key str
 // AddDepartmentRequest records one pending request per person and department; asking again refreshes it.
 func (s *AuthDB) AddDepartmentRequest(ctx context.Context, value DepartmentRequest) (DepartmentRequest, error) {
 	value.Status, value.CreatedAt = LANPending, s.now().UnixMilli()
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM department_requests WHERE department=? AND key=? AND status=?`, value.Department, value.Key, LANPending); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return value, fmt.Errorf("保存加入申请失败：%w", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM department_requests WHERE department=? AND key=? AND status=?`, value.Department, value.Key, LANPending); err != nil {
 		return value, fmt.Errorf("保存加入申请失败：%w", err)
 	}
 	var pending int
-	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM department_requests WHERE status=?`, LANPending).Scan(&pending); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM department_requests WHERE status=?`, LANPending).Scan(&pending); err != nil {
 		return value, fmt.Errorf("保存加入申请失败：%w", err)
 	}
 	if pending >= 200 {
 		return value, fmt.Errorf("待处理的加入申请太多了，请稍后再试：%w", ErrTeamInput)
 	}
-	if _, err := s.db.ExecContext(ctx, `INSERT INTO department_requests(id,department,key,name,avatar,status,created_at) VALUES(?,?,?,?,?,?,?)`, value.ID, value.Department, value.Key, value.Name, value.Avatar, value.Status, value.CreatedAt); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO department_requests(id,department,key,name,avatar,status,created_at) VALUES(?,?,?,?,?,?,?)`, value.ID, value.Department, value.Key, value.Name, value.Avatar, value.Status, value.CreatedAt); err != nil {
+		return value, fmt.Errorf("保存加入申请失败：%w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return value, fmt.Errorf("保存加入申请失败：%w", err)
 	}
 	return value, nil

@@ -79,7 +79,11 @@ func revealRoutes() []Route {
 	}
 }
 
-func (s *Server) reveal(w http.ResponseWriter, request Request, local bool) {
+func (s *Server) reveal(w http.ResponseWriter, r *http.Request, request Request, local bool) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "local_only", "内网只读访客模式不能控制本机打开的面板")
+		return
+	}
 	var input RevealInput
 	if err := DecodeBody(request.Body, &input); err != nil {
 		s.failure(w, RevealPages, err)

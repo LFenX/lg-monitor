@@ -340,11 +340,14 @@ func (s *warmSession) close() {
 	s.conn.close()
 }
 
-func (s *warmSession) startReader() {
+func (s *warmSession) startReader(onDead func(*warmSession)) {
 	go func() {
 		defer func() {
 			s.dead.Store(true)
 			s.conn.failPending()
+			if onDead != nil {
+				onDead(s)
+			}
 		}()
 		sc := bufio.NewScanner(s.conn.proc.Stdout())
 		sc.Buffer(make([]byte, 0, 64*1024), 8*1024*1024)
@@ -402,7 +405,7 @@ func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, al
 	}
 
 	// Spawn decoupled from the single turn's context so the warm app-server can outlive one turn cleanly.
-	conn, _, err := r.startAppServer(context.Background(), cfg)
+	conn, err := r.startAppServerResolved(context.Background(), inv, cfg)
 	if err != nil {
 		return nil, false, err
 	}
@@ -411,7 +414,7 @@ func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, al
 		conn:     conn,
 		lastUsed: r.nowTime(),
 	}
-	sess.startReader()
+	sess.startReader(r.evictDeadSession)
 
 	initCtx, initCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer initCancel()
@@ -565,16 +568,41 @@ type rpcConn struct {
 	stderrMu sync.Mutex
 }
 
+func (r *NativeRuntime) evictDeadSession(target *warmSession) {
+	if target == nil {
+		return
+	}
+	var closeIt bool
+	r.poolMu.Lock()
+	if cur, exists := r.warm[target.key]; exists && cur == target {
+		if cur.idleTimer != nil {
+			cur.idleTimer.Stop()
+			cur.idleTimer = nil
+		}
+		delete(r.warm, target.key)
+		closeIt = true
+	}
+	r.poolMu.Unlock()
+	if closeIt {
+		target.close()
+	}
+}
+
 func (r *NativeRuntime) startAppServer(ctx context.Context, cfg LaunchConfig) (*rpcConn, ResolvedInvocation, error) {
 	inv, ok := r.resolve(cfg.BinaryPath, cfg.CodexHome)
 	if !ok {
 		return nil, ResolvedInvocation{}, fmt.Errorf("未在本机检测到 Codex CLI；请先安装并登录 Codex，或把接入提示词粘贴给本机 Codex 自动配置")
 	}
+	conn, err := r.startAppServerResolved(ctx, inv, cfg)
+	return conn, inv, err
+}
+
+func (r *NativeRuntime) startAppServerResolved(ctx context.Context, inv ResolvedInvocation, cfg LaunchConfig) (*rpcConn, error) {
 	// Disable third-party user hooks (such as wakatime) so non-interactive app-server turns never stall waiting on hooks.
 	args := []string{"app-server", "--stdio", "--disable", "hooks"}
 	proc, err := r.spawn(ctx, inv, args, cfg)
 	if err != nil {
-		return nil, inv, err
+		return nil, err
 	}
 	conn := &rpcConn{
 		proc:    proc,
@@ -596,7 +624,7 @@ func (r *NativeRuntime) startAppServer(ctx context.Context, cfg LaunchConfig) (*
 			}
 		}
 	}()
-	return conn, inv, nil
+	return conn, nil
 }
 
 func (c *rpcConn) close() {
@@ -741,7 +769,7 @@ func (r *NativeRuntime) Probe(ctx context.Context, cfg LaunchConfig) (ProbeResul
 	}
 	result.DefaultModel, result.DefaultEffort = ReadConfigDefaults(result.CodexHome)
 
-	conn, _, err := r.startAppServer(probeCtx, LaunchConfig{
+	conn, err := r.startAppServerResolved(probeCtx, inv, LaunchConfig{
 		BinaryPath: inv.Display,
 		CodexHome:  result.CodexHome,
 		WorkDir:    cfg.WorkDir,
@@ -751,7 +779,6 @@ func (r *NativeRuntime) Probe(ctx context.Context, cfg LaunchConfig) (ProbeResul
 		result.Problem = err.Error()
 		return result, nil
 	}
-	defer conn.close()
 
 	readDone := make(chan struct{})
 	go func() {
@@ -765,6 +792,10 @@ func (r *NativeRuntime) Probe(ctx context.Context, cfg LaunchConfig) (ProbeResul
 				conn.dispatch(msg)
 			}
 		}
+	}()
+	defer func() {
+		conn.close()
+		<-readDone
 	}()
 
 	initRaw, err := conn.call(probeCtx, "initialize", map[string]any{

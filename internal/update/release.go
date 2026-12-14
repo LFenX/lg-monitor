@@ -150,7 +150,8 @@ func latestFromPublicPage(ctx context.Context, client *http.Client, fileFor func
 		return Release{}, fmt.Errorf("连不上 GitHub 公开发布页：%w", err)
 	}
 	defer response.Body.Close()
-	if response.StatusCode != http.StatusFound {
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 4096))
+	if response.StatusCode < 300 || response.StatusCode >= 400 {
 		return Release{}, fmt.Errorf("GitHub 公开发布页返回 HTTP %d", response.StatusCode)
 	}
 	location, err := response.Location()
@@ -291,8 +292,18 @@ func Download(ctx context.Context, client *http.Client, release Release, dir str
 		progress(done, total)
 	}
 	_ = os.Remove(target)
-	if err := os.Rename(partial, target); err != nil {
-		return "", fmt.Errorf("保存更新失败：%w", err)
+	var renameErr error
+	for attempt := 0; attempt < 4; attempt++ {
+		if renameErr = os.Rename(partial, target); renameErr == nil {
+			break
+		}
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt+1) * 100 * time.Millisecond)
+		}
+	}
+	if renameErr != nil {
+		_ = os.Remove(partial)
+		return "", fmt.Errorf("保存更新失败：%w", renameErr)
 	}
 	_, _ = PruneInstallers(dir, release.File, "")
 	return target, nil

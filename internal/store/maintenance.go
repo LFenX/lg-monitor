@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/config"
@@ -520,16 +521,29 @@ AND NOT EXISTS(SELECT 1 FROM rollup_dirty d WHERE d.source_table=s.source_table 
 	}
 	if archiving {
 		for {
-			maxID, count, err := s.archiveExpiredForTable(ctx, "raw", "service_status", `s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name)`, []any{rawCutoff}, now)
+			_, archivedIDs, count, err := s.archiveExpiredBatchWithIDs(ctx, "raw", "service_status", `s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name)`, []any{rawCutoff}, now, archiveBatchLimit)
 			if err != nil {
 				return fmt.Errorf("归档 service_status 历史数据失败：%w", err)
 			}
-			if maxID < 0 || count == 0 {
+			if len(archivedIDs) == 0 || count == 0 {
 				break
 			}
-			if err := s.maintenanceBatches(ctx, `DELETE FROM service_status WHERE rowid IN
-(SELECT s.rowid FROM service_status s WHERE s.rowid<=? AND s.ts<? AND s.ts<(SELECT max(l.ts) FROM service_status l WHERE l.collector_id=s.collector_id AND l.name=s.name) LIMIT 5000)`, maxID, rawCutoff); err != nil {
-				return err
+			// Delete only the exact rowids verified in the archive chunk so a newly inserted service row
+			// arriving mid-archive can never cause an older unarchived row to be deleted.
+			for start := 0; start < len(archivedIDs); start += 500 {
+				end := min(len(archivedIDs), start+500)
+				chunk := archivedIDs[start:end]
+				placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+				args := make([]any, len(chunk))
+				for i, id := range chunk {
+					args[i] = id
+				}
+				if err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+					_, err := tx.ExecContext(ctx, `DELETE FROM service_status WHERE rowid IN (`+placeholders+`)`, args...)
+					return err
+				}); err != nil {
+					return err
+				}
 			}
 			if count < archiveBatchLimit {
 				break

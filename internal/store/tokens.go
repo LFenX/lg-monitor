@@ -46,7 +46,10 @@ func OpenAuthDB(ctx context.Context, path string, now func() time.Time) (*AuthDB
 	if filepath.VolumeName(absolute) != "" {
 		uriPath = "/" + uriPath
 	}
-	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "journal_size_limit(1048576)"}}.Encode()}
+	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{
+		"_txlock": {"immediate"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)", "journal_size_limit(1048576)"},
+	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("打开认证数据库失败：%w", err)

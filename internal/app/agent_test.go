@@ -775,16 +775,38 @@ func TestAssistantBlocksLANGuestFromRunningLocalCodex(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A remote LAN guest without a token cannot run the owner's local Codex CLI.
-	r := httptest.NewRequest("POST", "http://10.0.0.5:7444/api/v1/assistant/chat", strings.NewReader(`{"messages":[{"role":"user","text":"列出所有进程"}]}`))
-	r.RemoteAddr = "10.0.0.99:55555"
-	w := httptest.NewRecorder()
-	f.server.ServeHTTP(w, r)
-	if w.Code != 403 && !strings.Contains(w.Body.String(), "guest_codex_forbidden") && !strings.Contains(w.Body.String(), "本机") {
-		t.Fatalf("expected guest block, got status=%d body=%s", w.Code, w.Body.String())
+	// A remote LAN guest with a real guest session token cannot run the owner's local Codex CLI,
+	// control local browser tabs, run arbitrary SQL, or inspect local host explore data — even when webBoards is empty.
+	f.auth.SetLANWeb(true)
+	sessionReq := httptest.NewRequest("GET", "http://10.0.0.5:7444/", nil)
+	sessionReq.RemoteAddr = "10.0.0.99:55555"
+	guestToken, _, isGuest, err := f.auth.WebSession(sessionReq)
+	if err != nil || guestToken == "" || !isGuest {
+		t.Fatalf("failed to obtain LAN guest session: token=%q guest=%v err=%v", guestToken, isGuest, err)
+	}
+	guestPost := func(path, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "http://10.0.0.5:7444"+path, strings.NewReader(body))
+		r.RemoteAddr = "10.0.0.99:55555"
+		r.Header.Set("Authorization", "Bearer "+guestToken)
+		w := httptest.NewRecorder()
+		f.server.ServeHTTP(w, r)
+		return w
+	}
+	w := guestPost("/api/v1/assistant/chat", `{"messages":[{"role":"user","text":"列出所有进程"}],"sandbox":"danger-full-access","approvalPolicy":"never"}`)
+	if w.Code != 403 || !strings.Contains(w.Body.String(), "guest_codex_forbidden") {
+		t.Fatalf("expected 403 guest_codex_forbidden for authenticated LAN guest, got status=%d body=%s", w.Code, w.Body.String())
 	}
 	if len(rt.requests) != 0 {
 		t.Fatalf("local Codex was invoked by a LAN guest: %d calls", len(rt.requests))
+	}
+	if revealRes := guestPost("/api/v1/pages/reveal", `{"hash":"#/boards/main","reuse":false}`); revealRes.Code != 403 {
+		t.Fatalf("expected 403 for LAN guest pages/reveal, got status=%d body=%s", revealRes.Code, revealRes.Body.String())
+	}
+	if sqlRes := guestPost("/api/v1/query", `{"sql":"SELECT 1"}`); sqlRes.Code != 403 {
+		t.Fatalf("expected 403 for LAN guest SQL query, got status=%d body=%s", sqlRes.Code, sqlRes.Body.String())
+	}
+	if confirmRes := guestPost("/api/v1/assistant/confirm", `{"id":"fake-step","approve":true}`); confirmRes.Code != 403 {
+		t.Fatalf("expected 403 for LAN guest assistant/confirm, got status=%d body=%s", confirmRes.Code, confirmRes.Body.String())
 	}
 }
 

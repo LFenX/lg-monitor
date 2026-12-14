@@ -88,22 +88,29 @@ func spawnCodexProcess(ctx context.Context, inv ResolvedInvocation, args []strin
 	if err != nil {
 		return nil, err
 	}
-	stdout, err := cmd.StdoutPipe()
+	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		stdin.Close()
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		stdin.Close()
-		stdout.Close()
+		stdoutR.Close()
+		stdoutW.Close()
 		return nil, err
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
 		stdin.Close()
-		stdout.Close()
-		stderr.Close()
+		stdoutR.Close()
+		stdoutW.Close()
+		stderrR.Close()
+		stderrW.Close()
 		return nil, fmt.Errorf("启动本机 Codex 失败：%w", err)
 	}
-	return &processHandle{cmd: cmd, stdin: stdin, stdout: stdout, stderr: stderr}, nil
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
+	return &processHandle{cmd: cmd, stdin: stdin, stdout: stdoutR, stderr: stderrR}, nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 type DiskMetrics struct {
@@ -200,7 +201,7 @@ func (m SystemMetrics) Validate() error {
 		}
 	}
 	for _, item := range m.Top {
-		if item.Name == "" || item.Count < 1 || !finite(item.CPUPercent) || item.CPUPercent < 0 || item.CPUPercent > 100 || item.RSS > math.MaxInt64 {
+		if item.Name == "" || item.Count < 1 || !finite(item.CPUPercent) || item.CPUPercent < 0 || item.CPUPercent > 100 || item.RSS > math.MaxInt64 || !utf8.ValidString(item.Detail) || len(item.Detail) > 240 {
 			return fmt.Errorf("进程占用汇总无效")
 		}
 	}

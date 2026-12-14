@@ -120,7 +120,8 @@ func (s *AuthDB) SaveTeamShare(ctx context.Context, value TeamShare) (TeamShare,
 }
 
 func (s *AuthDB) RevokeTeamShare(ctx context.Context, id string) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE team_shares SET revoked_at=CASE WHEN revoked_at=0 THEN max(1,?) ELSE revoked_at END,updated_at=CASE WHEN revoked_at=0 THEN ? ELSE updated_at END,revision=revision+CASE WHEN revoked_at=0 THEN 1 ELSE 0 END WHERE id=?`, s.now().UnixMilli(), s.now().UnixMilli(), id)
+	now := s.now().UnixMilli()
+	result, err := s.db.ExecContext(ctx, `UPDATE team_shares SET revoked_at=CASE WHEN revoked_at=0 THEN max(1,?) ELSE revoked_at END,updated_at=CASE WHEN revoked_at=0 THEN ? ELSE updated_at END,revision=revision+CASE WHEN revoked_at=0 THEN 1 ELSE 0 END WHERE id=?`, now, now, id)
 	if err != nil {
 		return fmt.Errorf("撤销分享失败：%w", err)
 	}

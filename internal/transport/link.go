@@ -252,12 +252,26 @@ func (r *Receiver) Connect(stream grpc.BidiStreamingServer[lgmonv1.CollectorMess
 		return err
 	}
 	var sendMu sync.Mutex
+	var sendClosed bool
+	var sendWG sync.WaitGroup
 	send := func(message *lgmonv1.MonitorMessage) error {
 		sendMu.Lock()
 		defer sendMu.Unlock()
+		if sendClosed {
+			return context.Canceled
+		}
 		return stream.Send(message)
 	}
+	defer func() {
+		cancel()
+		sendMu.Lock()
+		sendClosed = true
+		sendMu.Unlock()
+		sendWG.Wait()
+	}()
+	sendWG.Add(1)
 	go func() {
+		defer sendWG.Done()
 		for {
 			select {
 			case <-ctx.Done():
@@ -282,7 +296,9 @@ func (r *Receiver) Connect(stream grpc.BidiStreamingServer[lgmonv1.CollectorMess
 	}()
 	applied := make(chan *lgmonv1.ConfigApplied, 1)
 	if r.config.Source != nil {
+		sendWG.Add(1)
 		go func() {
+			defer sendWG.Done()
 			if err := r.pushConfig(ctx, session, send, applied); err != nil {
 				r.config.Logger.Warn("Configuration delivery interrupted", "collectorId", identity.CollectorID)
 				cancel()
@@ -450,12 +466,14 @@ type Writer struct {
 	cancel            context.CancelFunc
 	mu                sync.Mutex
 	sendMu            sync.Mutex
+	sendClosed        bool
 	applier           ConfigApplier
 	closed            bool
 	responses         chan *lgmonv1.MonitorMessage
 	done              chan struct{}
 	readErr           error
 	processes         ProcessResponder
+	processBusy       chan struct{}
 	serviceSwitch     collector.ServiceSwitchSource
 	serviceSwitchBusy chan struct{}
 	operations        OperationResponder
@@ -514,7 +532,7 @@ func NewWriterWithOperations(ctx context.Context, connection grpc.ClientConnInte
 		return nil, fmt.Errorf("监控器返回了无效连接确认")
 	}
 	writer := &Writer{stream: stream, id: hello.CollectorID, next: welcome.ResumeFrom, resume: welcome.ResumeFrom, cancel: cancel, responses: make(chan *lgmonv1.MonitorMessage, 1), done: make(chan struct{})}
-	writer.applier, writer.processes = applier, processes
+	writer.applier, writer.processes, writer.processBusy = applier, processes, make(chan struct{}, 2)
 	writer.serviceSwitch, writer.serviceSwitchBusy = serviceSwitch, make(chan struct{}, 1)
 	writer.operations, writer.operationBusy = operations, make(chan struct{}, 4)
 	go writer.receive(streamCtx)
@@ -531,16 +549,28 @@ func (w *Writer) receive(ctx context.Context) {
 			return
 		}
 		if query := response.GetProcessQuery(); query != nil {
-			result := &lgmonv1.ProcessList{RequestId: query.RequestId, Error: "采集器未配置进程查询"}
-			if w.processes != nil {
-				result = w.processes.Answer(ctx, query)
-			}
-			if result == nil {
-				result = &lgmonv1.ProcessList{RequestId: query.RequestId, Error: "采集器进程快照不可用"}
-			}
-			if err := w.send(&lgmonv1.CollectorMessage{Body: &lgmonv1.CollectorMessage_ProcessList{ProcessList: result}}); err != nil {
-				w.readErr = err
-				return
+			select {
+			case w.processBusy <- struct{}{}:
+				go func() {
+					defer func() { <-w.processBusy }()
+					queryCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					defer cancel()
+					result := &lgmonv1.ProcessList{RequestId: query.RequestId, Error: "采集器未配置进程查询"}
+					if w.processes != nil {
+						result = w.processes.Answer(queryCtx, query)
+					}
+					if result == nil {
+						result = &lgmonv1.ProcessList{RequestId: query.RequestId, Error: "采集器进程快照不可用"}
+					}
+					if w.send(&lgmonv1.CollectorMessage{Body: &lgmonv1.CollectorMessage_ProcessList{ProcessList: result}}) != nil {
+						w.cancel()
+					}
+				}()
+			default:
+				if err := w.send(&lgmonv1.CollectorMessage{Body: &lgmonv1.CollectorMessage_ProcessList{ProcessList: &lgmonv1.ProcessList{RequestId: query.RequestId, Error: "采集器进程查询繁忙，请稍后重试"}}}); err != nil {
+					w.readErr = err
+					return
+				}
 			}
 			continue
 		}
@@ -616,6 +646,9 @@ func (w *Writer) receive(ctx context.Context) {
 func (w *Writer) send(message *lgmonv1.CollectorMessage) error {
 	w.sendMu.Lock()
 	defer w.sendMu.Unlock()
+	if w.sendClosed {
+		return io.ErrClosedPipe
+	}
 	return w.stream.Send(message)
 }
 
@@ -700,7 +733,11 @@ func (w *Writer) Close() error {
 	defer w.mu.Unlock()
 	w.closed = true
 	w.sendMu.Lock()
-	err := w.stream.CloseSend()
+	var err error
+	if !w.sendClosed {
+		w.sendClosed = true
+		err = w.stream.CloseSend()
+	}
 	w.sendMu.Unlock()
 	<-w.done
 	return err

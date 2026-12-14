@@ -9,6 +9,9 @@ func secureStateDirectory(path string, created bool) error {
 	if err != nil {
 		return err
 	}
+	if current == nil {
+		return nil
+	}
 	owner, _, err := current.Owner()
 	if err != nil {
 		return err
