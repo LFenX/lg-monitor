@@ -90,10 +90,14 @@ type ServerOptions struct {
 }
 
 type Server struct {
-	options ServerOptions
-	mux     *http.ServeMux
-	spec    map[string]any
-	replay  chan struct{}
+	options       ServerOptions
+	mux           *http.ServeMux
+	routes        []Route
+	defaultRoutes bool
+	specOnce      sync.Once
+	specBuilt     *prebuiltOpenAPI
+	specErr       error
+	replay        chan struct{}
 	// approvals holds 波西米亚's proposed steps waiting for the person, keyed by an id sent only to the asking page.
 	approvals sync.Map
 	runs      *assistantRunManager
@@ -104,9 +108,15 @@ type Server struct {
 	uiLang     *uiLangStore
 }
 
-func NewServer(opts ServerOptions) (*Server, error) { return newServer(opts, Routes()) }
+func NewServer(opts ServerOptions) (*Server, error) {
+	return newServerWithDefault(opts, Routes(), true)
+}
 
 func newServer(opts ServerOptions, routes []Route) (*Server, error) {
+	return newServerWithDefault(opts, routes, false)
+}
+
+func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*Server, error) {
 	if opts.Auth == nil || opts.Broker == nil || opts.Now == nil {
 		return nil, fmt.Errorf("HTTP API 需要认证、实时事件和时钟依赖")
 	}
@@ -117,7 +127,7 @@ func newServer(opts ServerOptions, routes []Route) (*Server, error) {
 		opts.StreamClock = nativeStreamClock{}
 	}
 	opts.Actions = maps.Clone(opts.Actions)
-	s := &Server{options: opts, mux: http.NewServeMux(), replay: make(chan struct{}, 1), runs: newAssistantRunManager(opts.Now, opts.Logger), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile)}
+	s := &Server{options: opts, mux: http.NewServeMux(), routes: slices.Clone(routes), defaultRoutes: isDefault, replay: make(chan struct{}, 1), runs: newAssistantRunManager(opts.Now, opts.Logger), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile)}
 	s.ghStats.onLatest = s.downloads.seed
 	groups := map[string]map[string]http.Handler{}
 	ids := map[Operation]bool{}
@@ -162,11 +172,6 @@ func newServer(opts ServerOptions, routes []Route) (*Server, error) {
 			w.Header().Set("Allow", strings.Join(allowed, ", "))
 			writeError(w, 405, "method_not_allowed", "此接口不支持该请求方法")
 		})
-	}
-	var err error
-	s.spec, err = openAPIDocument(routes)
-	if err != nil {
-		return nil, err
 	}
 	if err := s.registerMCP(); err != nil {
 		return nil, err
@@ -287,7 +292,44 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+func (s *Server) serveOpenAPI(w http.ResponseWriter, r *http.Request) {
+	s.specOnce.Do(func() {
+		if s.defaultRoutes {
+			s.specBuilt, s.specErr = defaultOpenAPICache()
+		} else {
+			s.specBuilt, s.specErr = buildPrebuiltOpenAPI(s.routes)
+		}
+	})
+	if s.specErr != nil || s.specBuilt == nil {
+		s.failure(w, OpenAPI, s.specErr)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Add("Vary", "Accept-Encoding")
+	w.Header().Set("ETag", s.specBuilt.etag)
+	if etagMatchesHeader(r.Header.Get("If-None-Match"), s.specBuilt.etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	payload := s.specBuilt.plain
+	if len(s.specBuilt.gz) > 0 && acceptsGzip(r) {
+		w.Header().Set("Content-Encoding", "gzip")
+		payload = s.specBuilt.gz
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payload)
+}
+
 func (s *Server) handle(route Route) http.Handler {
+	var pathParams []string
+	for _, field := range strings.Split(route.Path, "/") {
+		if strings.HasPrefix(field, "{") {
+			pathParams = append(pathParams, strings.Trim(field, "{}"))
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
@@ -300,19 +342,16 @@ func (s *Server) handle(route Route) http.Handler {
 			}
 		}()
 		if route.ID == OpenAPI {
-			writeJSONForRequest(w, r, 200, s.spec)
+			s.serveOpenAPI(w, r)
 			return
 		}
 		if route.ID == Stream {
 			s.stream(w, r)
 			return
 		}
-		request := Request{Params: map[string]string{}, Query: r.URL.Query(), ContentType: r.Header.Get("Content-Type"), Via: r.Header.Get("X-Lgmon-Via"), Agent: agentFromHeader(r.Header)}
-		for _, field := range strings.Split(route.Path, "/") {
-			if strings.HasPrefix(field, "{") {
-				name := strings.Trim(field, "{}")
-				request.Params[name] = r.PathValue(name)
-			}
+		request := Request{Params: make(map[string]string, len(pathParams)), Query: r.URL.Query(), ContentType: r.Header.Get("Content-Type"), Via: r.Header.Get("X-Lgmon-Via"), Agent: agentFromHeader(r.Header)}
+		for _, name := range pathParams {
+			request.Params[name] = r.PathValue(name)
 		}
 		if r.Body != nil {
 			var err error

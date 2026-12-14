@@ -41,7 +41,7 @@ func (b *Broker) RevealBoard(input RevealInput, now time.Time) (bool, error) {
 		return false, fmt.Errorf("实时事件服务已关闭")
 	}
 	b.next++
-	event := LiveEvent{b.next, "reveal", data}
+	event := LiveEvent{ID: b.next, Name: "reveal", Data: data, frame: formatSSEFrame(b.next, "reveal", data)}
 	for {
 		if !b.clients[b.board] {
 			b.board = nil

@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"compress/gzip"
 	"github.com/LFenX/lg-monitor/internal/agents"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -191,7 +193,14 @@ func (s *Server) mcpEntry(stream http.Handler) http.Handler {
 			setAgentHeader(request.Header, client)
 		}
 		ctx := context.WithValue(request.Context(), mcpOriginKey{}, request)
-		stream.ServeHTTP(w, request.WithContext(ctx))
+		if acceptsGzip(request) {
+			gw := &mcpGzipWriter{ResponseWriter: w, buf: getAPIBuf()}
+			stream.ServeHTTP(gw, request.WithContext(ctx))
+			gw.finish()
+			putAPIBuf(gw.buf)
+		} else {
+			stream.ServeHTTP(w, request.WithContext(ctx))
+		}
 		if opening {
 			body, _ := json.Marshal(AgentPresenceInput{State: "open"})
 			if _, err := s.reenter(ctx, request, "mcp", AgentPresence, Request{Body: body}); err != nil {
@@ -217,8 +226,9 @@ func (s *Server) reenter(ctx context.Context, origin *http.Request, via string, 
 		return MCPResponse{}, err
 	}
 	request.Header = origin.Header.Clone()
-	// Re-entry captures raw JSON in memory without an HTTP transport to decompress gzip.
+	// Re-entry captures raw JSON in memory without an HTTP transport to decompress gzip or handle 304.
 	request.Header.Del("Accept-Encoding")
+	request.Header.Del("If-None-Match")
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("X-Lgmon-Via", via)
 	request.Host, request.RemoteAddr = origin.Host, origin.RemoteAddr
@@ -256,4 +266,79 @@ func (w *mcpResponseWriter) Write(data []byte) (int, error) {
 		w.WriteHeader(http.StatusOK)
 	}
 	return w.body.Write(data)
+}
+
+// mcpGzipWriter compresses buffered JSON MCP responses while passing SSE streams through untouched.
+type mcpGzipWriter struct {
+	http.ResponseWriter
+	buf     *bytes.Buffer
+	status  int
+	direct  bool
+	started bool
+}
+
+func (g *mcpGzipWriter) decide(status int) {
+	if g.started {
+		return
+	}
+	g.started = true
+	if status == 0 {
+		status = http.StatusOK
+	}
+	g.status = status
+	ct := strings.ToLower(g.Header().Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") || g.Header().Get("Content-Encoding") != "" {
+		g.direct = true
+		g.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (g *mcpGzipWriter) WriteHeader(status int) {
+	g.decide(status)
+}
+
+func (g *mcpGzipWriter) Write(p []byte) (int, error) {
+	if !g.started {
+		g.decide(http.StatusOK)
+	}
+	if g.direct {
+		return g.ResponseWriter.Write(p)
+	}
+	return g.buf.Write(p)
+}
+
+func (g *mcpGzipWriter) Flush() {
+	if g.direct {
+		if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+}
+
+func (g *mcpGzipWriter) finish() {
+	if !g.started || g.direct {
+		return
+	}
+	payload := g.buf.Bytes()
+	g.Header().Add("Vary", "Accept-Encoding")
+	if len(payload) >= 1024 {
+		compressed := getAPIBuf()
+		defer putAPIBuf(compressed)
+		gz := apiGzipPool.Get().(*gzip.Writer)
+		gz.Reset(compressed)
+		_, werr := gz.Write(payload)
+		cerr := gz.Close()
+		gz.Reset(io.Discard)
+		apiGzipPool.Put(gz)
+		if werr == nil && cerr == nil && compressed.Len() < len(payload) {
+			g.Header().Set("Content-Encoding", "gzip")
+			g.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+			g.ResponseWriter.WriteHeader(g.status)
+			_, _ = g.ResponseWriter.Write(compressed.Bytes())
+			return
+		}
+	}
+	g.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	g.ResponseWriter.WriteHeader(g.status)
+	_, _ = g.ResponseWriter.Write(payload)
 }

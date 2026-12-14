@@ -243,9 +243,12 @@ export async function handlePushAssistantEvents(
   now: number,
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
   const id = clampString(jobId, 80)
-  const job = await env.DB.prepare('SELECT * FROM assistant_jobs WHERE id = ? AND user_id = ? AND target_device_id = ?')
+  const job = await env.DB.prepare(
+    `SELECT id, user_id, from_device_id, target_device_id, status, cancel_requested, last_seq, error_msg, created_at, updated_at, expires_at
+     FROM assistant_jobs WHERE id = ? AND user_id = ? AND target_device_id = ?`,
+  )
     .bind(id, session.userId, session.deviceId)
-    .first<AssistantJobRow>()
+    .first<Omit<AssistantJobRow, 'request_json'>>()
 
   if (!job) {
     return { status: 404, payload: { error: { code: 'job_not_found', message: '远端任务不存在或无权上报' } } }
@@ -350,9 +353,12 @@ export async function handleGetAssistantEvents(
   now: number,
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
   const id = clampString(jobId, 80)
-  const job = await env.DB.prepare('SELECT * FROM assistant_jobs WHERE id = ? AND user_id = ?')
+  const job = await env.DB.prepare(
+    `SELECT id, user_id, from_device_id, target_device_id, status, cancel_requested, last_seq, error_msg, created_at, updated_at, expires_at
+     FROM assistant_jobs WHERE id = ? AND user_id = ?`,
+  )
     .bind(id, session.userId)
-    .first<AssistantJobRow>()
+    .first<Omit<AssistantJobRow, 'request_json'>>()
 
   if (!job) {
     return { status: 404, payload: { error: { code: 'job_not_found', message: '远端任务不存在或已过期' } } }

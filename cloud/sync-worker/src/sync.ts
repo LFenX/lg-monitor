@@ -101,6 +101,42 @@ export async function handleSyncPush(
   body: SyncPushRequest,
   now: number,
 ): Promise<{ status: number; payload: Record<string, unknown> }> {
+  const reqMetaHash = clampString(body.metaHash, 64)
+  const reqStateHash = clampString(body.stateHash, 64)
+
+  // Ultra-lean heartbeat fast path: when neither meta nor state blobs are included, avoid reading
+  // up to 512 KiB of JSON blobs and parsing them on every 20s keepalive.
+  if (!body.meta && !body.state && !body.device) {
+    const light = await env.DB.prepare(
+      `SELECT seq, meta_hash, state_hash, length(meta_json) AS meta_len, length(state_json) AS state_len
+       FROM devices WHERE user_id = ? AND device_id = ?`,
+    )
+      .bind(session.userId, session.deviceId)
+      .first<{ seq: number; meta_hash: string; state_hash: string; meta_len: number; state_len: number }>()
+    if (!light) {
+      return { status: 404, payload: { error: { code: 'device_unbound', message: '该设备已被解绑，请重新登录' } } }
+    }
+    const needMeta = !(light.meta_len > 0) || (reqMetaHash !== '' && reqMetaHash !== light.meta_hash)
+    const needState = !(light.state_len > 0) || (reqStateHash !== '' && reqStateHash !== light.state_hash)
+    if (!needMeta && !needState) {
+      await env.DB.prepare('UPDATE devices SET last_seen = ? WHERE user_id = ? AND device_id = ?')
+        .bind(now, session.userId, session.deviceId)
+        .run()
+      return {
+        status: 200,
+        payload: {
+          ok: true,
+          seq: light.seq,
+          needMeta: false,
+          needState: false,
+          needDocs: [],
+          needJobs: [],
+          serverTime: now,
+        },
+      }
+    }
+  }
+
   const existing = await env.DB.prepare('SELECT * FROM devices WHERE user_id = ? AND device_id = ?')
     .bind(session.userId, session.deviceId)
     .first<DeviceRow>()
@@ -189,8 +225,6 @@ export async function handleSyncPush(
     }
   }
 
-  const reqMetaHash = clampString(body.metaHash, 64)
-  const reqStateHash = clampString(body.stateHash, 64)
   const needMeta = !nextMetaJSON || (reqMetaHash !== '' && reqMetaHash !== nextMetaHash)
   const needState = !nextStateJSON || (reqStateHash !== '' && reqStateHash !== nextStateHash)
 
@@ -260,11 +294,17 @@ export async function handleSyncPush(
         storedMap.set(row.monitor_id, row.doc_hash)
       }
     }
-    // Prune docs whose monitor no longer exists or had its doc deleted.
-    for (const orphan of orphanIds) {
-      await env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ? AND monitor_id = ?')
-        .bind(session.userId, session.deviceId, orphan)
-        .run()
+    // Prune docs whose monitor no longer exists or had its doc deleted in one D1 batch.
+    if (orphanIds.length > 0) {
+      await env.DB.batch(
+        orphanIds.map((orphan) =>
+          env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ? AND monitor_id = ?').bind(
+            session.userId,
+            session.deviceId,
+            orphan,
+          ),
+        ),
+      )
     }
     for (const [monitorId, hash] of wanted.entries()) {
       if (storedMap.get(monitorId) !== hash) {
@@ -297,10 +337,16 @@ export async function handleSyncPush(
         storedJobMap.set(row.monitor_id, row.job_hash)
       }
     }
-    for (const orphan of orphanJobs) {
-      await env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ? AND monitor_id = ?')
-        .bind(session.userId, session.deviceId, orphan)
-        .run()
+    if (orphanJobs.length > 0) {
+      await env.DB.batch(
+        orphanJobs.map((orphan) =>
+          env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ? AND monitor_id = ?').bind(
+            session.userId,
+            session.deviceId,
+            orphan,
+          ),
+        ),
+      )
     }
     for (const [monitorId, hash] of wantedJobs.entries()) {
       if (storedJobMap.get(monitorId) !== hash) {
@@ -336,7 +382,7 @@ export async function handleSyncDocsPush(
   if (body.docs.length > MAX_DOCS_PER_BATCH) {
     return { status: 400, payload: { error: { code: 'too_many_docs', message: `单次最多上传 ${MAX_DOCS_PER_BATCH} 篇文档` } } }
   }
-  let saved = 0
+  const stmts: D1PreparedStatement[] = []
   for (const item of body.docs) {
     const monitorId = clampString(item.monitorId, 96)
     const hash = clampString(item.hash, 64)
@@ -344,17 +390,19 @@ export async function handleSyncDocsPush(
     if (item.markdown.length > MAX_DOC_BYTES) {
       return { status: 413, payload: { error: { code: 'doc_too_large', message: `文档 ${monitorId} 超过 64 KB 上限` } } }
     }
-    await env.DB.prepare(
-      `INSERT INTO device_docs (user_id, device_id, monitor_id, doc_hash, markdown, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, device_id, monitor_id)
-       DO UPDATE SET doc_hash = excluded.doc_hash, markdown = excluded.markdown, updated_at = excluded.updated_at`,
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO device_docs (user_id, device_id, monitor_id, doc_hash, markdown, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, device_id, monitor_id)
+         DO UPDATE SET doc_hash = excluded.doc_hash, markdown = excluded.markdown, updated_at = excluded.updated_at`,
+      ).bind(session.userId, session.deviceId, monitorId, hash, item.markdown, now),
     )
-      .bind(session.userId, session.deviceId, monitorId, hash, item.markdown, now)
-      .run()
-    saved++
   }
-  return { status: 200, payload: { ok: true, saved } }
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts)
+  }
+  return { status: 200, payload: { ok: true, saved: stmts.length } }
 }
 
 /** Layer 3 incremental batch job daily records upload (invoked only for IDs requested in needJobs). */
@@ -370,7 +418,7 @@ export async function handleSyncJobsPush(
   if (body.jobs.length > MAX_JOBS_PER_BATCH) {
     return { status: 400, payload: { error: { code: 'too_many_jobs', message: `单次最多上传 ${MAX_JOBS_PER_BATCH} 个批处理任务` } } }
   }
-  let saved = 0
+  const stmts: D1PreparedStatement[] = []
   for (const item of body.jobs) {
     const monitorId = clampString(item.monitorId, 96)
     const hash = clampString(item.hash, 64)
@@ -382,17 +430,19 @@ export async function handleSyncJobsPush(
         payload: { error: { code: 'job_too_large', message: `任务 ${monitorId} 每日记录超过 512 KB 上限` } },
       }
     }
-    await env.DB.prepare(
-      `INSERT INTO device_jobs (user_id, device_id, monitor_id, job_hash, payload_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(user_id, device_id, monitor_id)
-       DO UPDATE SET job_hash = excluded.job_hash, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO device_jobs (user_id, device_id, monitor_id, job_hash, payload_json, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(user_id, device_id, monitor_id)
+         DO UPDATE SET job_hash = excluded.job_hash, payload_json = excluded.payload_json, updated_at = excluded.updated_at`,
+      ).bind(session.userId, session.deviceId, monitorId, hash, serialized, now),
     )
-      .bind(session.userId, session.deviceId, monitorId, hash, serialized, now)
-      .run()
-    saved++
   }
-  return { status: 200, payload: { ok: true, saved } }
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts)
+  }
+  return { status: 200, payload: { ok: true, saved: stmts.length } }
 }
 
 /** Multi-device delta snapshot pull: sends meta/state ONLY for devices with seq > since. */
@@ -403,16 +453,17 @@ export async function handleSyncSnapshot(
   ifNoneMatch: string | null,
   now: number,
 ): Promise<{ status: number; etag?: string; payload?: Record<string, unknown> }> {
-  const rows = await env.DB.prepare(
-    'SELECT * FROM devices WHERE user_id = ? ORDER BY created_at ASC, device_id ASC',
+  // Fast metadata-only scan first so 304 Not Modified polls never read multi-megabyte JSON blobs from D1.
+  const metaRows = await env.DB.prepare(
+    'SELECT device_id, seq, last_seen FROM devices WHERE user_id = ? ORDER BY created_at ASC, device_id ASC',
   )
     .bind(session.userId)
-    .all<DeviceRow>()
+    .all<{ device_id: string; seq: number; last_seen: number }>()
 
-  const devices = rows.results || []
+  const metaDevices = metaRows.results || []
   let maxSeq = 0
   const sigParts: string[] = []
-  for (const row of devices) {
+  for (const row of metaDevices) {
     if (row.seq > maxSeq) maxSeq = row.seq
     const online = now - row.last_seen <= DEVICE_ONLINE_WINDOW_MS ? 1 : 0
     sigParts.push(`${row.device_id}:${row.seq}:${online}`)
@@ -421,6 +472,30 @@ export async function handleSyncSnapshot(
   if (ifNoneMatch && ifNoneMatch === etag && since >= maxSeq) {
     return { status: 304, etag }
   }
+
+  // Only read heavy avatar / meta_json / state_json columns for rows whose seq actually advanced past since.
+  const rows = await env.DB.prepare(
+    `SELECT user_id, device_id, name,
+            CASE WHEN meta_seq > ?2 OR ?2 = 0 THEN avatar ELSE '' END AS avatar,
+            os, version, meta_hash,
+            CASE WHEN meta_seq > ?2 OR ?2 = 0 THEN meta_json ELSE '' END AS meta_json,
+            meta_seq, state_hash,
+            CASE WHEN state_seq > ?2 OR ?2 = 0 THEN state_json ELSE '' END AS state_json,
+            state_seq, seq, last_seen, created_at, updated_at, machine
+     FROM devices WHERE user_id = ?1 ORDER BY created_at ASC, device_id ASC`,
+  )
+    .bind(session.userId, since)
+    .all<DeviceRow>()
+
+  const devices = rows.results || []
+  maxSeq = 0
+  sigParts.length = 0
+  for (const row of devices) {
+    if (row.seq > maxSeq) maxSeq = row.seq
+    const online = now - row.last_seen <= DEVICE_ONLINE_WINDOW_MS ? 1 : 0
+    sigParts.push(`${row.device_id}:${row.seq}:${online}`)
+  }
+  const freshEtag = `"sync-${maxSeq}-${sigParts.join(',')}"`
 
   const ownMachine = devices.find((row) => row.device_id === session.deviceId)?.machine || ''
 
@@ -465,7 +540,7 @@ export async function handleSyncSnapshot(
 
   return {
     status: 200,
-    etag,
+    etag: freshEtag,
     payload: {
       seq: maxSeq,
       serverTime: now,

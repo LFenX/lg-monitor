@@ -62,12 +62,41 @@ func (a *Authenticator) lanSession(key store.LANWebKey, ip string) string {
 	return lanSessionPrefix + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
+const lanKeyCacheTTL = 5 * time.Second
+
+func (a *Authenticator) cachedLANWebKey(ctx context.Context) (store.LANWebKey, error) {
+	now := a.now()
+	a.lanKeyMu.RLock()
+	if a.lanKeyValid && now.Sub(a.lanKeyCachedAt) >= 0 && now.Sub(a.lanKeyCachedAt) < lanKeyCacheTTL {
+		key := a.lanKeyCached
+		a.lanKeyMu.RUnlock()
+		return key, nil
+	}
+	a.lanKeyMu.RUnlock()
+	key, err := a.lanKeys.LANWebKey(ctx)
+	if err != nil {
+		return store.LANWebKey{}, err
+	}
+	a.lanKeyMu.Lock()
+	a.lanKeyCached = key
+	a.lanKeyCachedAt = now
+	a.lanKeyValid = true
+	a.lanKeyMu.Unlock()
+	return key, nil
+}
+
+func (a *Authenticator) invalidateLANKeyCache() {
+	a.lanKeyMu.Lock()
+	a.lanKeyValid = false
+	a.lanKeyMu.Unlock()
+}
+
 func (a *Authenticator) authenticateLANSession(r *http.Request, token string) (Principal, bool, error) {
 	ip, direct := lanVisitorRequest(r)
 	if !direct || !a.LANWeb() || a.lanKeys == nil {
 		return Principal{}, false, nil
 	}
-	key, err := a.lanKeys.LANWebKey(r.Context())
+	key, err := a.cachedLANWebKey(r.Context())
 	if err != nil {
 		return Principal{}, false, err
 	}
@@ -100,6 +129,7 @@ func (a *Authenticator) lanKeyOperation(r *http.Request, op Operation, body []by
 			if err != nil {
 				return nil, err
 			}
+			a.invalidateLANKeyCache()
 			if !updated {
 				return nil, &Fault{Status: 409, Code: "lan_key_inactive", Message: "密钥已失效，请生成新密钥"}
 			}
@@ -119,11 +149,13 @@ func (a *Authenticator) lanKeyOperation(r *http.Request, op Operation, body []by
 		if err := a.lanKeys.SetLANWebKey(ctx, record); err != nil {
 			return nil, err
 		}
+		a.invalidateLANKeyCache()
 		return LANKeyResult{LANKeyStatus{Recoverable: true, Configured: true, Active: true, ExpiresAt: record.ExpiresAt, OnHost: true}, key}, nil
 	case RevokeLANKey:
 		if err := a.lanKeys.SetLANWebKey(ctx, store.LANWebKey{}); err != nil {
 			return nil, err
 		}
+		a.invalidateLANKeyCache()
 		return Confirmation{true, "已撤销内网完全访问密钥"}, nil
 	}
 	record, err := a.lanKeys.LANWebKey(ctx)

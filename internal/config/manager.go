@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,21 @@ func (m *Manager) Reload() error {
 	return nil
 }
 
+func (m *Manager) reloadIfChanged() error {
+	m.reloadMu.Lock()
+	defer m.reloadMu.Unlock()
+	updated, err := m.loader.Load()
+	if err != nil {
+		m.logger.Error("Configuration reload failed; keeping the previous snapshot", "error", err)
+		return fmt.Errorf("重新加载配置失败，已保留旧配置：%w", err)
+	}
+	if !m.publishIfChanged(updated) {
+		return nil
+	}
+	m.logger.Info("Configuration reloaded")
+	return nil
+}
+
 func (m *Manager) Apply(updated *Config) error {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -94,6 +110,44 @@ func (m *Manager) Apply(updated *Config) error {
 	}
 	m.publish(updated.clone())
 	return nil
+}
+
+func sameConfigContent(a, b *Config) bool {
+	if a == nil || b == nil {
+		return false
+	}
+	// Compare logical configuration fields (ignoring revision and raw YAML AST nodes) so
+	// Editor.apply -> fsnotify echo reloads do not broadcast redundant subscriber rebuilds.
+	return reflect.DeepEqual(a.Targets, b.Targets) &&
+		reflect.DeepEqual(a.Rules, b.Rules) &&
+		reflect.DeepEqual(a.Boards, b.Boards) &&
+		reflect.DeepEqual(a.Notifiers, b.Notifiers) &&
+		reflect.DeepEqual(a.FeishuApps, b.FeishuApps) &&
+		reflect.DeepEqual(a.Settings, b.Settings) &&
+		reflect.DeepEqual(a.Templates, b.Templates) &&
+		reflect.DeepEqual(a.Dashboards, b.Dashboards) &&
+		reflect.DeepEqual(a.DashboardStates, b.DashboardStates) &&
+		reflect.DeepEqual(a.Docs, b.Docs)
+}
+
+func (m *Manager) publishIfChanged(updated *Config) bool {
+	m.mu.Lock()
+	updated.preserveDashboards(m.active)
+	if sameConfigContent(m.active, updated) {
+		m.mu.Unlock()
+		return false
+	}
+	updated.revision = configRevision.Add(1)
+	m.active = updated
+	for subscriber := range m.subscribers {
+		select {
+		case <-subscriber:
+		default:
+		}
+		subscriber <- updated.clone()
+	}
+	m.mu.Unlock()
+	return true
 }
 
 func (m *Manager) publish(updated *Config) {
@@ -129,7 +183,7 @@ func (m *Manager) Watch(ctx context.Context, source ChangeSource) (err error) {
 				continue
 			}
 			// A rejected reload must not stop the watcher from accepting the next fix.
-			_ = m.Reload()
+			_ = m.reloadIfChanged()
 		case failure, ok := <-sourceErrors:
 			if !ok {
 				sourceErrors = nil

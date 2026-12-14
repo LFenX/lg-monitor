@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -14,7 +15,9 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -106,7 +109,97 @@ func (m *TeamManager) memberMux() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeTeam(w, 404, map[string]any{"error": map[string]string{"code": "team_not_found", "message": "成员端口不提供此接口"}})
 	})
-	return mux
+	return wrapTeamGzip(mux)
+}
+
+var teamGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+type teamGzipWriter struct {
+	http.ResponseWriter
+	buf     bytes.Buffer
+	status  int
+	direct  bool
+	started bool
+}
+
+func (g *teamGzipWriter) decide(status int) {
+	if g.started {
+		return
+	}
+	g.started = true
+	if status == 0 {
+		status = http.StatusOK
+	}
+	g.status = status
+	ct := strings.ToLower(g.Header().Get("Content-Type"))
+	if strings.Contains(ct, "text/event-stream") || g.Header().Get("Content-Encoding") != "" {
+		g.direct = true
+		g.ResponseWriter.WriteHeader(status)
+	}
+}
+
+func (g *teamGzipWriter) WriteHeader(status int) { g.decide(status) }
+
+func (g *teamGzipWriter) Write(p []byte) (int, error) {
+	if !g.started {
+		g.decide(http.StatusOK)
+	}
+	if g.direct {
+		return g.ResponseWriter.Write(p)
+	}
+	return g.buf.Write(p)
+}
+
+func (g *teamGzipWriter) Flush() {
+	if g.direct {
+		if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
+			flusher.Flush()
+		}
+	}
+}
+
+func (g *teamGzipWriter) finish() {
+	if !g.started || g.direct {
+		return
+	}
+	payload := g.buf.Bytes()
+	g.Header().Add("Vary", "Accept-Encoding")
+	if len(payload) >= 1024 {
+		var compressed bytes.Buffer
+		gz := teamGzipPool.Get().(*gzip.Writer)
+		gz.Reset(&compressed)
+		_, werr := gz.Write(payload)
+		cerr := gz.Close()
+		gz.Reset(io.Discard)
+		teamGzipPool.Put(gz)
+		if werr == nil && cerr == nil && compressed.Len() < len(payload) {
+			g.Header().Set("Content-Encoding", "gzip")
+			g.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
+			g.ResponseWriter.WriteHeader(g.status)
+			_, _ = g.ResponseWriter.Write(compressed.Bytes())
+			return
+		}
+	}
+	g.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+	g.ResponseWriter.WriteHeader(g.status)
+	_, _ = g.ResponseWriter.Write(payload)
+}
+
+func wrapTeamGzip(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/team/v1/assistant/chat/completions" || !strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &teamGzipWriter{ResponseWriter: w}
+		next.ServeHTTP(gw, r)
+		gw.finish()
+	})
 }
 
 func (m *TeamManager) serveTeamJoin(w http.ResponseWriter, r *http.Request) {

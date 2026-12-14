@@ -19,12 +19,13 @@ import (
 const (
 	remoteAssistantPollIdleInterval = 8 * time.Second
 	remoteAssistantPollActiveEvery  = 2500 * time.Millisecond
+	remoteAssistantPollMaxBackoff   = 15 * time.Second
 	remoteAssistantPollBurstEvery   = 1 * time.Second
 	remoteAssistantBurstWindow      = 30 * time.Second
 	remoteAssistantCallerFastPoll   = 200 * time.Millisecond
 	remoteAssistantCallerIdlePoll   = 450 * time.Millisecond
 	remoteAssistantPushFlushEvery   = 220 * time.Millisecond
-	remoteAssistantPushKeepalive    = 1200 * time.Millisecond
+	remoteAssistantPushKeepalive    = 5 * time.Second
 	remoteAssistantMaxWorkers       = 2
 )
 
@@ -302,10 +303,12 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 	defer wg.Wait()
 
 	activeInterval := remoteAssistantPollActiveEvery
+	maxBackoff := remoteAssistantPollMaxBackoff
 	burstInterval := remoteAssistantPollBurstEvery
 	idleInterval := remoteAssistantPollIdleInterval
 	if b.options.RemoteAssistantPollInterval > 0 {
 		activeInterval = b.options.RemoteAssistantPollInterval
+		maxBackoff = b.options.RemoteAssistantPollInterval
 		burstInterval = b.options.RemoteAssistantPollInterval
 		idleInterval = b.options.RemoteAssistantPollInterval
 	}
@@ -313,6 +316,7 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 	var (
 		burstMu    sync.Mutex
 		burstUntil time.Time
+		emptyPolls int
 	)
 	markBurst := func() {
 		burstMu.Lock()
@@ -325,6 +329,7 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 			return
 		}
 		if !b.options.Cloud.ActiveSession() || !b.localCodexReadyForRemote() {
+			emptyPolls = 0
 			if !sleepCtx(ctx, idleInterval) {
 				return
 			}
@@ -332,7 +337,8 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 		}
 
 		jobs, err := b.options.Cloud.PollRemoteAssistantJobs(ctx)
-		if err == nil {
+		if err == nil && len(jobs) > 0 {
+			emptyPolls = 0
 		jobsLoop:
 			for _, job := range jobs {
 				select {
@@ -355,12 +361,21 @@ func (b *APIBackend) RunRemoteAssistantWorker(ctx context.Context, toolboxFactor
 					b.executeRemoteAssistantJob(ctx, jobID, toolboxFactory)
 				}()
 			}
+		} else {
+			emptyPolls++
 		}
 
 		sleepFor := activeInterval
+		if emptyPolls >= 4 {
+			// Adaptive idle backoff cuts D1 polling volume 6x when no remote jobs arrive,
+			// while snapping back to 1s immediately once any job is active.
+			step := min(emptyPolls-3, 4)
+			sleepFor = min(activeInterval*time.Duration(1<<step), maxBackoff)
+		}
 		burstMu.Lock()
 		if b.options.Now().Before(burstUntil) {
 			sleepFor = burstInterval
+			emptyPolls = 0
 		}
 		burstMu.Unlock()
 		if !sleepCtx(ctx, sleepFor) {

@@ -152,23 +152,18 @@ async function checkRateLimit(
   windowMs: number,
   now: number,
 ): Promise<boolean> {
+  // Single atomic upsert eliminates read-then-write race and halves D1 round-trips per auth request.
   const row = await db
-    .prepare('SELECT count, window_end FROM rate_limits WHERE bucket = ?')
-    .bind(bucket)
-    .first<{ count: number; window_end: number }>()
-  if (!row || row.window_end <= now) {
-    await db
-      .prepare(
-        `INSERT INTO rate_limits (bucket, count, window_end) VALUES (?, 1, ?)
-         ON CONFLICT(bucket) DO UPDATE SET count = 1, window_end = excluded.window_end`,
-      )
-      .bind(bucket, now + windowMs)
-      .run()
-    return true
-  }
-  if (row.count >= limit) return false
-  await db.prepare('UPDATE rate_limits SET count = count + 1 WHERE bucket = ?').bind(bucket).run()
-  return true
+    .prepare(
+      `INSERT INTO rate_limits (bucket, count, window_end) VALUES (?1, 1, ?2)
+       ON CONFLICT(bucket) DO UPDATE SET
+         count = CASE WHEN rate_limits.window_end <= ?3 THEN 1 ELSE rate_limits.count + 1 END,
+         window_end = CASE WHEN rate_limits.window_end <= ?3 THEN ?2 ELSE rate_limits.window_end END
+       RETURNING count`,
+    )
+    .bind(bucket, now + windowMs, now)
+    .first<{ count: number }>()
+  return (row?.count ?? 1) <= limit
 }
 
 interface CleanDevice {

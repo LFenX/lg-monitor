@@ -628,7 +628,11 @@ func (b *APIBackend) monitors(ctx context.Context, cfg *config.Config) ([]api.Mo
 		b.agent.monitorsFlight = flight
 		b.agent.mu.Unlock()
 
-		result, err := b.listMonitors(ctx, cfg)
+		// Detach the shared singleflight compute from the first caller's cancel signal (with a bounded timeout)
+		// so a cancelled browser tab cannot poison coalesced sibling requests on page boot.
+		flightCtx, cancelFlight := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		result, err := b.listMonitors(flightCtx, cfg)
+		cancelFlight()
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			// The query budget protects the database; right after start a moment of contention can hit it. Say what it is.
 			err = &api.Fault{Status: 503, Code: "monitor_busy", Message: "监控器正忙着整理数据（刚启动时常见），几秒后会自动刷新", Cause: err}

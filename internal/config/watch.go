@@ -100,10 +100,13 @@ func (w *fileWatcher) run() {
 				continue
 			}
 			if event.Has(fsnotify.Create) {
-				for _, dir := range []string{w.directory, filepath.Join(w.directory, "card-templates"), filepath.Join(w.directory, "dashboards")} {
-					if info, err := os.Stat(dir); err == nil && info.IsDir() {
-						if err := w.native.Add(dir); err != nil {
-							w.report(fmt.Errorf("重新监听配置目录失败：%w", err))
+				cleaned := filepath.Clean(event.Name)
+				for _, dir := range []string{w.directory, filepath.Join(w.directory, "card-templates"), filepath.Join(w.directory, "dashboards"), filepath.Join(w.directory, "docs")} {
+					if strings.EqualFold(cleaned, dir) {
+						if info, err := os.Stat(dir); err == nil && info.IsDir() {
+							if err := w.native.Add(dir); err != nil {
+								w.report(fmt.Errorf("重新监听配置目录失败：%w", err))
+							}
 						}
 					}
 				}
@@ -133,8 +136,11 @@ func (w *fileWatcher) run() {
 
 func (w *fileWatcher) relevant(name string) bool {
 	name = filepath.Clean(name)
-	if strings.EqualFold(name, w.directory) || strings.EqualFold(name, filepath.Join(w.directory, "card-templates")) || strings.EqualFold(name, filepath.Join(w.directory, "dashboards")) {
+	if strings.EqualFold(name, w.directory) || strings.EqualFold(name, filepath.Join(w.directory, "card-templates")) || strings.EqualFold(name, filepath.Join(w.directory, "dashboards")) || strings.EqualFold(name, filepath.Join(w.directory, "docs")) {
 		return true
+	}
+	if strings.EqualFold(filepath.Dir(name), filepath.Join(w.directory, "docs")) {
+		return strings.EqualFold(filepath.Ext(name), ".md")
 	}
 	if strings.EqualFold(filepath.Dir(name), w.directory) {
 		return oneOf(strings.ToLower(filepath.Base(name)), MainDocuments...)

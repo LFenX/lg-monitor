@@ -12,8 +12,16 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
+
+var cloudGzipPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.DefaultCompression)
+		return w
+	},
+}
 
 // ClientResult captures response status, headers, body, and exact wire traffic bytes.
 type ClientResult struct {
@@ -48,8 +56,13 @@ func (c HTTPClient) Do(ctx context.Context, method, baseURL, path, token, ifNone
 		}
 		if compress && len(raw) >= 256 {
 			var buf bytes.Buffer
-			gz, _ := gzip.NewWriterLevel(&buf, gzip.DefaultCompression)
-			if _, err := gz.Write(raw); err == nil && gz.Close() == nil && buf.Len() < len(raw) {
+			gz := cloudGzipPool.Get().(*gzip.Writer)
+			gz.Reset(&buf)
+			_, werr := gz.Write(raw)
+			cerr := gz.Close()
+			gz.Reset(io.Discard)
+			cloudGzipPool.Put(gz)
+			if werr == nil && cerr == nil && buf.Len() < len(raw) {
 				reqBody = bytes.NewReader(buf.Bytes())
 				result.BytesSent = int64(buf.Len())
 				gzipped = true
@@ -98,12 +111,14 @@ func (c HTTPClient) Do(ctx context.Context, method, baseURL, path, token, ifNone
 		return result, nil
 	}
 
-	limited := io.LimitReader(resp.Body, 2<<20)
-	var reader io.Reader = limited
-	// Count wire bytes received (including compressed size when gzip is served).
-	rawWire, err := io.ReadAll(reader)
+	const maxWireBytes = 2 << 20
+	const maxUnpackedBytes = 4 << 20
+	rawWire, err := io.ReadAll(io.LimitReader(resp.Body, maxWireBytes+1))
 	if err != nil {
 		return result, fmt.Errorf("读取云同步响应失败：%w", err)
+	}
+	if len(rawWire) > maxWireBytes {
+		return result, fmt.Errorf("云同步响应体积超过上限")
 	}
 	result.BytesReceived = int64(len(rawWire))
 
@@ -113,9 +128,12 @@ func (c HTTPClient) Do(ctx context.Context, method, baseURL, path, token, ifNone
 			return result, fmt.Errorf("解压云同步响应失败：%w", err)
 		}
 		defer gz.Close()
-		unpacked, err := io.ReadAll(io.LimitReader(gz, 4<<20))
+		unpacked, err := io.ReadAll(io.LimitReader(gz, maxUnpackedBytes+1))
 		if err != nil {
 			return result, fmt.Errorf("解压云同步响应失败：%w", err)
+		}
+		if len(unpacked) > maxUnpackedBytes {
+			return result, fmt.Errorf("解压后的云同步响应体积超过上限")
 		}
 		result.Body = unpacked
 	} else {

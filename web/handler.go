@@ -23,13 +23,28 @@ type Session func(*http.Request) (string, bool, error)
 // WebSession resolves either the local owner session or a read-only LAN visitor session.
 type WebSession func(*http.Request) (token string, local bool, guest bool, err error)
 
+type indexedAsset struct {
+	fsPath        string
+	precompressed bool
+	contentType   string
+	compressible  bool
+	etagPlain     string
+	etagGzip      string
+}
+
 type handler struct {
-	files      fs.FS
-	err        error
-	session    Session
-	webSession WebSession
-	gzipCache  sync.Map // asset path -> []byte (gzipped)
-	etagCache  sync.Map // asset path -> string (quoted ETag)
+	files        fs.FS
+	err          error
+	session      Session
+	webSession   WebSession
+	indexBefore  []byte
+	indexAfter   []byte
+	indexRaw     []byte
+	indexHasMark bool
+	assetIndex   map[string]indexedAsset
+	gzipCache    sync.Map // asset path -> []byte (gzipped)
+	plainCache   sync.Map // asset path -> []byte (gunzipped precompressed fallback)
+	etagCache    sync.Map // asset path -> string (quoted ETag)
 }
 
 var webGzipPool = sync.Pool{
@@ -116,14 +131,52 @@ func etagMatches(headerValue, etag string) bool {
 }
 
 func acceptsGzip(r *http.Request) bool {
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		token, params, err := mime.ParseMediaType(strings.TrimSpace(part))
-		if err != nil || token != "gzip" {
+	if r == nil {
+		return false
+	}
+	header := r.Header.Get("Accept-Encoding")
+	if header == "" {
+		return false
+	}
+	for len(header) > 0 {
+		var part string
+		if idx := strings.IndexByte(header, ','); idx >= 0 {
+			part = header[:idx]
+			header = header[idx+1:]
+		} else {
+			part = header
+			header = ""
+		}
+		part = strings.TrimSpace(part)
+		if part == "" {
 			continue
 		}
-		if q, exists := params["q"]; exists {
-			quality, err := strconv.ParseFloat(q, 64)
-			return err == nil && quality > 0 && quality <= 1
+		coding := part
+		params := ""
+		if semi := strings.IndexByte(part, ';'); semi >= 0 {
+			coding = strings.TrimSpace(part[:semi])
+			params = part[semi+1:]
+		}
+		if !strings.EqualFold(coding, "gzip") {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		for len(params) > 0 {
+			var p string
+			if idx := strings.IndexByte(params, ';'); idx >= 0 {
+				p = params[:idx]
+				params = params[idx+1:]
+			} else {
+				p = params
+				params = ""
+			}
+			p = strings.TrimSpace(p)
+			if eq := strings.IndexByte(p, '='); eq >= 0 && strings.EqualFold(strings.TrimSpace(p[:eq]), "q") {
+				q, err := strconv.ParseFloat(strings.TrimSpace(p[eq+1:]), 64)
+				return err == nil && q > 0 && q <= 1
+			}
 		}
 		return true
 	}
@@ -146,19 +199,8 @@ func (h *handler) gzippedAsset(name string, raw []byte) ([]byte, bool) {
 		out := cached.([]byte)
 		return out, len(out) > 0
 	}
-	var buf bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		return nil, false
-	}
-	if _, err := gz.Write(raw); err != nil {
-		return nil, false
-	}
-	if err := gz.Close(); err != nil {
-		return nil, false
-	}
-	out := buf.Bytes()
-	if len(out) >= len(raw) {
+	out, ok := gzipBytes(raw)
+	if !ok {
 		h.gzipCache.Store(name, []byte(nil))
 		return nil, false
 	}
@@ -166,14 +208,78 @@ func (h *handler) gzippedAsset(name string, raw []byte) ([]byte, bool) {
 	return out, true
 }
 
+func initHandler(files fs.FS, err error, session Session, webSession WebSession) *handler {
+	h := &handler{files: files, err: err, session: session, webSession: webSession}
+	if err != nil || files == nil {
+		return h
+	}
+	if raw, readErr := fs.ReadFile(files, "index.html"); readErr == nil {
+		h.indexRaw = raw
+		marker := []byte("<!--LGMON_BOOTSTRAP-->")
+		if before, after, found := bytes.Cut(raw, marker); found {
+			h.indexBefore = before
+			h.indexAfter = after
+			h.indexHasMark = true
+		}
+	}
+	// Pre-index embedded assets once at startup to eliminate per-request failing fs.Stat calls and
+	// allow If-None-Match 304 responses without reading asset bytes.
+	index := make(map[string]indexedAsset)
+	_ = fs.WalkDir(files, "assets", func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() {
+			return nil
+		}
+		raw, readErr := fs.ReadFile(files, p)
+		if readErr != nil {
+			return nil
+		}
+		sum := sha256.Sum256(raw)
+		hexSum := hex.EncodeToString(sum[:10])
+		if strings.HasSuffix(strings.ToLower(p), ".gz") {
+			logical := p[:len(p)-3]
+			if compressibleAsset(logical) {
+				if _, exists := index[logical]; !exists {
+					index[logical] = indexedAsset{
+						fsPath:        p,
+						precompressed: true,
+						contentType:   assetContentType(logical),
+						compressible:  true,
+						etagPlain:     `"` + hexSum + `"`,
+						etagGzip:      `"` + hexSum + `-gz"`,
+					}
+				}
+			}
+			return nil
+		}
+		comp := compressibleAsset(p)
+		etagGZ := `"` + hexSum + `"`
+		if comp && len(raw) >= 1024 {
+			etagGZ = `"` + hexSum + `-gz"`
+		}
+		index[p] = indexedAsset{
+			fsPath:        p,
+			precompressed: false,
+			contentType:   assetContentType(p),
+			compressible:  comp,
+			etagPlain:     `"` + hexSum + `"`,
+			etagGzip:      etagGZ,
+		}
+		return nil
+	})
+	if len(index) > 0 {
+		h.assetIndex = index
+	}
+	return h
+}
+
 func NewHandler(session Session) http.Handler {
 	files, err := assets()
-	return &handler{files: files, err: err, session: session}
+	return initHandler(files, err, session, nil)
 }
 
 func NewHandlerWithWebSession(session WebSession) http.Handler {
 	files, err := assets()
-	return &handler{files: files, err: err, webSession: session}
+	return initHandler(files, err, nil, session)
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -198,36 +304,6 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.err != nil {
 		http.Error(w, h.err.Error(), http.StatusServiceUnavailable)
-		return
-	}
-	if index {
-		name = "index.html"
-	}
-	precompressed := false
-	var data []byte
-	if entry, err := fs.Stat(h.files, name); err == nil && !entry.IsDir() {
-		read, readErr := fs.ReadFile(h.files, name)
-		if readErr != nil {
-			http.NotFound(w, r)
-			return
-		}
-		data = read
-	} else if !index && compressibleAsset(name) {
-		gzName := name + ".gz"
-		gzEntry, gzErr := fs.Stat(h.files, gzName)
-		if gzErr != nil || gzEntry.IsDir() {
-			http.NotFound(w, r)
-			return
-		}
-		read, readErr := fs.ReadFile(h.files, gzName)
-		if readErr != nil {
-			http.NotFound(w, r)
-			return
-		}
-		data = read
-		precompressed = true
-	} else {
-		http.NotFound(w, r)
 		return
 	}
 	if index {
@@ -257,8 +333,30 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				bootstrap.Token, bootstrap.Scope = token, "read"
 			}
 		}
-		encoded, _ := json.Marshal(bootstrap)
-		data = bytes.Replace(data, []byte("<!--LGMON_BOOTSTRAP-->"), append(append([]byte(`<script id="lgmon-session" type="application/json">`), encoded...), []byte("</script>")...), 1)
+		var data []byte
+		if h.indexHasMark {
+			encoded, _ := json.Marshal(bootstrap)
+			const openTag = `<script id="lgmon-session" type="application/json">`
+			const closeTag = `</script>`
+			data = make([]byte, 0, len(h.indexBefore)+len(openTag)+len(encoded)+len(closeTag)+len(h.indexAfter))
+			data = append(data, h.indexBefore...)
+			data = append(data, openTag...)
+			data = append(data, encoded...)
+			data = append(data, closeTag...)
+			data = append(data, h.indexAfter...)
+		} else {
+			raw := h.indexRaw
+			if len(raw) == 0 {
+				var readErr error
+				raw, readErr = fs.ReadFile(h.files, "index.html")
+				if readErr != nil {
+					http.NotFound(w, r)
+					return
+				}
+			}
+			encoded, _ := json.Marshal(bootstrap)
+			data = bytes.Replace(raw, []byte("<!--LGMON_BOOTSTRAP-->"), append(append([]byte(`<script id="lgmon-session" type="application/json">`), encoded...), []byte("</script>")...), 1)
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Add("Vary", "Accept-Encoding")
 		if acceptsGzip(r) {
@@ -267,24 +365,43 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				data = gz
 			}
 		}
-	} else {
-		if ct := assetContentType(name); ct != "" {
-			w.Header().Set("Content-Type", ct)
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+		return
+	}
+
+	// Fast path using startup-indexed asset metadata (encoding-distinct ETags & zero-read 304).
+	if meta, indexed := h.assetIndex[name]; indexed {
+		if meta.contentType != "" {
+			w.Header().Set("Content-Type", meta.contentType)
 		}
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-		etag := h.assetETag(name, data)
+		wantGzip := meta.compressible && acceptsGzip(r)
+		etag := meta.etagPlain
+		if wantGzip {
+			etag = meta.etagGzip
+		}
 		w.Header().Set("ETag", etag)
-		if compressibleAsset(name) {
+		if meta.compressible {
 			w.Header().Add("Vary", "Accept-Encoding")
 		}
 		if etagMatches(r.Header.Get("If-None-Match"), etag) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		if compressibleAsset(name) {
-			if precompressed {
-				if acceptsGzip(r) {
+		data, readErr := fs.ReadFile(h.files, meta.fsPath)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if meta.compressible {
+			if meta.precompressed {
+				if wantGzip {
 					w.Header().Set("Content-Encoding", "gzip")
+				} else if cachedPlain, ok := h.plainCache.Load(name); ok {
+					data = cachedPlain.([]byte)
 				} else {
 					zr, err := gzip.NewReader(bytes.NewReader(data))
 					if err != nil {
@@ -297,13 +414,85 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						http.Error(w, "静态资源解压失败", http.StatusInternalServerError)
 						return
 					}
+					h.plainCache.Store(name, plain)
 					data = plain
 				}
-			} else if acceptsGzip(r) {
+			} else if wantGzip {
 				if gz, ok := h.gzippedAsset(name, data); ok {
 					w.Header().Set("Content-Encoding", "gzip")
 					data = gz
 				}
+			}
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(data)
+		}
+		return
+	}
+
+	precompressed := false
+	var data []byte
+	if entry, err := fs.Stat(h.files, name); err == nil && !entry.IsDir() {
+		read, readErr := fs.ReadFile(h.files, name)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		data = read
+	} else if compressibleAsset(name) {
+		gzName := name + ".gz"
+		gzEntry, gzErr := fs.Stat(h.files, gzName)
+		if gzErr != nil || gzEntry.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		read, readErr := fs.ReadFile(h.files, gzName)
+		if readErr != nil {
+			http.NotFound(w, r)
+			return
+		}
+		data = read
+		precompressed = true
+	} else {
+		http.NotFound(w, r)
+		return
+	}
+	if ct := assetContentType(name); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	etag := h.assetETag(name, data)
+	w.Header().Set("ETag", etag)
+	if compressibleAsset(name) {
+		w.Header().Add("Vary", "Accept-Encoding")
+	}
+	if etagMatches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if compressibleAsset(name) {
+		if precompressed {
+			if acceptsGzip(r) {
+				w.Header().Set("Content-Encoding", "gzip")
+			} else {
+				zr, err := gzip.NewReader(bytes.NewReader(data))
+				if err != nil {
+					http.Error(w, "静态资源解压失败", http.StatusInternalServerError)
+					return
+				}
+				plain, err := io.ReadAll(zr)
+				_ = zr.Close()
+				if err != nil {
+					http.Error(w, "静态资源解压失败", http.StatusInternalServerError)
+					return
+				}
+				data = plain
+			}
+		} else if acceptsGzip(r) {
+			if gz, ok := h.gzippedAsset(name, data); ok {
+				w.Header().Set("Content-Encoding", "gzip")
+				data = gz
 			}
 		}
 	}

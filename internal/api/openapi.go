@@ -3,13 +3,46 @@
 package api
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/LFenX/lg-monitor/internal/provenance"
 	"github.com/invopop/jsonschema"
 )
+
+type prebuiltOpenAPI struct {
+	plain []byte
+	gz    []byte
+	etag  string
+}
+
+var defaultOpenAPICache = sync.OnceValues(func() (*prebuiltOpenAPI, error) {
+	return buildPrebuiltOpenAPI(Routes())
+})
+
+func buildPrebuiltOpenAPI(routes []Route) (*prebuiltOpenAPI, error) {
+	doc, err := openAPIDocument(routes)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("编码 OpenAPI 文档失败：%w", err)
+	}
+	plain = append(plain, '\n')
+	var gzBuf bytes.Buffer
+	gz, err := gzip.NewWriterLevel(&gzBuf, gzip.BestCompression)
+	if err == nil {
+		if _, werr := gz.Write(plain); werr == nil && gz.Close() == nil && gzBuf.Len() < len(plain) {
+			return &prebuiltOpenAPI{plain: plain, gz: gzBuf.Bytes(), etag: weakETag(plain)}, nil
+		}
+	}
+	return &prebuiltOpenAPI{plain: plain, etag: weakETag(plain)}, nil
+}
 
 func modelSchema(model any) (map[string]any, error) {
 	if models, ok := model.(alternativeModels); ok {
@@ -57,8 +90,9 @@ func openAPIDocument(routes []Route) (map[string]any, error) {
 			response = map[string]any{"type": "string"}
 		}
 		responses := map[string]any{"200": map[string]any{"description": "成功", "content": map[string]any{contentType: map[string]any{"schema": response}}}}
+		errorRef := map[string]any{"$ref": "#/components/responses/Error"}
 		for _, status := range []string{"400", "401", "403", "404", "405", "408", "409", "413", "422", "429", "500", "502", "503", "504"} {
-			responses[status] = map[string]any{"description": "错误；message 为中文说明", "content": map[string]any{"application/json": map[string]any{"schema": errorSchema}}}
+			responses[status] = errorRef
 		}
 		operation := map[string]any{"operationId": route.ID, "summary": route.Summary, "x-lgmon-scope": route.Scope, "security": []any{map[string]any{"bearerAuth": []string{}}}, "responses": responses}
 		parameters := []any{}
@@ -115,7 +149,7 @@ func openAPIDocument(routes []Route) (map[string]any, error) {
 		"security": []any{}, "x-lgmon-local-only": true,
 		"responses": map[string]any{
 			"200": map[string]any{"description": "只读会话", "content": map[string]any{"application/json": map[string]any{"schema": sessionSchema}}},
-			"403": map[string]any{"description": "非真正的本机访问", "content": map[string]any{"application/json": map[string]any{"schema": errorSchema}}},
+			"403": map[string]any{"$ref": "#/components/responses/Error"},
 		},
 	}}
 	return map[string]any{
@@ -126,7 +160,15 @@ func openAPIDocument(routes []Route) (map[string]any, error) {
 			"contact":  map[string]any{"name": provenance.Author, "url": provenance.Site},
 			"x-origin": provenance.Repository,
 		},
-		"paths":      paths,
-		"components": map[string]any{"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}}},
+		"paths": paths,
+		"components": map[string]any{
+			"securitySchemes": map[string]any{"bearerAuth": map[string]any{"type": "http", "scheme": "bearer"}},
+			"responses": map[string]any{
+				"Error": map[string]any{
+					"description": "错误；message 为中文说明",
+					"content":     map[string]any{"application/json": map[string]any{"schema": errorSchema}},
+				},
+			},
+		},
 	}, nil
 }

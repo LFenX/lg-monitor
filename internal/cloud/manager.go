@@ -177,6 +177,12 @@ type inflightJob struct {
 	err  error
 }
 
+type inflightDoc struct {
+	done     chan struct{}
+	markdown string
+	err      error
+}
+
 type Manager struct {
 	path     string
 	machine  string
@@ -211,6 +217,7 @@ type Manager struct {
 	devices       map[string]reconstructedDevice
 	deviceOrder   []string
 	docCache      map[string]cachedDoc
+	docInflight   map[string]*inflightDoc
 	jobCache      map[string]cachedJob
 	jobInflight   map[string]*inflightJob
 
@@ -248,6 +255,7 @@ func NewManager(opts Options) *Manager {
 		rawDevices:  map[string]RemoteDevicePayload{},
 		devices:     map[string]reconstructedDevice{},
 		docCache:    map[string]cachedDoc{},
+		docInflight: map[string]*inflightDoc{},
 		jobCache:    map[string]cachedJob{},
 		jobInflight: map[string]*inflightJob{},
 		wakeCh:      make(chan struct{}, 1),
@@ -971,12 +979,23 @@ func (m *Manager) PushOnce(ctx context.Context, force bool) error {
 		}
 	}
 	critical := CriticalStateHash(state)
-	if dp, ok := provider.(DeviceSnapshotProvider); ok {
-		if devices, derr := dp.CloudDevices(ctx); derr != nil {
-			m.logger.Warn("Cloud device snapshot failed", "error", derr)
-		} else if state.Devices = CompactDevices(devices); len(state.Devices) > 0 {
-			stateHash = HashJSON([]any{stateHash, state.Devices})
+	// Skip expensive device resource/history snapshots on heartbeat-only ticks when no state upload is due.
+	devicesLoaded := false
+	attachDevices := func() {
+		if devicesLoaded {
+			return
 		}
+		devicesLoaded = true
+		if dp, ok := provider.(DeviceSnapshotProvider); ok {
+			if devices, derr := dp.CloudDevices(ctx); derr != nil {
+				m.logger.Warn("Cloud device snapshot failed", "error", derr)
+			} else if state.Devices = CompactDevices(devices); len(state.Devices) > 0 {
+				stateHash = HashJSON([]any{stateHash, state.Devices})
+			}
+		}
+	}
+	if prevState == "" || critical != prevCritical || force || nowTime.Sub(lastStatePush) >= stateRefreshEvery {
+		attachDevices()
 	}
 	devName, devAvatar := m.effectiveDeviceName(ctx)
 	devOS := osinfo.Label()
@@ -1017,6 +1036,7 @@ func (m *Manager) PushOnce(ctx context.Context, force bool) error {
 	}
 	// The server lost what it had (a fresh database, say): send everything once.
 	if (reply.NeedMeta && req.Meta == nil) || (reply.NeedState && req.State == nil) {
+		attachDevices()
 		full := SyncPushRequest{Device: device, MetaHash: metaHash, StateHash: stateHash, Meta: &meta, State: &state}
 		if reply, err = m.push(ctx, base, token, full); err != nil {
 			return m.failed(ctx, err)
@@ -1184,19 +1204,36 @@ func (m *Manager) pull(ctx context.Context, allowResync bool) error {
 		return fmt.Errorf("解析多设备同步快照失败：%w", err)
 	}
 
-	m.mu.Lock()
+	// Merge deltas against a snapshot of prior devices and run ReconstructDevice outside m.mu.Lock()
+	// so API readers calling Devices()/DeviceBoard() are never blocked by reconstruction or disk I/O.
+	m.mu.RLock()
+	prevRaw := make(map[string]RemoteDevicePayload, len(m.rawDevices))
+	for k, v := range m.rawDevices {
+		prevRaw[k] = v
+	}
+	prevDevs := make(map[string]reconstructedDevice, len(m.devices))
+	for k, v := range m.devices {
+		prevDevs[k] = v
+	}
+	m.mu.RUnlock()
+
 	missing := false
 	seen := make(map[string]bool, len(snap.Devices))
 	order := make([]string, 0, len(snap.Devices))
+	nextRaw := make(map[string]RemoteDevicePayload, len(snap.Devices))
+	nextDevs := make(map[string]reconstructedDevice, len(snap.Devices))
 	for _, incoming := range snap.Devices {
 		seen[incoming.ID] = true
 		order = append(order, incoming.ID)
 		merged := incoming
-		prev, known := m.rawDevices[incoming.ID]
+		prev, known := prevRaw[incoming.ID]
+		metaUnchanged := false
+		stateUnchanged := false
 		if merged.Meta == nil {
 			switch {
 			case known && prev.Meta != nil && (merged.MetaHash == "" || merged.MetaHash == prev.MetaHash):
 				merged.Meta = prev.Meta
+				metaUnchanged = true
 			case merged.MetaHash != "":
 				missing = true
 			}
@@ -1209,19 +1246,26 @@ func (m *Manager) pull(ctx context.Context, allowResync bool) error {
 			switch {
 			case known && prev.State != nil && (merged.StateHash == "" || merged.StateHash == prev.StateHash):
 				merged.State = prev.State
+				stateUnchanged = true
 			case merged.StateHash != "":
 				missing = true
 			}
 		}
-		m.rawDevices[incoming.ID] = merged
-		m.devices[incoming.ID] = ReconstructDevice(merged)
-	}
-	for oldID := range m.rawDevices {
-		if !seen[oldID] {
-			delete(m.rawDevices, oldID)
-			delete(m.devices, oldID)
+		nextRaw[incoming.ID] = merged
+		if existingDev, hasDev := prevDevs[incoming.ID]; hasDev && metaUnchanged && stateUnchanged &&
+			prev.Name == merged.Name && prev.Avatar == merged.Avatar && prev.OS == merged.OS &&
+			prev.Version == merged.Version && prev.Online == merged.Online && prev.SameMachine == merged.SameMachine &&
+			prev.IsCurrent == merged.IsCurrent {
+			existingDev.Summary.LastSeen = merged.LastSeen
+			nextDevs[incoming.ID] = existingDev
+		} else {
+			nextDevs[incoming.ID] = ReconstructDevice(merged)
 		}
 	}
+
+	m.mu.Lock()
+	m.rawDevices = nextRaw
+	m.devices = nextDevs
 	m.deviceOrder = order
 	if snap.Seq > m.snapshotSeq {
 		m.snapshotSeq = snap.Seq
@@ -1237,8 +1281,37 @@ func (m *Manager) pull(ctx context.Context, allowResync bool) error {
 	m.state.LastPullAt = nowTime.UnixMilli()
 	m.stats.PullCount++
 	m.lastError = ""
-	m.saveTimesLocked()
+	needSave := m.now().Sub(m.savedAt) >= timesSaveEvery
+	var saveData []byte
+	var saveIdentity persistedState
+	var saveBak bool
+	if needSave {
+		if encoded, err := json.MarshalIndent(m.state, "", "  "); err == nil {
+			saveData = encoded
+			saveIdentity = m.state.identity()
+			saveBak = !reflect.DeepEqual(saveIdentity, m.backedUp)
+		}
+	}
 	m.mu.Unlock()
+
+	if len(saveData) > 0 {
+		if err := durable.WriteFile(m.path, saveData); err == nil {
+			m.mu.Lock()
+			m.savedAt = m.now()
+			if saveBak {
+				m.mu.Unlock()
+				if bakErr := durable.WriteFile(m.path+".bak", saveData); bakErr == nil {
+					m.mu.Lock()
+					m.backedUp = saveIdentity
+					m.mu.Unlock()
+				}
+			} else {
+				m.mu.Unlock()
+			}
+		} else {
+			m.logger.Warn("Cloud device identity was not saved", "error", err)
+		}
+	}
 
 	if missing && allowResync {
 		return m.pull(ctx, false)
@@ -1443,9 +1516,9 @@ func (m *Manager) DeviceMonitor(deviceID, monitorID string) (api.MonitorDetail, 
 	return detail, nil
 }
 
-// DeviceMonitorDoc fetches a remote device's Markdown doc on demand with ETag + local cache.
+// DeviceMonitorDoc fetches a remote device's Markdown doc on demand with ETag + single-flight cache.
 func (m *Manager) DeviceMonitorDoc(ctx context.Context, deviceID, monitorID string) (string, error) {
-	m.mu.RLock()
+	m.mu.Lock()
 	base, token := m.effectiveServerLocked(), m.token
 	dev, hasDev := m.devices[deviceID]
 	expectedHash := ""
@@ -1454,16 +1527,40 @@ func (m *Manager) DeviceMonitorDoc(ctx context.Context, deviceID, monitorID stri
 	}
 	cacheKey := deviceID + "/" + monitorID
 	cached, hasCached := m.docCache[cacheKey]
-	m.mu.RUnlock()
-
 	if expectedHash == "" {
+		m.mu.Unlock()
 		return "", nil
 	}
 	if hasCached && cached.hash == expectedHash {
+		m.mu.Unlock()
 		return cached.markdown, nil
 	}
 	if token == "" {
+		m.mu.Unlock()
 		return "", fmt.Errorf("尚未登录账号")
+	}
+	if inflight, busy := m.docInflight[cacheKey]; busy {
+		m.mu.Unlock()
+		select {
+		case <-inflight.done:
+			return inflight.markdown, inflight.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	flight := &inflightDoc{done: make(chan struct{})}
+	m.docInflight[cacheKey] = flight
+	m.mu.Unlock()
+
+	finish := func(md string, err error) (string, error) {
+		flight.markdown, flight.err = md, err
+		close(flight.done)
+		m.mu.Lock()
+		if m.docInflight[cacheKey] == flight {
+			delete(m.docInflight, cacheKey)
+		}
+		m.mu.Unlock()
+		return md, err
 	}
 
 	ifNoneMatch := ""
@@ -1474,23 +1571,23 @@ func (m *Manager) DeviceMonitorDoc(ctx context.Context, deviceID, monitorID stri
 	res, err := m.client.Do(ctx, http.MethodGet, base, path, token, ifNoneMatch, nil, false)
 	if err != nil {
 		if hasCached {
-			return cached.markdown, nil
+			return finish(cached.markdown, nil)
 		}
-		return "", err
+		return finish("", err)
 	}
 	m.addTraffic(res.BytesSent, res.BytesReceived)
 	if res.Status == http.StatusNotModified && hasCached {
-		return cached.markdown, nil
+		return finish(cached.markdown, nil)
 	}
 	if res.Status == http.StatusNotFound {
-		return "", nil
+		return finish("", nil)
 	}
 	if res.Status < 200 || res.Status >= 300 {
-		return "", parseRemoteError(res.Status, res.Body)
+		return finish("", parseRemoteError(res.Status, res.Body))
 	}
 	var doc SyncDocResponse
 	if err := json.Unmarshal(res.Body, &doc); err != nil {
-		return "", fmt.Errorf("解析远程服务文档失败：%w", err)
+		return finish("", fmt.Errorf("解析远程服务文档失败：%w", err))
 	}
 	m.mu.Lock()
 	if len(m.docCache) >= 256 {
@@ -1498,7 +1595,7 @@ func (m *Manager) DeviceMonitorDoc(ctx context.Context, deviceID, monitorID stri
 	}
 	m.docCache[cacheKey] = cachedDoc{hash: doc.Hash, markdown: doc.Markdown}
 	m.mu.Unlock()
-	return doc.Markdown, nil
+	return finish(doc.Markdown, nil)
 }
 
 // fetchDeviceJob retrieves a remote device's 30-day batch job snapshot on demand with ETag + single-flight cache.

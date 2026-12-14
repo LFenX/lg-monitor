@@ -12,9 +12,22 @@ import (
 )
 
 type LiveEvent struct {
-	ID   uint64
-	Name string
-	Data json.RawMessage
+	ID    uint64
+	Name  string
+	Data  json.RawMessage
+	frame []byte
+}
+
+func formatSSEFrame(id uint64, name string, data []byte) []byte {
+	buf := make([]byte, 0, len(name)+len(data)+32)
+	buf = append(buf, "id: "...)
+	buf = strconv.AppendUint(buf, id, 10)
+	buf = append(buf, "\nevent: "...)
+	buf = append(buf, name...)
+	buf = append(buf, "\ndata: "...)
+	buf = append(buf, data...)
+	buf = append(buf, "\n\n"...)
+	return buf
 }
 
 type Broker struct {
@@ -56,7 +69,7 @@ func (b *Broker) Publish(name string, value any) error {
 		return fmt.Errorf("实时事件服务已关闭")
 	}
 	b.next++
-	event := LiveEvent{b.next, name, data}
+	event := LiveEvent{ID: b.next, Name: name, Data: data, frame: formatSSEFrame(b.next, name, data)}
 	for client := range b.clients {
 		select {
 		case client <- event:
@@ -148,16 +161,17 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ticker := s.options.StreamClock.NewTicker(15 * time.Second)
 	defer ticker.Stop()
-	send := func(value string) bool {
+	rc := http.NewResponseController(w)
+	sendBytes := func(value []byte) bool {
 		// A slow reader must release its handler instead of holding shutdown open.
-		_ = http.NewResponseController(w).SetWriteDeadline(s.options.Now().Add(10 * time.Second))
-		if _, err := fmt.Fprint(w, value); err != nil {
+		_ = rc.SetWriteDeadline(s.options.Now().Add(10 * time.Second))
+		if _, err := w.Write(value); err != nil {
 			return false
 		}
 		flusher.Flush()
 		return true
 	}
-	if !send(": connected\n\n") {
+	if !sendBytes(sseConnectedFrame) {
 		return
 	}
 	for {
@@ -169,12 +183,12 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_, found, err := s.options.Auth.authenticate(r)
-			if err != nil || !found || !send(": heartbeat\n\n") {
+			if err != nil || !found || !sendBytes(sseHeartbeatFrame) {
 				return
 			}
 		case event, ok := <-events:
 			if !ok {
-				send("event: reset\ndata: {\"message\":\"请重新读取当前快照\"}\n\n")
+				sendBytes(sseResetFrame)
 				return
 			}
 			if principal.LANFull {
@@ -188,14 +202,25 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request) {
 			}
 			if principal.Guest {
 				// Guest pages refresh their permission-filtered HTTP views on each invalidation.
-				if !send("event: refresh\ndata: {}\n\n") {
+				if !sendBytes(sseGuestRefreshFrame) {
 					return
 				}
 				continue
 			}
-			if !send("id: " + strconv.FormatUint(event.ID, 10) + "\nevent: " + event.Name + "\ndata: " + string(event.Data) + "\n\n") {
+			frame := event.frame
+			if len(frame) == 0 {
+				frame = formatSSEFrame(event.ID, event.Name, event.Data)
+			}
+			if !sendBytes(frame) {
 				return
 			}
 		}
 	}
 }
+
+var (
+	sseConnectedFrame    = []byte(": connected\n\n")
+	sseHeartbeatFrame    = []byte(": heartbeat\n\n")
+	sseResetFrame        = []byte("event: reset\ndata: {\"message\":\"请重新读取当前快照\"}\n\n")
+	sseGuestRefreshFrame = []byte("event: refresh\ndata: {}\n\n")
+)

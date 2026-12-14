@@ -8,11 +8,12 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log/slog"
-	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/secrets"
+	"github.com/LFenX/lg-monitor/internal/store"
 )
 
 type Principal struct {
@@ -61,18 +63,22 @@ type AuthOptions struct {
 	KeyProtector func() (secrets.Protector, error)
 }
 type Authenticator struct {
-	keyProtector  func() (secrets.Protector, error)
-	lanKeys       LANKeyStore
-	sessionSecret string
-	now           func() time.Time
-	tokens        TokenLookup
-	local         Token
-	guest         Token
-	localScope    atomic.Value
-	lanWeb        atomic.Bool
-	hosts         atomic.Pointer[HostPolicy]
-	visitors      *VisitorTracker
-	logger        *slog.Logger
+	keyProtector   func() (secrets.Protector, error)
+	lanKeys        LANKeyStore
+	lanKeyMu       sync.RWMutex
+	lanKeyCached   store.LANWebKey
+	lanKeyCachedAt time.Time
+	lanKeyValid    bool
+	sessionSecret  string
+	now            func() time.Time
+	tokens         TokenLookup
+	local          Token
+	guest          Token
+	localScope     atomic.Value
+	lanWeb         atomic.Bool
+	hosts          atomic.Pointer[HostPolicy]
+	visitors       *VisitorTracker
+	logger         *slog.Logger
 }
 
 func NewAuthenticator(opts AuthOptions) (*Authenticator, error) {
@@ -147,22 +153,118 @@ var apiGzipPool = sync.Pool{
 	},
 }
 
+var apiBufPool = sync.Pool{
+	New: func() any {
+		return new(bytes.Buffer)
+	},
+}
+
+func getAPIBuf() *bytes.Buffer {
+	buf := apiBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putAPIBuf(buf *bytes.Buffer) {
+	// Cap pooled buffer size so an occasional large query does not pin multi-MiB slices forever.
+	if buf.Cap() > 256*1024 {
+		return
+	}
+	buf.Reset()
+	apiBufPool.Put(buf)
+}
+
+// acceptsGzip parses Accept-Encoding without mime.ParseMediaType allocations on every request.
 func acceptsGzip(r *http.Request) bool {
 	if r == nil {
 		return false
 	}
-	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
-		token, params, err := mime.ParseMediaType(strings.TrimSpace(part))
-		if err != nil || token != "gzip" {
+	header := r.Header.Get("Accept-Encoding")
+	if header == "" {
+		return false
+	}
+	for len(header) > 0 {
+		var part string
+		if idx := strings.IndexByte(header, ','); idx >= 0 {
+			part = header[:idx]
+			header = header[idx+1:]
+		} else {
+			part = header
+			header = ""
+		}
+		part = strings.TrimSpace(part)
+		if part == "" {
 			continue
 		}
-		if q, exists := params["q"]; exists {
-			quality, err := strconv.ParseFloat(q, 64)
-			return err == nil && quality > 0 && quality <= 1
+		coding := part
+		params := ""
+		if semi := strings.IndexByte(part, ';'); semi >= 0 {
+			coding = strings.TrimSpace(part[:semi])
+			params = part[semi+1:]
+		}
+		if !strings.EqualFold(coding, "gzip") {
+			continue
+		}
+		if params == "" {
+			return true
+		}
+		for len(params) > 0 {
+			var p string
+			if idx := strings.IndexByte(params, ';'); idx >= 0 {
+				p = params[:idx]
+				params = params[idx+1:]
+			} else {
+				p = params
+				params = ""
+			}
+			p = strings.TrimSpace(p)
+			if eq := strings.IndexByte(p, '='); eq >= 0 && strings.EqualFold(strings.TrimSpace(p[:eq]), "q") {
+				q, err := strconv.ParseFloat(strings.TrimSpace(p[eq+1:]), 64)
+				return err == nil && q > 0 && q <= 1
+			}
 		}
 		return true
 	}
 	return false
+}
+
+func weakETag(payload []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(payload)
+	var sum [8]byte
+	s := h.Sum(sum[:0])
+	return `W/"` + hex.EncodeToString(s) + `"`
+}
+
+func etagMatchesHeader(headerValue, etag string) bool {
+	if headerValue == "" || etag == "" {
+		return false
+	}
+	bare := strings.TrimPrefix(etag, "W/")
+	for len(headerValue) > 0 {
+		var part string
+		if idx := strings.IndexByte(headerValue, ','); idx >= 0 {
+			part = headerValue[:idx]
+			headerValue = headerValue[idx+1:]
+		} else {
+			part = headerValue
+			headerValue = ""
+		}
+		c := strings.TrimSpace(part)
+		if c == "*" || c == etag || strings.TrimPrefix(c, "W/") == bare {
+			return true
+		}
+	}
+	return false
+}
+
+func canConditionalGET(r *http.Request, status int) bool {
+	if r == nil || r.Method != http.MethodGet || status != http.StatusOK {
+		return false
+	}
+	p := r.URL.Path
+	// Credential and session endpoints must remain strictly Cache-Control: no-store.
+	return p != "/api/v1/session" && !strings.HasPrefix(p, "/api/v1/lan/access-key")
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -172,23 +274,37 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 func writeJSONForRequest(w http.ResponseWriter, r *http.Request, status int, value any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Keep Cache-Control: no-store so sensitive telemetry is never written to browser disk caches,
+	// while still emitting weak ETags and answering If-None-Match with 304 Not Modified for in-memory clients.
 	w.Header().Set("Cache-Control", "no-store")
-	compressible := r != nil && (r.Method == http.MethodGet || r.Method == http.MethodPost)
+	conditional := canConditionalGET(r, status)
+	compressible := r != nil && (r.Method == http.MethodGet || r.Method == http.MethodPost || r.Method == http.MethodPut)
 	if compressible {
 		w.Header().Add("Vary", "Accept-Encoding")
 	}
-	if compressible && acceptsGzip(r) {
-		var raw bytes.Buffer
-		if err := json.NewEncoder(&raw).Encode(value); err == nil {
-			if raw.Len() >= 1024 {
-				var compressed bytes.Buffer
+	if conditional || (compressible && acceptsGzip(r)) {
+		raw := getAPIBuf()
+		defer putAPIBuf(raw)
+		if err := json.NewEncoder(raw).Encode(value); err == nil {
+			payload := raw.Bytes()
+			if conditional && len(payload) >= 256 {
+				etag := weakETag(payload)
+				w.Header().Set("ETag", etag)
+				if etagMatchesHeader(r.Header.Get("If-None-Match"), etag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			if compressible && len(payload) >= 1024 && acceptsGzip(r) {
+				compressed := getAPIBuf()
+				defer putAPIBuf(compressed)
 				gz := apiGzipPool.Get().(*gzip.Writer)
-				gz.Reset(&compressed)
-				_, werr := gz.Write(raw.Bytes())
+				gz.Reset(compressed)
+				_, werr := gz.Write(payload)
 				cerr := gz.Close()
 				gz.Reset(io.Discard)
 				apiGzipPool.Put(gz)
-				if werr == nil && cerr == nil && compressed.Len() < raw.Len() {
+				if werr == nil && cerr == nil && compressed.Len() < len(payload) {
 					w.Header().Set("Content-Encoding", "gzip")
 					w.Header().Set("Content-Length", strconv.Itoa(compressed.Len()))
 					w.WriteHeader(status)
@@ -196,9 +312,9 @@ func writeJSONForRequest(w http.ResponseWriter, r *http.Request, status int, val
 					return
 				}
 			}
-			w.Header().Set("Content-Length", strconv.Itoa(raw.Len()))
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
 			w.WriteHeader(status)
-			_, _ = w.Write(raw.Bytes())
+			_, _ = w.Write(payload)
 			return
 		}
 	}
