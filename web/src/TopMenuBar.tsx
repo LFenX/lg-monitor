@@ -374,6 +374,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   onMinimize,
   onToggleMaximize,
   onCloseWindow,
+  androidRemoteNode,
 }: {
   isMobile: boolean
   title: string
@@ -407,6 +408,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   onMinimize?: () => void
   onToggleMaximize?: () => void
   onCloseWindow?: () => void
+  androidRemoteNode?: ReactNode
 }) {
   const { lang, setLang, t } = useI18n()
   const en = lang === 'en'
@@ -552,6 +554,7 @@ export const TopMenuBar = memo(function TopMenuBar({
         </button>
         <BrandMark size={22} />
         <strong className="lm-mb-mobile-title">{title}</strong>
+        {androidRemoteNode}
         <div className="lm-top-actions">
           <button
             type="button"

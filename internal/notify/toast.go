@@ -51,6 +51,10 @@ type richToastPlatform interface {
 	DeliverRich(context.Context, ToastPayload) (ToastResult, error)
 }
 
+type structuredToastPlatform interface {
+	DeliverToast(context.Context, Toast) (ToastResult, error)
+}
+
 type ToastClient interface {
 	Show(context.Context, Toast) (ToastResult, error)
 }
@@ -267,7 +271,9 @@ func (c *toastClient) Show(parent context.Context, value Toast) (ToastResult, er
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
 	var result ToastResult
-	if rich, ok := c.options.Platform.(richToastPlatform); ok {
+	if structured, ok := c.options.Platform.(structuredToastPlatform); ok {
+		result, err = structured.DeliverToast(ctx, value)
+	} else if rich, ok := c.options.Platform.(richToastPlatform); ok {
 		result, err = rich.DeliverRich(ctx, ToastPayload{
 			XML:           data,
 			Tone:          normalizeToastTone(value.Tone),

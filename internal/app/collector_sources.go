@@ -110,7 +110,7 @@ func newCollectorSources(now func() time.Time, logger *slog.Logger, inventory co
 	metrics := collector.NewMetricsSource(now, logger)
 	services := collector.NewServiceSource(now, logger)
 	directories, _ := processes.(collector.WorkingDirectorySource)
-	return &collectorSources{
+	sources := &collectorSources{
 		processes: sharedProcessCollection{sharedCollection: &sharedCollection[[]collector.Process]{now: now, read: processes.Snapshot, clone: slices.Clone[[]collector.Process]}, directories: directories},
 		ports:     sharedPortCollection{&sharedCollection[[]collector.Port]{now: now, read: ports.ListeningTCP, clone: slices.Clone[[]collector.Port]}},
 		metrics: sharedMetricsCollection{&sharedCollection[collector.SystemMetrics]{now: now, read: metrics.Snapshot, clone: func(value collector.SystemMetrics) collector.SystemMetrics {
@@ -123,15 +123,25 @@ func newCollectorSources(now func() time.Time, logger *slog.Logger, inventory co
 			return value
 		}}},
 		services: sharedServiceCollection{sharedCollection: &sharedCollection[[]collector.Service]{now: now, read: services.Snapshot, clone: slices.Clone[[]collector.Service]}, source: services},
-		inventory: sharedInventoryCollection{&sharedCollection[[]collector.InventorySnapshot]{now: now, read: inventory.Snapshot, clone: func(value []collector.InventorySnapshot) []collector.InventorySnapshot {
+		events:   make(map[collectionEvent]bool),
+	}
+	if inventory != nil {
+		sources.inventory = sharedInventoryCollection{&sharedCollection[[]collector.InventorySnapshot]{now: now, read: inventory.Snapshot, clone: func(value []collector.InventorySnapshot) []collector.InventorySnapshot {
 			value = slices.Clone(value)
 			for i := range value {
 				value[i].Entries = slices.Clone(value[i].Entries)
 			}
 			return value
-		}}},
-		events: make(map[collectionEvent]bool),
+		}}}
 	}
+	return sources
+}
+
+func (s *collectorSources) inventorySource() collector.InventorySource {
+	if s == nil || s.inventory.sharedCollection == nil {
+		return nil
+	}
+	return s.inventory
 }
 
 // An event must invalidate before waking any consumer, or a cached pre-exit snapshot could hide the exit until the next interval.

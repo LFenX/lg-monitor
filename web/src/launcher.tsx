@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useGate } from './access'
+import { isAndroidApp, startAndroidApkUpdate, syncAndroidTheme, useAndroidApkUpdate } from './android'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Row } from './settings-rows'
@@ -42,6 +43,7 @@ function postHost(payload: Record<string, unknown>) {
 
 export function syncHostTheme(theme: 'light' | 'dark') {
   postHost({ type: 'theme', theme })
+  syncAndroidTheme(theme)
 }
 
 export function syncHostTitle(pageTitle: string) {
@@ -106,26 +108,41 @@ export function useHostMaximized(enabled: boolean): boolean {
 export function UpdateRow({ version }: { version: string }) {
   const { lang, t } = useI18n()
   const gate = useGate()
+  const android = isAndroidApp()
+  const apkState = useAndroidApkUpdate()
   const dev = !version || version === 'dev'
   const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(!dev)
   const display = version.startsWith('v') ? version : 'v' + version
   const latest = update?.version ? (update.version.startsWith('v') ? update.version : 'v' + update.version) : ''
   const available = update?.state === 'available' && !!latest
   const checking = update?.state === 'checking'
+  const apkBusy = android && (apkState.state === 'downloading' || apkState.state === 'verifying')
   const action = available ? t('updateDownloadNow') : t('updateCheckNow')
   let hint = dev ? t('updateDevHint') : 'lgmon ' + display
   if (checking) hint += ' · ' + t('updateChecking')
   else if (available) hint += ' → ' + latest
   else if (update?.state === 'none') hint += ' · ' + t('updateUpToDate')
-  if (handoff === 'sent') hint = t('updateWindowSent')
+  if (android && apkState.state === 'error' && apkState.message) hint = apkState.message
+  else if (handoff === 'sent') hint = t('updateWindowSent')
+  const handleAction = () => {
+    if (available && android && update?.downloadUrl) {
+      startAndroidApkUpdate(update.downloadUrl, update.sha256 || '', update.version || '')
+      return
+    }
+    if (available) {
+      void applyUpdate()
+    } else {
+      void checkNow()
+    }
+  }
   return (
     <Row title={lang === 'en' ? 'Version' : '版本'} hint={actionError || hint}>
       {!dev && (
         <button
           type="button"
           className="set-btn"
-          disabled={handoff === 'pending' || checking}
-          onClick={() => gate('config', action, available ? applyUpdate : checkNow)}
+          disabled={handoff === 'pending' || checking || apkBusy}
+          onClick={() => gate('config', action, handleAction)}
         >
           <Glyph name={available ? 'download' : 'refresh'} size={14} />
           {action}

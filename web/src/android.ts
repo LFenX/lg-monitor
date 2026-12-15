@@ -1,0 +1,349 @@
+/* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
+
+import { useEffect, useState } from 'react'
+
+export type AndroidSavedHost = {
+  url: string
+  name: string
+  lastUsedAt?: number
+}
+
+export type AndroidHostInfo = {
+  version: string
+  versionCode: number
+  sdkInt: number
+  deviceModel: string
+  mode: 'local' | 'remote'
+  serverUrl: string
+  serverName: string
+  backgroundService: boolean
+  notificationsGranted: boolean
+  savedHosts: AndroidSavedHost[]
+}
+
+export type AndroidUpdateEvent = {
+  state: 'idle' | 'downloading' | 'verifying' | 'installing' | 'error'
+  version?: string
+  done?: number
+  total?: number
+  message?: string
+}
+
+export interface LgmonAndroidBridge {
+  getHostInfo?: () => string
+  setTheme?: (theme: string, bgHex: string) => void
+  setHealthSummary?: (down: number, total: number, summary: string) => void
+  haptic?: (kind: string) => void
+  openExternal?: (url: string) => void
+  saveTextFile?: (filename: string, content: string, mime: string) => boolean
+  copyText?: (text: string) => boolean
+  setBackgroundService?: (enabled: boolean) => boolean
+  openNotificationSettings?: () => void
+  requestNotificationPermission?: () => void
+  switchToLocalMode?: () => void
+  switchToRemoteHost?: (url: string, name: string) => boolean
+  removeSavedHost?: (url: string) => boolean
+  startApkUpdate?: (downloadUrl: string, sha256: string, version: string) => boolean
+  getUpdateState?: () => string
+  restartLocalEngine?: () => boolean
+  clearWebCache?: () => void
+}
+
+type AndroidWindow = Window & {
+  lgmonAndroid?: boolean
+  LgmonAndroid?: LgmonAndroidBridge
+  __lgmonAndroidBack?: () => boolean
+}
+
+function getBridge(): LgmonAndroidBridge | null {
+  if (typeof window === 'undefined') return null
+  const w = window as unknown as AndroidWindow
+  return w.lgmonAndroid && w.LgmonAndroid ? w.LgmonAndroid : null
+}
+
+export function isAndroidApp(): boolean {
+  if (typeof window === 'undefined') return false
+  const w = window as unknown as AndroidWindow
+  return !!w.lgmonAndroid || document.documentElement.dataset.android === '1'
+}
+
+export function getAndroidHostInfo(): AndroidHostInfo | null {
+  const bridge = getBridge()
+  if (!bridge?.getHostInfo) return null
+  try {
+    const parsed = JSON.parse(bridge.getHostInfo()) as Partial<AndroidHostInfo>
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      version: typeof parsed.version === 'string' ? parsed.version : '',
+      versionCode: typeof parsed.versionCode === 'number' ? parsed.versionCode : 0,
+      sdkInt: typeof parsed.sdkInt === 'number' ? parsed.sdkInt : 0,
+      deviceModel: typeof parsed.deviceModel === 'string' ? parsed.deviceModel : 'Android',
+      mode: parsed.mode === 'remote' ? 'remote' : 'local',
+      serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
+      serverName: typeof parsed.serverName === 'string' ? parsed.serverName : '',
+      backgroundService: parsed.backgroundService === true,
+      notificationsGranted: parsed.notificationsGranted === true,
+      savedHosts: Array.isArray(parsed.savedHosts)
+        ? parsed.savedHosts.filter(
+            (h): h is AndroidSavedHost => !!h && typeof h.url === 'string' && typeof h.name === 'string',
+          )
+        : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+export function useAndroidHostInfo(): [AndroidHostInfo | null, () => void] {
+  const [info, setInfo] = useState<AndroidHostInfo | null>(() => getAndroidHostInfo())
+  const refresh = () => setInfo(getAndroidHostInfo())
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const sync = () => setInfo(getAndroidHostInfo())
+    window.addEventListener('lgmon-android-host', sync)
+    window.addEventListener('focus', sync)
+    return () => {
+      window.removeEventListener('lgmon-android-host', sync)
+      window.removeEventListener('focus', sync)
+    }
+  }, [])
+  return [info, refresh]
+}
+
+export function useAndroidApkUpdate(): AndroidUpdateEvent {
+  const [state, setState] = useState<AndroidUpdateEvent>(() => {
+    const bridge = getBridge()
+    if (!bridge?.getUpdateState) return { state: 'idle' }
+    try {
+      const parsed = JSON.parse(bridge.getUpdateState()) as AndroidUpdateEvent
+      return parsed?.state ? parsed : { state: 'idle' }
+    } catch {
+      return { state: 'idle' }
+    }
+  })
+
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const onEvent = (event: Event) => {
+      const detail = (event as CustomEvent<AndroidUpdateEvent>).detail
+      if (detail?.state) setState(detail)
+    }
+    window.addEventListener('lgmon-android-update', onEvent)
+    return () => window.removeEventListener('lgmon-android-update', onEvent)
+  }, [])
+
+  return state
+}
+
+export function syncAndroidTheme(theme: 'light' | 'dark') {
+  const bridge = getBridge()
+  if (!bridge?.setTheme) return
+  try {
+    bridge.setTheme(theme, theme === 'dark' ? '#262624' : '#faf9f5')
+  } catch {
+    /* Ignore transient bridge detach. */
+  }
+}
+
+export function syncAndroidHealth(down: number, total: number, summary: string) {
+  const bridge = getBridge()
+  if (!bridge?.setHealthSummary) return
+  try {
+    bridge.setHealthSummary(down, total, summary)
+  } catch {
+    /* Ignore transient bridge detach. */
+  }
+}
+
+export function triggerAndroidHaptic(kind: 'tap' | 'confirm' | 'warn' = 'tap') {
+  const bridge = getBridge()
+  if (!bridge?.haptic) return
+  try {
+    bridge.haptic(kind)
+  } catch {
+    /* Ignore. */
+  }
+}
+
+export function openAndroidExternal(url: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.openExternal) return false
+  try {
+    bridge.openExternal(url)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function saveAndroidTextFile(filename: string, content: string, mime: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.saveTextFile) return false
+  try {
+    return bridge.saveTextFile(filename, content, mime) === true
+  } catch {
+    return false
+  }
+}
+
+export function copyAndroidClipboard(text: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.copyText) return false
+  try {
+    return bridge.copyText(text) === true
+  } catch {
+    return false
+  }
+}
+
+export function setAndroidBackgroundService(enabled: boolean): boolean {
+  const bridge = getBridge()
+  if (!bridge?.setBackgroundService) return false
+  try {
+    return bridge.setBackgroundService(enabled) === true
+  } catch {
+    return false
+  }
+}
+
+export function openAndroidNotificationSettings() {
+  try {
+    getBridge()?.openNotificationSettings?.()
+  } catch {
+    /* Ignore. */
+  }
+}
+
+export function requestAndroidNotificationPermission() {
+  try {
+    getBridge()?.requestNotificationPermission?.()
+  } catch {
+    /* Ignore. */
+  }
+}
+
+export function switchAndroidToLocalMode() {
+  try {
+    getBridge()?.switchToLocalMode?.()
+  } catch {
+    /* Ignore. */
+  }
+}
+
+export function switchAndroidToRemoteHost(url: string, name: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.switchToRemoteHost) return false
+  try {
+    return bridge.switchToRemoteHost(url, name) === true
+  } catch {
+    return false
+  }
+}
+
+export function removeAndroidSavedHost(url: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.removeSavedHost) return false
+  try {
+    return bridge.removeSavedHost(url) === true
+  } catch {
+    return false
+  }
+}
+
+export function startAndroidApkUpdate(downloadUrl: string, sha256: string, version: string): boolean {
+  const bridge = getBridge()
+  if (!bridge?.startApkUpdate) return false
+  try {
+    return bridge.startApkUpdate(downloadUrl, sha256, version) === true
+  } catch {
+    return false
+  }
+}
+
+export function restartAndroidEngine(): boolean {
+  const bridge = getBridge()
+  if (!bridge?.restartLocalEngine) return false
+  try {
+    return bridge.restartLocalEngine() === true
+  } catch {
+    return false
+  }
+}
+
+export function clearAndroidWebCache() {
+  try {
+    getBridge()?.clearWebCache?.()
+  } catch {
+    /* Ignore. */
+  }
+}
+
+export type AndroidBackContext = {
+  drawerOpen: boolean
+  closeDrawer: () => void
+  paletteOpen: boolean
+  closePalette: () => void
+  shortcutsOpen: boolean
+  closeShortcuts: () => void
+  assistantOpen: boolean
+  closeAssistant: () => void
+  hash: string
+  defaultBoardHash: string
+}
+
+/**
+ * Registers `window.__lgmonAndroidBack` so Android's system back button / predictive back
+ * gesture closes active popovers, dialogs, drawers, or Bohemia first, then navigates SPA history,
+ * and returns `false` only on the top-level home screen so Android can show double-back-to-exit.
+ */
+export function registerAndroidBackHandler(getContext: () => AndroidBackContext): () => void {
+  if (typeof window === 'undefined') return () => {}
+  const w = window as unknown as AndroidWindow
+  const handler = (): boolean => {
+    const ctx = getContext()
+    // 1. Close transient popovers, selects, menus, fullscreen wallboards, or dialogs via Escape.
+    const transient = document.querySelector(
+      '.lm-select-pop, .lm-bdisp-pop, .lm-mb-menu, .lm-nt-pop, .lm-wallboard, .lm-dialog, [role="dialog"]',
+    )
+    if (transient) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return true
+    }
+    if (ctx.paletteOpen) {
+      ctx.closePalette()
+      return true
+    }
+    if (ctx.shortcutsOpen) {
+      ctx.closeShortcuts()
+      return true
+    }
+    if (ctx.drawerOpen) {
+      ctx.closeDrawer()
+      return true
+    }
+    if (ctx.assistantOpen) {
+      ctx.closeAssistant()
+      return true
+    }
+    const clean = (ctx.hash || '#/').split('?')[0] || '#/'
+    const isRoot =
+      clean === '#' ||
+      clean === '#/' ||
+      (ctx.defaultBoardHash !== '' && clean === ctx.defaultBoardHash)
+    if (!isRoot) {
+      if (window.history.length > 1) {
+        window.history.back()
+      } else {
+        window.location.hash = ctx.defaultBoardHash || '#/'
+      }
+      return true
+    }
+    return false
+  }
+  w.__lgmonAndroidBack = handler
+  return () => {
+    if (w.__lgmonAndroidBack === handler) {
+      delete w.__lgmonAndroidBack
+    }
+  }
+}

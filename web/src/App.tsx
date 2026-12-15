@@ -3,7 +3,17 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { API } from './api'
+import {
+  isAndroidApp,
+  registerAndroidBackHandler,
+  syncAndroidHealth,
+  triggerAndroidHaptic,
+  useAndroidHostInfo,
+} from './android'
+import { AndroidHostSwitcherDialog } from './AndroidSettings'
+import { MobileBottomNav } from './MobileBottomNav'
 import { initAppearance } from './appearance'
+import './android.css'
 import { useAssistantPageActivity } from './assistant-signals'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
@@ -456,7 +466,9 @@ function Shell({
     [palette, setPalette] = useState(false),
     [shortcutsOpen, setShortcutsOpen] = useState(false),
     [drawer, setDrawer] = useState(false),
-    [creating, setCreating] = useState(false)
+    [creating, setCreating] = useState(false),
+    [hostSwitcherOpen, setHostSwitcherOpen] = useState(false)
+  const [androidHost] = useAndroidHostInfo()
   const pageActivity = useAssistantPageActivity()
   // Only hydrate the full Bohemia store on boot if an active run needs F5 reattachment.
   useEffect(() => {
@@ -882,6 +894,57 @@ function Shell({
   )
 
   const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
+  const totalOwnAndCloudServices =
+    boardList.reduce((sum, board) => sum + (board.summary.services || 0), 0) +
+    otherCloudDevices.reduce((sum, dev) => sum + (dev.totalCount || 0), 0)
+  const defaultBoardHref = firstBoard ? '#/boards/' + encodeURIComponent(firstBoard) : '#/'
+
+  const androidBackRef = useRef({
+    drawerOpen: drawer,
+    paletteOpen: palette,
+    shortcutsOpen,
+    assistantOpen: assistant && parts[0] !== 'assistant',
+    hash,
+    defaultBoardHash: defaultBoardHref,
+  })
+  androidBackRef.current = {
+    drawerOpen: drawer,
+    paletteOpen: palette,
+    shortcutsOpen,
+    assistantOpen: assistant && parts[0] !== 'assistant',
+    hash,
+    defaultBoardHash: defaultBoardHref,
+  }
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    return registerAndroidBackHandler(() => ({
+      ...androidBackRef.current,
+      closeDrawer: () => setDrawer(false),
+      closePalette: () => setPalette(false),
+      closeShortcuts: () => setShortcutsOpen(false),
+      closeAssistant: () => {
+        setAssistant(false)
+        store('lgmon-assistant', '')
+      },
+    }))
+  }, [])
+
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const summary =
+      totalOwnAndCloudDown > 0
+        ? lang === 'en'
+          ? `${totalOwnAndCloudDown} down · ${totalOwnAndCloudServices} services`
+          : `${totalOwnAndCloudDown} 项异常 · 共 ${totalOwnAndCloudServices} 个服务`
+        : totalOwnAndCloudServices > 0
+          ? lang === 'en'
+            ? `All healthy · ${totalOwnAndCloudServices} services`
+            : `全部正常 · 共 ${totalOwnAndCloudServices} 个服务`
+          : lang === 'en'
+            ? 'Monitoring active'
+            : '正在守护你的服务'
+    syncAndroidHealth(totalOwnAndCloudDown, totalOwnAndCloudServices, summary)
+  }, [totalOwnAndCloudDown, totalOwnAndCloudServices, lang])
 
   return (
     <div
@@ -890,6 +953,8 @@ function Shell({
       data-guest={guest || undefined}
       data-side={folded ? 'rail' : undefined}
       data-bohemia={bohemiaDocked ? 'dock' : undefined}
+      data-assistant-open={assistant || parts[0] === 'assistant' ? '1' : undefined}
+      data-route={parts[0] || 'boards'}
       style={bohemiaDocked ? ({ '--bohemia-dock-w': `${dockWidth}px` } as CSSProperties) : undefined}
     >
       <a className="lm-skip" href="#main-content">
@@ -938,6 +1003,21 @@ function Shell({
         onMinimize={minimizeHostWindow}
         onToggleMaximize={toggleHostMaximize}
         onCloseWindow={closeHostWindow}
+        androidRemoteNode={
+          androidHost?.mode === 'remote' ? (
+            <button
+              type="button"
+              className="lm-android-remote-chip"
+              onClick={() => {
+                triggerAndroidHaptic('tap')
+                setHostSwitcherOpen(true)
+              }}
+              title={androidHost.serverUrl}
+            >
+              <span>{lang === 'en' ? 'Remote' : '远程'}</span>
+            </button>
+          ) : undefined
+        }
       />
       <aside className="lm-side" aria-label="导航">
         {folded ? (
@@ -1207,7 +1287,7 @@ function Shell({
             mode={assistantPlacement}
             dockWidth={dockWidth}
             onResizeDock={resizeDock}
-            onSwitchPlacement={switchPlacement}
+            onSwitchPlacement={isMobile ? undefined : switchPlacement}
             close={toggleAssistant}
           />
         </Suspense>
@@ -1234,6 +1314,23 @@ function Shell({
           <NewBoard close={() => setCreating(false)} />
         </Suspense>
       )}
+      {hostSwitcherOpen && <AndroidHostSwitcherDialog close={() => setHostSwitcherOpen(false)} />}
+      <MobileBottomNav
+        hash={hash}
+        boardsHref={defaultBoardHref}
+        boardsActive={boardsActive}
+        alertsCount={firing}
+        guest={guest}
+        assistantOpen={assistant && parts[0] !== 'assistant'}
+        onToggleAssistant={() => {
+          setDrawer(false)
+          if (parts[0] === 'assistant') {
+            switchAssistantFromPage(assistantPlacement)
+          } else {
+            toggleAssistant()
+          }
+        }}
+      />
     </div>
   )
 }

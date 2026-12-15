@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/shirou/gopsutil/v4/cpu"
 	"github.com/shirou/gopsutil/v4/disk"
 	"github.com/shirou/gopsutil/v4/host"
@@ -56,6 +57,9 @@ func cachedMountpoints(ctx context.Context) ([]string, error) {
 }
 
 func (nativeMetrics) Read(ctx context.Context) (rawSystemMetrics, error) {
+	if androidrt.IsAndroid() {
+		return readAndroidMetrics(ctx)
+	}
 	var result rawSystemMetrics
 	// Fetch per-core CPU times once and sum for aggregate total/idle, avoiding a second kernel/procfs call.
 	if cores, err := cpu.TimesWithContext(ctx, true); err == nil && len(cores) > 0 {

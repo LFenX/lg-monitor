@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/secrets"
@@ -26,6 +27,7 @@ var (
 )
 
 func main() {
+	androidrt.Init()
 	// Explorer and Start menu launch lgmon with no command, which opens the app window.
 	cobra.MousetrapHelpText = ""
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)

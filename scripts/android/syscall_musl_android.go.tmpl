@@ -1,0 +1,228 @@
+// Copyright 2024 The Libc Authors. All rights reserved.
+// Android seccomp compatibility overlay for lg-monitor (maps legacy x86_64 syscalls to modern *at equivalents).
+
+//go:build linux && (amd64 || arm64 || loong64 || ppc64le || s390x || riscv64 || 386 || arm)
+
+package libc // import "modernc.org/libc"
+
+import (
+	"runtime"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	// Linux x86_64 legacy syscall numbers blocked by Android seccomp (Bionic only permits modern *at equivalents).
+	amd64SysOpen      = 2
+	amd64SysStat      = 4
+	amd64SysLstat     = 6
+	amd64SysAccess    = 21
+	amd64SysPipe      = 22
+	amd64SysDup2      = 33
+	amd64SysRename    = 82
+	amd64SysMkdir     = 83
+	amd64SysRmdir     = 84
+	amd64SysLink      = 86
+	amd64SysUnlink    = 87
+	amd64SysSymlink   = 88
+	amd64SysReadlink  = 89
+	amd64SysChmod     = 90
+	amd64SysChown     = 92
+	amd64SysLchown    = 94
+	amd64SysGetrlimit = 97
+	amd64SysSetrlimit = 160
+	amd64SysTime      = 201
+
+	// Modern x86_64 syscall numbers permitted by Android seccomp.
+	amd64SysOpenat     = 257
+	amd64SysMkdirat    = 258
+	amd64SysFchownat   = 260
+	amd64SysNewfstatat = 262
+	amd64SysUnlinkat   = 263
+	amd64SysRenameat   = 264
+	amd64SysLinkat     = 265
+	amd64SysSymlinkat  = 266
+	amd64SysReadlinkat = 267
+	amd64SysFchmodat   = 268
+	amd64SysFaccessat  = 269
+	amd64SysDup3       = 292
+	amd64SysPipe2      = 293
+	amd64SysPrlimit64  = 302
+
+	androidAT_FDCWD            = ^uintptr(99) // -100
+	androidAT_SYMLINK_NOFOLLOW = 0x100
+	androidAT_REMOVEDIR        = 0x200
+)
+
+func androidSyscall6(n, a1, a2, a3, a4, a5, a6 long) long {
+	if runtime.GOARCH == "amd64" {
+		switch n {
+		case amd64SysStat:
+			r1, _, err := unix.Syscall6(amd64SysNewfstatat, androidAT_FDCWD, uintptr(a1), uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysLstat:
+			r1, _, err := unix.Syscall6(amd64SysNewfstatat, androidAT_FDCWD, uintptr(a1), uintptr(a2), androidAT_SYMLINK_NOFOLLOW, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysOpen:
+			r1, _, err := unix.Syscall6(amd64SysOpenat, androidAT_FDCWD, uintptr(a1), uintptr(a2), uintptr(a3), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysAccess:
+			r1, _, err := unix.Syscall6(amd64SysFaccessat, androidAT_FDCWD, uintptr(a1), uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysUnlink:
+			r1, _, err := unix.Syscall6(amd64SysUnlinkat, androidAT_FDCWD, uintptr(a1), 0, 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysRmdir:
+			r1, _, err := unix.Syscall6(amd64SysUnlinkat, androidAT_FDCWD, uintptr(a1), androidAT_REMOVEDIR, 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysMkdir:
+			r1, _, err := unix.Syscall6(amd64SysMkdirat, androidAT_FDCWD, uintptr(a1), uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysRename:
+			r1, _, err := unix.Syscall6(amd64SysRenameat, androidAT_FDCWD, uintptr(a1), androidAT_FDCWD, uintptr(a2), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysReadlink:
+			r1, _, err := unix.Syscall6(amd64SysReadlinkat, androidAT_FDCWD, uintptr(a1), uintptr(a2), uintptr(a3), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysChmod:
+			r1, _, err := unix.Syscall6(amd64SysFchmodat, androidAT_FDCWD, uintptr(a1), uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysChown:
+			r1, _, err := unix.Syscall6(amd64SysFchownat, androidAT_FDCWD, uintptr(a1), uintptr(a2), uintptr(a3), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysLchown:
+			r1, _, err := unix.Syscall6(amd64SysFchownat, androidAT_FDCWD, uintptr(a1), uintptr(a2), uintptr(a3), androidAT_SYMLINK_NOFOLLOW, 0)
+			return finishSyscall(r1, err)
+		case amd64SysLink:
+			r1, _, err := unix.Syscall6(amd64SysLinkat, androidAT_FDCWD, uintptr(a1), androidAT_FDCWD, uintptr(a2), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysSymlink:
+			r1, _, err := unix.Syscall6(amd64SysSymlinkat, uintptr(a1), androidAT_FDCWD, uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysPipe:
+			r1, _, err := unix.Syscall6(amd64SysPipe2, uintptr(a1), 0, 0, 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysDup2:
+			if a1 == a2 {
+				_, _, err := unix.Syscall(unix.SYS_FCNTL, uintptr(a1), unix.F_GETFD, 0)
+				if err != 0 {
+					return long(-err)
+				}
+				return a2
+			}
+			r1, _, err := unix.Syscall6(amd64SysDup3, uintptr(a1), uintptr(a2), 0, 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysGetrlimit:
+			r1, _, err := unix.Syscall6(amd64SysPrlimit64, 0, uintptr(a1), 0, uintptr(a2), 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysSetrlimit:
+			r1, _, err := unix.Syscall6(amd64SysPrlimit64, 0, uintptr(a1), uintptr(a2), 0, 0, 0)
+			return finishSyscall(r1, err)
+		case amd64SysTime:
+			var ts unix.Timespec
+			if err := unix.ClockGettime(unix.CLOCK_REALTIME, &ts); err != nil {
+				return long(-err.(unix.Errno))
+			}
+			if a1 != 0 {
+				*(*int64)(unsafe.Pointer(uintptr(a1))) = int64(ts.Sec)
+			}
+			return long(ts.Sec)
+		}
+	}
+	r1, _, err := unix.Syscall6(uintptr(n), uintptr(a1), uintptr(a2), uintptr(a3), uintptr(a4), uintptr(a5), uintptr(a6))
+	return finishSyscall(r1, err)
+}
+
+func finishSyscall(r1 uintptr, err unix.Errno) long {
+	if err != 0 {
+		return long(-err)
+	}
+	return long(r1)
+}
+
+func ___syscall_cp(tls *TLS, n, a, b, c, d, e, f long) long {
+	switch n {
+	case SYS_nanosleep:
+		return sleepSyscall(tls, n, [6]long{a, b, c, d, e, f}, 0, 1, 0)
+	case SYS_clock_nanosleep, sysClockNanosleepTime64:
+		return sleepSyscall(tls, n, [6]long{a, b, c, d, e, f}, 2, 3, b)
+	}
+	return androidSyscall6(n, a, b, c, d, e, f)
+}
+
+const sleepScratchSize = 16
+
+func sleepSyscall(tls *TLS, n long, args [6]long, iReq, iRem int, flags long) long {
+	if args[iRem] == 0 && flags&TIMER_ABSTIME == 0 && tls != nil {
+		p := tls.Alloc(sleepScratchSize)
+		defer tls.Free(sleepScratchSize)
+		args[iRem] = long(p)
+	}
+	for {
+		r1, _, err := unix.Syscall6(uintptr(n), uintptr(args[0]), uintptr(args[1]), uintptr(args[2]), uintptr(args[3]), uintptr(args[4]), uintptr(args[5]))
+		switch {
+		case err == 0:
+			return long(r1)
+		case err != unix.EINTR:
+			return long(-err)
+		case flags&TIMER_ABSTIME != 0:
+			continue
+		case args[iRem] == 0:
+			return long(-err)
+		}
+		args[iReq] = args[iRem]
+	}
+}
+
+func X__syscall0(tls *TLS, n long) long {
+	switch n {
+	case __NR_sched_yield:
+		runtime.Gosched()
+		return 0
+	default:
+		return androidSyscall6(n, 0, 0, 0, 0, 0, 0)
+	}
+}
+
+func X__syscall1(tls *TLS, n, a1 long) long {
+	return androidSyscall6(n, a1, 0, 0, 0, 0, 0)
+}
+
+func X__syscall2(tls *TLS, n, a1, a2 long) long {
+	switch n {
+	case SYS_tkill:
+		if int32(a1) == tls.tid() {
+			return tls.raiseSignal(int32(a2))
+		}
+		if t := tlsByTid(int32(a1)); t != nil {
+			return t.killSignal(int32(a2))
+		}
+	}
+	return androidSyscall6(n, a1, a2, 0, 0, 0, 0)
+}
+
+func X__syscall3(tls *TLS, n, a1, a2, a3 long) long {
+	switch n {
+	case SYS_tgkill:
+		if int32(a2) == tls.tid() {
+			return tls.raiseSignal(int32(a3))
+		}
+		if t := tlsByTid(int32(a2)); t != nil {
+			return t.killSignal(int32(a3))
+		}
+	}
+	return androidSyscall6(n, a1, a2, a3, 0, 0, 0)
+}
+
+func X__syscall4(tls *TLS, n, a1, a2, a3, a4 long) long {
+	return androidSyscall6(n, a1, a2, a3, a4, 0, 0)
+}
+
+func X__syscall5(tls *TLS, n, a1, a2, a3, a4, a5 long) long {
+	return androidSyscall6(n, a1, a2, a3, a4, a5, 0)
+}
+
+func X__syscall6(tls *TLS, n, a1, a2, a3, a4, a5, a6 long) long {
+	return androidSyscall6(n, a1, a2, a3, a4, a5, a6)
+}

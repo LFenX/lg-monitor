@@ -13,7 +13,103 @@ permissions:
   attestations: write
 
 jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.21.0
+          package_json_file: web/package.json
+          standalone: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Version from the tag
+        id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+_-][0-9A-Za-z.]+)?$ ]]; then
+            echo "Tag is not a release version: $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Cross-compile embedded Go engine for Android ABIs
+        run: |
+          set -euo pipefail
+          version="${{ steps.version.outputs.version }}"
+          commit=$(git rev-parse --short HEAD)
+          build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          ldflags="-s -w -X main.version=${version} -X main.commit=${commit} -X main.buildTime=${build_time} -X github.com/LFenX/lg-monitor/internal/provenance.BuildCommit=${commit} -X github.com/LFenX/lg-monitor/internal/provenance.BuildTime=${build_time}"
+          if [ -n "${{ vars.LGMON_LICENSE_MODE }}" ]; then
+            ldflags="${ldflags} -X github.com/LFenX/lg-monitor/internal/license.mode=${{ vars.LGMON_LICENSE_MODE }}"
+          fi
+          if [ -n "${{ vars.LGMON_LICENSE_SERVER }}" ]; then
+            ldflags="${ldflags} -X github.com/LFenX/lg-monitor/internal/license.server=${{ vars.LGMON_LICENSE_SERVER }}"
+          fi
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
+          go run ./scripts/android/build-go.go -arch arm64 -ldflags "${ldflags}" -o android/app/src/main/jniLibs/arm64-v8a/liblgmon.so
+          go run ./scripts/android/build-go.go -arch amd64 -ldflags "${ldflags}" -o android/app/src/main/jniLibs/x86_64/liblgmon.so
+      - name: Test, build, and sign Android APK
+        working-directory: android
+        env:
+          LGMON_VERSION: ${{ steps.version.outputs.version }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ] || [ -z "${ANDROID_KEYSTORE_PASSWORD}" ] || [ -z "${ANDROID_KEY_ALIAS}" ] || [ -z "${ANDROID_KEY_PASSWORD}" ]; then
+            echo "Missing Android release signing secrets; refusing to publish a debug-signed APK" >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/lgmon-release.p12"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE_FILE}"
+          export ANDROID_KEYSTORE_PATH="${KEYSTORE_FILE}"
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+          mkdir -p ../dist
+          apk_path=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1)
+          cp "${apk_path}" "../dist/lgmon-android-${LGMON_VERSION}.apk"
+          apksigner_bin=$(find "${ANDROID_HOME}/build-tools" -name apksigner | sort -V | tail -n 1 || true)
+          if [ -n "${apksigner_bin}" ]; then
+            certs=$("${apksigner_bin}" verify --print-certs "../dist/lgmon-android-${LGMON_VERSION}.apk")
+            echo "${certs}"
+            if echo "${certs}" | grep -qi "Android Debug"; then
+              echo "Refusing to publish debug-signed APK" >&2
+              exit 1
+            fi
+          fi
+          rm -f "${KEYSTORE_FILE}"
+      - name: Cleanup keystore on failure
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/lgmon-release.p12"
+      - name: Upload Android APK artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lgmon-android-apk
+          path: dist/lgmon-android-${{ steps.version.outputs.version }}.apk
+          if-no-files-found: error
+          retention-days: 1
+
   release:
+    needs: [build-android]
     runs-on: windows-latest
     env:
       CGO_ENABLED: '0'
@@ -90,6 +186,11 @@ jobs:
               .\scripts\get-inno.ps1 -Directory $tool.directory -Remove
             }
           }
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: lgmon-android-apk
+          path: dist
       - name: Checksums
         run: |
           $version = '${{ steps.version.outputs.version }}'
@@ -97,6 +198,7 @@ jobs:
             "dist\lgmon-setup-$version.exe",
             "dist\lgmon-linux-amd64.tar.gz",
             "dist\lgmon-linux-arm64.tar.gz",
+            "dist\lgmon-android-$version.apk",
             "dist\install.sh"
           )
           $lines = foreach ($file in $files) {
@@ -112,6 +214,7 @@ jobs:
             dist/lgmon-setup-${{ steps.version.outputs.version }}.exe
             dist/lgmon-linux-amd64.tar.gz
             dist/lgmon-linux-arm64.tar.gz
+            dist/lgmon-android-${{ steps.version.outputs.version }}.apk
             dist/install.sh
             dist/SHA256SUMS
       - name: Publish
@@ -119,5 +222,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = '${{ steps.version.outputs.version }}'
-          gh release create $env:GITHUB_REF_NAME "dist\lgmon-setup-$version.exe" "dist\lgmon-$version-windows-amd64-setup.json" "dist\lgmon-linux-amd64.tar.gz" "dist\lgmon-linux-arm64.tar.gz" "dist\install.sh" dist\SHA256SUMS --title "lgmon $version" --generate-notes
+          gh release create $env:GITHUB_REF_NAME "dist\lgmon-setup-$version.exe" "dist\lgmon-$version-windows-amd64-setup.json" "dist\lgmon-linux-amd64.tar.gz" "dist\lgmon-linux-arm64.tar.gz" "dist\lgmon-android-$version.apk" "dist\install.sh" dist\SHA256SUMS --title "lgmon $version" --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

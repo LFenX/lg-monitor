@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/feishu"
@@ -26,7 +27,12 @@ type HostSource interface {
 
 type nativeHost struct{}
 
-func (nativeHost) Hostname(context.Context) (string, error) { return os.Hostname() }
+func (nativeHost) Hostname(context.Context) (string, error) {
+	if name := androidrt.Hostname(); name != "" {
+		return name, nil
+	}
+	return os.Hostname()
+}
 
 // PortKeeper keeps Windows from giving lgmon's ports away.
 type PortKeeper interface {

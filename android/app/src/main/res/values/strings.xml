@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">lgmon</string>
+    <string name="channel_service_name">Background Monitoring Service</string>
+    <string name="channel_service_desc">Shows live health summary while lgmon monitors services in the background.</string>
+    <string name="channel_critical_name">Critical Alerts</string>
+    <string name="channel_critical_desc">High-priority service outage and critical alerts.</string>
+    <string name="channel_warning_name">Warning Alerts</string>
+    <string name="channel_warning_desc">Warning-level latency, threshold, and resource alerts.</string>
+    <string name="channel_info_name">Info Alerts</string>
+    <string name="channel_info_desc">Informational status updates.</string>
+    <string name="channel_resolved_name">Alert Recoveries</string>
+    <string name="channel_resolved_desc">Quiet notifications when a service recovers.</string>
+    <string name="service_starting">Starting lgmon engine…</string>
+    <string name="service_running_default">Monitoring active</string>
+    <string name="back_exit_hint">Press back again to exit lgmon</string>
+    <string name="loading_title">Starting lgmon…</string>
+    <string name="loading_sub">Initializing local monitoring engine and syncing state</string>
+    <string name="remote_loading_sub">Connecting to remote lgmon host…</string>
+    <string name="error_title">Unable to connect to lgmon</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_switch_local">Switch to built-in engine</string>
+    <string name="export_share_title">Save or share exported file</string>
+</resources>

@@ -11,10 +11,12 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/cloud"
 	"github.com/LFenX/lg-monitor/internal/collector"
@@ -394,10 +396,15 @@ func runEmbeddedCollector(ctx context.Context, opts LocalOptions, id, hostname s
 			}
 		})
 	}
-	inventory, err := inventorySource(ctx, vault)
-	if err != nil {
-		opts.Logger.Warn("Inventory key unavailable; ordinary collection continues")
-		inventory = unavailableInventory{}
+	// Only Windows collectors declare InventoryCapability; emitting inventory error snapshots on
+	// non-Windows causes the monitor to reject the batch with InvalidArgument and stall the outbox.
+	var inventory collector.InventorySource
+	if runtime.GOOS == "windows" {
+		inventory, err = inventorySource(ctx, vault)
+		if err != nil {
+			opts.Logger.Warn("Inventory key unavailable; ordinary collection continues")
+			inventory = unavailableInventory{}
+		}
 	}
 	sources := newCollectorSources(opts.Now, opts.Logger, inventory)
 	return superviseCollectorMonitors(ctx, links, opts.Logger, func(ctx context.Context, link collectorMonitorLink) error {
@@ -425,7 +432,7 @@ func runCollectorPipeline(ctx context.Context, opts LocalOptions, id, hostname s
 		return err
 	}
 	var processEvents collector.ProcessEventSource
-	if processEventsEnabled {
+	if processEventsEnabled && !androidrt.IsAndroid() {
 		processEvents = opts.ProcessEvents
 		if processEvents == nil {
 			processEvents = collector.NewProcessEventSource(opts.Now)
@@ -499,7 +506,17 @@ func runCollectorPipeline(ctx context.Context, opts LocalOptions, id, hostname s
 	defer cancel()
 	prober := collector.NewProberForHome(opts.Home, hostname, opts.Now)
 	defer prober.Close()
-	local, err := NewCollector(CollectorOptions{ID: id, Config: manager, Processes: processes, ProcessEvents: processEvents, Ports: sources.ports, Metrics: sources.metrics, Containers: &collector.DockerCLI{Now: opts.Now}, Services: sources.services, EventLogs: collector.NewEventLogSource(opts.Logger), JobFiles: collector.NativeJobFiles{}, Inventory: sources.inventory, InventoryInterval: inventoryInterval, Interval: periods.Target, ProcessInterval: periods.Process, SystemInterval: periods.System, ServiceInterval: periods.Service, Snapshots: snapshots, Probes: prober, Sink: box, Now: opts.Now, Logger: opts.Logger})
+	var (
+		containers collector.ContainerSource
+		services   collector.ServiceSource
+		eventLogs  collector.EventLogSource
+	)
+	if !androidrt.IsAndroid() {
+		containers = &collector.DockerCLI{Now: opts.Now}
+		services = sources.services
+		eventLogs = collector.NewEventLogSource(opts.Logger)
+	}
+	local, err := NewCollector(CollectorOptions{ID: id, Config: manager, Processes: processes, ProcessEvents: processEvents, Ports: sources.ports, Metrics: sources.metrics, Containers: containers, Services: services, EventLogs: eventLogs, JobFiles: collector.NativeJobFiles{}, Inventory: sources.inventorySource(), InventoryInterval: inventoryInterval, Interval: periods.Target, ProcessInterval: periods.Process, SystemInterval: periods.System, ServiceInterval: periods.Service, Snapshots: snapshots, Probes: prober, Sink: box, Now: opts.Now, Logger: opts.Logger})
 	if err != nil {
 		return err
 	}

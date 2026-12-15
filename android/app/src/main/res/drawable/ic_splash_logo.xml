@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Rounded terracotta squircle centered inside Android 12+ splash icon circle -->
+    <path
+        android:fillColor="#C96442"
+        android:pathData="M34,24 L74,24 C80.63,24 84,27.37 84,34 L84,74 C84,80.63 80.63,84 74,84 L34,84 C27.37,84 24,80.63 24,74 L24,34 C24,27.37 27.37,24 34,24 Z" />
+    <path
+        android:fillColor="#FAF9F5"
+        android:fillAlpha="0.44"
+        android:pathData="M36.5,42 C36.5,40.62 37.62,39.5 39,39.5 C40.38,39.5 41.5,40.62 41.5,42 L41.5,66 C41.5,67.38 40.38,68.5 39,68.5 C37.62,68.5 36.5,67.38 36.5,66 Z" />
+    <path
+        android:fillColor="#FAF9F5"
+        android:fillAlpha="0.62"
+        android:pathData="M46.5,42 C46.5,40.62 47.62,39.5 49,39.5 C50.38,39.5 51.5,40.62 51.5,42 L51.5,66 C51.5,67.38 50.38,68.5 49,68.5 C47.62,68.5 46.5,67.38 46.5,66 Z" />
+    <path
+        android:fillColor="#FAF9F5"
+        android:fillAlpha="0.80"
+        android:pathData="M56.5,42 C56.5,40.62 57.62,39.5 59,39.5 C60.38,39.5 61.5,40.62 61.5,42 L61.5,66 C61.5,67.38 60.38,68.5 59,68.5 C57.62,68.5 56.5,67.38 56.5,66 Z" />
+    <path
+        android:fillColor="#FAF9F5"
+        android:fillAlpha="1.0"
+        android:pathData="M66.5,42 C66.5,40.62 67.62,39.5 69,39.5 C70.38,39.5 71.5,40.62 71.5,42 L71.5,66 C71.5,67.38 70.38,68.5 69,68.5 C67.62,68.5 66.5,67.38 66.5,66 Z" />
+</vector>

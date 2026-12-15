@@ -12,6 +12,8 @@ import {
 } from './appearance'
 import type { Accent, Density } from './appearance'
 import { AgentCard } from './AgentCard'
+import { AndroidSettingsSection } from './AndroidSettings'
+import { isAndroidApp, useAndroidHostInfo } from './android'
 import { AgentIcon, Signal, agentName, useAgents } from './agents'
 import { AssistantSettings } from './AssistantSettings'
 import { BohemiaMark } from './bohemia'
@@ -98,6 +100,9 @@ function General({
   const { api, guide, boards, scope } = useApp()
   const { lang, setLang, t } = useI18n()
   const gate = useGate()
+  const android = isAndroidApp()
+  const [androidHost] = useAndroidHostInfo()
+  const androidLocal = android && androidHost?.mode !== 'remote'
   const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
   const [confirmRestart, setConfirmRestart] = useState(false)
   const [localChoice, setLocalChoice] = useState<ThemeChoice>(readThemeChoice)
@@ -178,60 +183,72 @@ function General({
           </div>
         </Row>
       </Group>
-      <Group title="关于 lgmon">
-        <UpdateRow version={guide?.version || ''} />
-        <Row
-          title={t('restartServiceTitle')}
-          hint={restarting ? restartMessage || t('restartWaiting') : restartError || t('restartServiceHint')}
-        >
-          <button
-            type="button"
-            className="set-btn"
-            disabled={restarting}
-            onClick={() => gate('config', t('restartServiceBtn'), () => setConfirmRestart(true))}
+      <AndroidSettingsSection version={guide?.version || ''} />
+      <Group title={lang === 'en' ? 'About lgmon' : '关于 lgmon'}>
+        {androidLocal ? (
+          <Row
+            title={lang === 'en' ? 'Version' : '版本'}
+            hint={`lgmon ${guide?.version ? 'v' + guide.version.replace(/^v/, '') : ''} · Android`}
+          />
+        ) : (
+          <UpdateRow version={guide?.version || ''} />
+        )}
+        {!androidLocal && (
+          <Row
+            title={t('restartServiceTitle')}
+            hint={restarting ? restartMessage || t('restartWaiting') : restartError || t('restartServiceHint')}
           >
-            <Glyph name="refresh" size={14} />
-            {restarting ? t('restartInProgress') : t('restartServiceBtn')}
-          </button>
-        </Row>
+            <button
+              type="button"
+              className="set-btn"
+              disabled={restarting}
+              onClick={() => gate('config', t('restartServiceBtn'), () => setConfirmRestart(true))}
+            >
+              <Glyph name="refresh" size={14} />
+              {restarting ? t('restartInProgress') : t('restartServiceBtn')}
+            </button>
+          </Row>
+        )}
         <Row
-          title="使用说明"
-          hint="安装、添加服务、通知和 Agent 的完整说明"
+          title={lang === 'en' ? 'Documentation' : '使用说明'}
+          hint={lang === 'en' ? 'Full guide for installation, monitors, alerts, and Agent MCP.' : '安装、添加服务、通知和 Agent 的完整说明'}
           href="https://github.com/LFenX/lg-monitor#readme"
           external
         />
-        <Row title="作者" hint="LFen · 代码、个人网站和留白">
+        <Row title={lang === 'en' ? 'Author' : '作者'} hint="LFen · 代码、个人网站和留白">
           <Credits />
         </Row>
         <Row
-          title="许可"
+          title={lang === 'en' ? 'License' : '许可'}
           hint="PolyForm Noncommercial 1.0.0：可以个人使用、学习和修改，非营利机构也可以用；不允许任何商业用途和营利行为"
           href="https://github.com/LFenX/lg-monitor/blob/main/LICENSE.md"
           external
         />
       </Group>
-      <Group title="这个网页的权限">
-        <Row
-          title={scopeName(scope)}
-          hint={
-            hasKeptToken()
-              ? '这台电脑保存了一个长期令牌，新开的窗口自动有这个权限。'
-              : '粘贴令牌时选“这台电脑上一直用”，以后就不用再粘贴。'
-          }
-        >
-          {hasKeptToken() ? (
-            <button className="set-btn" onClick={forgetKeptToken}>
-              忘掉长期令牌
-            </button>
-          ) : (
-            scope === 'read' && (
-              <button className="set-btn" onClick={() => askAccess('config', '修改')}>
-                获得修改权限
+      {!androidLocal && (
+        <Group title="这个网页的权限">
+          <Row
+            title={scopeName(scope)}
+            hint={
+              hasKeptToken()
+                ? '这台电脑保存了一个长期令牌，新开的窗口自动有这个权限。'
+                : '粘贴令牌时选“这台电脑上一直用”，以后就不用再粘贴。'
+            }
+          >
+            {hasKeptToken() ? (
+              <button className="set-btn" onClick={forgetKeptToken}>
+                忘掉长期令牌
               </button>
-            )
-          )}
-        </Row>
-      </Group>
+            ) : (
+              scope === 'read' && (
+                <button className="set-btn" onClick={() => askAccess('config', '修改')}>
+                  获得修改权限
+                </button>
+              )
+            )}
+          </Row>
+        </Group>
+      )}
       <Group title="更多">
         <Row
           title="自定义视图"
@@ -267,6 +284,7 @@ function General({
 
 function Notifications() {
   const { data } = useApp()
+  const android = isAndroidApp()
   const channels = [...(data?.notifiers.notifiers || [])]
   const feishu = channels.some((channel) => channel.type.startsWith('feishu'))
   return (
@@ -277,8 +295,12 @@ function Notifications() {
         </div>
       </Group>
       <Group
-        title="Windows 桌面弹窗"
-        note="突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，全屏模式自动静默。"
+        title={android ? 'Android 系统通知' : 'Windows 桌面弹窗'}
+        note={
+          android
+            ? '突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，点击通知直达告警诊断页。'
+            : '突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，全屏模式自动静默。'
+        }
       >
         <div style={{ padding: 14 }}>
           <DesktopToastSettings compact />
@@ -291,7 +313,7 @@ function Notifications() {
             return (
               <Row
                 key={channel.id}
-                title={channelText[channel.type] || channel.type}
+                title={channel.type === 'toast' && android ? 'Android 系统通知' : channelText[channel.type] || channel.type}
                 hint={
                   channel.chatName ||
                   (channel.type === 'toast'

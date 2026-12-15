@@ -980,6 +980,9 @@ export type SystemUpdateState = {
   platform?: string
   notes?: string
   page?: string
+  file?: string
+  downloadUrl?: string
+  sha256?: string
   size?: number
   done?: number
   total?: number

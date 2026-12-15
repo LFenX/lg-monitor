@@ -1,0 +1,14 @@
+# Gradle & Android Studio local files
+.gradle/
+.idea/
+local.properties
+*.iml
+build/
+app/build/
+# Embedded Go binaries are compiled fresh per build/CI and never committed to git.
+app/src/main/jniLibs/
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties

@@ -24,6 +24,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/osinfo"
 	"github.com/LFenX/lg-monitor/internal/profile"
@@ -152,6 +153,9 @@ func (m *TeamManager) lanRepository() (lanRepository, error) {
 func (m *TeamManager) hostname() string {
 	if m.options.Hostname != "" {
 		return m.options.Hostname
+	}
+	if name := androidrt.Hostname(); name != "" {
+		return name
 	}
 	name, _ := os.Hostname()
 	return name

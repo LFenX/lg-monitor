@@ -4,16 +4,16 @@
 
 # lgmon
 
-### AI 原生的服务与设备监控、架构依赖图、活文档知识库与跨平台团队协作面板 — Windows 与 Linux 单文件直跑。
+### AI 原生的服务与设备监控、架构依赖图、活文档知识库与跨平台团队协作面板 — Windows、Linux 与 Android 全端覆盖。
 
-网站 · 接口 · 端口 · Windows 与 systemd 服务 · 进程 · 容器与设备 OOM 预警 · 活文档 · 跨系统云同步 · 内网共享
+网站 · 接口 · 端口 · Windows 与 systemd 服务 · 进程 · 容器与设备 OOM 预警 · 活文档 · 跨系统云同步 · Android 客户端 · 内网共享
 
 [English](README.md) · **简体中文**
 
 [![Release](https://img.shields.io/github/v/release/LFenX/lg-monitor?label=%E6%9C%80%E6%96%B0%E7%89%88&color=c96442)](https://github.com/LFenX/lg-monitor/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/LFenX/lg-monitor/total?label=%E4%B8%8B%E8%BD%BD%E9%87%8F&color=2f855a)](https://github.com/LFenX/lg-monitor/releases)
 [![Stars](https://img.shields.io/github/stars/LFenX/lg-monitor?style=flat&color=d69e2e)](https://github.com/LFenX/lg-monitor/stargazers)
-![Windows & Linux](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux%20amd64%2Farm64-0078D4)
+![Windows, Linux & Android](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux%20%7C%20Android%208%2B-0078D4)
 ![Bilingual](https://img.shields.io/badge/%E7%95%8C%E9%9D%A2-%E4%B8%AD%E6%96%87%20%2F%20English-1f6feb)
 ![MCP](https://img.shields.io/badge/MCP-107%20%E4%B8%AA%E5%B7%A5%E5%85%B7-6e56cf)
 ![Go 1.27](https://img.shields.io/badge/Go-1.27%20%7C%20CGO%3D0-00ADD8)
@@ -166,7 +166,7 @@ lgmon agent connect --tools essential
 
 ## 快速开始
 
-### 1. 下载安装（Windows 或 Linux）
+### 1. 下载安装（Windows、Linux 或 Android）
 
 **Windows（10 / 11，x64）** — 从 [GitHub Releases](https://github.com/LFenX/lg-monitor/releases/latest) 下载 **`lgmon-setup-<版本>.exe`** 双击运行：
 - 默认安装到 `Program Files\lg-monitor`，以 Windows 服务开机自启；配置与数据保留在 `%ProgramData%\lg-monitor`。
@@ -182,7 +182,11 @@ curl -fsSL https://github.com/LFenX/lg-monitor/releases/latest/download/install.
 - 登录与你 Windows 上相同的云账号，即可双向同步两台设备的看板、活文档、批处理记录与跨设备依赖。
 - 后续升级只需在 SSH 中运行 `sudo lgmon update -y`（自动匹配架构、校验 SHA-256、原子替换并重启服务）。
 
-> 每次发布均提供覆盖 Windows 与 Linux 安装包的 `SHA256SUMS` 与 GitHub 官方 **SLSA 构建溯源证明（Artifact Attestations）**。Windows 安装包暂未购买商业代码签名，SmartScreen 首次提示时点「更多信息 → 仍要运行」即可。
+**Android（8.0+，`arm64-v8a` & `x86_64`）** — 从 [GitHub Releases](https://github.com/LFenX/lg-monitor/releases/latest) 下载 **`lgmon-android-<版本>.apk`** 安装：
+- **体验与桌面端完全一致**：内置完整纯 Go `lgmon` 引擎与原生 Kotlin 外壳，4G/5G/Wi-Fi 下登录同一个云账号即可查看全部 Windows / Linux 设备的实时看板、历史曲线、活文档与跨设备依赖图，并可直接通过 **波西米亚** 远程调度电脑端 Codex 排障与审批。
+- 支持一键切换直连局域网 / Tailscale 电脑端主机、分级原生系统告警通知（点击直达诊断页）、后台常驻保活服务、Edge-to-Edge 深浅色同步与 `SHA256SUMS` 校验的应用内覆盖升级（详见 [Android 客户端说明](docs/android.md)）。
+
+> 每次发布均提供覆盖 Windows、Linux 与 Android 安装包的 `SHA256SUMS` 与 GitHub 官方 **SLSA 构建溯源证明（Artifact Attestations）**。Windows 安装包暂未购买商业代码签名，SmartScreen 首次提示时点「更多信息 → 仍要运行」即可。
 
 ### 2. 交给 Agent（或手动添加）
 在启动小窗点 **复制这段话**（或在 Linux SSH 下执行 `lgmon agent connect`）发给 Claude Code / Codex / Cursor / Antigravity / Pi / Muse / Grok 等 Agent，它会自己接入并询问你要监控什么；也可以直接在看板右上角点 **添加服务**，从本机监听端口、进程、Windows / systemd 服务、计划任务或网址中一键添加。

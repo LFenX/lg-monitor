@@ -106,6 +106,21 @@ func get(ctx context.Context, client *http.Client, address string, limit int64) 
 
 var errNoRelease = errors.New("还没有发布过版本")
 
+// ErrAssetMissing indicates the release exists and its tag was parsed, but it does not ship
+// an installer or checksum entry for the requested platform (for example an older desktop-only
+// release checked from an Android client).
+var ErrAssetMissing = errors.New("当前发布不包含该平台的安装包")
+
+// AssetMissingError carries the parsed release version alongside ErrAssetMissing so callers
+// can ignore older releases that predate a platform's installer while keeping Release zero on error.
+type AssetMissingError struct {
+	Version string
+	Message string
+}
+
+func (e *AssetMissingError) Error() string { return e.Message }
+func (e *AssetMissingError) Unwrap() error { return ErrAssetMissing }
+
 // Latest reads the newest release and its installer checksum. A custom JSON feed without a published
 // release returns a zero Release and no error.
 func Latest(ctx context.Context, client *http.Client, address string) (Release, error) {
@@ -118,18 +133,33 @@ func Latest(ctx context.Context, client *http.Client, address string) (Release, 
 // .../releases/latest/download/<name> always fetches the newest one.
 func LinuxAsset(arch string) string { return "lgmon-linux-" + arch + ".tar.gz" }
 
+// AndroidAsset names the universal signed Android APK for a published version.
+func AndroidAsset(version string) string { return "lgmon-android-" + version + ".apk" }
+
 // LatestAsset reads the newest release like Latest, but for the release file called name.
 func LatestAsset(ctx context.Context, client *http.Client, address, name string) (Release, error) {
 	return latestFile(ctx, client, address, func(string) string { return name }, func(asset, _ string) bool { return asset == name })
 }
 
+// LatestAndroid reads the newest release and checksum for the Android APK asset.
+func LatestAndroid(ctx context.Context, client *http.Client, address string) (Release, error) {
+	return latestFile(ctx, client, address, AndroidAsset, func(name, _ string) bool {
+		return strings.HasPrefix(name, "lgmon-android-") && strings.HasSuffix(strings.ToLower(name), ".apk")
+	})
+}
+
 // LatestForPlatform automatically routes to the matching release asset for the given OS and architecture:
-// Windows uses the Inno installer (lgmon-setup-<version>.exe), Linux uses lgmon-linux-<arch>.tar.gz.
+// Windows uses the Inno installer (lgmon-setup-<version>.exe), Linux uses lgmon-linux-<arch>.tar.gz,
+// and Android uses lgmon-android-<version>.apk.
 func LatestForPlatform(ctx context.Context, client *http.Client, address, goos, goarch string) (Release, error) {
-	if goos == "linux" {
+	switch goos {
+	case "linux":
 		return LatestAsset(ctx, client, address, LinuxAsset(goarch))
+	case "android":
+		return LatestAndroid(ctx, client, address)
+	default:
+		return Latest(ctx, client, address)
 	}
-	return Latest(ctx, client, address)
 }
 
 func latestFile(ctx context.Context, client *http.Client, address string, fileFor func(version string) string, match func(name, version string) bool) (Release, error) {
@@ -161,7 +191,10 @@ func latestFile(ctx context.Context, client *http.Client, address string, fileFo
 		}
 	}
 	if release.URL == "" || sums == "" {
-		return Release{}, fmt.Errorf("版本 %s 缺少 %s 或校验文件", release.Version, fileFor(release.Version))
+		return Release{}, &AssetMissingError{
+			Version: release.Version,
+			Message: fmt.Sprintf("版本 %s 缺少 %s 或校验文件", release.Version, fileFor(release.Version)),
+		}
 	}
 	return withChecksum(ctx, client, release, sums)
 }
@@ -209,7 +242,10 @@ func withChecksum(ctx context.Context, client *http.Client, release Release, sum
 	}
 	release.SHA256 = checksum(string(data), release.File)
 	if release.SHA256 == "" {
-		return Release{}, fmt.Errorf("校验文件里没有 %s", release.File)
+		return Release{}, &AssetMissingError{
+			Version: release.Version,
+			Message: fmt.Sprintf("校验文件里没有 %s", release.File),
+		}
 	}
 	return release, nil
 }

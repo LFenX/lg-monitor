@@ -4,16 +4,16 @@
 
 # lgmon
 
-### AI-Native Service & Device Monitor, Architecture Map, Living Knowledge Base & Team Hub — One Binary for Windows & Linux.
+### AI-Native Service & Device Monitor, Architecture Map, Living Knowledge Base & Team Hub — Windows, Linux & Android.
 
-Websites · APIs · Ports · Windows & systemd Services · Processes · Containers · Device OOM Alerts · Living Docs · Cross-OS Cloud Sync · Team Sharing
+Websites · APIs · Ports · Windows & systemd Services · Processes · Containers · Device OOM Alerts · Living Docs · Cross-OS Cloud Sync · Android App · Team Sharing
 
 **English** · [简体中文](README.zh-CN.md)
 
 [![Release](https://img.shields.io/github/v/release/LFenX/lg-monitor?label=latest&color=c96442)](https://github.com/LFenX/lg-monitor/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/LFenX/lg-monitor/total?color=2f855a)](https://github.com/LFenX/lg-monitor/releases)
 [![Stars](https://img.shields.io/github/stars/LFenX/lg-monitor?style=flat&color=d69e2e)](https://github.com/LFenX/lg-monitor/stargazers)
-![Windows & Linux](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux%20amd64%2Farm64-0078D4)
+![Windows, Linux & Android](https://img.shields.io/badge/OS-Windows%2010%2F11%20%7C%20Linux%20%7C%20Android%208%2B-0078D4)
 ![Bilingual](https://img.shields.io/badge/UI-%E4%B8%AD%E6%96%87%20%2F%20English-1f6feb)
 ![MCP](https://img.shields.io/badge/MCP-107%20tools-6e56cf)
 ![Go 1.27](https://img.shields.io/badge/Go-1.27%20%7C%20CGO%3D0-00ADD8)
@@ -168,7 +168,7 @@ Healthy sub-services without external links fold neatly under their parent card 
 
 ## Quick start
 
-### 1. Download & Install (Windows or Linux)
+### 1. Download & Install (Windows, Linux, or Android)
 
 **Windows (10 / 11, x64)** — Download **`lgmon-setup-<version>.exe`** from [GitHub Releases](https://github.com/LFenX/lg-monitor/releases/latest) and run it:
 - Installs to `Program Files\lg-monitor` and runs as a Windows service starting with your PC (`%ProgramData%\lg-monitor` keeps all configs & data across upgrades/uninstalls).
@@ -184,7 +184,11 @@ curl -fsSL https://github.com/LFenX/lg-monitor/releases/latest/download/install.
 - Sign into the same lgmon cloud account to sync your Linux server bidirectionally with your Windows dashboard.
 - Upgrade anytime over SSH with `sudo lgmon update -y` (automatically matches your OS/architecture, verifies SHA-256, swaps atomically, and restarts `lgmon.service`).
 
-> Releases include `SHA256SUMS` and GitHub **SLSA Build Provenance Attestations** for both Windows and Linux packages. Because the Windows binary isn't EV code-signed yet, SmartScreen may prompt on first run — choose **More info → Run anyway**.
+**Android (8.0+, `arm64-v8a` & `x86_64`)** — Download **`lgmon-android-<version>.apk`** from [GitHub Releases](https://github.com/LFenX/lg-monitor/releases/latest):
+- **Full desktop parity on mobile**: Embeds the pure-Go `lgmon` engine inside a native Kotlin shell. Sign into your cloud account over 4G/5G/Wi-Fi to monitor all Windows/Linux boards, history charts, living docs, and dependency maps, or run remote **Bohemia** Codex sessions with live approvals.
+- Includes one-tap switching to direct LAN/Tailscale hosts, severity-tiered native Android alert notifications with diagnostic deep links, optional foreground keep-alive service, edge-to-edge theming, and SHA-256 verified in-app APK updates (see [Android Guide](docs/android.md)).
+
+> Releases include `SHA256SUMS` and GitHub **SLSA Build Provenance Attestations** for Windows, Linux, and Android packages. Because the Windows binary isn't EV code-signed yet, SmartScreen may prompt on first run — choose **More info → Run anyway**.
 
 ### 2. Connect your AI Agent (or add services manually)
 Click **Copy prompt** in the startup window (or run `lgmon agent connect` over SSH on Linux) and paste it into Claude Code, Codex, Cursor, Antigravity, Pi, Muse, Grok, or any MCP-capable agent — or click **Add service** in the dashboard to pick running ports, processes, Windows/systemd services, scheduled tasks, or URLs directly.

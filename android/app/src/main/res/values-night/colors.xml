@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="lgmon_bg">#262624</color>
+    <color name="lgmon_surface">#2F2F2C</color>
+    <color name="lgmon_text">#FAF9F5</color>
+    <color name="lgmon_text_muted">#9C9A92</color>
+    <color name="lgmon_accent">#D97757</color>
+    <color name="lgmon_accent_dark">#C96442</color>
+    <color name="lgmon_line">#3D3D39</color>
+</resources>

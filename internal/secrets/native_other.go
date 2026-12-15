@@ -72,12 +72,24 @@ func (p *keyFileProtector) cipher() (cipher.AEAD, error) {
 				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", writeErr)
 			}
 			linkErr := os.Link(tmpPath, p.path)
-			_ = os.Remove(tmpPath)
 			if errors.Is(linkErr, fs.ErrExist) {
+				_ = os.Remove(tmpPath)
 				key, err = os.ReadFile(p.path)
 			} else if linkErr != nil {
-				return nil, fmt.Errorf("保存密钥库主密钥失败：%w", linkErr)
+				// Android SELinux / FUSE filesystems can block link(2); fall back to rename when target is absent.
+				if _, statErr := os.Lstat(p.path); errors.Is(statErr, fs.ErrNotExist) {
+					if renErr := os.Rename(tmpPath, p.path); renErr == nil {
+						err = nil
+					} else {
+						_ = os.Remove(tmpPath)
+						return nil, fmt.Errorf("保存密钥库主密钥失败：%w", renErr)
+					}
+				} else {
+					_ = os.Remove(tmpPath)
+					key, err = os.ReadFile(p.path)
+				}
 			} else {
+				_ = os.Remove(tmpPath)
 				err = nil
 			}
 		}

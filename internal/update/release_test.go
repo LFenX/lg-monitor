@@ -202,3 +202,56 @@ func TestPruneInstallersRemovesOldVersionsAndStalePartials(t *testing.T) {
 		t.Fatalf("prune by keepFile: removed=%d freed=%d", removed, freed)
 	}
 }
+
+func TestLatestForPlatformAndroid(t *testing.T) {
+	apkBytes := []byte("fake-apk-payload")
+	sumBytes := sha256.Sum256(apkBytes)
+	sum := hex.EncodeToString(sumBytes[:])
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.42.0","html_url":"https://github.com/LFenX/lg-monitor/releases/tag/v0.42.0","assets":[{"name":"lgmon-android-0.42.0.apk","browser_download_url":"` + server.URL + `/lgmon-android-0.42.0.apk","size":16},{"name":"SHA256SUMS","browser_download_url":"` + server.URL + `/SHA256SUMS"}]}`))
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte(sum + "  lgmon-android-0.42.0.apk\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	rel, err := LatestForPlatform(context.Background(), server.Client(), server.URL+"/latest.json", "android", "arm64")
+	if err != nil {
+		t.Fatalf("LatestForPlatform android failed: %v", err)
+	}
+	if rel.Version != "0.42.0" || rel.File != "lgmon-android-0.42.0.apk" || rel.SHA256 != sum || rel.Size != 16 {
+		t.Fatalf("unexpected android release: %+v", rel)
+	}
+}
+
+func TestLatestForPlatformAndroidMissingAssetReturnsVersion(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_, _ = w.Write([]byte(`{"tag_name":"v0.41.1","html_url":"https://github.com/LFenX/lg-monitor/releases/tag/v0.41.1","assets":[{"name":"lgmon-setup-0.41.1.exe","browser_download_url":"` + server.URL + `/lgmon-setup-0.41.1.exe","size":10},{"name":"SHA256SUMS","browser_download_url":"` + server.URL + `/SHA256SUMS"}]}`))
+		case "/SHA256SUMS":
+			_, _ = w.Write([]byte("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  lgmon-setup-0.41.1.exe\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	rel, err := LatestForPlatform(context.Background(), server.Client(), server.URL+"/latest.json", "android", "arm64")
+	var missing *AssetMissingError
+	if !errors.Is(err, ErrAssetMissing) || !errors.As(err, &missing) {
+		t.Fatalf("expected AssetMissingError, got err=%v", err)
+	}
+	if rel != (Release{}) {
+		t.Fatalf("expected zero Release on error, got %+v", rel)
+	}
+	if missing.Version != "0.41.1" {
+		t.Fatalf("expected parsed version 0.41.1 on AssetMissingError, got %+v", missing)
+	}
+}

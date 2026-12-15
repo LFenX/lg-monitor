@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/osinfo"
@@ -64,7 +65,10 @@ func (b *APIBackend) devices(ctx context.Context) ([]api.Device, error) {
 	}
 	source, _ := b.options.Read.(deviceSnapshots)
 	cfg := b.options.Config.Snapshot()
-	localHost, _ := os.Hostname()
+	localHost := androidrt.Hostname()
+	if localHost == "" {
+		localHost, _ = os.Hostname()
+	}
 	result := []api.Device{}
 	for _, item := range presences {
 		device := api.Device{ID: item.ID, Hostname: item.Hostname, LastSeen: item.LastSeen, Online: item.Connected && b.options.Now().UnixMilli()-item.LastSeen <= 30000}

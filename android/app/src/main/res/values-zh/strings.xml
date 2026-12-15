@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">lgmon</string>
+    <string name="channel_service_name">后台监控保活服务</string>
+    <string name="channel_service_desc">在后台持续运行 lgmon 引擎、云同步与告警通知时显示精简健康摘要。</string>
+    <string name="channel_critical_name">严重告警</string>
+    <string name="channel_critical_desc">服务宕机、端口关闭或严重故障的高优先级提醒。</string>
+    <string name="channel_warning_name">警告告警</string>
+    <string name="channel_warning_desc">响应变慢、磁盘或内存预警等中优先级提醒。</string>
+    <string name="channel_info_name">提示通知</string>
+    <string name="channel_info_desc">一般状态变更与系统提示。</string>
+    <string name="channel_resolved_name">恢复通知</string>
+    <string name="channel_resolved_desc">异常服务恢复正常时的静默提醒。</string>
+    <string name="service_starting">正在启动 lgmon 引擎…</string>
+    <string name="service_running_default">正在守护你的服务</string>
+    <string name="back_exit_hint">再按一次返回退出 lgmon</string>
+    <string name="loading_title">正在打开 lgmon…</string>
+    <string name="loading_sub">正在启动手机端内置引擎并恢复监控看板</string>
+    <string name="remote_loading_sub">正在连接远程 lgmon 主机…</string>
+    <string name="error_title">暂时无法连接到 lgmon</string>
+    <string name="action_retry">重试</string>
+    <string name="action_switch_local">切回本机内置引擎</string>
+    <string name="export_share_title">保存或分享导出文件</string>
+</resources>

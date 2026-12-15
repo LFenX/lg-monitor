@@ -201,3 +201,51 @@ jobs:
             dist/lgmon-dev-windows-amd64-setup.json
           if-no-files-found: error
           retention-days: 7
+  android:
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.21.0
+          package_json_file: web/package.json
+          standalone: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Cross-compile embedded Go engine for Android ABIs
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --short HEAD)
+          build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          ldflags="-s -w -X main.version=dev -X main.commit=${commit} -X main.buildTime=${build_time} -X github.com/LFenX/lg-monitor/internal/provenance.BuildCommit=${commit} -X github.com/LFenX/lg-monitor/internal/provenance.BuildTime=${build_time}"
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a android/app/src/main/jniLibs/x86_64
+          go run ./scripts/android/build-go.go -arch arm64 -ldflags "${ldflags}" -o android/app/src/main/jniLibs/arm64-v8a/liblgmon.so
+          go run ./scripts/android/build-go.go -arch amd64 -ldflags "${ldflags}" -o android/app/src/main/jniLibs/x86_64/liblgmon.so
+      - name: Test and build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleRelease
+      - name: Upload Android CI APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: lgmon-android-ci-apk
+          path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 7

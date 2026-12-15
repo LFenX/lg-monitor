@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/durable"
@@ -460,6 +461,9 @@ func (m *Manager) effectiveDeviceName(ctx context.Context) (string, string) {
 	}
 	if profileName != "" {
 		return profileName, avatar
+	}
+	if host := androidrt.Hostname(); host != "" {
+		return host, avatar
 	}
 	if host, err := os.Hostname(); err == nil && strings.TrimSpace(host) != "" {
 		return strings.TrimSpace(host), avatar

@@ -4,11 +4,15 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
 	"sync"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/app"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/durable"
 	"github.com/spf13/cobra"
 )
 
@@ -38,15 +42,36 @@ func newRunCommand(run localRunner) *cobra.Command {
 				_, err := fmt.Fprintln(cmd.OutOrStdout(), message)
 				return err
 			}}
-			// Someone running lgmon on their desktop sees its window once the page answers.
-			if !noTray && !noWindow && role != "collector" {
+			readyFile := androidrt.ReadyFile()
+			openDesktop := !noTray && !noWindow && role != "collector"
+			if readyFile != "" || asJSON || openDesktop {
 				var once sync.Once
-				options.HTTPReady = func(listen string) {
-					once.Do(func() {
-						if address, err := app.TrayMonitorURL(listen); err == nil {
-							go func() { _ = app.OpenAppWindow(cmd.Context(), address) }()
+				options.HTTPReady = func(bound string) {
+					address, err := app.TrayMonitorURL(bound)
+					if err != nil {
+						return
+					}
+					if readyFile != "" {
+						payload, merr := json.Marshal(struct {
+							URL     string `json:"url"`
+							Listen  string `json:"listen"`
+							PID     int    `json:"pid"`
+							Version string `json:"version"`
+						}{URL: address, Listen: bound, PID: os.Getpid(), Version: version})
+						if merr == nil {
+							if werr := durable.WriteFile(readyFile, payload); werr != nil && options.Logger != nil {
+								options.Logger.Warn("Failed to write ready file", "path", readyFile, "error", werr)
+							}
 						}
-					})
+					}
+					if asJSON {
+						_ = commandEvent(cmd, "http_ready", address)
+					}
+					if openDesktop {
+						once.Do(func() {
+							go func() { _ = app.OpenAppWindow(cmd.Context(), address) }()
+						})
+					}
 				}
 			}
 			return run(cmd.Context(), options)

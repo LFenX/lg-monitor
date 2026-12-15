@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/ports"
@@ -37,6 +38,10 @@ func (NativeHTTPNetwork) Addresses(ctx context.Context) ([]string, error) {
 	}
 	items, err := net.InterfaceAddrs()
 	if err != nil {
+		if androidrt.IsAndroid() {
+			result := []string{"127.0.0.1", "::1"}
+			return append(result, androidrt.LocalIPs()...), nil
+		}
 		return nil, fmt.Errorf("读取 HTTP 本机地址失败：%w", err)
 	}
 	result := []string{}

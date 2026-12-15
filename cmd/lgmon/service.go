@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/app"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/ports"
@@ -195,12 +196,21 @@ func nativeRun(ctx context.Context, opts app.LocalOptions) error {
 	opts.AllowRestart = true
 	if runtime.GOOS != "windows" {
 		// No tray and no window off Windows: lgmon runs headless, under systemd or in an SSH session, and says
-		// where its panel answers so it can be reached through an SSH tunnel.
+		// where its panel answers so it can be reached through an SSH tunnel. Preserve any caller HTTPReady
+		// hook (such as Android's LGMON_READY_FILE writer or --json http_ready event).
 		opts.NoTray = true
 		logger := opts.Logger
+		prevReady := opts.HTTPReady
 		opts.HTTPReady = func(listen string) {
+			if prevReady != nil {
+				prevReady(listen)
+			}
 			if address, err := app.TrayMonitorURL(listen); err == nil && logger != nil {
-				logger.Info("Panel ready; from another computer use ssh -L 7444:127.0.0.1:7444 and open the address", "address", address)
+				if androidrt.IsAndroid() {
+					logger.Info("Android panel ready", "address", address)
+				} else {
+					logger.Info("Panel ready; from another computer use ssh -L 7444:127.0.0.1:7444 and open the address", "address", address)
+				}
 			}
 		}
 		return app.RunLocal(ctx, opts)

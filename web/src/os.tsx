@@ -1,6 +1,16 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-export type OSFamily = 'windows' | 'debian' | 'ubuntu' | 'alpine' | 'redhat' | 'arch' | 'linux' | 'macos' | 'other'
+export type OSFamily =
+  | 'windows'
+  | 'android'
+  | 'debian'
+  | 'ubuntu'
+  | 'alpine'
+  | 'redhat'
+  | 'arch'
+  | 'linux'
+  | 'macos'
+  | 'other'
 
 export type OSInfo = {
   family: OSFamily
@@ -14,11 +24,13 @@ export function formatOS(raw?: string | null): OSInfo | null {
   const lower = trimmed.toLowerCase()
 
   if (lower === 'windows') return { family: 'windows', label: 'Windows', short: 'Windows' }
+  if (lower === 'android') return { family: 'android', label: 'Android', short: 'Android' }
   if (lower === 'linux') return { family: 'linux', label: 'Linux', short: 'Linux' }
   if (lower === 'darwin' || lower === 'macos') return { family: 'macos', label: 'macOS', short: 'macOS' }
 
   let family: OSFamily = 'other'
   if (lower.startsWith('windows') || lower.includes('windows')) family = 'windows'
+  else if (lower.startsWith('android') || lower.includes('android')) family = 'android'
   else if (lower.includes('debian') || lower.includes('raspbian') || lower.includes('kali')) family = 'debian'
   else if (lower.includes('ubuntu')) family = 'ubuntu'
   else if (lower.includes('alpine')) family = 'alpine'
@@ -60,6 +72,15 @@ function OSIcon({ family }: { family: OSFamily }) {
           <path
             fill="currentColor"
             d="M1.5 2.7 7.3 1.9v5.6H1.5V2.7zm6.7-.9L14.5 1v6.5H8.2V1.8zM1.5 8.5h5.8v5.6l-5.8-.8V8.5zm6.7 0h6.3V15l-6.3-.9V8.5z"
+          />
+        </svg>
+      )
+    case 'android':
+      return (
+        <svg className="lm-os-icon" viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M11.3 5.2 12.6 3a.45.45 0 1 0-.78-.45L10.5 4.76a6.4 6.4 0 0 0-5 0L4.18 2.55a.45.45 0 1 0-.78.45l1.3 2.2A5.5 5.5 0 0 0 2 9.8v.7h12v-.7a5.5 5.5 0 0 0-2.7-4.6zM5.6 8.3a.7.7 0 1 1 0-1.4.7.7 0 0 1 0 1.4zm4.8 0a.7.7 0 1 1 0-1.4.7.7 0 0 1 0 1.4zM2.8 11.4h10.4v1.5a1.1 1.1 0 0 1-1.1 1.1H3.9a1.1 1.1 0 0 1-1.1-1.1v-1.5z"
           />
         </svg>
       )

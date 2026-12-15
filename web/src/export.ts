@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { copyAndroidClipboard, saveAndroidTextFile } from './android'
+
 function csvEscape(value: unknown): string {
   const raw = value == null ? '' : String(value)
   if (/[",\r\n]/.test(raw)) return '"' + raw.replace(/"/g, '""') + '"'
@@ -15,6 +17,7 @@ export function buildCSV(headers: string[], rows: unknown[][]): string {
 }
 
 export function downloadText(filename: string, content: string, mime = 'text/plain;charset=utf-8') {
+  if (saveAndroidTextFile(filename, content, mime)) return
   const blob = new Blob([content], { type: mime })
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
@@ -70,6 +73,7 @@ export function copyTextFallback(content: string): boolean {
 }
 
 export async function copyText(content: string): Promise<boolean> {
+  if (copyAndroidClipboard(content)) return true
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(content)

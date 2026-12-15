@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/update"
 )
@@ -97,9 +99,10 @@ func (b *APIBackend) updateFeedURL() string {
 }
 
 func (b *APIBackend) systemUpdateSnapshot() api.SystemUpdateState {
+	platform := androidrt.Platform()
 	current := strings.TrimPrefix(strings.TrimSpace(b.options.Version), "v")
 	if current == "" || current == "dev" {
-		return api.SystemUpdateState{State: "dev", Current: "dev", Platform: runtime.GOOS}
+		return api.SystemUpdateState{State: "dev", Current: "dev", Platform: platform}
 	}
 	u := &b.updater
 	u.mu.Lock()
@@ -113,23 +116,27 @@ func (b *APIBackend) systemUpdateSnapshot() api.SystemUpdateState {
 		checked = u.checked.UnixMilli()
 	}
 	return api.SystemUpdateState{
-		State:    state,
-		During:   u.during,
-		Message:  u.message,
-		Current:  current,
-		Version:  u.release.Version,
-		Platform: runtime.GOOS,
-		Notes:    u.release.Notes,
-		Page:     u.release.Page,
-		Size:     u.release.Size,
-		Checked:  checked,
+		State:       state,
+		During:      u.during,
+		Message:     u.message,
+		Current:     current,
+		Version:     u.release.Version,
+		Platform:    platform,
+		Notes:       u.release.Notes,
+		Page:        u.release.Page,
+		File:        u.release.File,
+		DownloadURL: u.release.URL,
+		SHA256:      u.release.SHA256,
+		Size:        u.release.Size,
+		Checked:     checked,
 	}
 }
 
 func (b *APIBackend) handleSystemUpdateAction(ctx context.Context, action string, force bool) (api.SystemUpdateState, error) {
+	platform := androidrt.Platform()
 	current := strings.TrimPrefix(strings.TrimSpace(b.options.Version), "v")
 	if current == "" || current == "dev" {
-		return api.SystemUpdateState{State: "dev", Current: "dev", Platform: runtime.GOOS}, nil
+		return api.SystemUpdateState{State: "dev", Current: "dev", Platform: platform}, nil
 	}
 	switch action {
 	case "check":
@@ -146,7 +153,7 @@ func (b *APIBackend) handleSystemUpdateAction(ctx context.Context, action string
 		if err := b.options.OpenUpdateWindow(ctx, windowAction); err != nil {
 			return api.SystemUpdateState{}, &api.Fault{Status: 503, Code: "update_window_unavailable", Message: err.Error(), Cause: err}
 		}
-		return api.SystemUpdateState{State: "window", Current: current, Version: b.systemUpdateSnapshot().Version, Platform: runtime.GOOS}, nil
+		return api.SystemUpdateState{State: "window", Current: current, Version: b.systemUpdateSnapshot().Version, Platform: platform}, nil
 	default:
 		return api.SystemUpdateState{}, invalidAPI("不支持的更新操作，请使用 check、refresh、download 或 apply")
 	}
@@ -164,17 +171,23 @@ func (b *APIBackend) startSystemUpdateCheck(force bool) {
 	u.state, u.during, u.message = "checking", "", ""
 	u.mu.Unlock()
 
+	platform := androidrt.Platform()
 	current := strings.TrimPrefix(strings.TrimSpace(b.options.Version), "v")
 	b.background.Add(1)
 	go func() {
 		defer b.background.Done()
 		checkCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		release, err := update.LatestForPlatform(checkCtx, b.updateHTTPClient(), b.updateFeedURL(), runtime.GOOS, runtime.GOARCH)
+		release, err := update.LatestForPlatform(checkCtx, b.updateHTTPClient(), b.updateFeedURL(), platform, runtime.GOARCH)
 		u.mu.Lock()
 		u.checked = b.options.Now()
 		u.release = update.Release{}
+		var missing *update.AssetMissingError
+		olderMissing := errors.As(err, &missing) && missing.Version != "" && !update.Newer(missing.Version, current)
 		switch {
+		case olderMissing:
+			u.release = update.Release{Version: missing.Version}
+			u.state, u.during, u.message = "none", "", ""
 		case err != nil:
 			u.state, u.during, u.message = "error", "check", err.Error()
 		case release.Version == "" || !update.Newer(release.Version, current):
