@@ -20,9 +20,9 @@
 
 [下载](https://license.lfen.ink/download/readme) · [快速开始](#快速开始) · [截图](#截图) · [功能](#功能) · [AI Agent](#ai-agent-与-mcp) · [波西米亚](#内置助手波西米亚) · [文档](#文档)
 
-<img src="docs/images/v0.42.0/zh-CN/board.png" alt="在线商城面板：12 个服务的 24 小时心跳条、可用率，以及订单接口异常的原因" width="880">
+<img src="docs/images/v0.42.0/zh-CN/board.png" alt="在线商城面板：12 个服务的 24 小时心跳条和可用率，订单接口异常；侧栏是同一账号下的三台设备" width="880">
 
-<sub>一个可执行文件，不需要 Docker，也不需要数据库服务器。截图来自 v0.42.0，数据是一个虚构的商城。</sub>
+<sub>一个可执行文件，不需要 Docker，也不需要数据库服务器。左侧是同一账号下的三台设备。</sub>
 
 </div>
 
@@ -50,35 +50,51 @@ lgmon 监控你真正在跑东西的那几台机器：一台 Windows 电脑、�
 
 ## 截图
 
-<table>
-<tr>
-<td width="50%"><img src="docs/images/v0.42.0/zh-CN/cards-dark.png" alt="深色模式的卡片视图：心跳、响应曲线、SLA 预算和可用率环等卡片"></td>
-<td width="50%"><img src="docs/images/v0.42.0/zh-CN/service.png" alt="订单接口详情页：24 小时和 30 天历史、可用率与 SLA 错误预算"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>卡片 · 深色模式</b>：11 种卡片样式，每个服务单独挑</sub></td>
-<td align="center"><sub><b>服务详情</b>：24 小时 / 30 天历史、延迟分位、SLA 预算</sub></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/images/v0.42.0/zh-CN/devices.png" alt="设备页：各核心 CPU、内存、交换区、磁盘、网卡和各程序内存占用"></td>
-<td width="50%"><img src="docs/images/v0.42.0/zh-CN/map.png" alt="商城的依赖关系图：官网、网关、接口、数据库、缓存、消息队列和隧道之间的各类关系"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>设备</b>：CPU 和内存去哪了，快 OOM 时提前预警</sub></td>
-<td align="center"><sub><b>依赖关系图</b>：16 种关系，各有自己的线型和箭头</sub></td>
-</tr>
-</table>
+<sub>截图来自 v0.42.0。三台设备、服务和数据都是虚构的演示环境。</sub>
 
-<table>
-<tr>
-<td width="50%" align="center"><img src="docs/images/v0.42.0/zh-CN/window.png" alt="启动小窗：一句话结论和服务列表" width="300"></td>
-<td width="50%" align="center"><img src="docs/images/v0.42.0/zh-CN/mobile.png" alt="手机上的深色面板" width="300"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>启动小窗</b>：从开始菜单或托盘打开，一秒内出现</sub></td>
-<td align="center"><sub><b>手机与 Android 客户端</b>：同一个面板，单手就能看</sub></td>
-</tr>
-</table>
+### 多台设备，一个账号
+
+家里的 Windows 电脑、办公室的 NAS、云上的 Linux 服务器登录同一个邮箱账号，侧栏按设备分组，哪台机器有异常一眼就能看到。点开任意一台，就能看它的面板、服务详情和设备资源；服务之间的**跨设备依赖**也会画出来，比如商城的主数据库异地备份到 NAS 的文件共享。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/remote.png" alt="在家里电脑上查看办公室 NAS 的家庭服务面板，侧栏是同一账号下的三台设备和两条跨设备依赖" width="880"></p>
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/account.png" alt="账号与同步设置：账号下的三台设备、各自的系统、服务数和版本" width="880"></p>
+
+### 波西米亚：直接问它出了什么事
+
+<kbd>Ctrl</kbd>+<kbd>J</kbd> 打开内置助手。它用你本机的 Codex CLI，调 lgmon 的工具查真实数据，把结果画成可以点开的卡片，再照着服务的运维文档告诉你怎么修。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/bohemia.png" alt="波西米亚回答“订单接口为什么挂了”：调用工具读取服务详情，列出依赖状态，并按运维文档给出重启步骤" width="880"></p>
+
+### 依赖关系图：坏了会牵连谁
+
+16 种关系各有自己的线型和箭头。异常的服务标红，它会牵连谁顺着线就能看出来；其他设备上的服务画成虚线框。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/map.png" alt="在线商城的依赖关系图：官网、网关、接口、数据库、缓存、消息队列、隧道，以及另外两台设备上的访问统计和文件共享" width="720"></p>
+
+### 服务详情
+
+24 小时（每格 15 分钟）和 30 天历史、可用率、P50–P99 延迟和 SLA 错误预算，下面是异常时段、子服务、上下游依赖和运维文档。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/service.png" alt="订单接口详情页：24 小时和 30 天历史、可用率和 SLA 错误预算" width="880"></p>
+
+### 卡片视图与深色模式
+
+每个面板有 6 种视图，卡片有 11 种样式，每个服务可以单独挑：响应曲线、SLA 预算、可用率环、心跳……
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/cards-dark.png" alt="深色模式的卡片视图：响应曲线、心跳、SLA 预算和可用率环等卡片" width="880"></p>
+
+### 设备资源
+
+每个 CPU 核心、内存、交换区、磁盘、网卡，以及每个程序和容器占了多少。和服务面板分开，内存快耗尽时可以提前预警。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/devices.png" alt="设备页：CPU 各核心、内存、交换区、磁盘、网卡和各程序内存占用" width="880"></p>
+
+### 手机和启动小窗
+
+手机浏览器或 Android 客户端打开就是同一个面板。电脑上从开始菜单或托盘打开启动小窗，一句话告诉你现在怎么样，其他设备的情况也在下面。
+
+<p align="center"><img src="docs/images/v0.42.0/zh-CN/mobile-window.png" alt="左边是手机上的深色面板，右边是电脑上的启动小窗，列出本机服务和另外两台设备" width="720"></p>
 
 ---
 

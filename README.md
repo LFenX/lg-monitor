@@ -20,9 +20,9 @@ Websites · APIs · Ports · Windows & systemd services · Processes · Schedule
 
 [Download](https://license.lfen.ink/download/readme) · [Quick start](#quick-start) · [Screenshots](#screenshots) · [Features](#features) · [AI agents](#ai-agents-and-mcp) · [Bohemia](#bohemia-the-built-in-assistant) · [Docs](#documentation)
 
-<img src="docs/images/v0.42.0/en/board.png" alt="The Online shop board: twelve services with 24-hour heartbeat bars, uptime and the reason the Orders API is down" width="880">
+<img src="docs/images/v0.42.0/en/board.png" alt="The Online shop board: twelve services with 24-hour heartbeat bars and uptime, the Orders API down; the sidebar lists three devices in one account" width="880">
 
-<sub>One executable, no Docker, no database server. Screenshots are from v0.42.0 running a fictional shop.</sub>
+<sub>One executable, no Docker, no database server. The sidebar shows three devices signed in to one account.</sub>
 
 </div>
 
@@ -50,37 +50,51 @@ You rarely have to fill in forms. Copy one prompt into Claude Code, Codex, Curso
 
 ## Screenshots
 
-<table>
-<tr>
-<td width="50%"><img src="docs/images/v0.42.0/en/cards-dark.png" alt="Card view in dark mode with heartbeat, latency curve, SLA budget and uptime ring cards"></td>
-<td width="50%"><img src="docs/images/v0.42.0/en/service.png" alt="Orders API detail page with 24-hour and 30-day history, uptime and SLA error budget"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>Cards, dark mode</b>: 11 card styles, picked per service</sub></td>
-<td align="center"><sub><b>Service detail</b>: 24 h / 30 d history, latency percentiles, SLA budget</sub></td>
-</tr>
-<tr>
-<td width="50%"><img src="docs/images/v0.42.0/en/devices.png" alt="Devices page with CPU per core, memory, swap, disks, network and per-program memory use"></td>
-<td width="50%"><img src="docs/images/v0.42.0/en/map.png" alt="Dependency map of the shop: storefront, gateway, APIs, database, cache, queue and tunnel with typed relations"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>Devices</b>: where the CPU and memory go, with OOM warnings</sub></td>
-<td align="center"><sub><b>Dependency map</b>: 16 relation types, each with its own line and arrowhead</sub></td>
-</tr>
-</table>
+<sub>The three devices, their services and all data are a fictional demo setup.</sub>
 
-<table>
-<tr>
-<td width="50%" align="center"><img src="docs/images/v0.42.0/en/window.png" alt="Compact startup window with a one-line verdict and the service list" width="300"></td>
-<td width="50%" align="center"><img src="docs/images/v0.42.0/en/mobile.png" alt="The board on a phone in dark mode" width="300"></td>
-</tr>
-<tr>
-<td align="center"><sub><b>Compact window</b>: opens in under a second from the Start menu or tray</sub></td>
-<td align="center"><sub><b>Phone & Android app</b>: the same board, sized for one hand</sub></td>
-</tr>
-</table>
+### Many devices, one account
 
-> The English UI is still being completed: some secondary labels (row details, service detail charts, relation names) appear in Chinese in the screenshots above. Switch languages any time with the **中 / EN** button in the top bar.
+Sign your Windows PC at home, the NAS at the office and a Linux server in the cloud in to the same email account. The sidebar groups boards by device, so you see at a glance which machine has a problem. Open any of them to see its boards, service details and resources. **Cross-device dependencies** are drawn too: here the shop's primary database keeps an off-site copy on the NAS.
+
+<p align="center"><img src="docs/images/v0.42.0/en/remote.png" alt="Viewing the Office NAS Home services board from the Home PC; the sidebar lists the account's three devices and two cross-device dependencies" width="880"></p>
+
+<p align="center"><img src="docs/images/v0.42.0/en/account.png" alt="Account and sync settings: the three devices in the account with their OS, service count and version" width="880"></p>
+
+### Bohemia: ask what went wrong
+
+<kbd>Ctrl</kbd>+<kbd>J</kbd> opens the built-in assistant. It runs on your own Codex CLI, calls lgmon's tools to read the real data, and answers from the service's runbook with the steps to fix it.
+
+<p align="center"><img src="docs/images/v0.42.0/en/bohemia.png" alt="Bohemia answering why the Orders API is down: the dependency status table and the restart steps from the runbook" width="880"></p>
+
+### Dependency map: what breaks with it
+
+Each of the 16 relation types has its own line style and arrowhead. A failing service turns red, and the lines show what it takes down with it. Services on other devices are drawn as dashed boxes.
+
+<p align="center"><img src="docs/images/v0.42.0/en/map.png" alt="Dependency map of the online shop: storefront, gateway, APIs, databases, cache, queue, tunnel, plus Analytics and File shares on the two other devices" width="720"></p>
+
+### Service detail
+
+24-hour (15-minute slots) and 30-day history, uptime, P50–P99 latency and the SLA error budget, followed by incidents, sub-services, upstream and downstream dependencies and the runbook.
+
+<p align="center"><img src="docs/images/v0.42.0/en/service.png" alt="Orders API detail page with 24-hour and 30-day history, uptime and the SLA error budget" width="880"></p>
+
+### Card view and dark mode
+
+Every board has six views. Cards come in 11 styles, chosen per service: latency curve, SLA budget, uptime ring, heartbeat and more.
+
+<p align="center"><img src="docs/images/v0.42.0/en/cards-dark.png" alt="Card view in dark mode with latency curve, heartbeat, SLA budget and uptime ring cards" width="880"></p>
+
+### Device resources
+
+Every CPU core, memory, swap, disks and network adapters, and how much each program and container uses. Kept apart from the service boards, with optional warnings before memory runs out.
+
+<p align="center"><img src="docs/images/v0.42.0/en/devices.png" alt="Devices page with CPU per core, memory, swap, disks, network and per-program memory use" width="880"></p>
+
+### Phone and launch window
+
+A phone browser or the Android app opens the same board. On the desktop, the launch window from the Start menu or tray tells you in one line how things are, with your other devices underneath.
+
+<p align="center"><img src="docs/images/v0.42.0/en/mobile-window.png" alt="Left: the board on a phone in dark mode. Right: the desktop launch window listing this PC's services and the two other devices" width="720"></p>
 
 ---
 
