@@ -552,6 +552,7 @@ function Shell({
     setDrawer(false)
   }, [isMobile])
   useEffect(() => (drawer ? lockBodyScroll() : undefined), [drawer])
+  useEffect(() => (assistant && isMobile ? lockBodyScroll() : undefined), [assistant, isMobile])
   useEffect(() => {
     const isTyping = (target: EventTarget | null) => {
       const el = target as HTMLElement | null

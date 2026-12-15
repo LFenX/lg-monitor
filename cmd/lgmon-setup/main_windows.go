@@ -340,6 +340,7 @@ func run(args []string, stderr io.Writer) int {
 		return wizard(ep, stderr)
 	}
 	var installing atomic.Bool
+	var pickingFolder atomic.Bool
 	state := map[string]any{
 		"version": version, "update": opts.update, "program": programDir(),
 		"defaults": map[string]string{"home": defaultHome(), "listen": "127.0.0.1:7443"},
@@ -358,13 +359,35 @@ func run(args []string, stderr io.Writer) int {
 		DataDir: filepath.Join(work, "webview"), HTML: page, Script: "window.lgmonSetup = " + string(encoded) + ";",
 		OnMessage: func(window *webwindow.Window, text string) {
 			var message struct {
-				Type   string `json:"type"`
-				Choice choice `json:"choice"`
+				Type    string `json:"type"`
+				Choice  choice `json:"choice"`
+				Current string `json:"current"`
 			}
 			if json.Unmarshal([]byte(text), &message) != nil {
 				return
 			}
 			switch message.Type {
+			case "pickHome":
+				if !pickingFolder.CompareAndSwap(false, true) {
+					return
+				}
+				initial := strings.TrimSpace(message.Current)
+				if initial == "" {
+					initial = defaultHome()
+				}
+				go func() {
+					defer pickingFolder.Store(false)
+					selected, ok, pickErr := pickFolder(window.Handle(), "选择 lgmon 数据目录", initial)
+					if pickErr != nil {
+						window.Send(map[string]any{"type": "pickedHome", "path": "", "error": pickErr.Error()})
+						return
+					}
+					if !ok {
+						window.Send(map[string]any{"type": "pickedHome", "path": ""})
+						return
+					}
+					window.Send(map[string]any{"type": "pickedHome", "path": selected})
+				}()
 			case "install":
 				if !installing.CompareAndSwap(false, true) {
 					return

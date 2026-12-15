@@ -305,6 +305,49 @@
       .field input:focus {
         border-color: var(--muted);
       }
+      .path-row {
+        display: flex;
+        align-items: stretch;
+        gap: 8px;
+        width: 100%;
+      }
+      .path-row input {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .browse {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        height: 36px;
+        padding: 0 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card);
+        color: var(--text);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 550;
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          border-color 0.14s ease,
+          background-color 0.14s ease;
+      }
+      .browse:hover:not(:disabled) {
+        border-color: var(--muted);
+        background: var(--fill);
+      }
+      .browse:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+      .field-err {
+        color: var(--warn);
+        font-size: 11.5px;
+      }
       .actions {
         display: flex;
         align-items: center;
@@ -423,13 +466,25 @@
           role('both', '采集并显示看板（推荐）', '在这台电脑上监控服务，看板也在这里。') +
           role('monitor', '只做监控器', '接收其他电脑的数据并显示看板，这台电脑本身不采集。') +
           role('collector', '只采集，发到另一台监控器', '需要那台监控器上的一次性配对码，会打开详细的安装向导。') +
-          '</div><label class="field">数据目录<input id="home" spellcheck="false"></label>' +
+          '</div><div class="field"><label for="home">数据目录</label><div class="path-row"><input id="home" spellcheck="false"><button type="button" class="browse" id="pick-home"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5H12.8A1.2 1.2 0 0 1 14 5.7v6.1A1.2 1.2 0 0 1 12.8 13H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z"/></svg>选择目录</button></div><span class="field-err" id="home-err" hidden></span></div>' +
           '<label class="field" id="listen-field">接收采集器的地址（host:port）<input id="listen" spellcheck="false"></label>' +
           '<div class="actions"><button class="quiet" id="back">返回</button><button class="primary" id="go">安装</button></div></section>'
         const home = document.getElementById('home'),
+          pickHome = document.getElementById('pick-home'),
+          homeErr = document.getElementById('home-err'),
           listen = document.getElementById('listen')
         home.value = choice.home
         listen.value = choice.listen
+        if (pickHome) {
+          pickHome.onclick = () => {
+            pickHome.disabled = true
+            if (homeErr) {
+              homeErr.hidden = true
+              homeErr.textContent = ''
+            }
+            post({ type: 'pickHome', current: home.value.trim() })
+          }
+        }
         const sync = () => {
           document.getElementById('listen-field').hidden = choice.role === 'collector'
           document.getElementById('go').textContent = choice.role === 'collector' ? '打开安装向导' : '安装'
@@ -535,6 +590,26 @@
           if (message.percent > 6) {
             const note = document.getElementById('note')
             if (note) note.textContent = '配置和数据会保留，不会改防火墙，也不会重启电脑。'
+          }
+        }
+        if (message.type === 'pickedHome') {
+          const pickHome = document.getElementById('pick-home')
+          const home = document.getElementById('home')
+          const homeErr = document.getElementById('home-err')
+          if (pickHome) pickHome.disabled = false
+          if (message.path && home) {
+            home.value = message.path
+            choice.home = message.path
+            home.focus()
+          }
+          if (homeErr) {
+            if (message.error) {
+              homeErr.textContent = message.error
+              homeErr.hidden = false
+            } else {
+              homeErr.hidden = true
+              homeErr.textContent = ''
+            }
           }
         }
         if (message.type === 'done') done(!!message.update)

@@ -12,7 +12,7 @@ import { localizeReason } from './monitor-text'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { Alert, NotificationLogEntry } from './types'
-import { getVisualViewportRect, isIMEEvent } from './viewport'
+import { getVisualViewportRect, isIMEEvent, lockBodyScroll } from './viewport'
 import './notifications-ui.css'
 
 const PREF_KEY = 'lgmon-browser-alert-prefs'
@@ -261,6 +261,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
       }
     }
     updatePos()
+    const releaseScroll = window.innerWidth <= 640 ? lockBodyScroll() : undefined
     const onOutside = (event: Event) => {
       const target = event.target as Node
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
@@ -282,6 +283,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     document.addEventListener('mousedown', onOutside)
     window.addEventListener('keydown', onKey)
     return () => {
+      releaseScroll?.()
       window.removeEventListener('resize', updatePos)
       window.removeEventListener('lgmon-vv', updatePos)
       window.removeEventListener('hashchange', onHash)

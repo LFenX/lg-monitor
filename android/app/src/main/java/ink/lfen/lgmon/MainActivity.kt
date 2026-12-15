@@ -40,7 +40,6 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -54,7 +53,6 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: LgmonPrefs
     private lateinit var rootContainer: FrameLayout
-    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
     private lateinit var loadingOverlay: LinearLayout
     private lateinit var loadingSub: TextView
@@ -121,7 +119,6 @@ class MainActivity : AppCompatActivity() {
         applySystemBars(currentThemeDark, if (currentThemeDark) "#262624" else "#faf9f5")
 
         rootContainer = findViewById(R.id.root_container)
-        swipeRefresh = findViewById(R.id.swipe_refresh)
         webView = findViewById(R.id.webview)
         loadingOverlay = findViewById(R.id.loading_overlay)
         loadingSub = findViewById(R.id.loading_sub)
@@ -133,7 +130,6 @@ class MainActivity : AppCompatActivity() {
         extractRouteFromIntent(intent)
         setupInsets()
         setupWebView()
-        setupSwipeRefresh()
         setupBackNavigation()
 
         btnRetry.setOnClickListener {
@@ -384,7 +380,6 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
-                swipeRefresh.isRefreshing = false
                 view.evaluateJavascript(buildInsetScript(), null)
                 firstFrameReady = true
                 loadingOverlay.visibility = View.GONE
@@ -399,7 +394,6 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame) {
-                    swipeRefresh.isRefreshing = false
                     val desc = error.description?.toString().orEmpty().ifBlank { "网络连接失败" }
                     showError(desc)
                 }
@@ -453,37 +447,6 @@ class MainActivity : AppCompatActivity() {
                     fileChooserCallback = null
                     false
                 }
-            }
-        }
-    }
-
-    private fun setupSwipeRefresh() {
-        swipeRefresh.setColorSchemeColors(Color.parseColor("#C96442"))
-        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
-            // Prevent pull-to-refresh inside scrolled pages, assistant chat, or when IME is open.
-            imeVisible || webView.scrollY > 0 || (webView.url?.contains("#/assistant") == true)
-        }
-        swipeRefresh.setOnRefreshListener {
-            triggerHaptic("tap")
-            if (loadedBaseUrl.isNotEmpty()) {
-                webView.evaluateJavascript(
-                    """
-                    (function(){
-                      var btn = document.querySelector('[aria-label="刷新数据"]');
-                      if (btn) { btn.click(); return 'soft'; }
-                      return 'hard';
-                    })();
-                    """.trimIndent()
-                ) { res ->
-                    if (res != "\"soft\"") {
-                        webView.reload()
-                    } else {
-                        mainHandler.postDelayed({ swipeRefresh.isRefreshing = false }, 550)
-                    }
-                }
-            } else {
-                swipeRefresh.isRefreshing = false
-                bootActiveMode()
             }
         }
     }

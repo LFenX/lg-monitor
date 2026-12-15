@@ -1147,6 +1147,7 @@ export function Assistant({
   const [wsSideOpen, setWsSideOpen] = useState(false)
   const [dockDragging, setDockDragging] = useState(false)
   const [round, setRound] = useState(0)
+  const [mobileStartersOpen, setMobileStartersOpen] = useState(false)
   const [history, setHistory] = useState(false)
   const [input, setInput] = useState('')
   const [scrolled, setScrolled] = useState(false)
@@ -1811,29 +1812,60 @@ export function Assistant({
                     ? 'Powered by your local Codex CLI: inspect real processes & listening ports, run shell diagnostics, render interactive lgmon cards, and add or manage monitors directly.'
                     : '由本机 Codex CLI 直接驱动：可实时查看本机进程与监听端口、执行诊断命令、在对话里渲染交互式监控卡片，并直接为你添加或管理服务。'}
               </p>
-              <div className="ai-starters" aria-label={t('aiStartersAria')}>
-                {displayedStarters.map((item) => (
-                  <button
-                    key={item.text}
-                    className={'st-' + item.tone}
-                    disabled={!canChat}
-                    onClick={() => send(item.text)}
-                  >
-                    <span className="ai-st-top">
-                      <span className="ai-st-k">{item.kind}</span>
-                      <span className="ai-st-go" aria-hidden="true">
-                        <Icon name="arrow" size={12} />
-                      </span>
-                    </span>
-                    <span className="ai-st-t">{item.text}</span>
-                  </button>
-                ))}
-              </div>
-              {!isRemoteTarget && (
-                <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
-                  <Icon name="refresh" size={13} />
-                  {t('aiReroll')}
+              {isMobile && (
+                <button
+                  type="button"
+                  className={'ai-mob-rec-toggle' + (mobileStartersOpen ? ' is-open' : '')}
+                  aria-expanded={mobileStartersOpen}
+                  onClick={() => setMobileStartersOpen((value) => !value)}
+                >
+                  <Glyph name="sparkle" size={13} />
+                  <span>{en ? 'Recommended prompts' : '推荐提问'}</span>
+                  <Glyph name="chevron" size={11} className="ai-mob-rec-chev" />
                 </button>
+              )}
+              {(!isMobile || mobileStartersOpen) && (
+                <>
+                  <div
+                    className={'ai-starters' + (isMobile ? ' is-mobile-compact' : '')}
+                    aria-label={t('aiStartersAria')}
+                  >
+                    {displayedStarters.map((item) => (
+                      <button
+                        key={item.text}
+                        className={'st-' + item.tone}
+                        disabled={!canChat}
+                        onClick={() => {
+                          setMobileStartersOpen(false)
+                          send(item.text)
+                        }}
+                      >
+                        {isMobile ? (
+                          <>
+                            <span className="ai-st-k">{item.kind}</span>
+                            <span className="ai-st-t">{item.text}</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="ai-st-top">
+                              <span className="ai-st-k">{item.kind}</span>
+                              <span className="ai-st-go" aria-hidden="true">
+                                <Icon name="arrow" size={12} />
+                              </span>
+                            </span>
+                            <span className="ai-st-t">{item.text}</span>
+                          </>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  {!isRemoteTarget && (
+                    <button className="ai-reroll" onClick={() => setRound((value) => value + 1)}>
+                      <Icon name="refresh" size={13} />
+                      {t('aiReroll')}
+                    </button>
+                  )}
+                </>
               )}
               {!isMobile && (
                 <p className="ai-note">

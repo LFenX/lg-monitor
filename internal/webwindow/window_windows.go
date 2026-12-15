@@ -220,6 +220,14 @@ type Window struct {
 	queue        []func()
 }
 
+// Handle returns the underlying Win32 HWND so callers can parent native modal dialogs.
+func (w *Window) Handle() uintptr {
+	if w == nil {
+		return 0
+	}
+	return w.handle
+}
+
 // ErrNoWebView means the WebView2 runtime was found but would not start in this window.
 var ErrNoWebView = errors.New("WebView2 没有启动")
 

@@ -4,6 +4,11 @@
 :root[data-android='1'] {
   --android-tabbar-h: 58px;
   --topbar-h: calc(52px + var(--android-inset-top, env(safe-area-inset-top, 0px)));
+  overscroll-behavior: none;
+}
+
+:root[data-android='1'] body {
+  overscroll-behavior: none;
 }
 
 /* Honor injected WindowInsets (in dp) in BOTH portrait and landscape so cutouts, status bars, and side nav bars never overlap UI. */
@@ -139,10 +144,26 @@
     display: none;
   }
 
-  /* Ensure bottom-sheet dialogs & modals clear Android status bar and 3-button/gesture navigation bar. */
+  /* Ensure bottom-sheet dialogs & modals clear Android status bar and 3-button/gesture navigation bar,
+     and disable outer backdrop scrolling so only the single inner dialog body scrolls without fighting. */
   :root[data-android='1'] .lm-overlay {
     padding-top: var(--android-inset-top, env(safe-area-inset-top, 0px));
+    overflow: hidden;
+    touch-action: none;
     box-sizing: border-box;
+  }
+
+  :root[data-android='1'] .lm-scrim {
+    touch-action: none;
+  }
+
+  :root[data-android='1'] .lm-side-scroll,
+  :root[data-android='1'] .ai-scroll,
+  :root[data-android='1'] .lm-nc-body,
+  :root[data-android='1'] .lm-dialog .body {
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
   }
 
   :root[data-android='1'] .lm-dialog {

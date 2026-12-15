@@ -312,6 +312,8 @@
 .lm-nc-body {
   flex: 1 1 auto;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 8px 10px;
   display: grid;
   gap: 6px;

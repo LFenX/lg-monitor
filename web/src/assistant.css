@@ -7924,36 +7924,84 @@ a.ai-change:hover {
   background: var(--raised);
 }
 
-/* Mobile focused welcome hero: compact rhythm so quick starters stay clearly visible above the composer. */
+/* Mobile focused welcome hero: airy by default with on-demand compact recommendations. */
 .ai-hello.is-mobile-hello {
-  padding: 6px 2px 16px;
+  padding: 20px 4px 16px;
 }
 .ai-hello.is-mobile-hello .ai-hello-mark {
-  margin: 0 0 10px;
+  margin: 0 0 12px;
 }
 .ai-hello.is-mobile-hello h2 {
   font-size: 18px;
   line-height: 1.35;
 }
 .ai-hello.is-mobile-hello p {
-  margin-top: 5px;
+  margin-top: 6px;
   font-size: 13px;
   line-height: 1.55;
 }
-.ai-hello.is-mobile-hello .ai-starters {
-  grid-template-columns: 1fr;
-  gap: 8px;
-  margin-top: 14px;
-}
-.ai-hello.is-mobile-hello .ai-starters button {
-  min-height: 0;
-  padding: 11px 13px;
+.ai-mob-rec-toggle {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
-  border-radius: 14px;
+  height: 30px;
+  margin-top: 14px;
+  padding: 0 12px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--t2);
+  font: 550 12px/1 var(--sans);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease,
+    color 0.15s ease;
 }
-.ai-hello.is-mobile-hello .ai-st-t {
-  font-size: 13.5px;
-  line-height: 1.45;
+.ai-mob-rec-toggle.is-open {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line-2));
+  background: color-mix(in srgb, var(--accent) 9%, var(--card));
+  color: var(--accent);
+}
+.ai-mob-rec-chev {
+  transition: transform 0.16s ease;
+  transform: rotate(90deg);
+  opacity: 0.7;
+}
+.ai-mob-rec-toggle.is-open .ai-mob-rec-chev {
+  transform: rotate(-90deg);
+}
+.ai-hello.is-mobile-hello .ai-starters.is-mobile-compact {
+  display: grid;
+  grid-template-columns: 1fr;
+  width: 100%;
+  gap: 6px;
+  margin-top: 10px;
+}
+.ai-hello.is-mobile-hello .ai-starters.is-mobile-compact button {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 8px 10px;
+  gap: 8px;
+  border-radius: 11px;
+  text-align: left;
+}
+.ai-hello.is-mobile-hello .ai-starters.is-mobile-compact .ai-st-k {
+  flex: none;
+  margin-top: 1px;
+  padding: 1.5px 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  border-radius: 6px;
+}
+.ai-hello.is-mobile-hello .ai-starters.is-mobile-compact .ai-st-t {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.4;
 }
 
 /* Zero-scroll mobile composer footer: / + flexible Model pill + unified Options pill + Send orb. */

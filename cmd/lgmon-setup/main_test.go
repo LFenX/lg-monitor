@@ -87,6 +87,35 @@ func TestOptions(t *testing.T) {
 	if !strings.Contains(page, "lgmon-host") || !strings.Contains(page, "postMessage") {
 		t.Fatal("the page does not talk to its window")
 	}
+	if !strings.Contains(page, "pickHome") || !strings.Contains(page, "pickedHome") || !strings.Contains(page, "选择目录") {
+		t.Fatal("the custom install page is missing the folder picker wiring")
+	}
+}
+
+func TestResolveInitialFolderFallsBackToNearestExistingParent(t *testing.T) {
+	base := t.TempDir()
+	nested := filepath.Join(base, "sub", "lg-monitor")
+	if got := resolveInitialFolder(nested); got != base {
+		t.Fatalf("resolveInitialFolder(%q) = %q, want %q", nested, got, base)
+	}
+	if got := resolveInitialFolder(base); got != base {
+		t.Fatalf("resolveInitialFolder(%q) = %q, want %q", base, got, base)
+	}
+	if got := resolveInitialFolder(""); got != "" {
+		t.Fatalf("resolveInitialFolder empty = %q, want empty", got)
+	}
+}
+
+func TestCreateFolderDialogConfiguresNativeCOMDialog(t *testing.T) {
+	base := t.TempDir()
+	dialog, cleanup, err := createFolderDialog("选择 lgmon 数据目录", filepath.Join(base, "lg-monitor"))
+	if err != nil {
+		t.Fatalf("createFolderDialog failed: %v", err)
+	}
+	defer cleanup()
+	if dialog == nil || dialog.vtbl == nil {
+		t.Fatal("expected non-nil IFileOpenDialog COM object")
+	}
 }
 
 func TestAProgramWithoutItsServiceIsOfferedAsAnUpdateWithWhatSetupIniRecords(t *testing.T) {
