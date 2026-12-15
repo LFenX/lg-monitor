@@ -29,12 +29,14 @@ func main() {
 		os.Exit(2)
 	}
 
-	// Locate modernc.org/libc inside GOMODCACHE.
+	// Locate modernc.org/libc inside GOMODCACHE. Keep stderr separate so "go: downloading ..." lines
+	// on cold CI caches never pollute the directory path returned on stdout.
 	listCmd := exec.Command("go", "list", "-f", "{{.Dir}}", "modernc.org/libc")
 	listCmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+*arch)
-	libcOut, err := listCmd.CombinedOutput()
+	listCmd.Stderr = os.Stderr
+	libcOut, err := listCmd.Output()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "locate modernc.org/libc: %v\n%s\n", err, string(libcOut))
+		fmt.Fprintf(os.Stderr, "locate modernc.org/libc: %v\n", err)
 		os.Exit(1)
 	}
 	libcSrc := strings.TrimSpace(string(libcOut))
