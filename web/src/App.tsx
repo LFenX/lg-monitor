@@ -36,6 +36,7 @@ import { BohemiaMark } from './bohemia'
 import { BrandMark, Wordmark } from './brand'
 import { AlertWatcher, NotificationBell } from './NotificationBell'
 import { PageAura } from './PageAura'
+import { scrollMainToTop } from './scrollbars'
 import { SelectEnhancer } from './SelectEnhancer'
 import { ToastProvider } from './toast'
 import { TopMenuBar, useIsMobile } from './TopMenuBar'
@@ -471,7 +472,14 @@ function Shell({
     [shortcutsOpen, setShortcutsOpen] = useState(false),
     [drawer, setDrawer] = useState(false),
     [creating, setCreating] = useState(false),
-    [hostSwitcherOpen, setHostSwitcherOpen] = useState(false)
+    [hostSwitcherOpen, setHostSwitcherOpen] = useState(false),
+    [guestDim, setGuestDim] = useState<'device' | 'account'>(() =>
+      stored('lgmon-guest-share-dim') === 'account' ? 'account' : 'device',
+    )
+  const chooseGuestDim = useCallback((next: 'device' | 'account') => {
+    setGuestDim(next)
+    store('lgmon-guest-share-dim', next)
+  }, [])
   const [androidHost] = useAndroidHostInfo()
   const pageActivity = useAssistantPageActivity()
   // Only hydrate the full Bohemia store on boot if an active run needs F5 reattachment.
@@ -501,7 +509,7 @@ function Shell({
   const chordRef = useRef<{ key: string; at: number } | null>(null)
   const lastNonAssistantRef = useRef('#/')
   useEffect(() => {
-    window.scrollTo(0, 0)
+    scrollMainToTop()
     setDrawer(false)
     if (hash && !hash.startsWith('#/assistant') && !hash.startsWith('#/start')) {
       lastNonAssistantRef.current = hash
@@ -793,8 +801,13 @@ function Shell({
       : undefined) ||
     pages.find((page) => page.match)?.label ||
     (parts[0] === 'devices' ? t('devicesNav') : 'lgmon')
-  const selfName = (!guest && cloudStatus?.deviceName) || lan?.name || lan?.hostname || t('cloudDeviceThis')
+  const guestAccountName = lan?.name || lan?.hostname || t('cloudDeviceThis')
+  const selfName =
+    (!guest && cloudStatus?.deviceName) ||
+    (guest ? lan?.deviceName || lan?.name || lan?.hostname : lan?.name || lan?.hostname) ||
+    t('cloudDeviceThis')
   const selfOS = (!guest && (cloudStatus?.os || cloudDevices.find((dev) => dev.isCurrent)?.os)) || lan?.os
+  const guestSharedDeviceCount = (boardList.length > 0 ? 1 : 0) + otherCloudDevices.length
   const totalOwnAndCloudBoards =
     boardList.length + otherCloudDevices.reduce((sum, dev) => sum + dev.boards.length, 0)
   const activeMonitorId = parts[0] === 'monitors' ? parts[1] : undefined
@@ -1093,9 +1106,117 @@ function Shell({
                     )}
                   </span>
                 </div>
+                {guest && totalOwnAndCloudBoards > 0 && (
+                  <>
+                    <div
+                      className="lm-guest-account"
+                      role="group"
+                      aria-label={t('guestAccountAria', { name: guestAccountName })}
+                    >
+                      <Avatar
+                        value={lan?.avatar}
+                        seed={lan?.fingerprint || guestAccountName}
+                        size={24}
+                      />
+                      <div className="lm-guest-account-copy">
+                        <div className="lm-guest-account-row">
+                          <span className="lm-guest-account-name">{guestAccountName}</span>
+                          <span className="lm-guest-account-badge">{t('guestAccountBadge')}</span>
+                        </div>
+                        <span className="lm-guest-account-sub">
+                          {t('sideDeviceCount', { count: guestSharedDeviceCount })} ·{' '}
+                          {t('sideBoardCount', { count: totalOwnAndCloudBoards })}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="lm-dim-switch" role="group" aria-label={t('sideViewDimensionAria')}>
+                      <button
+                        type="button"
+                        aria-pressed={guestDim === 'device'}
+                        onClick={() => chooseGuestDim('device')}
+                      >
+                        {t('sideViewByDevice')}
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={guestDim === 'account'}
+                        onClick={() => chooseGuestDim('account')}
+                      >
+                        {t('sideViewByAccount')}
+                      </button>
+                    </div>
+                  </>
+                )}
                 <nav className="lm-nav" aria-label={t('boards')}>
-                  {/* Companion Android phones without local boards hide their empty self card and spotlight synced hosts. */}
-                  {companionMode && otherCloudDevices.length === 0 ? (
+                  {guest && guestDim === 'account' && totalOwnAndCloudBoards > 0 ? (
+                    <div
+                      role="group"
+                      aria-label={t('sideDeviceBoards', { name: guestAccountName })}
+                      className="lm-dev-card is-guest-account-view"
+                      data-bad={totalOwnAndCloudDown > 0 || undefined}
+                    >
+                      <div className="lm-dev-body">
+                        {boardList.map((board) => {
+                          const total = board.summary.services + board.summary.children
+                          const active =
+                            (current?.id === board.id && !activeMonitorId && boardsActive) || undefined
+                          return (
+                            <div key={'self:' + board.id} className="lm-nav-board">
+                              <a
+                                href={'#/boards/' + encodeURIComponent(board.id)}
+                                aria-current={active ? 'page' : undefined}
+                              >
+                                <Dot state={board.summary.state} />
+                                <span className="name">{board.name}</span>
+                                <span className="lm-guest-dev-chip" title={selfName}>
+                                  {selfName}
+                                </span>
+                                {board.summary.down > 0 ? (
+                                  <span className="count bad">{board.summary.down}</span>
+                                ) : total > 0 ? (
+                                  <span className="count">{total}</span>
+                                ) : null}
+                              </a>
+                            </div>
+                          )
+                        })}
+                        {otherCloudDevices.flatMap((dev) =>
+                          dev.boards.map((board) => {
+                            const total = board.summary.services + board.summary.children
+                            const active =
+                              activeCloudDeviceId === dev.id &&
+                              activeCloudBoardId === board.id &&
+                              !activeCloudMonitorId
+                            return (
+                              <div key={dev.id + ':' + board.id} className="lm-nav-board">
+                                <a
+                                  href={
+                                    '#/cloud/' +
+                                    encodeURIComponent(dev.id) +
+                                    '/boards/' +
+                                    encodeURIComponent(board.id)
+                                  }
+                                  aria-current={active ? 'page' : undefined}
+                                >
+                                  <Dot state={board.summary.state} />
+                                  <span className="name">{board.name}</span>
+                                  <span className="lm-guest-dev-chip" title={dev.name}>
+                                    {dev.name}
+                                  </span>
+                                  {board.summary.down > 0 ? (
+                                    <span className="count bad">{board.summary.down}</span>
+                                  ) : total > 0 ? (
+                                    <span className="count">{total}</span>
+                                  ) : null}
+                                </a>
+                              </div>
+                            )
+                          }),
+                        )}
+                      </div>
+                    </div>
+                  ) : /* Companion Android phones without local boards hide their empty self card and spotlight synced hosts. */
+                  companionMode && otherCloudDevices.length === 0 ? (
                     <div className="lm-dev-card lm-android-side-empty">
                       <p>
                         {lang === 'en'
@@ -1129,7 +1250,7 @@ function Shell({
                       devices={otherCloudDevices}
                       order={cloudDevices.map((dev) => dev.id)}
                       selfId={guest ? undefined : cloudDevices.find((dev) => dev.isCurrent)?.id}
-                      hideSelf={companionMode}
+                      hideSelf={companionMode || (guest && boardList.length === 0 && otherCloudDevices.length > 0)}
                       saveOrder={guest ? undefined : saveDeviceOrder}
                       self={(sort) => (
                         <div

@@ -6469,12 +6469,16 @@ a.ai-w-row:hover {
 .ai-rail-cmd-full::-webkit-scrollbar-thumb {
   background: transparent;
 }
-.ai-ca-console:hover::-webkit-scrollbar-thumb,
-.ai-rail-cmd-full:hover::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 14%);
+.ai-ca-console[data-sb-hot='1']::-webkit-scrollbar-thumb,
+.ai-ca-console[data-sb-active='1']::-webkit-scrollbar-thumb,
+.ai-rail-cmd-full[data-sb-hot='1']::-webkit-scrollbar-thumb,
+.ai-rail-cmd-full[data-sb-active='1']::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 13%);
 }
-.ai-ca-console:hover::-webkit-scrollbar-thumb:hover,
-.ai-rail-cmd-full:hover::-webkit-scrollbar-thumb:hover {
+.ai-ca-console::-webkit-scrollbar-thumb:hover,
+.ai-ca-console::-webkit-scrollbar-thumb:active,
+.ai-rail-cmd-full::-webkit-scrollbar-thumb:hover,
+.ai-rail-cmd-full::-webkit-scrollbar-thumb:active {
   background: rgb(255 255 255 / 26%);
 }
 

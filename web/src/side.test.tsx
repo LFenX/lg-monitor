@@ -272,3 +272,140 @@ it('deduplicates same-name single remote board, shows live health summary, and f
   await userEvent.click(within(deptGroup).getByRole('button', { name: '展开部门 LFenink_Department' }))
   expect(within(deptGroup).getByRole('group', { name: 'qzzw 的面板' })).toBeVisible()
 })
+
+it('separates multi-device shared boards by both account and device dimensions for LAN colleagues', async () => {
+  const localBoard = {
+    ...makeBoard('main', '本机核心', 0, 2, 100),
+    deviceId: 'dev-win',
+    deviceName: 'LFen-FunPlus',
+    deviceOs: 'Windows 11',
+  }
+  const aicsBoard = {
+    ...makeBoard('cloud~dev-aics~ops', 'AICS服务 · FunPlus-AICS', 1, 3, 99.1),
+    deviceId: 'dev-aics',
+    deviceName: 'FunPlus-AICS',
+    deviceOs: 'Debian 13',
+  }
+  outgoing = [
+    {
+      id: 'out-lfen-win',
+      address: 'https://192.0.2.30:7445',
+      ownerName: 'LFen',
+      ownerAvatar: 'fiora-3',
+      ownerAccount: 'KEY-LFEN',
+      fingerprint: '4'.repeat(64),
+      boardId: 'main',
+      boardName: '本机核心',
+      code: '111 222',
+      status: 'approved',
+      createdAt: Date.now(),
+    },
+    {
+      id: 'out-lfen-aics',
+      address: 'https://192.0.2.30:7445',
+      ownerName: 'LFen',
+      ownerAvatar: 'fiora-3',
+      ownerAccount: 'KEY-LFEN',
+      fingerprint: '4'.repeat(64),
+      boardId: 'cloud~dev-aics~ops',
+      boardName: 'AICS服务 · FunPlus-AICS',
+      code: '333 444',
+      status: 'approved',
+      createdAt: Date.now(),
+    },
+  ]
+  remoteBoards = {
+    'out-lfen-win': { ownerName: 'LFen', ownerAvatar: 'fiora-3', board: localBoard },
+    'out-lfen-aics': { ownerName: 'LFen', ownerAvatar: 'fiora-3', board: aicsBoard },
+  }
+
+  render(<App />)
+
+  const sharedSec = (await screen.findByRole('navigation', { name: '别人的面板' })).closest('section')!
+  // Account dimension shows LFen with nested device subgroups and stripped redundant device suffixes.
+  const lfenGroup = await within(sharedSec).findByRole('group', { name: 'LFen 的面板' })
+  await waitFor(() =>
+    expect(within(lfenGroup).getByRole('group', { name: 'LFen-FunPlus 的面板' })).toBeVisible(),
+  )
+  const aicsSub = within(lfenGroup).getByRole('group', { name: 'FunPlus-AICS 的面板' })
+  expect(within(aicsSub).getByRole('link', { name: /AICS服务/ })).not.toHaveTextContent('FunPlus-AICS')
+
+  // Switching to Device dimension promotes each shared device to its own card with owner attribution.
+  await userEvent.click(within(sharedSec).getByRole('button', { name: '按设备' }))
+  const winCard = await within(sharedSec).findByRole('group', { name: 'LFen-FunPlus 的面板' })
+  const aicsCard = within(sharedSec).getByRole('group', { name: 'FunPlus-AICS 的面板' })
+  expect(winCard).toHaveTextContent('LFen')
+  expect(winCard).toHaveTextContent('本机核心')
+  expect(aicsCard).toHaveTextContent('LFen')
+  expect(aicsCard).toHaveTextContent('AICS服务')
+})
+
+it('shows account attribution and switches between device and account views for LAN web guests', async () => {
+  bootstrap.textContent = JSON.stringify({ token: 'fake-guest', scope: 'read', guest: true })
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input).replace('/api/v1', '')
+      const headers = { 'X-Lgmon-Scope': 'read' }
+      if (path === '/stream') {
+        return new Response(new ReadableStream(), {
+          headers: { ...headers, 'Content-Type': 'text/event-stream' },
+        })
+      }
+      if (path === '/lan') {
+        return Response.json(
+          {
+            visible: true,
+            web: true,
+            name: 'LFen',
+            avatar: 'fiora-3',
+            hostname: 'HOST-WIN',
+            deviceName: 'LFen-FunPlus',
+            os: 'Windows 11',
+          },
+          { headers },
+        )
+      }
+      if (path === '/boards') return Response.json([makeBoard('main', '本机开发服务', 0, 2, 100)], { headers })
+      if (path === '/boards/main') return Response.json(makeBoard('main', '本机开发服务', 0, 2, 100), { headers })
+      if (path === '/cloud/devices') {
+        return Response.json(
+          [
+            {
+              id: 'dev-aics',
+              name: 'FunPlus-AICS',
+              avatar: 'lg-cat-1',
+              os: 'Debian 13',
+              online: true,
+              lastSeen: Date.now(),
+              totalCount: 3,
+              downCount: 0,
+              boards: [makeBoard('ops', 'AICS服务', 0, 3, 100)],
+            },
+          ],
+          { headers },
+        )
+      }
+      if (path === '/alerts' || path === '/targets' || path === '/silences') return Response.json([], { headers })
+      return Response.json({}, { headers })
+    }),
+  )
+
+  render(<App />)
+
+  // Account banner shows owner account + shared device count; default device view separates host & synced devices.
+  const accountBanner = await screen.findByRole('group', { name: '分享账号 LFen' })
+  expect(accountBanner).toHaveTextContent('LFen')
+  expect(accountBanner).toHaveTextContent('2 台设备')
+  expect(await screen.findByRole('group', { name: 'LFen-FunPlus 的面板' })).toHaveTextContent('本机开发服务')
+  expect(await screen.findByRole('group', { name: 'FunPlus-AICS 的面板' })).toHaveTextContent('AICS服务')
+
+  // Switching to Account dimension flattens all shared boards under the account with per-board device tags.
+  const sideSec = accountBanner.closest('section')!
+  await userEvent.click(within(sideSec).getByRole('button', { name: '按账号' }))
+  const unified = await within(sideSec).findByRole('group', { name: 'LFen 的面板' })
+  expect(unified).toHaveTextContent('本机开发服务')
+  expect(unified).toHaveTextContent('LFen-FunPlus')
+  expect(unified).toHaveTextContent('AICS服务')
+  expect(unified).toHaveTextContent('FunPlus-AICS')
+})

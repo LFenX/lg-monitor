@@ -14,8 +14,8 @@
   --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
   --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
   --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%2373726c' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
-  --sb-thumb: rgb(20 20 19 / 11%);
-  --sb-thumb-hover: rgb(20 20 19 / 24%);
+  --sb-thumb: rgb(20 20 19 / 10%);
+  --sb-thumb-hover: rgb(20 20 19 / 22%);
   --select-shadow: 0 14px 36px -10px rgb(20 20 19 / 20%), 0 2px 8px -2px rgb(20 20 19 / 8%);
 }
 
@@ -24,16 +24,20 @@
   --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
   --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
   --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%23a5a29a' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
-  --sb-thumb: rgb(250 249 245 / 13%);
-  --sb-thumb-hover: rgb(250 249 245 / 26%);
+  --sb-thumb: rgb(250 249 245 / 11%);
+  --sb-thumb-hover: rgb(250 249 245 / 24%);
   --select-shadow: 0 18px 46px -10px rgb(0 0 0 / 62%), 0 2px 10px -2px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 6%);
 }
 
-/* ---------- Scrollbars: arrow-free ultra-subtle hover-only pills in WebView2/Chromium & Safari ---------- */
+/* ---------- Scrollbars: arrow-free ultra-subtle pills, shown only on scrollbar-edge hover or active scroll ---------- */
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
 *::-webkit-scrollbar {
   width: 5px;
   height: 5px;
 }
+html::-webkit-scrollbar-button,
+body::-webkit-scrollbar-button,
 *::-webkit-scrollbar-button,
 *::-webkit-scrollbar-button:single-button,
 *::-webkit-scrollbar-button:start:decrement,
@@ -43,12 +47,16 @@
   height: 0;
   background: transparent;
 }
-*::-webkit-scrollbar-track {
-  background: transparent;
-}
+html::-webkit-scrollbar-track,
+body::-webkit-scrollbar-track,
+*::-webkit-scrollbar-track,
+html::-webkit-scrollbar-corner,
+body::-webkit-scrollbar-corner,
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+html::-webkit-scrollbar-thumb,
+body::-webkit-scrollbar-thumb,
 *::-webkit-scrollbar-thumb {
   background: transparent;
   border-radius: 999px;
@@ -56,31 +64,31 @@
   background-clip: content-box;
   transition: background 0.18s ease;
 }
-*:hover::-webkit-scrollbar-thumb {
+[data-sb-hot='1']::-webkit-scrollbar-thumb,
+[data-sb-active='1']::-webkit-scrollbar-thumb {
   background: var(--sb-thumb);
 }
-*:hover::-webkit-scrollbar-thumb:hover,
+[data-sb-hot='1']::-webkit-scrollbar-thumb:hover,
+[data-sb-active='1']::-webkit-scrollbar-thumb:hover,
+html::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:hover,
 *::-webkit-scrollbar-thumb:active {
   background: var(--sb-thumb-hover);
 }
-/* Keep the root document scrollbar hidden while the pointer is over sidebars/docks; show it only over main content or direct hover. */
-html:hover::-webkit-scrollbar-thumb,
-body:hover::-webkit-scrollbar-thumb {
-  background: transparent;
-}
-html:has(.lm-main:hover)::-webkit-scrollbar-thumb,
-body:has(.lm-main:hover)::-webkit-scrollbar-thumb {
-  background: var(--sb-thumb);
-}
-html::-webkit-scrollbar-thumb:hover,
-html::-webkit-scrollbar-thumb:active,
-body::-webkit-scrollbar-thumb:hover,
-body::-webkit-scrollbar-thumb:active {
-  background: var(--sb-thumb-hover);
+/* Hide unnecessary scrollbars on compact rails, segmented pills, and horizontal strips. */
+.lm-rail-scroll,
+.lm-seg,
+.lm-view-seg,
+.lm-btool-row,
+.lm-doc-toc {
+  scrollbar-width: none;
 }
 .lm-rail-scroll::-webkit-scrollbar,
 .lm-seg::-webkit-scrollbar,
-.lm-view-seg::-webkit-scrollbar {
+.lm-view-seg::-webkit-scrollbar,
+.lm-btool-row::-webkit-scrollbar,
+.lm-doc-toc::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -92,7 +100,8 @@ body::-webkit-scrollbar-thumb:active {
     scrollbar-width: thin;
     scrollbar-color: transparent transparent;
   }
-  *:hover {
+  [data-sb-hot='1'],
+  [data-sb-active='1'] {
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
@@ -2572,6 +2581,53 @@ details[open] > summary::before {
   grid-column: 2;
   grid-row: 2;
   min-width: 0;
+}
+
+/*
+ * Lock desktop shell to the viewport so each column (.lm-side-scroll, .lm-main, .ai-dock)
+ * scrolls internally with zero outer far-right window scrollbar. Mobile (<= 820px) keeps
+ * single-container body scroll untouched.
+ */
+@media (min-width: 821px) {
+  html:has(.lm-app),
+  body:has(.lm-app) {
+    height: 100%;
+    overflow: hidden;
+  }
+  .lm-app {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+  .lm-side {
+    position: relative;
+    top: 0;
+    height: 100%;
+    min-height: 0;
+  }
+  .lm-main {
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+    overscroll-behavior: contain;
+  }
+  .lm-main[data-full='assistant'],
+  .lm-main[data-full='assistant'] > main {
+    height: 100%;
+    overflow: hidden;
+  }
+  .ai-dock {
+    position: relative;
+    top: 0;
+    height: 100%;
+    min-height: 0;
+  }
+  .lm-ai-aura-frame {
+    top: 0;
+    height: 100%;
+  }
 }
 
 /* ---------- U44: Luminous AI Page-Manipulation Aura Overlay ---------- */

@@ -4,7 +4,9 @@
  * lgmon's own window: one screen to understand it; only a long service list scrolls. Soft pastel light behind, a bold headline,
  * the services that matter, the agent card, and the board as the one black button at the bottom.
  */
+html:has(.lm-start),
 body:has(.lm-start) {
+  height: 100%;
   background: var(--bg);
   overflow: hidden;
 }

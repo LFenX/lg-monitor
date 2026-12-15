@@ -286,7 +286,15 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 				return nil, err
 			}
 			state := value.(api.LANState)
-			return api.LANState{Name: state.Name, Avatar: state.Avatar, Hostname: state.Hostname, Visible: state.Visible, Web: state.Web}, nil
+			return api.LANState{
+				Name:       state.Name,
+				Avatar:     state.Avatar,
+				Hostname:   state.Hostname,
+				DeviceName: state.DeviceName,
+				OS:         state.OS,
+				Visible:    state.Visible,
+				Web:        state.Web,
+			}, nil
 		case api.GetLicense, api.GetAssistant, api.ListTargets, api.GetTargetsConfig, api.ListAlerts, api.ListSilences, api.ListNotificationHistory:
 		default:
 			return nil, guestForbidden()

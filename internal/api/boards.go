@@ -41,14 +41,18 @@ type ExternalService struct {
 }
 
 type BoardInfo struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Description string            `json:"description,omitempty"`
-	Monitors    []string          `json:"monitors" jsonschema_description:"面板上列出的监控 ID（不含随父服务显示的子服务）。"`
-	Summary     BoardSummary      `json:"summary"`
-	URL         string            `json:"url" jsonschema_description:"把这个地址交给用户，在浏览器里打开面板。"`
-	CardStyle   string            `json:"cardStyle" jsonschema_description:"卡片视图的默认样式。"`
-	Cards       map[string]string `json:"cards,omitempty" jsonschema_description:"单独指定了样式的服务。"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	Description  string            `json:"description,omitempty"`
+	Monitors     []string          `json:"monitors" jsonschema_description:"面板上列出的监控 ID（不含随父服务显示的子服务）。"`
+	Summary      BoardSummary      `json:"summary"`
+	URL          string            `json:"url" jsonschema_description:"把这个地址交给用户，在浏览器里打开面板。"`
+	CardStyle    string            `json:"cardStyle" jsonschema_description:"卡片视图的默认样式。"`
+	Cards        map[string]string `json:"cards,omitempty" jsonschema_description:"单独指定了样式的服务。"`
+	DeviceID     string            `json:"deviceId,omitempty" jsonschema_description:"看板所属设备 ID（跨设备共享或内网查看时提供）。"`
+	DeviceName   string            `json:"deviceName,omitempty" jsonschema_description:"看板所属设备名称（跨设备共享或内网查看时提供）。"`
+	DeviceAvatar string            `json:"deviceAvatar,omitempty" jsonschema_description:"看板所属设备头像。"`
+	DeviceOS     string            `json:"deviceOs,omitempty" jsonschema_description:"看板所属设备的操作系统。"`
 }
 
 // BoardGraphNode carries topology only. Runtime data belongs to an authorized monitor.

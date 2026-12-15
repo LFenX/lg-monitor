@@ -220,7 +220,17 @@ func (m *TeamManager) serveLANDirectory(w http.ResponseWriter, r *http.Request) 
 	}
 	directory := transport.LANDirectory{Name: m.lanName(), Avatar: m.lanAvatar(), Fingerprint: m.options.Authority.Fingerprint(), Boards: []transport.LANBoardCard{}}
 	for _, board := range list {
-		directory.Boards = append(directory.Boards, transport.LANBoardCard{ID: board.ID, Name: board.Name, Description: board.Description, Services: board.Summary.Services, Children: board.Summary.Children})
+		directory.Boards = append(directory.Boards, transport.LANBoardCard{
+			ID:           board.ID,
+			Name:         board.Name,
+			Description:  board.Description,
+			Services:     board.Summary.Services,
+			Children:     board.Summary.Children,
+			DeviceID:     board.DeviceID,
+			DeviceName:   board.DeviceName,
+			DeviceAvatar: board.DeviceAvatar,
+			DeviceOS:     board.DeviceOS,
+		})
 	}
 	writeTeam(w, 200, directory)
 }

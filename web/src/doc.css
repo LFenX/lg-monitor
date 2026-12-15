@@ -279,7 +279,7 @@
 @media (min-width: 1100px) {
   .doc-toc {
     position: sticky;
-    top: calc(var(--topbar-h, 50px) + 24px);
+    top: 24px;
     display: grid;
     align-content: start;
     gap: 2px;

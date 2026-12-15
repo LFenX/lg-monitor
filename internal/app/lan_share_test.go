@@ -262,3 +262,60 @@ func TestLANViewersListOnePersonOnce(t *testing.T) {
 		t.Fatalf("grant=%+v", done)
 	}
 }
+
+func TestLANBoardDeviceMetadataForDirectoryAndGuests(t *testing.T) {
+	ctx := context.Background()
+	port := freeUDPPort(t)
+	owner := newLANFixture(t, "虚构账号", true, port)
+	owner.f.samples(t)
+	owner.f.request(t, "POST", "/api/v1/boards", "config", `{"name":"主面板"}`, 200)
+
+	// Guest GetLAN must keep host device name and OS while still withholding LAN secrets/peers.
+	guestCtx := api.WithPrincipal(ctx, api.Principal{Name: "guest", Scope: api.ScopeRead, Guest: true})
+	rawState, err := owner.f.backend.call(guestCtx, api.GetLAN, api.Request{})
+	if err != nil {
+		t.Fatalf("guest GetLAN failed: %v", err)
+	}
+	guestState := rawState.(api.LANState)
+	if guestState.Name != "虚构账号" || guestState.DeviceName == "" || guestState.OS == "" {
+		t.Fatalf("guest GetLAN missing account/device metadata: %+v", guestState)
+	}
+	if guestState.Fingerprint != "" || len(guestState.Addresses) != 0 {
+		t.Fatalf("guest GetLAN leaked restricted fields: %+v", guestState)
+	}
+
+	// Directory cards carry per-device metadata for both local and synced cloud device boards.
+	synced, err := owner.f.backend.LANBoardView(ctx, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if synced.DeviceID == "" || synced.DeviceName == "" || synced.DeviceOS == "" {
+		t.Fatalf("local LANBoardView missing device metadata: %+v", synced.BoardInfo)
+	}
+	remoteCard := synced
+	remoteCard.ID = "cloud~dev-aics~ops"
+	remoteCard.Name = "AICS服务 · FunPlus-AICS"
+	remoteCard.DeviceID = "dev-aics"
+	remoteCard.DeviceName = "FunPlus-AICS"
+	remoteCard.DeviceOS = "Debian 13"
+	owner.manager.SetLANBoards(withDeviceBoards{
+		LANBoards: owner.f.backend,
+		device:    map[string]api.BoardView{remoteCard.ID: remoteCard},
+	})
+
+	addr, _ := owner.manager.LANListening()
+	dir, _, _, err := owner.manager.directory(ctx, "https://"+addr)
+	if err != nil {
+		t.Fatalf("directory failed: %v", err)
+	}
+	byID := map[string]transport.LANBoardCard{}
+	for _, card := range dir.Boards {
+		byID[card.ID] = card
+	}
+	if local := byID["main"]; local.DeviceID == "" || local.DeviceName == "" || local.DeviceOS == "" {
+		t.Fatalf("local directory card missing device metadata: %+v", local)
+	}
+	if sec := byID[remoteCard.ID]; sec.DeviceID != "dev-aics" || sec.DeviceName != "FunPlus-AICS" || sec.DeviceOS != "Debian 13" {
+		t.Fatalf("cloud directory card missing device metadata: %+v", sec)
+	}
+}

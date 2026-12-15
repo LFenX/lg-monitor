@@ -27,6 +27,8 @@ import { ServiceCard, styleOf } from './cards'
 import type { StyleChoice } from './cards'
 import type { ParentOption } from './AddService'
 import { Glyph, kindLabel } from './glyphs'
+import { Avatar } from './avatar'
+import { OSBadge } from './os'
 import { useI18n } from './i18n'
 import type { Lang, Translate } from './i18n'
 import { JobBriefText, JobStatusBadge } from './Job'
@@ -536,7 +538,7 @@ function RemoveBoard({ board, close }: { board: BoardView; close: () => void }) 
 }
 
 export function BoardPage({ id }: { id: string }) {
-  const { api, pulse, refresh, guest } = useApp()
+  const { api, pulse, refresh, guest, lan } = useApp()
   const { lang, t } = useI18n()
   const resource = useResource(
     (signal) => api.request<BoardView>('/boards/' + encodeURIComponent(id), { signal }),
@@ -662,6 +664,21 @@ export function BoardPage({ id }: { id: string }) {
       <header className="lm-head">
         <div>
           <h1 className="lm-title">{board.name}</h1>
+          {guest && lan && (
+            <div className="lm-remote-meta">
+              <span className="lm-remote-source">
+                <Avatar value={lan.avatar} seed={lan.fingerprint || lan.name} size={20} />
+                <span>{t('guestFromAccount', { name: lan.name || lan.hostname })}</span>
+              </span>
+              {(lan.deviceName || lan.hostname) && (
+                <span className="lm-remote-device">
+                  <Glyph name="computer" size={14} />
+                  <span>{lan.deviceName || lan.hostname}</span>
+                </span>
+              )}
+              <OSBadge os={lan.os} compact />
+            </div>
+          )}
           {board.description && <p className="lm-lead">{board.description}</p>}
         </div>
         <div className="lm-actions">

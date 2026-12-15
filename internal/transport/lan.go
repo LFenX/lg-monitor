@@ -48,11 +48,15 @@ type LANPeer struct {
 }
 
 type LANBoardCard struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
-	Services    int    `json:"services"`
-	Children    int    `json:"children"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Description  string `json:"description,omitempty"`
+	Services     int    `json:"services"`
+	Children     int    `json:"children"`
+	DeviceID     string `json:"deviceId,omitempty"`
+	DeviceName   string `json:"deviceName,omitempty"`
+	DeviceAvatar string `json:"deviceAvatar,omitempty"`
+	DeviceOS     string `json:"deviceOs,omitempty"`
 }
 
 type LANDirectory struct {

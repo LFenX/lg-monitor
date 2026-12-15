@@ -3,10 +3,13 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { initScrollbars } from './scrollbars'
 import './style.css'
 import './redesign.css'
 import './lgmon.css'
 import './controls.css'
+
+initScrollbars()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

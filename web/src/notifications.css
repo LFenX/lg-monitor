@@ -276,8 +276,8 @@
 }
 .editor-preview {
   position: sticky;
-  top: 90px;
-  max-height: calc(100vh - 120px);
+  top: 20px;
+  max-height: calc(100vh - var(--topbar-h, 50px) - 48px);
   overflow: auto;
 }
 .form-body {

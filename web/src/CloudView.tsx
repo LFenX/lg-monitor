@@ -81,7 +81,7 @@ function cloudShared(view: CloudBoardView, t: Translate): Shared {
 }
 
 export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardId: string }) {
-  const { api, pulse, now } = useApp()
+  const { api, pulse, now, guest, lan } = useApp()
   const { lang, t } = useI18n()
   const storageKey = `lgmon-cloud-layout-${deviceId}-${boardId}`
   const [layout, setLayout] = useState<BoardLayout>(() => {
@@ -159,11 +159,26 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
           <div className="lm-head-main">
             <h1 className="lm-title">{view.board.name}</h1>
             <div className="lm-remote-meta">
-              <span className="lm-remote-source">
-                <Avatar value={view.deviceAvatar} seed={view.deviceId} size={20} />
-                <span>{t('cloudFromDevice', { name: view.deviceName })}</span>
+              {guest && lan && (
+                <span className="lm-remote-source">
+                  <Avatar value={lan.avatar} seed={lan.fingerprint || lan.name} size={20} />
+                  <span>{t('guestFromAccount', { name: lan.name || lan.hostname })}</span>
+                </span>
+              )}
+              <span className={guest ? 'lm-remote-device' : 'lm-remote-source'}>
+                {guest ? (
+                  <>
+                    <Glyph name="computer" size={14} />
+                    <span>{view.deviceName}</span>
+                  </>
+                ) : (
+                  <>
+                    <Avatar value={view.deviceAvatar} seed={view.deviceId} size={20} />
+                    <span>{t('cloudFromDevice', { name: view.deviceName })}</span>
+                  </>
+                )}
               </span>
-              <OSBadge os={view.deviceOs} />
+              <OSBadge os={view.deviceOs} compact={guest} />
             </div>
             {view.board.description && <p className="lm-lead lm-remote-desc">{view.board.description}</p>}
           </div>
@@ -176,13 +191,15 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
                   : `${t('cloudDeviceOffline')} · ${ago(updatedAt, now(), lang, t)}`}
               </span>
             )}
-            <a
-              className="lm-btn ghost small"
-              href={'#/cloud/' + encodeURIComponent(view.deviceId) + '/devices'}
-            >
-              <Glyph name="computer" size={14} />
-              {t('devicesNav')}
-            </a>
+            {!guest && (
+              <a
+                className="lm-btn ghost small"
+                href={'#/cloud/' + encodeURIComponent(view.deviceId) + '/devices'}
+              >
+                <Glyph name="computer" size={14} />
+                {t('devicesNav')}
+              </a>
+            )}
           </div>
         </header>
         {empty ? (

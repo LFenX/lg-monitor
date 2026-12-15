@@ -9,6 +9,8 @@ import type { CardSort } from './device-order'
 import { Glyph } from './glyphs'
 import { type Lang, type Translate, useI18n } from './i18n'
 import { ago } from './kit'
+import { groupOwnerBoardsByDevice, resolveRemoteDevice } from './lan-devices'
+import type { RemoteDeviceGroup } from './lan-devices'
 import { localizeReason } from './monitor-text'
 import { OSBadge, formatOS } from './os'
 import { useRemoteBoard, useRemoteSummaries } from './remote-cache'
@@ -27,6 +29,7 @@ import './side.css'
 const key = 'lgmon-side-open'
 const deptFoldKey = 'lgmon-side-dept-collapsed'
 const devFoldKey = 'lgmon-side-dev-collapsed'
+const sharedDimKey = 'lgmon-lan-shared-dim'
 
 function readMap(storageKey: string): Record<string, boolean> {
   try {
@@ -510,13 +513,20 @@ function RemoteSingleBoard({
   const totalSvcs = summary ? summary.services + summary.children : 0
   const down = summary?.down || 0
   const dotState = offline && !summary ? 'empty' : summary ? summary.state : 'empty'
-  const sameName = item.boardName.trim().toLowerCase() === item.ownerName.trim().toLowerCase()
+  const resolved = resolveRemoteDevice(item, entry)
+  const displayName = resolved.deviceName ? resolved.boardLabel : item.boardName
+  const distinctDevice =
+    resolved.deviceName &&
+    resolved.deviceName.trim().toLowerCase() !== item.ownerName.trim().toLowerCase()
+      ? resolved.deviceName
+      : ''
+  const sameName = displayName.trim().toLowerCase() === item.ownerName.trim().toLowerCase()
   const isCurrent = activeRemoteId === item.id && !activeRemoteMonitorId
   const foldId = 'remote:' + item.id
   const open = !!folds.open[foldId]
 
   let subtitle: ReactNode
-  if (sameName) {
+  if (sameName && !distinctDevice) {
     if (offline && !summary) subtitle = t('sideOffline')
     else if (summary) {
       if (down > 0) {
@@ -560,7 +570,17 @@ function RemoteSingleBoard({
     }
     subtitle = (
       <>
-        <span>{item.ownerName}</span>
+        {!sameName && <span>{item.ownerName}</span>}
+        {distinctDevice && (
+          <>
+            {!sameName && (
+              <span className="lm-remote-sep" aria-hidden="true">
+                ·
+              </span>
+            )}
+            <span>{distinctDevice}</span>
+          </>
+        )}
         {statusPart && (
           <>
             <span className="lm-remote-sep" aria-hidden="true">
@@ -591,7 +611,7 @@ function RemoteSingleBoard({
           <span className="lm-ava-dot" data-state={dotState} aria-hidden="true" />
         </span>
         <span className="lm-remote-copy">
-          <span className="name">{item.boardName}</span>
+          <span className="name">{displayName}</span>
           <span className="lm-remote-sub">{subtitle}</span>
         </span>
         {down > 0 ? (
@@ -600,11 +620,72 @@ function RemoteSingleBoard({
           <span className="count">{totalSvcs}</span>
         ) : null}
       </a>
-      <SideFold id={foldId} name={item.boardName} open={open} toggle={folds.toggle} />
+      <SideFold id={foldId} name={displayName} open={open} toggle={folds.toggle} />
       {open && (
         <RemoteServices
           id={item.id}
-          name={item.boardName}
+          name={displayName}
+          activeMonitorId={activeRemoteId === item.id ? activeRemoteMonitorId : undefined}
+        />
+      )}
+    </div>
+  )
+}
+
+function readSharedDim(): 'account' | 'device' {
+  try {
+    return localStorage.getItem(sharedDimKey) === 'device' ? 'device' : 'account'
+  } catch {
+    return 'account'
+  }
+}
+
+function RemoteBoardRow({
+  item,
+  label,
+  entry,
+  activeRemoteId,
+  activeRemoteMonitorId,
+  folds,
+}: {
+  item: LANOutgoing
+  label: string
+  entry?: RemoteSummaryEntry
+  activeRemoteId?: string
+  activeRemoteMonitorId?: string
+  folds: { open: Record<string, boolean>; toggle: (id: string) => void }
+}) {
+  const { now } = useApp()
+  const { lang, t } = useI18n()
+  const summary = entry?.board?.board.summary
+  const offline = !!entry?.offline
+  const totalSvcs = summary ? summary.services + summary.children : 0
+  const down = summary?.down || 0
+  const foldId = 'remote:' + item.id
+  const open = !!folds.open[foldId]
+  return (
+    <div className="lm-nav-board lm-remote-nested">
+      <a
+        className="lm-nav-remote is-nested"
+        href={'#/lan/remote/' + encodeURIComponent(item.id)}
+        aria-current={activeRemoteId === item.id && !activeRemoteMonitorId ? 'page' : undefined}
+        title={remoteTooltip(item, entry, now(), lang, t)}
+      >
+        <Dot state={offline && !summary ? 'empty' : summary?.state || 'empty'} />
+        <span className="name">{label}</span>
+        {down > 0 ? (
+          <span className="count bad">{down}</span>
+        ) : totalSvcs > 0 ? (
+          <span className="count">{totalSvcs}</span>
+        ) : offline ? (
+          <span className="lm-remote-tag">{t('sideOffline')}</span>
+        ) : null}
+      </a>
+      <SideFold id={foldId} name={label} open={open} toggle={folds.toggle} />
+      {open && (
+        <RemoteServices
+          id={item.id}
+          name={label}
           activeMonitorId={activeRemoteId === item.id ? activeRemoteMonitorId : undefined}
         />
       )}
@@ -613,8 +694,8 @@ function RemoteSingleBoard({
 }
 
 /*
- * Shared boards from colleagues on the LAN, structured cleanly by department and person with live health
- * summaries so even narrow sidebars communicate status at a glance.
+ * Shared boards from colleagues on the LAN, structured by both Account dimension (department -> person -> device)
+ * and Device dimension (grouped per shared machine with account attribution) so users can slice either way.
  */
 export function SharedBoardsNav({
   remoteBoards,
@@ -629,10 +710,27 @@ export function SharedBoardsNav({
   activeRemoteMonitorId?: string
   folds: { open: Record<string, boolean>; toggle: (id: string) => void }
 }) {
-  const { now } = useApp()
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const deptFolds = useDeptFolds()
+  const [dim, setDim] = useState<'account' | 'device'>(readSharedDim)
   const summaries = useRemoteSummaries(remoteBoards.map((item) => item.id))
+
+  const chooseDim = useCallback((next: 'account' | 'device') => {
+    setDim(next)
+    try {
+      localStorage.setItem(sharedDimKey, next)
+    } catch {
+      // Ignore storage errors in private mode.
+    }
+  }, [])
+
+  const allDeviceGroups = useMemo<RemoteDeviceGroup[]>(() => {
+    const out: RemoteDeviceGroup[] = []
+    for (const [ownerKey, boards] of byOwner(remoteBoards)) {
+      out.push(...groupOwnerBoardsByDevice(ownerKey, boards, summaries))
+    }
+    return out
+  }, [remoteBoards, summaries])
 
   if (!remoteBoards.length) return null
 
@@ -654,154 +752,242 @@ export function SharedBoardsNav({
           <span className="lm-sec-count">{remoteBoards.length}</span>
         </span>
       </div>
-      <nav className="lm-nav lm-shared-nav" aria-label={t('sharedBoards')}>
-        {groups.map((group) => {
-          const dept = group.department
-          const deptKey = dept?.key || 'none'
-          const collapsed = !!dept && !!deptFolds.collapsed[deptKey]
-          const owners = byOwner(group.items)
-          let deptDown = 0
-          for (const item of group.items) {
-            deptDown += summaries.get(item.id)?.board?.board.summary.down || 0
-          }
-          return (
-            <div
-              key={deptKey}
-              role="group"
-              aria-label={dept ? dept.name : t('sideOtherGroupAria')}
-              className={'lm-dept-card' + (dept ? '' : hasDepartments ? ' is-unassigned' : ' is-flat')}
-              data-collapsed={collapsed || undefined}
-              data-bad={deptDown > 0 || undefined}
-            >
-              {dept ? (
-                <button
-                  type="button"
-                  className="lm-dept-head"
-                  aria-expanded={!collapsed}
-                  aria-label={t(collapsed ? 'sideExpandDept' : 'sideCollapseDept', { name: dept.name })}
-                  onClick={() => deptFolds.toggle(deptKey)}
-                  title={`${dept.name} · ${t('sideSharedSummary', { owners: owners.length, boards: group.items.length })}`}
-                >
-                  <Avatar value={dept.avatar} seed={dept.key} size={20} />
-                  <span className="lm-dept-name">{dept.name}</span>
-                  <span className="lm-dept-meta">
-                    {deptDown > 0 ? (
-                      <span className="lm-mini-badge is-bad">{deptDown}</span>
-                    ) : (
-                      <span className="lm-mini-count">{group.items.length}</span>
-                    )}
-                    <Glyph name="chevron" size={12} className="lm-dept-chevron" />
+      <div className="lm-dim-switch" role="group" aria-label={t('sideViewDimensionAria')}>
+        <button type="button" aria-pressed={dim === 'account'} onClick={() => chooseDim('account')}>
+          {t('sideViewByAccount')}
+        </button>
+        <button type="button" aria-pressed={dim === 'device'} onClick={() => chooseDim('device')}>
+          {t('sideViewByDevice')}
+        </button>
+      </div>
+      {dim === 'device' ? (
+        <nav className="lm-nav lm-shared-nav lm-shared-devices" aria-label={t('sharedBoards')}>
+          {allDeviceGroups.map((dev) => {
+            const devTitle = dev.deviceName || dev.ownerName
+            let devDown = 0
+            let allOffline = true
+            for (const row of dev.items) {
+              const entry = summaries.get(row.item.id)
+              devDown += entry?.board?.board.summary.down || 0
+              if (!entry?.offline) allOffline = false
+            }
+            const showOwner =
+              dev.ownerName && dev.ownerName.trim().toLowerCase() !== devTitle.trim().toLowerCase()
+            return (
+              <div
+                key={dev.key}
+                role="group"
+                aria-label={t('sideDeviceBoards', { name: devTitle })}
+                className="lm-dev-card is-remote-dev"
+                data-bad={devDown > 0 || undefined}
+                data-offline={allOffline || undefined}
+              >
+                <div className="lm-dev-head-static">
+                  <span className="lm-dev-ava">
+                    <Avatar value={dev.deviceAvatar || dev.ownerAvatar} seed={dev.ownerSeed} size={20} />
+                    <span
+                      className={'lm-dev-online ' + (allOffline ? 'is-off' : 'is-on')}
+                      aria-hidden="true"
+                    />
                   </span>
-                </button>
-              ) : hasDepartments ? (
-                <div className="lm-dept-sub">
-                  <span>{t('sideUnassignedDept')}</span>
-                  <span className="lm-mini-count">{group.items.length}</span>
+                  <span className="lm-dev-ident">
+                    <span className="lm-dev-title-row">
+                      <span
+                        className="lm-dev-name"
+                        title={[devTitle, showOwner ? dev.ownerName : '', formatOS(dev.deviceOs)?.label]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      >
+                        {devTitle}
+                      </span>
+                      {showOwner && <span className="lm-remote-dev-owner">{dev.ownerName}</span>}
+                    </span>
+                    <OSBadge os={dev.deviceOs} compact />
+                  </span>
+                  <HealthPill down={devDown} offline={allOffline} />
                 </div>
-              ) : null}
-              {!collapsed && (
-                <div className="lm-dept-body">
-                  {owners.map(([ownerKey, boards]) => {
-                    const ownerName = boards[0].ownerName
-                    const ownerAvatar = boards[0].ownerAvatar
-                    const ownerSeed = boards[0].fingerprint
-                    if (boards.length === 1) {
+                <div className="lm-dev-body">
+                  {dev.items.map(({ item, resolved }) => (
+                    <RemoteBoardRow
+                      key={item.id}
+                      item={item}
+                      label={resolved.boardLabel}
+                      entry={summaries.get(item.id)}
+                      activeRemoteId={activeRemoteId}
+                      activeRemoteMonitorId={activeRemoteMonitorId}
+                      folds={folds}
+                    />
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+        </nav>
+      ) : (
+        <nav className="lm-nav lm-shared-nav" aria-label={t('sharedBoards')}>
+          {groups.map((group) => {
+            const dept = group.department
+            const deptKey = dept?.key || 'none'
+            const collapsed = !!dept && !!deptFolds.collapsed[deptKey]
+            const owners = byOwner(group.items)
+            let deptDown = 0
+            for (const item of group.items) {
+              deptDown += summaries.get(item.id)?.board?.board.summary.down || 0
+            }
+            return (
+              <div
+                key={deptKey}
+                role="group"
+                aria-label={dept ? dept.name : t('sideOtherGroupAria')}
+                className={'lm-dept-card' + (dept ? '' : hasDepartments ? ' is-unassigned' : ' is-flat')}
+                data-collapsed={collapsed || undefined}
+                data-bad={deptDown > 0 || undefined}
+              >
+                {dept ? (
+                  <button
+                    type="button"
+                    className="lm-dept-head"
+                    aria-expanded={!collapsed}
+                    aria-label={t(collapsed ? 'sideExpandDept' : 'sideCollapseDept', { name: dept.name })}
+                    onClick={() => deptFolds.toggle(deptKey)}
+                    title={`${dept.name} · ${t('sideSharedSummary', { owners: owners.length, boards: group.items.length })}`}
+                  >
+                    <Avatar value={dept.avatar} seed={dept.key} size={20} />
+                    <span className="lm-dept-name">{dept.name}</span>
+                    <span className="lm-dept-meta">
+                      {deptDown > 0 ? (
+                        <span className="lm-mini-badge is-bad">{deptDown}</span>
+                      ) : (
+                        <span className="lm-mini-count">{group.items.length}</span>
+                      )}
+                      <Glyph name="chevron" size={12} className="lm-dept-chevron" />
+                    </span>
+                  </button>
+                ) : hasDepartments ? (
+                  <div className="lm-dept-sub">
+                    <span>{t('sideUnassignedDept')}</span>
+                    <span className="lm-mini-count">{group.items.length}</span>
+                  </div>
+                ) : null}
+                {!collapsed && (
+                  <div className="lm-dept-body">
+                    {owners.map(([ownerKey, boards]) => {
+                      const ownerName = boards[0].ownerName
+                      const ownerAvatar = boards[0].ownerAvatar
+                      const ownerSeed = boards[0].fingerprint
+                      if (boards.length === 1) {
+                        return (
+                          <div
+                            key={ownerKey}
+                            role="group"
+                            aria-label={t('sideDeviceBoards', { name: ownerName })}
+                            className="lm-owner-block is-single"
+                          >
+                            <RemoteSingleBoard
+                              item={boards[0]}
+                              entry={summaries.get(boards[0].id)}
+                              activeRemoteId={activeRemoteId}
+                              activeRemoteMonitorId={activeRemoteMonitorId}
+                              folds={folds}
+                            />
+                          </div>
+                        )
+                      }
+                      const ownerDevices = groupOwnerBoardsByDevice(ownerKey, boards, summaries)
+                      const showDeviceSubgroups =
+                        ownerDevices.length > 1 ||
+                        ownerDevices.some(
+                          (dev) =>
+                            dev.deviceName &&
+                            dev.deviceName.trim().toLowerCase() !== ownerName.trim().toLowerCase(),
+                        )
+                      let ownerDown = 0
+                      for (const item of boards) {
+                        ownerDown += summaries.get(item.id)?.board?.board.summary.down || 0
+                      }
                       return (
                         <div
                           key={ownerKey}
                           role="group"
                           aria-label={t('sideDeviceBoards', { name: ownerName })}
-                          className="lm-owner-block is-single"
+                          className="lm-owner-block is-multi"
                         >
-                          <RemoteSingleBoard
-                            item={boards[0]}
-                            entry={summaries.get(boards[0].id)}
-                            activeRemoteId={activeRemoteId}
-                            activeRemoteMonitorId={activeRemoteMonitorId}
-                            folds={folds}
-                          />
-                        </div>
-                      )
-                    }
-                    let ownerDown = 0
-                    for (const item of boards) {
-                      ownerDown += summaries.get(item.id)?.board?.board.summary.down || 0
-                    }
-                    return (
-                      <div
-                        key={ownerKey}
-                        role="group"
-                        aria-label={t('sideDeviceBoards', { name: ownerName })}
-                        className="lm-owner-block is-multi"
-                      >
-                        <div className="lm-owner-head">
-                          <Avatar value={ownerAvatar} seed={ownerSeed} size={18} />
-                          <span className="lm-owner-name">{ownerName}</span>
-                          {ownerDown > 0 ? (
-                            <span className="lm-mini-badge is-bad">{ownerDown}</span>
+                          <div className="lm-owner-head">
+                            <Avatar value={ownerAvatar} seed={ownerSeed} size={18} />
+                            <span className="lm-owner-name">{ownerName}</span>
+                            {ownerDown > 0 ? (
+                              <span className="lm-mini-badge is-bad">{ownerDown}</span>
+                            ) : (
+                              <span className="lm-owner-count">
+                                {ownerDevices.length > 1
+                                  ? t('sideDeviceCount', { count: ownerDevices.length })
+                                  : t('sideBoardCount', { count: boards.length })}
+                              </span>
+                            )}
+                          </div>
+                          {showDeviceSubgroups ? (
+                            <div className="lm-owner-devices">
+                              {ownerDevices.map((dev) => {
+                                const devLabel = dev.deviceName || ownerName
+                                let devDown = 0
+                                for (const row of dev.items) {
+                                  devDown += summaries.get(row.item.id)?.board?.board.summary.down || 0
+                                }
+                                return (
+                                  <div
+                                    key={dev.key}
+                                    role="group"
+                                    aria-label={t('sideDeviceBoards', { name: devLabel })}
+                                    className="lm-owner-dev"
+                                  >
+                                    <div className="lm-owner-dev-head">
+                                      <Glyph name="computer" size={11} />
+                                      <span className="lm-owner-dev-name">{devLabel}</span>
+                                      <OSBadge os={dev.deviceOs} compact />
+                                      {devDown > 0 && <span className="lm-mini-badge is-bad">{devDown}</span>}
+                                    </div>
+                                    <div className="lm-owner-boards">
+                                      {dev.items.map(({ item, resolved }) => (
+                                        <RemoteBoardRow
+                                          key={item.id}
+                                          item={item}
+                                          label={resolved.boardLabel}
+                                          entry={summaries.get(item.id)}
+                                          activeRemoteId={activeRemoteId}
+                                          activeRemoteMonitorId={activeRemoteMonitorId}
+                                          folds={folds}
+                                        />
+                                      ))}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
                           ) : (
-                            <span className="lm-owner-count">
-                              {t('sideBoardCount', { count: boards.length })}
-                            </span>
+                            <div className="lm-owner-boards">
+                              {boards.map((item) => (
+                                <RemoteBoardRow
+                                  key={item.id}
+                                  item={item}
+                                  label={item.boardName}
+                                  entry={summaries.get(item.id)}
+                                  activeRemoteId={activeRemoteId}
+                                  activeRemoteMonitorId={activeRemoteMonitorId}
+                                  folds={folds}
+                                />
+                              ))}
+                            </div>
                           )}
                         </div>
-                        <div className="lm-owner-boards">
-                          {boards.map((item) => {
-                            const entry = summaries.get(item.id)
-                            const summary = entry?.board?.board.summary
-                            const offline = !!entry?.offline
-                            const totalSvcs = summary ? summary.services + summary.children : 0
-                            const down = summary?.down || 0
-                            const foldId = 'remote:' + item.id
-                            const open = !!folds.open[foldId]
-                            return (
-                              <div key={item.id} className="lm-nav-board lm-remote-nested">
-                                <a
-                                  className="lm-nav-remote is-nested"
-                                  href={'#/lan/remote/' + encodeURIComponent(item.id)}
-                                  aria-current={
-                                    activeRemoteId === item.id && !activeRemoteMonitorId ? 'page' : undefined
-                                  }
-                                  title={remoteTooltip(item, entry, now(), lang, t)}
-                                >
-                                  <Dot state={offline && !summary ? 'empty' : summary?.state || 'empty'} />
-                                  <span className="name">{item.boardName}</span>
-                                  {down > 0 ? (
-                                    <span className="count bad">{down}</span>
-                                  ) : totalSvcs > 0 ? (
-                                    <span className="count">{totalSvcs}</span>
-                                  ) : offline ? (
-                                    <span className="lm-remote-tag">{t('sideOffline')}</span>
-                                  ) : null}
-                                </a>
-                                <SideFold
-                                  id={foldId}
-                                  name={item.boardName}
-                                  open={open}
-                                  toggle={folds.toggle}
-                                />
-                                {open && (
-                                  <RemoteServices
-                                    id={item.id}
-                                    name={item.boardName}
-                                    activeMonitorId={
-                                      activeRemoteId === item.id ? activeRemoteMonitorId : undefined
-                                    }
-                                  />
-                                )}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )}
-            </div>
-          )
-        })}
-      </nav>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </nav>
+      )}
     </section>
   )
 }

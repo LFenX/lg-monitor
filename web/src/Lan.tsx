@@ -11,6 +11,8 @@ import { Avatar, ProfileCard } from './avatar'
 import { DepartmentsSection } from './departments'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
+import { groupDirectoryBoardsByDevice, resolveBoardInfoDevice } from './lan-devices'
+import { OSBadge } from './os'
 import { useGate } from './access'
 import { useApp, useResource } from './state'
 import { usePrefetchRemote, useRemoteBoard, useTick } from './remote-cache'
@@ -234,6 +236,18 @@ function BoardAction({
 }
 
 function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoing[]; refresh: () => void }) {
+  const ownerName = peer.directory?.name || peer.name || peer.address
+  const deviceGroups = useMemo(
+    () => (peer.directory?.boards?.length ? groupDirectoryBoardsByDevice(peer.directory.boards, ownerName) : []),
+    [peer.directory?.boards, ownerName],
+  )
+  const showDeviceGroups =
+    deviceGroups.length > 1 ||
+    deviceGroups.some(
+      (group) =>
+        (group.deviceName && group.deviceName.trim().toLowerCase() !== ownerName.trim().toLowerCase()) ||
+        !!group.deviceOs,
+    )
   return (
     <article className="lm-peer" aria-label={peer.name || peer.address}>
       <header>
@@ -244,7 +258,7 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
             size={36}
           />
           <span>
-            <strong>{peer.directory?.name || peer.name || peer.address}</strong>
+            <strong>{ownerName}</strong>
             <small>
               {peer.address.replace('https://', '')} · 指纹 {short(peer.fingerprint).slice(0, 8)}…
             </small>
@@ -259,7 +273,34 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
       {peer.directory && peer.directory.boards.length === 0 && (
         <p className="lm-muted lm-small">对方还没有面板。</p>
       )}
-      {peer.directory && peer.directory.boards.length > 0 && (
+      {peer.directory && peer.directory.boards.length > 0 && showDeviceGroups ? (
+        <div className="lm-peer-devices">
+          {deviceGroups.map((group) => (
+            <div key={group.key} className="lm-peer-dev">
+              <div className="lm-peer-dev-head">
+                <Glyph name="computer" size={14} />
+                <strong>{group.deviceName}</strong>
+                <OSBadge os={group.deviceOs} compact />
+              </div>
+              <ul className="lm-lan-list">
+                {group.boards.map(({ board, label }) => (
+                  <li key={board.id}>
+                    <div>
+                      <strong>{label}</strong>
+                      <span className="lm-muted lm-small">
+                        {' '}
+                        {board.services} 个服务{board.children ? '、' + board.children + ' 个子服务' : ''}
+                        {board.description ? ' · ' + board.description : ''}
+                      </span>
+                    </div>
+                    <BoardAction peer={peer} board={board} outgoing={outgoing} refresh={refresh} />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      ) : peer.directory && peer.directory.boards.length > 0 ? (
         <ul className="lm-lan-list">
           {peer.directory.boards.map((board) => (
             <li key={board.id}>
@@ -275,7 +316,7 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
             </li>
           ))}
         </ul>
-      )}
+      ) : null}
     </article>
   )
 }
@@ -1155,28 +1196,41 @@ function Freshness({ copy, pill }: { copy: RemoteCopy; pill?: boolean }) {
 }
 
 export function RemoteBoardPage({ id }: { id: string }) {
+  const { t } = useI18n()
   const copy = useRemoteBoard(id)
   const [layout, setLayout] = useState<'list' | 'cards' | 'map'>('list')
   const remote = copy.board
   const groups = useMemo(() => groupItems(remote?.board.items || []), [remote])
   const shared = useMemo(() => remote && sharedOf(remote), [remote])
+  const deviceMeta = useMemo(
+    () => (remote ? resolveBoardInfoDevice(remote.board.id, remote.board.name, remote.board) : undefined),
+    [remote],
+  )
   if (!remote || !shared)
     return (
       <div className="lm-page">
         <RemoteMissing copy={copy} label="正在向对方读取面板…" />
       </div>
     )
+  const boardTitle = deviceMeta?.deviceName ? deviceMeta.boardLabel : remote.board.name
   return (
     <SharedScope value={shared}>
       <div className="lm-page">
         <header className="lm-head lm-head-remote">
           <div className="lm-head-main">
-            <h1 className="lm-title">{remote.board.name}</h1>
+            <h1 className="lm-title">{boardTitle}</h1>
             <div className="lm-remote-meta">
               <span className="lm-remote-source">
                 <Avatar value={remote.ownerAvatar} seed={remote.ownerName} size={20} />
-                <span>来自 {remote.ownerName} · 只读</span>
+                <span>{t('guestFromAccount', { name: remote.ownerName })}</span>
               </span>
+              {deviceMeta?.deviceName && (
+                <span className="lm-remote-device">
+                  <Glyph name="computer" size={14} />
+                  <span>{deviceMeta.deviceName}</span>
+                </span>
+              )}
+              <OSBadge os={deviceMeta?.deviceOs} compact />
             </div>
             {remote.board.description && <p className="lm-lead lm-remote-desc">{remote.board.description}</p>}
           </div>

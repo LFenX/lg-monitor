@@ -27,6 +27,7 @@ import { useAgentSetup } from './agent-setup'
 import { Dialog } from './parts'
 import { promptChoices, startPrompt } from './prompts'
 import { useSystemRestart } from './restart'
+import { scrollMainToTop } from './scrollbars'
 import { ago } from './kit'
 import { Group, Row } from './settings-rows'
 import { useApp } from './state'
@@ -494,7 +495,7 @@ export function Settings({
   const navRef = useRef<HTMLElement>(null)
   // Each group starts at the top, like a page of its own.
   useEffect(() => {
-    window.scrollTo?.({ top: 0 })
+    scrollMainToTop()
   }, [pane.id])
   return (
     <div className="lm-page lm-settings">

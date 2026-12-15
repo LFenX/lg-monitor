@@ -458,6 +458,10 @@ export type BoardInfo = {
   url: string
   cardStyle?: CardStyle
   cards?: Record<string, CardStyle>
+  deviceId?: string
+  deviceName?: string
+  deviceAvatar?: string
+  deviceOs?: string
 }
 export type CardStyle =
   | 'pulse'
@@ -664,6 +668,7 @@ export type LANState = {
   /* A bundled avatar's key or a small data-URL picture. */
   avatar?: string
   hostname: string
+  deviceName?: string
   os?: string
   fingerprint: string
   addresses: string[]
@@ -719,6 +724,10 @@ export type LANBoardCard = {
   description?: string
   services: number
   children: number
+  deviceId?: string
+  deviceName?: string
+  deviceAvatar?: string
+  deviceOs?: string
 }
 export type LANDirectory = {
   name: string
@@ -1136,6 +1145,7 @@ export type DeviceHistory = { series: DeviceSeries[] }
 export type Device = {
   id: string
   hostname: string
+  deviceName?: string
   os?: string
   version?: string
   online: boolean

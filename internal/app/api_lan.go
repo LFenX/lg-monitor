@@ -12,6 +12,7 @@ import (
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/osinfo"
 )
 
 // A board of another device of the account, opened to the LAN, is offered to members under this ID. "~" keeps
@@ -31,6 +32,34 @@ func splitLANDeviceBoard(id string) (device, board string, ok bool) {
 	return device, board, ok && device != "" && board != ""
 }
 
+func (b *APIBackend) localLANDeviceMeta() (id, name, avatar, osLabel string) {
+	osLabel = osinfo.Label()
+	if b.options.Cloud != nil {
+		for _, dev := range b.options.Cloud.Devices() {
+			if dev.IsCurrent {
+				id = strings.TrimSpace(dev.ID)
+				name = strings.TrimSpace(dev.Name)
+				avatar = strings.TrimSpace(dev.Avatar)
+				if v := strings.TrimSpace(dev.OS); v != "" {
+					osLabel = v
+				}
+				break
+			}
+		}
+	}
+	if id == "" {
+		id = "local"
+	}
+	// Never expose raw OS hostnames in the public LAN directory; without a cloud device name, fall back to the chosen LAN nickname.
+	if name == "" && b.options.Teams != nil {
+		name = strings.TrimSpace(b.options.Teams.lanName())
+	}
+	if avatar == "" && b.options.Teams != nil {
+		avatar = b.options.Teams.lanAvatar()
+	}
+	return id, name, avatar, osLabel
+}
+
 // LANBoardList and LANBoardView let the member port show boards without the rest of the API: this computer's
 // boards, then the boards of the account's other devices the owner opened to the LAN.
 func (b *APIBackend) LANBoardList(ctx context.Context) ([]api.BoardInfo, error) {
@@ -38,6 +67,13 @@ func (b *APIBackend) LANBoardList(ctx context.Context) ([]api.BoardInfo, error) 
 	list, err := b.boardList(ctx, cfg)
 	if err != nil {
 		return nil, err
+	}
+	devID, devName, devAvatar, devOS := b.localLANDeviceMeta()
+	for i := range list {
+		list[i].DeviceID = devID
+		list[i].DeviceName = devName
+		list[i].DeviceAvatar = devAvatar
+		list[i].DeviceOS = devOS
 	}
 	mgr := b.options.Cloud
 	if mgr == nil {
@@ -72,9 +108,20 @@ func (b *APIBackend) lanDeviceBoard(cfg *config.Config, device, board string) (a
 	if err != nil {
 		return api.BoardView{}, missingAPI(err.Error())
 	}
+	devName, devAvatar, devOS := strings.TrimSpace(synced.DeviceName), strings.TrimSpace(synced.DeviceAvatar), strings.TrimSpace(synced.DeviceOS)
+	for _, d := range mgr.Devices() {
+		if d.ID == device {
+			devName = firstOf(devName, strings.TrimSpace(d.Name))
+			devAvatar = firstOf(devAvatar, strings.TrimSpace(d.Avatar))
+			devOS = firstOf(devOS, strings.TrimSpace(d.OS))
+			break
+		}
+	}
+	devName = firstOf(devName, device)
 	view := newCloudGuestScope(mgr, device, shared, cfg.Settings.LAN.WebDeviceServices[device]).board(synced.Board)
 	// Members see whose computer the board lives on, since the owner's own boards sit right beside it.
-	view.ID, view.Name, view.URL = lanDeviceBoardID(device, board), view.Name+" · "+firstOf(synced.DeviceName, device), ""
+	view.ID, view.Name, view.URL = lanDeviceBoardID(device, board), view.Name+" · "+devName, ""
+	view.DeviceID, view.DeviceName, view.DeviceAvatar, view.DeviceOS = device, devName, devAvatar, devOS
 	view.External = nil
 	view.Summary.External, view.Summary.ExternalDown = 0, 0
 	return view, nil
@@ -86,6 +133,9 @@ func (b *APIBackend) LANBoardView(ctx context.Context, id string) (api.BoardView
 		return b.lanDeviceBoard(cfg, device, board)
 	}
 	view, err := b.boardView(ctx, cfg, id)
+	if err == nil {
+		view.DeviceID, view.DeviceName, view.DeviceAvatar, view.DeviceOS = b.localLANDeviceMeta()
+	}
 	// Other computers of the owner's account are not part of what a LAN viewer was granted.
 	view.External = nil
 	view.Summary.External, view.Summary.ExternalDown = 0, 0
@@ -145,7 +195,18 @@ func (b *APIBackend) lanOperation(ctx context.Context, op api.Operation, r api.R
 		return nil, &api.Fault{Status: 503, Code: "lan_unavailable", Message: "内网共享需要以 monitor 或 both 运行"}
 	}
 	if op == api.GetLAN {
-		return b.options.Teams.LANState(ctx)
+		state, err := b.options.Teams.LANState(ctx)
+		if err != nil {
+			return state, err
+		}
+		if strings.TrimSpace(state.DeviceName) == "" {
+			_, devName, _, devOS := b.localLANDeviceMeta()
+			state.DeviceName = firstOf(devName, state.Hostname)
+			if strings.TrimSpace(state.OS) == "" {
+				state.OS = devOS
+			}
+		}
+		return state, nil
 	}
 	var input api.LANConfigInput
 	if err := api.DecodeBody(r.Body, &input); err != nil {
