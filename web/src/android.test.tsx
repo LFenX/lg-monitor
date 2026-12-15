@@ -1,7 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AndroidSettingsSection } from './AndroidSettings'
 import {
   androidDeviceCopy,
   getAndroidHostInfo,
@@ -14,10 +15,13 @@ import {
   syncAndroidTheme,
 } from './android'
 import type { LgmonAndroidBridge } from './android'
+import { API } from './api'
 import { copyText, downloadText } from './export'
 import { I18nProvider } from './i18n'
 import { MobileBottomNav } from './MobileBottomNav'
 import { OSBadge, formatOS } from './os'
+import { State } from './state'
+import { WebUpdatePill } from './WebUpdate'
 
 type TestWin = Window & {
   lgmonAndroid?: boolean
@@ -255,5 +259,176 @@ describe('Android host bridge & UI parity', () => {
 
     unregister()
     expect((window as unknown as TestWin).__lgmonAndroidBack).toBeUndefined()
+  })
+
+  it('routes WebUpdatePill on Android to native APK updater instead of desktop window handoff', async () => {
+    const startApkUpdate = vi.fn(() => true)
+    const haptic = vi.fn()
+    installAndroidBridge({
+      startApkUpdate,
+      haptic,
+      getHostInfo: () =>
+        JSON.stringify({
+          version: '0.42.1',
+          versionCode: 42001,
+          sdkInt: 36,
+          deviceModel: 'Pixel 9',
+          mode: 'local',
+          serverUrl: 'http://127.0.0.1:7444',
+          serverName: 'Pixel 9',
+          backgroundService: true,
+          localMonitorEnabled: false,
+          notificationsGranted: true,
+          savedHosts: [],
+        }),
+    })
+
+    const requests: string[] = []
+    const api = new API('fake-token')
+    vi.spyOn(api, 'query').mockResolvedValue([])
+    vi.spyOn(api, 'request').mockImplementation(async (path: string, init?: RequestInit) => {
+      requests.push(`${init?.method || 'GET'} ${path}`)
+      if (path === '/guide') {
+        return { version: '0.42.1', steps: [], monitors: [], boards: [], collectors: [], rules: [], notifiers: [] }
+      }
+      if (path === '/system/update') {
+        return {
+          state: 'available',
+          current: '0.42.1',
+          version: '0.42.2',
+          platform: 'android',
+          downloadUrl: 'https://github.com/LFenX/lg-monitor/releases/download/v0.42.2/lgmon-android-0.42.2.apk',
+          sha256: 'a'.repeat(64),
+        }
+      }
+      return {}
+    })
+
+    window.location.hash = '#/boards/main'
+    render(
+      <I18nProvider>
+        <State api={api} scope="config" theme="light">
+          <WebUpdatePill compact />
+        </State>
+      </I18nProvider>,
+    )
+
+    const btn = await screen.findByRole('button', { name: /v0\.42\.1 → v0\.42\.2/ })
+    fireEvent.click(btn)
+
+    expect(startApkUpdate).toHaveBeenCalledWith(
+      'https://github.com/LFenX/lg-monitor/releases/download/v0.42.2/lgmon-android-0.42.2.apk',
+      'a'.repeat(64),
+      '0.42.2',
+    )
+    expect(window.location.hash).toBe('#/settings/general')
+    expect(requests.filter((r) => r === 'POST /system/update')).toHaveLength(0)
+  })
+
+  it('guards AndroidSettingsSection against desktop installers in remote mode and renders permission_required state', async () => {
+    const startApkUpdate = vi.fn(() => true)
+    installAndroidBridge({
+      startApkUpdate,
+      getHostInfo: () =>
+        JSON.stringify({
+          version: '0.42.1',
+          versionCode: 42001,
+          sdkInt: 36,
+          deviceModel: 'Pixel 9',
+          mode: 'remote',
+          serverUrl: 'http://100.64.0.10:7444',
+          serverName: 'Office PC',
+          backgroundService: true,
+          localMonitorEnabled: false,
+          notificationsGranted: true,
+          savedHosts: [],
+        }),
+    })
+
+    const api = new API('fake-token')
+    vi.spyOn(api, 'query').mockResolvedValue([])
+    vi.spyOn(api, 'request').mockImplementation(async (path: string) => {
+      if (path === '/system/update') {
+        return {
+          state: 'available',
+          current: '0.42.1',
+          version: '0.42.2',
+          platform: 'windows',
+          downloadUrl: 'https://github.com/LFenX/lg-monitor/releases/download/v0.42.2/lgmon-setup-0.42.2.exe',
+          sha256: 'b'.repeat(64),
+        }
+      }
+      return {}
+    })
+
+    const { unmount } = render(
+      <I18nProvider>
+        <State api={api} scope="config" theme="light">
+          <AndroidSettingsSection version="0.42.1" />
+        </State>
+      </I18nProvider>,
+    )
+
+    expect(screen.getByText(/直连远程主机模式，切回本机内置引擎后可检查并安装/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '下载并安装' })).toBeNull()
+    unmount()
+
+    // Local mode: verify permission_required & ready event transitions
+    installAndroidBridge({
+      startApkUpdate,
+      getHostInfo: () =>
+        JSON.stringify({
+          version: '0.42.1',
+          versionCode: 42001,
+          sdkInt: 36,
+          deviceModel: 'Pixel 9',
+          mode: 'local',
+          serverUrl: 'http://127.0.0.1:7444',
+          serverName: 'Pixel 9',
+          backgroundService: true,
+          localMonitorEnabled: false,
+          notificationsGranted: true,
+          savedHosts: [],
+        }),
+    })
+
+    const localApi = new API('fake-token')
+    vi.spyOn(localApi, 'query').mockResolvedValue([])
+    vi.spyOn(localApi, 'request').mockImplementation(async (path: string) => {
+      if (path === '/system/update') {
+        return {
+          state: 'available',
+          current: '0.42.1',
+          version: '0.42.2',
+          platform: 'android',
+          downloadUrl: 'https://github.com/LFenX/lg-monitor/releases/download/v0.42.2/lgmon-android-0.42.2.apk',
+          sha256: 'c'.repeat(64),
+        }
+      }
+      return {}
+    })
+
+    render(
+      <I18nProvider>
+        <State api={localApi} scope="config" theme="light">
+          <AndroidSettingsSection version="0.42.1" />
+        </State>
+      </I18nProvider>,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: '下载并安装' })).toBeInTheDocument())
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent('lgmon-android-update', {
+          detail: {
+            state: 'permission_required',
+            version: '0.42.2',
+            message: '请在系统设置中允许 lgmon 安装未知应用，开启后返回将自动继续安装',
+          },
+        }),
+      )
+    })
+    expect(screen.getByText(/允许 lgmon 安装未知应用/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '继续安装' })).toBeInTheDocument()
   })
 })

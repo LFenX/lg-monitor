@@ -24,7 +24,7 @@ export type AndroidHostInfo = {
 }
 
 export type AndroidUpdateEvent = {
-  state: 'idle' | 'downloading' | 'verifying' | 'installing' | 'error'
+  state: 'idle' | 'downloading' | 'verifying' | 'permission_required' | 'ready' | 'installing' | 'error'
   version?: string
   done?: number
   total?: number
@@ -129,12 +129,28 @@ export function useAndroidApkUpdate(): AndroidUpdateEvent {
 
   useEffect(() => {
     if (!isAndroidApp()) return
+    const sync = () => {
+      const bridge = getBridge()
+      if (!bridge?.getUpdateState) return
+      try {
+        const parsed = JSON.parse(bridge.getUpdateState()) as AndroidUpdateEvent
+        if (parsed?.state) setState(parsed)
+      } catch {
+        /* Ignore. */
+      }
+    }
     const onEvent = (event: Event) => {
       const detail = (event as CustomEvent<AndroidUpdateEvent>).detail
       if (detail?.state) setState(detail)
     }
     window.addEventListener('lgmon-android-update', onEvent)
-    return () => window.removeEventListener('lgmon-android-update', onEvent)
+    window.addEventListener('focus', sync)
+    document.addEventListener('visibilitychange', sync)
+    return () => {
+      window.removeEventListener('lgmon-android-update', onEvent)
+      window.removeEventListener('focus', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
   }, [])
 
   return state

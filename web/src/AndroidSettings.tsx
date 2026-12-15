@@ -183,17 +183,20 @@ export function AndroidSettingsSection({ version }: { version: string }) {
   const [restarting, setRestarting] = useState(false)
   const [cacheCleared, setCacheCleared] = useState(false)
   const dev = !version || version === 'dev'
-  const { update, checkNow } = useSystemUpdate(!dev)
+  const remoteMode = info?.mode === 'remote'
+  const { update, checkNow } = useSystemUpdate(!dev && !remoteMode)
 
   if (!isAndroidApp()) return null
 
   const bgEnabled = info?.backgroundService ?? true
   const localMonitorEnabled = info?.localMonitorEnabled ?? false
   const notifyGranted = info?.notificationsGranted ?? false
-  const remoteMode = info?.mode === 'remote'
   const canInstallApk =
+    !remoteMode &&
     update?.state === 'available' &&
+    update.platform === 'android' &&
     !!update.downloadUrl &&
+    update.downloadUrl.toLowerCase().endsWith('.apk') &&
     !!update.version
   const pct =
     apkUpdate.total && apkUpdate.total > 0 && apkUpdate.done
@@ -317,32 +320,58 @@ export function AndroidSettingsSection({ version }: { version: string }) {
           <Row
             title={en ? 'Android APK update' : 'Android 客户端更新'}
             hint={
-              apkUpdate.state === 'downloading'
-                ? `${en ? 'Downloading' : '正在下载安装包'} ${pct}%…`
-                : apkUpdate.state === 'verifying'
-                  ? en
-                    ? 'Verifying SHA-256 checksum…'
-                    : '正在核对 SHA-256 校验值…'
-                  : apkUpdate.state === 'installing'
+              remoteMode
+                ? en
+                  ? 'Switch back to the built-in engine to check and install Android APK updates.'
+                  : '当前为直连远程主机模式，切回本机内置引擎后可检查并安装 Android 客户端更新。'
+                : apkUpdate.state === 'downloading'
+                  ? `${en ? 'Downloading' : '正在下载安装包'} ${pct}%…`
+                  : apkUpdate.state === 'verifying'
                     ? en
-                      ? 'Opening Android installer…'
-                      : '已拉起系统安装界面…'
-                    : apkUpdate.state === 'error'
-                      ? apkUpdate.message || (en ? 'Update failed' : '更新失败，请重试')
-                      : update?.state === 'checking'
-                        ? en
-                          ? 'Checking GitHub Releases…'
-                          : '正在向 GitHub Releases 检查新版本…'
-                        : update?.state === 'error'
-                          ? update.message || (en ? 'Failed to check updates' : '检查更新失败，请稍后重试')
-                          : canInstallApk
-                            ? `${en ? 'New version' : '发现新版本'} v${update.version}（SHA-256 自动校验）`
-                            : update?.state === 'none'
-                              ? `${en ? 'Up to date' : '已是最新版本'} · v${info?.version || version.replace(/^v/, '')}`
-                              : `${en ? 'Current' : '当前版本'} v${info?.version || version.replace(/^v/, '')}`
+                      ? 'Verifying SHA-256 checksum…'
+                      : '正在核对 SHA-256 校验值…'
+                    : apkUpdate.state === 'permission_required'
+                      ? apkUpdate.message ||
+                        (en
+                          ? 'Allow lgmon to install unknown apps in system settings, then return to continue.'
+                          : '请在系统设置中允许 lgmon 安装未知应用，授权返回后将自动继续安装。')
+                      : apkUpdate.state === 'ready'
+                        ? apkUpdate.message ||
+                          (en
+                            ? 'APK verified and ready to install.'
+                            : '安装包已下载并校验完成，点击即可立即安装。')
+                        : apkUpdate.state === 'installing'
+                          ? en
+                            ? 'Opening Android installer…'
+                            : '已拉起系统安装界面…'
+                          : apkUpdate.state === 'error'
+                            ? apkUpdate.message || (en ? 'Update failed' : '更新失败，请重试')
+                            : update?.state === 'checking'
+                              ? en
+                                ? 'Checking GitHub Releases…'
+                                : '正在向 GitHub Releases 检查新版本…'
+                              : update?.state === 'error'
+                                ? update.message || (en ? 'Failed to check updates' : '检查更新失败，请稍后重试')
+                                : canInstallApk
+                                  ? `${en ? 'New version' : '发现新版本'} v${update.version}（SHA-256 自动校验）`
+                                  : update?.state === 'none'
+                                    ? `${en ? 'Up to date' : '已是最新版本'} · v${info?.version || version.replace(/^v/, '')}`
+                                    : `${en ? 'Current' : '当前版本'} v${info?.version || version.replace(/^v/, '')}`
             }
           >
-            {canInstallApk ? (
+            {remoteMode ? (
+              <button
+                type="button"
+                className="set-btn"
+                onClick={() => {
+                  triggerAndroidHaptic('tap')
+                  switchAndroidToLocalMode()
+                }}
+              >
+                <Glyph name="computer" size={14} />
+                {en ? 'Switch to local' : '切回本机'}
+              </button>
+            ) : canInstallApk ? (
               <button
                 type="button"
                 className="lm-btn primary small"
@@ -355,9 +384,17 @@ export function AndroidSettingsSection({ version }: { version: string }) {
                 <Glyph name="download" size={14} />
                 {apkUpdate.state === 'downloading'
                   ? `${pct}%`
-                  : en
-                    ? 'Download & Install'
-                    : '下载并安装'}
+                  : apkUpdate.state === 'permission_required'
+                    ? en
+                      ? 'Continue install'
+                      : '继续安装'
+                    : apkUpdate.state === 'ready'
+                      ? en
+                        ? 'Install now'
+                        : '立即安装'
+                      : en
+                        ? 'Download & Install'
+                        : '下载并安装'}
               </button>
             ) : (
               <button

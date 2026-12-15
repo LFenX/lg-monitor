@@ -74,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private var currentThemeDark: Boolean = false
     private var lastAppliedThemeKey: String = ""
     private var lastBackPressAt: Long = 0L
+    @Volatile
+    private var isActivityResumed: Boolean = false
 
     private var insetTopDp: Float = 0f
     private var insetBottomDp: Float = 0f
@@ -159,6 +161,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         webView.onResume()
         notifyHostChanged()
         if (prefs.mode == LgmonPrefs.MODE_LOCAL) {
@@ -166,9 +169,13 @@ class MainActivity : AppCompatActivity() {
                 bootActiveMode()
             }
         }
+        ApkUpdater.resumePendingInstall(this) { json ->
+            emitUpdateEvent(json)
+        }
     }
 
     override fun onPause() {
+        isActivityResumed = false
         super.onPause()
         webView.onPause()
     }
@@ -836,7 +843,13 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun startApkUpdate(downloadUrl: String, sha256: String, version: String): Boolean {
-            return ApkUpdater.startUpdate(this@MainActivity, downloadUrl, sha256, version) { json ->
+            return ApkUpdater.startUpdate(
+                context = this@MainActivity,
+                downloadUrl = downloadUrl,
+                expectedSha256 = sha256,
+                version = version,
+                isForeground = { isActivityResumed },
+            ) { json ->
                 emitUpdateEvent(json)
             }
         }

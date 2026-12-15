@@ -3,6 +3,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { API } from './api'
 import { useGate } from './access'
+import {
+  isAndroidApp,
+  startAndroidApkUpdate,
+  triggerAndroidHaptic,
+  useAndroidApkUpdate,
+  useAndroidHostInfo,
+} from './android'
 import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
@@ -209,18 +216,29 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
   const { guide, guest } = useApp()
   const { lang, t } = useI18n()
   const gate = useGate()
-  const enabled = !guest && !inLauncher() && !!guide?.version && guide.version !== 'dev'
+  const android = isAndroidApp()
+  const [androidHost] = useAndroidHostInfo()
+  const apkUpdate = useAndroidApkUpdate()
+  const androidRemote = android && androidHost?.mode === 'remote'
+  const enabled = !guest && !inLauncher() && !androidRemote && !!guide?.version && guide.version !== 'dev'
   const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(enabled)
   const [linuxNotice, setLinuxNotice] = useState('')
   if (!enabled) return null
 
   const currentVer = fmtVer(update?.current || guide?.version)
   const latestVer = fmtVer(update?.version)
-  const available = update?.state === 'available' && !!latestVer
+  const isAndroidApk =
+    android &&
+    update?.platform === 'android' &&
+    !!update.downloadUrl &&
+    update.downloadUrl.toLowerCase().endsWith('.apk')
+  const available = update?.state === 'available' && !!latestVer && (!android || isAndroidApk)
   const checking = update?.state === 'checking'
   const upToDate = update?.state === 'none'
   const failed = update?.state === 'error'
   const isLinux = update?.platform === 'linux'
+  const androidBusy =
+    android && (apkUpdate.state === 'downloading' || apkUpdate.state === 'verifying')
 
   const action = available ? t('updateDownloadNow') : t('updateCheckNow')
   let label = currentVer ? `${currentVer} · ${t('updateCheckNow')}` : t('updateCheckNow')
@@ -240,9 +258,13 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
   const title = available
     ? isLinux
       ? `${currentVer} → ${latestVer} · sudo lgmon update -y`
-      : lang === 'en'
-        ? `Update ${currentVer} → ${latestVer} automatically in the lgmon window`
-        : `点击弹出启动小窗并自动更新（${currentVer} → ${latestVer}）`
+      : android
+        ? lang === 'en'
+          ? `Download and install Android update (${currentVer} → ${latestVer})`
+          : `点击下载并安装 Android 新版本（${currentVer} → ${latestVer}）`
+        : lang === 'en'
+          ? `Update ${currentVer} → ${latestVer} automatically in the lgmon window`
+          : `点击弹出启动小窗并自动更新（${currentVer} → ${latestVer}）`
     : upToDate && latestVer
       ? `${currentVer} (${t('updateUpToDate')}) · ${t('updateAutoHint')}`
       : t('updateAutoHint')
@@ -255,6 +277,14 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
       setLinuxNotice(lang === 'en' ? `Run on Linux: ${cmd}` : `请在 Linux 终端运行：${cmd}`)
       return
     }
+    if (available && android) {
+      if (isAndroidApk && update?.downloadUrl) {
+        triggerAndroidHaptic('confirm')
+        startAndroidApkUpdate(update.downloadUrl, update.sha256 || '', update.version || '')
+      }
+      window.location.hash = '#/settings/general'
+      return
+    }
     gate('config', action, available ? applyUpdate : checkNow)
   }
 
@@ -265,7 +295,7 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
       <button
         type="button"
         className="lm-btn ghost small icon lm-rail-update"
-        disabled={handoff === 'pending'}
+        disabled={handoff === 'pending' || androidBusy}
         onClick={handleClick}
         title={notice || title}
         aria-label={`${action} ${label}`}
@@ -280,7 +310,7 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
       <button
         type="button"
         className={'lm-web-update' + (available ? ' is-available' : '')}
-        disabled={handoff === 'pending' || checking}
+        disabled={handoff === 'pending' || checking || androidBusy}
         onClick={handleClick}
         title={title}
       >

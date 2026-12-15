@@ -33,6 +33,23 @@ class ApkUpdaterTest {
     }
 
     @Test
+    fun verifiesCachedApkChecksumBeforeReuse() {
+        val tempFile = java.io.File.createTempFile("lgmon-test-apk-", ".apk")
+        try {
+            tempFile.writeBytes("fake-apk-bytes-v0.42.2".toByteArray())
+            val digest = ApkUpdater.sha256File(tempFile)
+            assertTrue(ApkUpdater.hasVerifiedCachedApk(tempFile, digest))
+            assertTrue(ApkUpdater.hasVerifiedCachedApk(tempFile, digest.uppercase()))
+            assertFalse(ApkUpdater.hasVerifiedCachedApk(tempFile, "0".repeat(64)))
+            assertFalse(ApkUpdater.hasVerifiedCachedApk(tempFile, "invalid"))
+            tempFile.delete()
+            assertFalse(ApkUpdater.hasVerifiedCachedApk(tempFile, digest))
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
     fun extractsNotificationDeepLinkHash() {
         assertEquals(
             "#/alerts/abc-123/diagnostics",
