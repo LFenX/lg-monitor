@@ -14,8 +14,8 @@
   --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
   --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%2373726c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
   --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%2373726c' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
-  --sb-thumb: rgb(20 20 19 / 16%);
-  --sb-thumb-hover: rgb(20 20 19 / 30%);
+  --sb-thumb: rgb(20 20 19 / 11%);
+  --sb-thumb-hover: rgb(20 20 19 / 24%);
   --select-shadow: 0 14px 36px -10px rgb(20 20 19 / 20%), 0 2px 8px -2px rgb(20 20 19 / 8%);
 }
 
@@ -24,15 +24,15 @@
   --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
   --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23a5a29a' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
   --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%23a5a29a' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
-  --sb-thumb: rgb(250 249 245 / 16%);
-  --sb-thumb-hover: rgb(250 249 245 / 30%);
+  --sb-thumb: rgb(250 249 245 / 13%);
+  --sb-thumb-hover: rgb(250 249 245 / 26%);
   --select-shadow: 0 18px 46px -10px rgb(0 0 0 / 62%), 0 2px 10px -2px rgb(0 0 0 / 35%), inset 0 1px 0 rgb(255 255 255 / 6%);
 }
 
-/* ---------- Scrollbars: arrow-free slim warm pills in WebView2/Chromium & Safari ---------- */
+/* ---------- Scrollbars: arrow-free ultra-subtle hover-only pills in WebView2/Chromium & Safari ---------- */
 *::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 5px;
+  height: 5px;
 }
 *::-webkit-scrollbar-button,
 *::-webkit-scrollbar-button:single-button,
@@ -50,16 +50,33 @@
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--sb-thumb);
+  background: transparent;
   border-radius: 999px;
-  border: 1.5px solid transparent;
-  background-clip: content-box;
-  transition: background 0.15s ease;
-}
-*::-webkit-scrollbar-thumb:hover {
-  background: var(--sb-thumb-hover);
   border: 1px solid transparent;
   background-clip: content-box;
+  transition: background 0.18s ease;
+}
+*:hover::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+}
+*:hover::-webkit-scrollbar-thumb:hover,
+*::-webkit-scrollbar-thumb:active {
+  background: var(--sb-thumb-hover);
+}
+/* Keep the root document scrollbar hidden while the pointer is over sidebars/docks; show it only over main content or direct hover. */
+html:hover::-webkit-scrollbar-thumb,
+body:hover::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+html:has(.lm-main:hover)::-webkit-scrollbar-thumb,
+body:has(.lm-main:hover)::-webkit-scrollbar-thumb {
+  background: var(--sb-thumb);
+}
+html::-webkit-scrollbar-thumb:hover,
+html::-webkit-scrollbar-thumb:active,
+body::-webkit-scrollbar-thumb:hover,
+body::-webkit-scrollbar-thumb:active {
+  background: var(--sb-thumb-hover);
 }
 .lm-rail-scroll::-webkit-scrollbar,
 .lm-seg::-webkit-scrollbar,
@@ -69,10 +86,13 @@
   height: 0;
 }
 
-/* Firefox-only thin scrollbar fallback (never applied to Chromium, where scrollbar-width draws OS arrows). */
+/* Firefox-only thin hover-only scrollbar fallback (never applied to Chromium, where scrollbar-width draws OS arrows). */
 @-moz-document url-prefix() {
   * {
     scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+  }
+  *:hover {
     scrollbar-color: var(--sb-thumb) transparent;
   }
 }
@@ -2170,6 +2190,233 @@ details[open] > summary::before {
 
 .lm-mb-status-pills .lm-side-agents .name {
   max-width: 96px;
+}
+
+.lm-mb-profile {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  margin-left: 2px;
+}
+
+.lm-mb-profile.is-mobile {
+  margin-left: 2px;
+}
+
+.lm-side-account-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lm-side-account-row > .lm-cloud-pill {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Shared local avatar button + floating account popover (desktop topbar, mobile/Android, and compact #/start). */
+.lm-me {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.lm-me-btn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.lm-me-btn .lm-avatar {
+  box-shadow:
+    0 0 0 1.5px var(--card),
+    0 0 0 2.5px var(--line-2);
+  transition: box-shadow 0.15s ease;
+}
+
+.lm-me-btn:hover:not(:disabled) {
+  transform: scale(1.06);
+}
+
+.lm-me-btn:hover:not(:disabled) .lm-avatar,
+.lm-me-btn[aria-expanded='true'] .lm-avatar {
+  box-shadow:
+    0 0 0 1.5px var(--card),
+    0 0 0 2.8px color-mix(in srgb, var(--accent) 68%, var(--line-2));
+}
+
+.lm-me-menu {
+  position: fixed;
+  z-index: 120;
+  width: min(244px, calc(100vw - 20px));
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 18px 44px -12px rgb(20 20 19 / 28%);
+  animation: lm-me-in 0.16s ease;
+  transform-origin: top right;
+}
+
+:root[data-theme='dark'] .lm-me-menu {
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    0 20px 48px -12px rgb(0 0 0 / 62%);
+}
+
+@keyframes lm-me-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+}
+
+.lm-me-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 6px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.lm-me-face {
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  transition: transform 0.15s ease;
+}
+
+.lm-me-face:hover {
+  transform: scale(1.05);
+}
+
+.lm-me-face[data-busy] .lm-avatar {
+  animation: lm-avatar-spin 0.6s ease-in-out;
+}
+
+.lm-me-text {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.lm-me-text b {
+  overflow: hidden;
+  font-size: 14.5px;
+  color: var(--text);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-me-text small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.lm-me-text .lm-me-email {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.lm-me-depts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.lm-me-dept {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 2px 8px 2px 2px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.lm-me-dept > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lm-me-actions {
+  display: grid;
+  gap: 1px;
+  padding: 6px 0 0;
+}
+
+.lm-me-actions button,
+.lm-me-actions a {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 34px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.lm-me-actions button:hover:not(:disabled),
+.lm-me-actions a:hover {
+  background: var(--fill);
+}
+
+.lm-me-actions button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.lm-me-actions .lm-glyph {
+  color: var(--muted);
+}
+
+.lm-me-actions em {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-style: normal;
+  line-height: 18px;
+}
+
+.lm-me-error {
+  margin: 6px 8px 0;
+  color: var(--down-ink);
+  font-size: 12.5px;
 }
 
 .lm-mb-live {

@@ -211,7 +211,10 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 		osParam := strings.ToLower(strings.TrimSpace(q.Get("os")))
 		if osParam == "" {
 			ua := strings.ToLower(r.Header.Get("User-Agent"))
-			if strings.Contains(ua, "linux") && !strings.Contains(ua, "android") && !strings.Contains(ua, "windows") {
+			switch {
+			case strings.Contains(ua, "android"):
+				osParam = "android"
+			case strings.Contains(ua, "linux") && !strings.Contains(ua, "windows"):
 				osParam = "linux"
 			}
 		}
@@ -231,6 +234,16 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 				}
 			} else {
 				target = githubRepoPage + "/releases/latest/download/" + asset
+			}
+		} else if osParam == "android" {
+			if strings.HasPrefix(target, githubRepoPage+"/releases/download/") {
+				p := strings.TrimPrefix(target, githubRepoPage+"/releases/download/")
+				if tag, _, ok := strings.Cut(p, "/"); ok {
+					ver := strings.TrimPrefix(tag, "v")
+					target = githubRepoPage + "/releases/download/" + url.PathEscape(tag) + "/lgmon-android-" + url.PathEscape(ver) + ".apk"
+				}
+			} else {
+				target = latestReleasePage
 			}
 		} else {
 			channel := q.Get("channel")

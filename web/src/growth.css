@@ -187,12 +187,60 @@
   gap: 14px;
 }
 
+.lm-growth-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .lm-growth-card-head h2 {
   margin: 0;
 }
 
 .lm-growth-card-head p {
   margin: 4px 0 0;
+}
+
+.lm-growth-cov {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--up) 13%, transparent);
+  color: var(--up-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lm-growth-cov.is-partial {
+  background: var(--pending-soft);
+  color: var(--pending-ink);
+}
+
+.lm-growth-cov-note {
+  margin: -4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.lm-growth-hint-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px dashed var(--line-2);
+  border-radius: 12px;
+  background: var(--fill);
+  font-size: 12.5px;
+  color: var(--text-2);
 }
 
 /* Funnel bars */

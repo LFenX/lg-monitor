@@ -109,12 +109,16 @@ func (b *APIBackend) noteAgent(ctx context.Context, r api.Request) {
 // noteAgentSeen remembers the latest agent contact for the guide; it is saved at most once a minute.
 func (b *APIBackend) noteAgentSeen(now int64, name string) {
 	b.agent.mu.Lock()
+	firstSeen := b.agent.seenAt == 0
 	b.agent.seenAt, b.agent.seenName = now, name
 	persist := now-b.agent.savedAt >= time.Minute.Milliseconds()
 	if persist {
 		b.agent.savedAt = now
 	}
 	b.agent.mu.Unlock()
+	if firstSeen && b.options.License != nil {
+		b.options.License.NotifyUsageChanged()
+	}
 	if path := b.agentSeenPath(); persist && path != "" {
 		data, _ := json.Marshal(agentSeen{At: now, Name: name})
 		if err := os.WriteFile(path, data, 0o600); err != nil {

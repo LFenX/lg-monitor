@@ -301,4 +301,94 @@ describe('TopMenuBar', () => {
     expect(screen.getByRole('button', { name: '关闭' })).toBeInTheDocument()
     expect(document.querySelector('.lm-win-resize-top')).toBeNull()
   })
+
+  it('renders profileNode next to accountNode on desktop and inside mobile actions when non-guest', () => {
+    const { rerender } = render(
+      <TopMenuBar
+        isMobile={false}
+        title="测试"
+        hash="#/"
+        brand={<a href="#/">lgmon</a>}
+        rail={false}
+        toggleRail={vi.fn()}
+        onOpenDrawer={vi.fn()}
+        boardsActive
+        pages={samplePages}
+        guest={false}
+        launcher={false}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        assistant={false}
+        onToggleAssistant={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        liveConnected
+        liveState="实时"
+        liveTitle="实时"
+        onRefresh={vi.fn()}
+        accountNode={<a href="#/settings/account">demo@example.com</a>}
+        profileNode={<button type="button" aria-label="本机头像菜单">AV</button>}
+      />,
+    )
+    const emailLink = screen.getByRole('link', { name: 'demo@example.com' })
+    const avatarBtn = screen.getByRole('button', { name: '本机头像菜单' })
+    expect(emailLink.compareDocumentPosition(avatarBtn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+    rerender(
+      <TopMenuBar
+        isMobile
+        title="测试"
+        hash="#/"
+        brand={<a href="#/">lgmon</a>}
+        rail={false}
+        toggleRail={vi.fn()}
+        onOpenDrawer={vi.fn()}
+        boardsActive
+        pages={samplePages}
+        guest={false}
+        launcher={false}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        assistant={false}
+        onToggleAssistant={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        liveConnected
+        liveState="实时"
+        liveTitle="实时"
+        onRefresh={vi.fn()}
+        profileNode={<button type="button" aria-label="本机头像菜单">AV</button>}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '本机头像菜单' })).toBeInTheDocument()
+
+    // Guests never see the local account avatar menu.
+    rerender(
+      <TopMenuBar
+        isMobile={false}
+        title="访客"
+        hash="#/"
+        brand={<a href="#/">lgmon</a>}
+        rail={false}
+        toggleRail={vi.fn()}
+        onOpenDrawer={vi.fn()}
+        boardsActive
+        pages={samplePages}
+        guest
+        launcher={false}
+        theme="light"
+        onToggleTheme={vi.fn()}
+        assistant={false}
+        onToggleAssistant={vi.fn()}
+        onOpenSearch={vi.fn()}
+        onOpenShortcuts={vi.fn()}
+        liveConnected
+        liveState="实时"
+        liveTitle="实时"
+        onRefresh={vi.fn()}
+        profileNode={<button type="button" aria-label="本机头像菜单">AV</button>}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: '本机头像菜单' })).not.toBeInTheDocument()
+  })
 })

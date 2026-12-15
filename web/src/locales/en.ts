@@ -522,6 +522,7 @@ export const en: Record<MessageKey, string> = {
   growthFeatAlerts: 'Alert Rules',
   growthFeatFeishu: 'Feishu / Lark',
   growthFeatBohemia: 'Bohemia AI',
+  growthFeatCloudSync: 'Cloud Sync',
   growthFeatLanShare: 'LAN Peer Sharing',
   growthFeatLanWeb: 'LAN Read-Only Web',
   growthFeatDepts: 'Departments',

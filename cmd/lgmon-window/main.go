@@ -117,29 +117,46 @@ func updateFeed() string {
 	return update.DefaultFeed
 }
 
-// credits are the author's pages the window's header links to; they are the only addresses outside lgmon a
-// page may open, and only exactly as written here.
+// credits are the author's pages the window's header links to.
 var credits = []string{"https://github.com/LFenX/lg-monitor", "https://lfen.ink/", "https://margin.lfen.ink/"}
 
-// external is a link the page asked to open outside the window. Only lgmon's own pages, the credits and 留白's
-// entry with a ticket go to the browser, so nothing the page shows can send the person somewhere else.
+// external validates a URL the desktop window asked to open in the system browser.
+// Same-origin lgmon pages, credits, ticketed 留白 entries, and standard http/https service URLs
+// (such as http://10.8.45.155/ from a service card's "打开" button) are allowed; dangerous schemes,
+// embedded credentials, control characters, and malformed 留白 ticket URLs are rejected.
 func external(target string, start *url.URL) (string, bool) {
-	if license.IsMarginURL(strings.TrimSpace(target)) {
-		return strings.TrimSpace(target), true
+	raw := strings.TrimSpace(target)
+	if raw == "" || strings.ContainsAny(raw, "\r\n\x00\\") {
+		return "", false
 	}
-	address, err := url.Parse(strings.TrimSpace(target))
-	if err == nil && slices.Contains(credits, address.String()) {
+	if license.IsMarginURL(raw) {
+		return raw, true
+	}
+	address, err := url.Parse(raw)
+	if err != nil || address.User != nil || address.Hostname() == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(address.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	if slices.Contains(credits, address.String()) {
 		return address.String(), true
 	}
-	if err != nil || address.User != nil || !strings.EqualFold(address.Scheme, start.Scheme) || !strings.EqualFold(address.Host, start.Host) {
+	// 留白 only accepts its plain homepage credit or a signed ticket fragment validated above.
+	if strings.EqualFold(address.Hostname(), "margin.lfen.ink") {
 		return "", false
+	}
+	if start != nil && strings.EqualFold(address.Scheme, start.Scheme) && strings.EqualFold(address.Host, start.Host) {
+		return address.String(), true
 	}
 	return address.String(), true
 }
 
 // bridge runs before the page's own scripts. Internal lgmon links stay inside the desktop app window;
-// explicit browser actions (data-open-browser), author credits, and ticketed 留白 entries open in the
-// system browser (reusing an existing lgmon tab via /api/v1/pages/reveal when available).
+// explicit browser actions (data-open-browser), external http/https links (such as service entry URLs
+// and author credits), and ticketed 留白 entries open in the system browser (reusing an existing lgmon
+// tab via /api/v1/pages/reveal when available).
 //
 // A link marked data-lgmon-opens is opened by the page itself (through window.open below), such as 留白's entry,
 // which needs a ticket first.
@@ -150,7 +167,9 @@ const bridge = `(() => {
   window.lgmonDesktop = true;
   window.lgmonCustomChrome = true;
   const post = (href) => {
-    const target = new URL(href, location.href);
+    let target;
+    try { target = new URL(href, location.href); } catch { return; }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return;
     if (target.origin !== location.origin) {
       window.chrome.webview.postMessage(JSON.stringify({ open: target.href }));
       return;
@@ -172,9 +191,12 @@ const bridge = `(() => {
   mark();
   document.addEventListener('DOMContentLoaded', mark);
   document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
     const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
-    if (!link || link.hasAttribute('data-lgmon-opens')) return;
-    const href = new URL(link.href, location.href);
+    if (!link || link.hasAttribute('data-lgmon-opens') || link.hasAttribute('download')) return;
+    let href;
+    try { href = new URL(link.href, location.href); } catch { return; }
+    if (href.protocol !== 'http:' && href.protocol !== 'https:') return;
     if (link.hasAttribute('data-open-browser')) {
       event.preventDefault();
       post(href.href);

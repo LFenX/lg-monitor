@@ -17,12 +17,15 @@ import (
 
 // fakeService signs licenses the way the Worker does and answers checks from a switch the test flips.
 type fakeService struct {
-	key         ed25519.PrivateKey
-	now         func() time.Time
-	state       string
-	offline     bool
-	devices     []Device
-	gateReports []map[string]string
+	key             ed25519.PrivateKey
+	now             func() time.Time
+	state           string
+	offline         bool
+	telemetryStatus int
+	devices         []Device
+	gateReports     []map[string]string
+	telemetryPosts  []UsageSnapshot
+	checkUsages     []UsageSnapshot
 }
 
 func (f *fakeService) sign(device string, admin bool) string {
@@ -66,10 +69,21 @@ func (f *fakeService) Post(_ context.Context, path, session string, body any) (i
 		}
 		return reply(map[string]string{"token": f.sign(device.ID, false)})
 	case "/v1/check":
+		if u, ok := input["usage"].(UsageSnapshot); ok {
+			f.checkUsages = append(f.checkUsages, u)
+		}
 		if f.state != "active" {
 			return reply(map[string]string{"state": f.state})
 		}
 		return reply(map[string]string{"state": "active", "token": f.sign(device.ID, false)})
+	case "/v1/telemetry":
+		if u, ok := input["usage"].(UsageSnapshot); ok {
+			f.telemetryPosts = append(f.telemetryPosts, u)
+		}
+		if f.telemetryStatus != 0 {
+			return f.telemetryStatus, nil, nil
+		}
+		return 204, nil, nil
 	case "/v1/margin":
 		if _, err := Parse(input["token"].(string), device.ID, f.key.Public().(ed25519.PublicKey)); err != nil {
 			return 400, []byte(`{"error":{"code":"invalid_license","message":"许可无效，请重新激活"}}`), nil
@@ -250,7 +264,7 @@ func TestGateReportOnlyForUnactivatedInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	report := service.gateReports[0]
-	if len(report) != 3 || !strings.HasPrefix(report["device"], "dev-") || report["receipt"] != opts.Receipt || report["version"] != opts.Version {
+	if len(report) != 4 || !strings.HasPrefix(report["device"], "dev-") || report["receipt"] != opts.Receipt || report["version"] != opts.Version || report["os"] == "" {
 		t.Fatalf("gate report %+v", report)
 	}
 	if err := manager.write(stored{Device: report["device"], EverActivated: true}); err != nil {
@@ -258,5 +272,62 @@ func TestGateReportOnlyForUnactivatedInstall(t *testing.T) {
 	}
 	if err := manager.GateSeen(ctx); err != nil || len(service.gateReports) != 1 {
 		t.Fatal("formerly activated installation counted as new")
+	}
+}
+
+func TestTelemetryReportsOnActivateSyncsChangesAndFallsBackOn404(t *testing.T) {
+	public, private, _ := ed25519.GenerateKey(nil)
+	clock := time.UnixMilli(2_000_000_000_000)
+	now := func() time.Time { return clock }
+	service := &fakeService{key: private, now: now, state: "active"}
+	on := true
+	currentUsage := UsageSnapshot{BoardsCount: 0, MonitorsCount: 0}
+	m := NewManager(Options{
+		Home:      t.TempDir(),
+		Name:      func() string { return "虚构电脑" },
+		Version:   "0.42.4",
+		Client:    service,
+		Now:       now,
+		Enforce:   &on,
+		PublicKey: public,
+		Usage:     func() UsageSnapshot { return currentUsage },
+	})
+	ctx := context.Background()
+	if _, err := m.Activate(ctx, "LGMON-FAKE1-FAKE2-FAKE3-FAKE4"); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if len(service.telemetryPosts) != 1 {
+		t.Fatalf("expected immediate telemetry on activate, got %d", len(service.telemetryPosts))
+	}
+	// Unchanged usage should not trigger another post.
+	clock = clock.Add(time.Minute)
+	m.SyncTelemetry(ctx)
+	if len(service.telemetryPosts) != 1 {
+		t.Fatalf("unchanged usage re-posted: %d", len(service.telemetryPosts))
+	}
+	// Milestone change triggers a fresh telemetry post without waiting 30 minutes.
+	currentUsage = UsageSnapshot{BoardsCount: 1, MonitorsCount: 3, HasFirstBoard: true, HasFirstMonitor: true, Features: []string{"bohemia", "cloud_sync"}}
+	m.SyncTelemetry(ctx)
+	if len(service.telemetryPosts) != 2 || !service.telemetryPosts[1].HasFirstMonitor {
+		t.Fatalf("expected updated telemetry post, got %+v", service.telemetryPosts)
+	}
+	// Older servers returning 404 on /v1/telemetry fall back to /v1/check with usage.
+	service.telemetryStatus = 404
+	currentUsage.Features = append(currentUsage.Features, "alerts")
+	clock = clock.Add(time.Minute)
+	m.SyncTelemetry(ctx)
+	if len(service.checkUsages) != 1 || len(service.checkUsages[0].Features) != 3 {
+		t.Fatalf("expected /v1/check fallback on 404, got %+v", service.checkUsages)
+	}
+	// Transient offline Check retries after 2 minutes instead of waiting 30 minutes.
+	service.offline = true
+	clock = clock.Add(31 * time.Minute)
+	m.Check(ctx, false)
+	service.offline = false
+	clock = clock.Add(3 * time.Minute)
+	beforeChecks := len(service.checkUsages)
+	m.Check(ctx, false)
+	if len(service.checkUsages) != beforeChecks+1 {
+		t.Fatalf("expected offline check to retry within 3 minutes, checkUsages=%d", len(service.checkUsages))
 	}
 }

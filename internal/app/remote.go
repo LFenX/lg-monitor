@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -173,10 +172,12 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 		return err
 	}
 	// The beta gate only asks for a key in a release built with it; it checks the key every half hour.
+	// On Linux and Android there is no Windows setup.ini, so every non-dev release build counts as installed.
+	// On Windows, setup.ini remains valid even if the user later migrated their data home directory.
 	metadata, found := winsvc.ReadSetupMetadata(filepath.Dir(executablePath()))
-	installed := found && strings.EqualFold(filepath.Clean(metadata.Home), absolutePath(opts.Home)) && opts.Version != "dev"
+	installed := opts.Version != "dev" && (runtime.GOOS != "windows" || found)
 	receipt := ""
-	if installed {
+	if found && opts.Version != "dev" {
 		receipt = metadata.DownloadReceipt
 	}
 	gate := license.NewManager(license.Options{Home: opts.Home, Name: teams.lanName, Version: opts.Version, Now: opts.Now, Installed: installed, Receipt: receipt})

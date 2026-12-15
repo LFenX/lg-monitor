@@ -23,26 +23,51 @@ func TestOnlyLgmonsOwnPageOpensInTheWindow(t *testing.T) {
 	}
 }
 
-func TestOnlyLgmonsOwnLinksGoToTheBrowser(t *testing.T) {
+func TestExternalLinksAllowHTTPServiceURLsAndRejectDangerousSchemes(t *testing.T) {
 	start, _ := startURL("http://127.0.0.1:7444/#/start")
 	if target, ok := external("http://127.0.0.1:7444/#/boards/main", start); !ok || target != "http://127.0.0.1:7444/#/boards/main" {
 		t.Fatalf("board link: %q %v", target, ok)
 	}
-	// The author's pages in the header open too, exactly as written and nothing near them.
+	// Author credits open in the browser.
 	for _, credit := range []string{"https://github.com/LFenX/lg-monitor", "https://lfen.ink/", "https://margin.lfen.ink/"} {
 		if target, ok := external(credit, start); !ok || target != credit {
 			t.Fatalf("credit %q: %q %v", credit, target, ok)
 		}
 	}
-	// 留白's entry opens with a ticket in its fragment, and nothing else rides along.
+	// Monitored service entry URLs (LAN IPs, custom ports, HTTPS apps) open in the system browser.
+	for _, serviceURL := range []string{
+		"http://10.8.45.155/",
+		"http://127.0.0.1:9999/status",
+		"https://app.example.com:8443/dashboard?tab=1",
+		"http://[::1]:3000/",
+	} {
+		if target, ok := external(serviceURL, start); !ok || target != serviceURL {
+			t.Fatalf("service url %q: %q %v", serviceURL, target, ok)
+		}
+	}
+	// 留白's entry opens with a valid ticket in its fragment, and rejects tampered ticket URLs.
 	ticket := strings.Repeat("e", 120) + "." + strings.Repeat("s", 86)
 	if target, ok := external("https://margin.lfen.ink/lgmon#ticket="+ticket, start); !ok || target != "https://margin.lfen.ink/lgmon#ticket="+ticket {
 		t.Fatalf("留白 entry: %q %v", target, ok)
 	}
-	for _, other := range []string{"https://example.invalid/", "http://127.0.0.1:9999/", "file:///C:/Windows/", "http://user@127.0.0.1:7444/", "ms-settings:", "https://lfen.ink.evil.test/", "https://github.com/LFenX/lg-monitor/../../evil", "https://margin.lfen.ink/?next=https://evil.test",
-		"https://margin.lfen.ink/lgmon#ticket=", "https://margin.lfen.ink/lgmon?x=1#ticket=" + ticket, "https://margin.lfen.ink.evil.test/lgmon#ticket=" + ticket, "https://margin.lfen.ink/lgmon#ticket=" + ticket + "&next=https://evil.test", "http://margin.lfen.ink/lgmon#ticket=" + ticket} {
-		if _, ok := external(other, start); ok {
-			t.Fatalf("opened %q", other)
+	for _, bad := range []string{
+		"",
+		"file:///C:/Windows/",
+		"javascript:alert(1)",
+		"data:text/html,<h1>hi</h1>",
+		"ms-settings:",
+		"http://user@127.0.0.1:7444/",
+		"http://user:pass@10.8.45.155/",
+		"http://10.8.45.155/\r\nfoo",
+		`http://10.8.45.155\evil`,
+		"https://margin.lfen.ink/?next=https://evil.test",
+		"https://margin.lfen.ink/lgmon#ticket=",
+		"https://margin.lfen.ink/lgmon?x=1#ticket=" + ticket,
+		"https://margin.lfen.ink/lgmon#ticket=" + ticket + "&next=https://evil.test",
+		"http://margin.lfen.ink/lgmon#ticket=" + ticket,
+	} {
+		if _, ok := external(bad, start); ok {
+			t.Fatalf("opened dangerous or malformed url %q", bad)
 		}
 	}
 	for _, part := range []string{"postMessage", "target === '_blank'", "dataset.launcher", "window.open", "data-lgmon-opens", "window.lgmonCustomChrome = true"} {

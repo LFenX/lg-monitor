@@ -166,3 +166,40 @@ func TestWhitelistedCloudAccountAutoLogsIntoLicenseAdmin(t *testing.T) {
 		t.Fatalf("unexpected forwarded login body: %+v", seenLogin)
 	}
 }
+
+func TestUsageSnapshotDetectsCodexCloudSyncAndDefaultBoard(t *testing.T) {
+	f := newAPIFixture(t)
+	adminVault := &apiVault{values: map[string][]byte{}}
+	adminCloud := cloud.NewManager(cloud.Options{
+		Home:    t.TempDir(),
+		Version: "0.42.4",
+		Secrets: adminVault,
+		Client:  stubWhitelistCloudClient{email: "user@example.com", token: "tok-1"},
+		Now:     func() time.Time { return f.now },
+	})
+	if _, err := adminCloud.VerifyOTP(context.Background(), "user@example.com", "123456", "MyPC", true); err != nil {
+		t.Fatalf("VerifyOTP: %v", err)
+	}
+	f.backend.options.Cloud = adminCloud
+	f.backend.codexProbe.mu.Lock()
+	f.backend.codexProbe.at = f.now
+	f.backend.codexProbe.result.Installed = true
+	f.backend.codexProbe.result.LoggedIn = true
+	f.backend.codexProbe.mu.Unlock()
+
+	snap := f.backend.UsageSnapshot()
+	has := func(feat string) bool {
+		for _, item := range snap.Features {
+			if item == feat {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("bohemia") {
+		t.Fatalf("expected bohemia feature from cached Codex probe, got %+v", snap.Features)
+	}
+	if !has("cloud_sync") {
+		t.Fatalf("expected cloud_sync feature from active cloud session, got %+v", snap.Features)
+	}
+}

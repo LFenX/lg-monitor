@@ -2801,12 +2801,6 @@ a.ai-change:hover {
   word-break: break-word;
   color: #e6eaf2;
 }
-.ai-ca-console::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 18%);
-}
-.ai-ca-console::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 32%);
-}
 .ai-ca-console-empty {
   padding: 10px 13px 12px;
   background: #14171e;
@@ -5461,17 +5455,6 @@ a.ai-w-row:hover {
   max-height: min(276px, calc(var(--vvh, 100dvh) - 210px));
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-}
-.ai-pop-list::-webkit-scrollbar {
-  width: 6px;
-}
-.ai-pop-list::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--t3) 26%, transparent);
-  border-radius: 999px;
-}
-.ai-pop-list::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--t3) 44%, transparent);
 }
 
 .ai-pop-opt {
@@ -6482,19 +6465,17 @@ a.ai-w-row:hover {
 .ai-ca-console {
   background: #11141b;
 }
-.ai-ca-console::-webkit-scrollbar,
-.ai-rail-cmd-full::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
 .ai-ca-console::-webkit-scrollbar-thumb,
 .ai-rail-cmd-full::-webkit-scrollbar-thumb {
-  background: rgb(255 255 255 / 16%);
-  border-radius: 999px;
+  background: transparent;
 }
-.ai-ca-console::-webkit-scrollbar-thumb:hover,
-.ai-rail-cmd-full::-webkit-scrollbar-thumb:hover {
-  background: rgb(255 255 255 / 28%);
+.ai-ca-console:hover::-webkit-scrollbar-thumb,
+.ai-rail-cmd-full:hover::-webkit-scrollbar-thumb {
+  background: rgb(255 255 255 / 14%);
+}
+.ai-ca-console:hover::-webkit-scrollbar-thumb:hover,
+.ai-rail-cmd-full:hover::-webkit-scrollbar-thumb:hover {
+  background: rgb(255 255 255 / 26%);
 }
 
 /* ---------- 3. Sculpted Studio Composer, Queued Cards, Send Pill & Raycast Slash Palette ---------- */
@@ -7239,13 +7220,6 @@ a.ai-change:hover {
     padding: 6px 8px;
     white-space: nowrap;
   }
-}
-.ai-text .table-wrap::-webkit-scrollbar {
-  height: 5px;
-}
-.ai-text .table-wrap::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--t3) 30%, transparent);
-  border-radius: 999px;
 }
 
 /* Fix 8: Clean zero-double-truncation Live Page Awareness bar on mobile */

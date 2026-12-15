@@ -39,7 +39,10 @@ const publicKey = "qLFiGP8JsEt2zALV7+XYwIFhqRjOm+gOXyN63VvF100="
 const (
 	checkEvery = 30 * time.Minute
 	// checkSoon is how often opening a window may ask again, so a revoked key is noticed without waiting.
-	checkSoon = 5 * time.Minute
+	checkSoon            = 5 * time.Minute
+	checkRetryBackoff    = 2 * time.Minute
+	telemetryMinInterval = 30 * time.Second
+	telemetryDebounce    = 3 * time.Second
 )
 
 // Enforced reports whether this build asks for a beta key.
@@ -171,16 +174,20 @@ type Manager struct {
 	idOnce sync.Once
 	id     string
 
-	mu       sync.Mutex
-	loaded   bool
-	text     string
-	verified bool
-	valid    bool
-	token    Token
-	state    string
-	checked  time.Time
-	problem  string
-	usage    func() UsageSnapshot
+	mu              sync.Mutex
+	loaded          bool
+	text            string
+	verified        bool
+	valid           bool
+	token           Token
+	state           string
+	checked         time.Time
+	nextRetryAt     time.Time
+	problem         string
+	usage           func() UsageSnapshot
+	lastUsageJSON   string
+	lastTelemetryAt time.Time
+	telemetryWake   chan struct{}
 }
 
 type Options struct {
@@ -213,7 +220,7 @@ func NewManager(opts Options) *Manager {
 	if client == nil {
 		client = HTTPClient{Base: server}
 	}
-	m := &Manager{path: filepath.Join(opts.Home, "data", "license.json"), client: client, now: opts.Now, key: key, enforce: enforce, usage: opts.Usage}
+	m := &Manager{path: filepath.Join(opts.Home, "data", "license.json"), client: client, now: opts.Now, key: key, enforce: enforce, usage: opts.Usage, telemetryWake: make(chan struct{}, 1)}
 	m.installed, m.receipt = opts.Installed, opts.Receipt
 	m.device = func() Device {
 		name := ""
@@ -350,12 +357,24 @@ func (m *Manager) Activate(ctx context.Context, key string) (Status, error) {
 	if key == "" {
 		return m.Status(), fmt.Errorf("请输入内测密钥：%w", ErrRejected)
 	}
-	return m.exchange(ctx, "/v1/activate", "", map[string]any{"key": key, "device": m.device(), "receipt": m.receipt})
+	payload := map[string]any{"key": key, "device": m.device(), "receipt": m.receipt}
+	var snap *UsageSnapshot
+	if u, ok := m.snapshotUsage(); ok {
+		snap = &u
+		payload["usage"] = u
+	}
+	return m.exchange(ctx, "/v1/activate", "", payload, snap)
 }
 
 // Adopt licenses the owner's own computer, with an admin session from Admin login.
 func (m *Manager) Adopt(ctx context.Context, session string) (Status, error) {
-	return m.exchange(ctx, "/v1/admin/adopt", session, map[string]any{"device": m.device(), "receipt": m.receipt})
+	payload := map[string]any{"device": m.device(), "receipt": m.receipt}
+	var snap *UsageSnapshot
+	if u, ok := m.snapshotUsage(); ok {
+		snap = &u
+		payload["usage"] = u
+	}
+	return m.exchange(ctx, "/v1/admin/adopt", session, payload, snap)
 }
 
 // GateSeen is called by the visible local key form, never by a status poll or a development build.
@@ -365,7 +384,7 @@ func (m *Manager) GateSeen(ctx context.Context) error {
 	}
 	device := m.device()
 	status, data, err := m.client.Post(ctx, "/v1/growth/gate", "", map[string]string{
-		"device": device.ID, "version": device.Version, "receipt": m.receipt,
+		"device": device.ID, "version": device.Version, "receipt": m.receipt, "os": device.OS,
 	})
 	if err != nil {
 		return fmt.Errorf("无法登记内测页访问：%w", err)
@@ -376,7 +395,7 @@ func (m *Manager) GateSeen(ctx context.Context) error {
 	return nil
 }
 
-func (m *Manager) exchange(ctx context.Context, path, session string, body any) (Status, error) {
+func (m *Manager) exchange(ctx context.Context, path, session string, body any, snap *UsageSnapshot) (Status, error) {
 	status, data, err := m.client.Post(ctx, path, session, body)
 	if err != nil {
 		return m.Status(), err
@@ -392,6 +411,9 @@ func (m *Manager) exchange(ctx context.Context, path, session string, body any) 
 	}
 	if err := m.keep(reply.Token); err != nil {
 		return m.Status(), err
+	}
+	if snap != nil && m.enforce {
+		m.reportTelemetry(ctx, reply.Token, *snap, false)
 	}
 	return m.Status(), nil
 }
@@ -431,43 +453,51 @@ func (m *Manager) Check(ctx context.Context, soon bool) Status {
 	}
 	m.mu.Lock()
 	m.load()
-	text, last := m.text, m.checked
+	text, last, retryAt := m.text, m.checked, m.nextRetryAt
 	m.mu.Unlock()
+	now := m.now()
 	wait := checkEvery
 	if soon {
 		wait = checkSoon
 	}
-	if text == "" || (!last.IsZero() && m.now().Sub(last) < wait) {
+	retryDue := !retryAt.IsZero() && !now.Before(retryAt)
+	if text == "" || (!retryDue && !last.IsZero() && now.Sub(last) < wait) {
 		return m.Status()
 	}
 	payload := map[string]any{"token": text, "device": m.device(), "receipt": m.receipt}
 	var usageSnapshot *UsageSnapshot
-	if m.usage != nil {
-		u := m.LocalUsage()
+	if u, ok := m.snapshotUsage(); ok {
 		usageSnapshot = &u
 		payload["usage"] = u
 	}
 	status, data, err := m.client.Post(ctx, "/v1/check", "", payload)
 	if err != nil {
-		// Offline: the license holds until it was due to be renewed.
+		// Offline: the license holds until it was due to be renewed; retry shortly instead of waiting 30m.
 		m.mu.Lock()
-		m.checked, m.problem = m.now(), "暂时连不上授权服务，许可到期前会继续尝试"
+		m.checked = m.now()
+		m.nextRetryAt = m.checked.Add(checkRetryBackoff)
+		m.problem = "暂时连不上授权服务，许可到期前会继续尝试"
 		m.mu.Unlock()
 		return m.Status()
-	}
-	if usageSnapshot != nil && status == http.StatusOK {
-		m.reportTelemetry(ctx, text, *usageSnapshot)
 	}
 	var reply struct {
 		State string `json:"state"`
 		Token string `json:"token"`
 	}
 	if status == http.StatusOK && json.Unmarshal(data, &reply) == nil {
+		m.mu.Lock()
+		m.nextRetryAt = time.Time{}
+		m.mu.Unlock()
 		switch reply.State {
 		case "active":
+			activeToken := text
 			if reply.Token != "" && m.keep(reply.Token) == nil {
-				return m.Status()
+				activeToken = reply.Token
 			}
+			if usageSnapshot != nil {
+				m.reportTelemetry(ctx, activeToken, *usageSnapshot, false)
+			}
+			return m.Status()
 		case "revoked":
 			m.forget("这台电脑的内测资格已被收回")
 			return m.Status()
@@ -482,7 +512,8 @@ func (m *Manager) Check(ctx context.Context, soon bool) Status {
 	return m.Status()
 }
 
-// Run checks every half hour until ctx ends.
+// Run checks every half hour until ctx ends, retries sooner after transient offline errors,
+// and reports milestone usage promptly when local features change.
 func (m *Manager) Run(ctx context.Context) {
 	if !m.enforce {
 		return
@@ -498,12 +529,30 @@ func (m *Manager) Run(ctx context.Context) {
 	m.Check(ctx, false)
 	ticker := time.NewTicker(checkEvery)
 	defer ticker.Stop()
+	retryTicker := time.NewTicker(checkRetryBackoff)
+	defer retryTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			m.Check(ctx, false)
+		case <-retryTicker.C:
+			m.mu.Lock()
+			retryDue := !m.nextRetryAt.IsZero() && !m.now().Before(m.nextRetryAt)
+			m.mu.Unlock()
+			if retryDue {
+				m.Check(ctx, false)
+			}
+		case <-m.telemetryWake:
+			debounce := time.NewTimer(telemetryDebounce)
+			select {
+			case <-ctx.Done():
+				debounce.Stop()
+				return
+			case <-debounce.C:
+			}
+			m.SyncTelemetry(ctx)
 		}
 	}
 }

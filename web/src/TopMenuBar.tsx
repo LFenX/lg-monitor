@@ -367,6 +367,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   visitorsNode,
   updateNode,
   accountNode,
+  profileNode,
   customChrome = false,
   maximized = false,
   onDragStart,
@@ -401,6 +402,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   visitorsNode?: ReactNode
   updateNode?: ReactNode
   accountNode?: ReactNode
+  profileNode?: ReactNode
   customChrome?: boolean
   maximized?: boolean
   onDragStart?: () => void
@@ -593,6 +595,7 @@ export const TopMenuBar = memo(function TopMenuBar({
               <i className="lm-mb-bohemia-dot is-busy" aria-hidden="true" />
             ) : null}
           </button>
+          {!guest && profileNode && <div className="lm-mb-profile is-mobile">{profileNode}</div>}
         </div>
         {customChrome && (
           <WindowControls
@@ -721,12 +724,15 @@ export const TopMenuBar = memo(function TopMenuBar({
         </button>
 
         {!guest && (
-          <div className="lm-mb-status-pills">
-            {agentsNode}
-            {visitorsNode}
-            {updateNode}
-            {accountNode}
-          </div>
+          <>
+            <div className="lm-mb-status-pills">
+              {agentsNode}
+              {visitorsNode}
+              {updateNode}
+              {accountNode}
+            </div>
+            {profileNode && <div className="lm-mb-profile">{profileNode}</div>}
+          </>
         )}
 
         <button

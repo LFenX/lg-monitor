@@ -238,6 +238,9 @@ func (b *APIBackend) Actions() map[api.Operation]api.Action {
 					return nil, &api.Fault{Status: 400, Code: "history_too_large", Message: err.Error(), Cause: err}
 				}
 			}
+			if err == nil {
+				b.maybeNotifyTelemetry(route.ID)
+			}
 			return value, err
 		}
 	}

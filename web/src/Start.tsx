@@ -1,10 +1,10 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
-import { allows, askAccess, useGate } from './access'
+import { AccountMenu } from './AccountMenu'
 import { AgentCard } from './AgentCard'
-import { Avatar, AvatarPicker, byOwner } from './avatar'
+import { Avatar, byOwner } from './avatar'
 import { BrandMark, Wordmark } from './brand'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
@@ -12,13 +12,10 @@ import type { Lang, Translate } from './i18n'
 import { localizeReason } from './monitor-text'
 import { OSBadge } from './os'
 import { useAgentSetup } from './agent-setup'
-import { Dialog } from './parts'
 import { promptChoices, startPrompt } from './prompts'
-import { useSystemRestart } from './restart'
 import { openBoardPage } from './reveal'
 import { useApp, useResource } from './state'
 import { Dot, ownIssue } from './status'
-import { forgetKeptToken, hasKeptToken } from './tokens'
 import type {
   BoardInfo,
   BoardStats,
@@ -27,7 +24,6 @@ import type {
   LANOutgoing,
   LANRemoteBoard,
   Monitor,
-  Profile,
 } from './types'
 import {
   closeHostWindow,
@@ -43,7 +39,6 @@ import {
 import { TopResizeStrip, WindowControls, onChromeMouseDown } from './TopMenuBar'
 import { useTripleClick } from './license'
 import { Credits, Signature } from './credits'
-import { departmentTree, flatten, useDepartments } from './departments'
 import { ago } from './kit'
 import './start.css'
 
@@ -599,236 +594,7 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
   )
 }
 
-/*
- * This computer's account in the corner. A click opens a small menu: who this is on the LAN (avatar, nickname,
- * departments), and the few things people do with it.
- */
-function Me() {
-  const { api, data, lan, scope, refresh, showProfile, cloudStatus } = useApp()
-  const { lang, t } = useI18n()
-  const en = lang === 'en'
-  const gate = useGate()
-  const [picking, setPicking] = useState(false)
-  const [open, setOpen] = useState(false),
-    [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
-  const [confirmRestart, setConfirmRestart] = useState(false)
-  const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
-  const box = useRef<HTMLDivElement>(null)
-  const departments = useDepartments(open)
-  useEffect(() => {
-    if (!open) return
-    const outside = (event: MouseEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const key = (event: KeyboardEvent) => event.key === 'Escape' && setOpen(false)
-    document.addEventListener('mousedown', outside)
-    window.addEventListener('keydown', key)
-    return () => {
-      document.removeEventListener('mousedown', outside)
-      window.removeEventListener('keydown', key)
-    }
-  }, [open])
-  if (!lan) return null
-  const editable = !data || allows(scope, 'config')
-  const me = departments.value?.me
-  const mine = flatten(departmentTree(departments.value)).filter((item) =>
-    item.people.some((person) => person.key === me),
-  )
-  const shuffle = () => {
-    setBusy(true)
-    setError('')
-    api
-      .request<Profile>('/profile', { method: 'PUT', body: JSON.stringify({ shuffle: true }) })
-      .then((saved) => {
-        if (saved?.avatar !== undefined) showProfile(saved)
-        refresh()
-      })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('startShuffleFailed')))
-      .finally(() => setBusy(false))
-  }
-  return (
-    <div className="lm-me" ref={box}>
-      {picking && (
-        <AvatarPicker
-          value={lan.avatar}
-          seed={lan.fingerprint}
-          save={(avatar) =>
-            api
-              .request<Profile>('/profile', { method: 'PUT', body: JSON.stringify({ avatar }) })
-              .then((saved) => {
-                if (saved?.avatar !== undefined) showProfile(saved)
-                refresh()
-              })
-          }
-          close={() => setPicking(false)}
-        />
-      )}
-      {confirmRestart && (
-        <Dialog title={t('restartConfirmTitle')} close={() => setConfirmRestart(false)}>
-          <p style={{ margin: '0 0 18px', fontSize: 13.5, lineHeight: 1.6, color: 'var(--text-2)' }}>
-            {t('restartConfirmBody')}
-          </p>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button type="button" className="lm-btn" onClick={() => setConfirmRestart(false)}>
-              {t('storageCancelBtn')}
-            </button>
-            <button
-              type="button"
-              className="lm-btn primary"
-              onClick={() => {
-                setConfirmRestart(false)
-                void triggerRestart()
-              }}
-            >
-              {t('restartConfirmBtn')}
-            </button>
-          </div>
-        </Dialog>
-      )}
-      <button
-        className="lm-start-me"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label={t('startMyAccountAria', { name: lan.name })}
-        title={lan.name}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Avatar value={lan.avatar} seed={lan.fingerprint} size={28} />
-      </button>
-      {open && (
-        <div className="lm-me-menu" role="menu" aria-label={en ? 'My account' : '我的账户'}>
-          <div className="lm-me-card">
-            <button
-              type="button"
-              className="lm-me-face"
-              data-busy={busy || undefined}
-              aria-label={en ? 'Change avatar' : '更换头像'}
-              style={{ cursor: 'pointer', border: 0, padding: 0, background: 'transparent' }}
-              onClick={() => {
-                setOpen(false)
-                gate('config', en ? 'Change avatar' : '换头像', () => setPicking(true))
-              }}
-            >
-              <Avatar value={lan.avatar} seed={lan.fingerprint} size={40} />
-            </button>
-            <span className="lm-me-text">
-              <b>{lan.name}</b>
-              {cloudStatus?.loggedIn && cloudStatus.email && (
-                <small className="lm-me-email" title={cloudStatus.email}>
-                  {cloudStatus.email}
-                </small>
-              )}
-              {departments.value ? (
-                mine.length ? (
-                  <span className="lm-me-depts" aria-label={en ? 'Departments' : '所在部门'}>
-                    {mine.map((item) => (
-                      <span key={item.key} className="lm-me-dept" title={item.name}>
-                        <Avatar value={item.avatar} seed={item.key} size={16} />
-                        <span>{item.name}</span>
-                      </span>
-                    ))}
-                  </span>
-                ) : (
-                  <small>{en ? 'No department' : '没有加入部门'}</small>
-                )
-              ) : (
-                <small>{en ? 'Loading departments…' : '正在读取部门…'}</small>
-              )}
-            </span>
-          </div>
-          {(error || restartError) && <p className="lm-me-error">{error || restartError}</p>}
-          {restarting && (
-            <p className="lm-me-error" style={{ color: 'var(--text-2)' }}>
-              {restartMessage || t('restartWaiting')}
-            </p>
-          )}
-          <div className="lm-me-actions">
-            <button
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                setOpen(false)
-                gate('config', en ? 'Change avatar' : '换头像', () => setPicking(true))
-              }}
-            >
-              <Glyph name="sparkle" size={15} />
-              {t('startChooseAvatar')}
-            </button>
-            <button
-              role="menuitem"
-              disabled={busy}
-              onClick={() => {
-                if (!editable) {
-                  setOpen(false)
-                  askAccess('config', en ? 'Change avatar' : '换头像')
-                  return
-                }
-                shuffle()
-              }}
-            >
-              <Glyph name="refresh" size={15} />
-              {busy ? (en ? 'Shuffling…' : '正在换…') : t('startRandomAvatar')}
-            </button>
-            <a role="menuitem" {...boardLink('#/settings/general', () => setOpen(false))}>
-              <Glyph name="settings" size={15} />
-              {t('settingsTitle')}
-            </a>
-            <a role="menuitem" {...boardLink('#/lan', () => setOpen(false))}>
-              <Glyph name="lan" size={15} />
-              {t('startLanDept')}
-              {lan.pending > 0 && <em>{lan.pending}</em>}
-            </a>
-            <a role="menuitem" {...boardLink('#/settings/account', () => setOpen(false))}>
-              <Glyph name="cloud" size={15} />
-              {t('paneAccount')}
-            </a>
-            <a role="menuitem" {...boardLink('#/settings', () => setOpen(false))}>
-              <Glyph name="settings" size={15} />
-              {t('settings')}
-            </a>
-            <button
-              role="menuitem"
-              disabled={restarting}
-              onClick={() => {
-                setOpen(false)
-                gate('config', t('restartServiceBtn'), () => setConfirmRestart(true))
-              }}
-            >
-              <Glyph name="refresh" size={15} />
-              {restarting ? t('restartInProgress') : t('restartServiceBtn')}
-            </button>
-            {!editable ? (
-              <button
-                role="menuitem"
-                onClick={() => {
-                  setOpen(false)
-                  askAccess('config', en ? 'Edit profile & settings' : '修改头像和配置')
-                }}
-              >
-                <Glyph name="key" size={15} />
-                {t('startGetAccess')}
-              </button>
-            ) : (
-              hasKeptToken() && (
-                <button
-                  role="menuitem"
-                  onClick={() => {
-                    setOpen(false)
-                    forgetKeptToken()
-                  }}
-                >
-                  <Glyph name="key" size={15} />
-                  {t('startForgetToken')}
-                </button>
-              )
-            )}
-          </div>
-        </div>
-      )}
-    </div>
-  )
-}
+/* Local account popover menu is shared via AccountMenu.tsx so StartPage, desktop topbar, and mobile stay consistent. */
 
 export function StartPage({
   theme,
@@ -1115,7 +881,7 @@ export function StartPage({
             <i aria-hidden="true" />
             {offline ? t('startDisconnected') : live ? t('startRunning') : t('connecting')}
           </span>
-          <Me />
+          <AccountMenu size={28} linkProps={boardLink} />
         </span>
       </header>
 

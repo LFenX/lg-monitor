@@ -233,19 +233,6 @@ a {
   overscroll-behavior: contain;
   padding: 2px 10px 12px;
 }
-.lm-side-scroll::-webkit-scrollbar {
-  width: 5px;
-}
-.lm-side-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.lm-side-scroll::-webkit-scrollbar-thumb {
-  background: transparent;
-  border-radius: 999px;
-}
-.lm-side-scroll:hover::-webkit-scrollbar-thumb {
-  background: var(--line-2);
-}
 .lm-side-bottom {
   flex: none;
   display: flex;
@@ -3619,60 +3606,7 @@ select.lm-input {
   font-weight: 600;
 }
 
-/* Refined thin scrollbars across scrollable lgmon & Bohemia surfaces */
-.ai-scroll,
-.ai-ws-list,
-.lm-side-scroll,
-.ai-ca-console,
-.ai-ask-cmd,
-.ai-w-list,
-.ai-code-pre,
-.table-wrap {
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--line-2) 78%, transparent) transparent;
-}
-.ai-scroll::-webkit-scrollbar,
-.ai-ws-list::-webkit-scrollbar,
-.lm-side-scroll::-webkit-scrollbar,
-.ai-ca-console::-webkit-scrollbar,
-.ai-ask-cmd::-webkit-scrollbar,
-.ai-w-list::-webkit-scrollbar,
-.ai-code-pre::-webkit-scrollbar,
-.table-wrap::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-.ai-scroll::-webkit-scrollbar-track,
-.ai-ws-list::-webkit-scrollbar-track,
-.lm-side-scroll::-webkit-scrollbar-track,
-.ai-ca-console::-webkit-scrollbar-track,
-.ai-ask-cmd::-webkit-scrollbar-track,
-.ai-w-list::-webkit-scrollbar-track,
-.ai-code-pre::-webkit-scrollbar-track,
-.table-wrap::-webkit-scrollbar-track {
-  background: transparent;
-}
-.ai-scroll::-webkit-scrollbar-thumb,
-.ai-ws-list::-webkit-scrollbar-thumb,
-.lm-side-scroll::-webkit-scrollbar-thumb,
-.ai-ca-console::-webkit-scrollbar-thumb,
-.ai-ask-cmd::-webkit-scrollbar-thumb,
-.ai-w-list::-webkit-scrollbar-thumb,
-.ai-code-pre::-webkit-scrollbar-thumb,
-.table-wrap::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--line-2) 75%, transparent);
-  border-radius: 999px;
-}
-.ai-scroll::-webkit-scrollbar-thumb:hover,
-.ai-ws-list::-webkit-scrollbar-thumb:hover,
-.lm-side-scroll::-webkit-scrollbar-thumb:hover,
-.ai-ca-console::-webkit-scrollbar-thumb:hover,
-.ai-ask-cmd::-webkit-scrollbar-thumb:hover,
-.ai-w-list::-webkit-scrollbar-thumb:hover,
-.ai-code-pre::-webkit-scrollbar-thumb:hover,
-.table-wrap::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--muted) 65%, transparent);
-}
+/* Scrollbars are styled globally in controls.css (hover-only, arrow-free; never set scrollbar-width: thin on Chromium). */
 
 /* Consistent crisp keyboard focus ring without noisy mouse-click outlines */
 button:focus-visible,

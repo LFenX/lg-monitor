@@ -499,6 +499,7 @@ export const zh = {
   growthFeatAlerts: '告警规则',
   growthFeatFeishu: '飞书通知',
   growthFeatBohemia: '波西米亚助手',
+  growthFeatCloudSync: '云同步 / 多端联动',
   growthFeatLanShare: '内网配对共享',
   growthFeatLanWeb: '内网只读网页',
   growthFeatDepts: '部门协作',

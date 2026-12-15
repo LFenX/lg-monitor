@@ -20,6 +20,7 @@ import { useAssistantPageActivity } from './assistant-signals'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
+import { AccountMenu } from './AccountMenu'
 import { AgentStack, Signal, agentName, groupAgents, useAgents } from './agents'
 import { Avatar } from './avatar'
 import { BackBar } from './back'
@@ -1035,6 +1036,7 @@ function Shell({
         visitorsNode={<HostVisitorsPill compact />}
         updateNode={!launcher ? <WebUpdatePill compact /> : undefined}
         accountNode={<CloudAccountPill />}
+        profileNode={<AccountMenu size={26} />}
         customChrome={customChrome}
         maximized={hostMaximized}
         onDragStart={startHostDrag}
@@ -1229,7 +1231,10 @@ function Shell({
                   <div className="lm-side-dock">
                     {!isAndroidApp() && <SideAgents />}
                     {!isAndroidApp() && <HostVisitorsPill />}
-                    <CloudAccountPill />
+                    <div className="lm-side-account-row">
+                      <CloudAccountPill />
+                      <AccountMenu size={28} onNavigate={() => setDrawer(false)} />
+                    </div>
                     {!launcher && !isAndroidApp() && <WebUpdatePill />}
                   </div>
                 )}

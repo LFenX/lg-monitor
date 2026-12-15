@@ -687,6 +687,7 @@ export type AssetCounts = {
   installer: number
   linux?: number
   linuxScript?: number
+  android?: number
   legacyInstaller: number
   checksums: number
   metadata: number

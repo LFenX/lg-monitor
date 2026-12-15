@@ -261,6 +261,28 @@ func TestLatestDownloadRoutesWindowsAndLinuxChannels(t *testing.T) {
 			ua:     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
 			want:   githubRepoPage + "/releases/download/v0.18.0/lgmon-linux-amd64.tar.gz",
 		},
+		{
+			name:   "android explicit os param",
+			target: "/api/v1/download/latest?os=android",
+			ua:     "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+			want:   githubRepoPage + "/releases/download/v0.18.0/lgmon-android-0.18.0.apk",
+		},
+		{
+			name:   "android detected from user agent",
+			target: "/api/v1/download/latest",
+			ua:     "Mozilla/5.0 (Linux; Android 16; Pixel 9) AppleWebKit/537.36",
+			want:   githubRepoPage + "/releases/download/v0.18.0/lgmon-android-0.18.0.apk",
+		},
+	}
+
+	var counts AssetCounts
+	counts.add("lgmon-setup-0.42.3.exe", 3)
+	counts.add("lgmon-linux-amd64.tar.gz", 2)
+	counts.add("install.sh", 4)
+	counts.add("lgmon-android-0.42.3.apk", 5)
+	counts.add("SHA256SUMS", 6)
+	if counts.Installer != 3 || counts.Linux != 2 || counts.LinuxScript != 4 || counts.Android != 5 || counts.Checksums != 6 || counts.Other != 0 {
+		t.Fatalf("unexpected asset counts: %+v", counts)
 	}
 
 	for _, tc := range cases {

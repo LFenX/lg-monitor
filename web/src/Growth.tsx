@@ -56,14 +56,16 @@ type AdminDevice = {
 }
 
 type TelemetryDevice = {
-  deviceId: string
+  deviceId?: string
+  id?: string
   keyId?: string
   label?: string
   version?: string
   os?: string
   firstSeen?: number
   lastSeen?: number
-  usage?: UsageSnapshot
+  usage?: UsageSnapshot | string | null
+  usage_json?: UsageSnapshot | string | null
 }
 
 type AnalyticsReply = {
@@ -88,6 +90,7 @@ const featureDefs: ReadonlyArray<{ id: string; labelKey: MessageKey }> = [
   { id: 'alerts', labelKey: 'growthFeatAlerts' },
   { id: 'feishu', labelKey: 'growthFeatFeishu' },
   { id: 'bohemia', labelKey: 'growthFeatBohemia' },
+  { id: 'cloud_sync', labelKey: 'growthFeatCloudSync' },
   { id: 'lan_share', labelKey: 'growthFeatLanShare' },
   { id: 'lan_web', labelKey: 'growthFeatLanWeb' },
   { id: 'departments', labelKey: 'growthFeatDepts' },
@@ -104,11 +107,70 @@ function fmtNum(n: number): string {
   return n.toLocaleString()
 }
 
-type ChannelKey = 'all' | 'windows' | 'linux'
+type ChannelKey = 'all' | 'windows' | 'linux' | 'android'
+type PlatformOS = 'windows' | 'linux' | 'android'
 
-function normalizeOS(raw?: string): 'windows' | 'linux' {
+function normalizeOS(raw?: string): PlatformOS {
   const v = (raw || '').trim().toLowerCase()
-  return v === 'linux' ? 'linux' : 'windows'
+  if (!v) return 'windows'
+  if (v.includes('android')) return 'android'
+  if (
+    v.includes('linux') ||
+    v.includes('ubuntu') ||
+    v.includes('debian') ||
+    v.includes('centos') ||
+    v.includes('fedora') ||
+    v.includes('alpine') ||
+    v.includes('arch')
+  ) {
+    return 'linux'
+  }
+  return 'windows'
+}
+
+function normalizeUsage(raw: unknown): UsageSnapshot | undefined {
+  let obj: unknown = raw
+  if (typeof obj === 'string') {
+    const trimmed = obj.trim()
+    if (!trimmed) return undefined
+    try {
+      obj = JSON.parse(trimmed)
+    } catch {
+      return undefined
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined
+  const rec = obj as Record<string, unknown>
+  const num = (a: unknown, b: unknown): number => {
+    const n = typeof a === 'number' ? a : typeof b === 'number' ? b : Number(a ?? b ?? 0)
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+  }
+  const boardsCount = num(rec.boardsCount, rec.boards_count)
+  const monitorsCount = num(rec.monitorsCount, rec.monitors_count)
+  const rawFeatures = Array.isArray(rec.features)
+    ? rec.features.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+    : []
+  const hasFirstMonitor = Boolean(rec.hasFirstMonitor ?? rec.has_first_monitor) || monitorsCount > 0
+  const hasFirstBoard =
+    Boolean(rec.hasFirstBoard ?? rec.has_first_board) || boardsCount > 0 || hasFirstMonitor
+  return {
+    boardsCount: boardsCount === 0 && hasFirstBoard ? 1 : boardsCount,
+    monitorsCount,
+    hasFirstBoard,
+    hasFirstMonitor,
+    features: [...new Set(rawFeatures)],
+  }
+}
+
+function pickRicherUsage(primary?: UsageSnapshot, fallback?: UsageSnapshot): UsageSnapshot | undefined {
+  if (!primary) return fallback
+  if (!fallback) return primary
+  const score = (u: UsageSnapshot) =>
+    (u.hasFirstBoard ? 10 : 0) +
+    (u.hasFirstMonitor ? 10 : 0) +
+    u.monitorsCount +
+    (u.features?.length || 0) * 2
+  return score(fallback) > score(primary) ? fallback : primary
 }
 
 type EnrichedDevice = {
@@ -117,7 +179,7 @@ type EnrichedDevice = {
   keyLabel: string
   name: string
   version?: string
-  os: 'windows' | 'linux'
+  os: PlatformOS
   firstSeen: number
   lastSeen: number
   isAdmin: boolean
@@ -193,7 +255,18 @@ export function GrowthPage() {
           post<AnalyticsReply>('analytics').catch(() => ({ telemetryReady: false, devices: [] })),
           post<Acquisition>('growth').catch(() => null),
         ])
-        setAcquisition(acquisitionRes?.days === 30 && Array.isArray(acquisitionRes.downloads) && Array.isArray(acquisitionRes.gates) ? acquisitionRes : null)
+        if (
+          acquisitionRes &&
+          (Array.isArray(acquisitionRes.downloads) || Array.isArray(acquisitionRes.gates))
+        ) {
+          setAcquisition({
+            days: typeof acquisitionRes.days === 'number' && acquisitionRes.days > 0 ? acquisitionRes.days : 30,
+            downloads: Array.isArray(acquisitionRes.downloads) ? acquisitionRes.downloads : [],
+            gates: Array.isArray(acquisitionRes.gates) ? acquisitionRes.gates : [],
+          })
+        } else {
+          setAcquisition(null)
+        }
         setKeys(Array.isArray(keysRes?.keys) ? keysRes.keys : [])
         setAdmins(Array.isArray(adminsRes?.devices) ? adminsRes.devices : [])
         setAnalytics(analyticsRes || null)
@@ -247,47 +320,75 @@ export function GrowthPage() {
   // Merge telemetry usage onto devices by deviceId (also attach localUsage to this admin machine).
   const allDevices = useMemo<EnrichedDevice[]>(() => {
     const usageByDevice = new Map<string, UsageSnapshot>()
-    const osByDevice = new Map<string, string>()
+    const telemetryMeta = new Map<string, TelemetryDevice>()
     for (const row of analytics?.devices || []) {
-      if (row.deviceId && row.usage) {
-        usageByDevice.set(row.deviceId, row.usage)
-      }
-      if (row.deviceId && row.os) {
-        osByDevice.set(row.deviceId, row.os)
+      const id = (row.deviceId || row.id || '').trim()
+      if (!id) continue
+      telemetryMeta.set(id, row)
+      const parsed = normalizeUsage(row.usage ?? row.usage_json)
+      if (parsed) {
+        usageByDevice.set(id, pickRicherUsage(usageByDevice.get(id), parsed)!)
       }
     }
-    if (license?.device && analytics?.localUsage && !usageByDevice.has(license.device)) {
-      usageByDevice.set(license.device, analytics.localUsage)
+    const localUsage = normalizeUsage(analytics?.localUsage)
+    if (license?.device && localUsage) {
+      usageByDevice.set(license.device, pickRicherUsage(usageByDevice.get(license.device), localUsage)!)
     }
     const list: EnrichedDevice[] = []
+    const seenIds = new Set<string>()
     for (const key of keys) {
       for (const dev of key.devices || []) {
+        seenIds.add(dev.id)
+        const meta = telemetryMeta.get(dev.id)
+        const devUsage = pickRicherUsage(normalizeUsage(dev.usage), usageByDevice.get(dev.id))
         list.push({
           id: dev.id,
           keyId: key.id,
           keyLabel: key.label,
           name: dev.name,
-          version: dev.version,
-          os: normalizeOS(dev.os || osByDevice.get(dev.id)),
-          firstSeen: dev.firstSeen,
-          lastSeen: dev.lastSeen,
+          version: dev.version || meta?.version,
+          os: normalizeOS(dev.os || meta?.os),
+          firstSeen: dev.firstSeen || meta?.firstSeen || 0,
+          lastSeen: Math.max(dev.lastSeen || 0, meta?.lastSeen || 0),
           isAdmin: false,
-          usage: dev.usage || usageByDevice.get(dev.id),
+          usage: devUsage,
         })
       }
     }
     for (const adm of admins) {
+      seenIds.add(adm.id)
+      const meta = telemetryMeta.get(adm.id)
+      const admUsage = pickRicherUsage(normalizeUsage(adm.usage), usageByDevice.get(adm.id))
       list.push({
         id: adm.id,
         keyId: '__admin__',
         keyLabel: lang === 'en' ? 'Admin Devices' : '管理员设备',
         name: adm.name,
-        version: adm.version,
-        os: normalizeOS(adm.os || osByDevice.get(adm.id)),
-        firstSeen: adm.createdAt,
-        lastSeen: adm.lastSeen || adm.createdAt,
+        version: adm.version || meta?.version,
+        os: normalizeOS(adm.os || meta?.os),
+        firstSeen: adm.createdAt || meta?.firstSeen || 0,
+        lastSeen: Math.max(adm.lastSeen || 0, meta?.lastSeen || 0, adm.createdAt || 0),
         isAdmin: true,
-        usage: adm.usage || usageByDevice.get(adm.id),
+        usage: admUsage,
+      })
+    }
+    // Preserve devices returned only by /v1/admin/analytics (e.g. from archived keys) so funnel counts never drop.
+    for (const [id, meta] of telemetryMeta) {
+      if (seenIds.has(id)) continue
+      const isAdm = meta.keyId === 'admin' || meta.keyId === '__admin__'
+      list.push({
+        id,
+        keyId: isAdm ? '__admin__' : meta.keyId || '__unknown__',
+        keyLabel:
+          meta.label ||
+          (isAdm ? (lang === 'en' ? 'Admin Devices' : '管理员设备') : lang === 'en' ? 'Other' : '其他'),
+        name: meta.label || id,
+        version: meta.version,
+        os: normalizeOS(meta.os),
+        firstSeen: meta.firstSeen || 0,
+        lastSeen: meta.lastSeen || meta.firstSeen || 0,
+        isAdmin: isAdm,
+        usage: usageByDevice.get(id),
       })
     }
     return list
@@ -298,9 +399,15 @@ export function GrowthPage() {
     const unique = new Map<string, EnrichedDevice>()
     for (const dev of allDevices) {
       if (selectedKey !== 'all' && dev.keyId !== selectedKey) continue
-      if (selectedKey === 'all' && !includeAdmins && adminIds.has(dev.id)) continue
+      if (selectedKey === 'all' && !includeAdmins && (dev.isAdmin || adminIds.has(dev.id))) continue
       const previous = unique.get(dev.id)
-      if (!previous || previous.lastSeen < dev.lastSeen) unique.set(dev.id, dev)
+      if (!previous) {
+        unique.set(dev.id, dev)
+      } else {
+        const mergedUsage = pickRicherUsage(previous.usage, dev.usage)
+        const newer = previous.lastSeen < dev.lastSeen ? dev : previous
+        unique.set(dev.id, { ...newer, usage: mergedUsage })
+      }
     }
     return [...unique.values()]
   }, [allDevices, admins, selectedKey, includeAdmins])
@@ -308,11 +415,13 @@ export function GrowthPage() {
   const channelCounts = useMemo(() => {
     let windows = 0
     let linux = 0
+    let android = 0
     for (const dev of keyScopedDevices) {
-      if (dev.os === 'linux') linux++
+      if (dev.os === 'android') android++
+      else if (dev.os === 'linux') linux++
       else windows++
     }
-    return { all: keyScopedDevices.length, windows, linux }
+    return { all: keyScopedDevices.length, windows, linux, android }
   }, [keyScopedDevices])
 
   const filteredDevices = useMemo(() => {
@@ -327,8 +436,12 @@ export function GrowthPage() {
     const activated = filteredDevices.length
     const active = filteredDevices.filter((d) => !cutoff || d.lastSeen >= cutoff).length
     const reporting = filteredDevices.filter((d) => !!d.usage)
-    const firstBoard = reporting.filter((d) => d.usage?.hasFirstBoard).length
-    const firstService = reporting.filter((d) => d.usage?.hasFirstMonitor).length
+    const firstBoard = reporting.filter(
+      (d) => d.usage?.hasFirstBoard || (d.usage?.boardsCount || 0) > 0 || d.usage?.hasFirstMonitor,
+    ).length
+    const firstService = reporting.filter(
+      (d) => d.usage?.hasFirstMonitor || (d.usage?.monitorsCount || 0) > 0,
+    ).length
     const anyFeature = reporting.filter((d) => (d.usage?.features?.length || 0) > 0).length
     const featureCounts = new Map<string, number>()
     for (const def of featureDefs) featureCounts.set(def.id, 0)
@@ -350,10 +463,14 @@ export function GrowthPage() {
 
   const keyCohorts = useMemo(() => {
     return keys.map((key) => {
-      const devs = allDevices.filter((d) => d.keyId === key.id)
+      const devs = allDevices.filter(
+        (d) => d.keyId === key.id && (selectedChannel === 'all' || d.os === selectedChannel),
+      )
       const active = devs.filter((d) => !cutoff || d.lastSeen >= cutoff).length
       const reported = devs.filter((d) => !!d.usage)
-      const firstBoard = reported.filter((d) => d.usage?.hasFirstBoard).length
+      const firstBoard = reported.filter(
+        (d) => d.usage?.hasFirstBoard || (d.usage?.boardsCount || 0) > 0 || d.usage?.hasFirstMonitor,
+      ).length
       const avgMonitors =
         reported.length > 0
           ? reported.reduce((sum, d) => sum + (d.usage?.monitorsCount || 0), 0) / reported.length
@@ -361,7 +478,7 @@ export function GrowthPage() {
       const lastSeen = devs.reduce((max, d) => Math.max(max, d.lastSeen || 0), 0)
       return { key, devs, active, reported: reported.length, firstBoard, avgMonitors, lastSeen }
     })
-  }, [keys, allDevices, cutoff])
+  }, [keys, allDevices, selectedChannel, cutoff])
 
   if (guest) {
     return (
@@ -410,10 +527,17 @@ export function GrowthPage() {
   const releases = ghStats?.releases || []
   const assets = ghStats?.assets
   const windowsDownloads = assets ? assets.installer + assets.legacyInstaller : null
-  const linuxDownloads = assets ? (assets.linux || 0) : null
+  const linuxDownloads = assets ? assets.linux || 0 : null
+  const androidDownloads = assets ? assets.android || 0 : null
   const totalInstallerDownloads =
-    windowsDownloads !== null && linuxDownloads !== null ? windowsDownloads + linuxDownloads : null
+    windowsDownloads !== null && linuxDownloads !== null && androidDownloads !== null
+      ? windowsDownloads + linuxDownloads + androidDownloads
+      : null
   const pending = acquisition?.gates.reduce((sum, row) => sum + row.pending, 0)
+  const missingTelemetryCount = Math.max(0, metrics.activated - metrics.reportingCount)
+  const channelAdminCount = allDevices.filter(
+    (d) => d.isAdmin && (selectedChannel === 'all' || d.os === selectedChannel),
+  ).length
 
   return (
     <div className="lm-page lm-growth">
@@ -530,6 +654,7 @@ export function GrowthPage() {
                   ['all', lang === 'en' ? 'All Channels' : '全部渠道', channelCounts.all],
                   ['windows', 'Windows', channelCounts.windows],
                   ['linux', 'Linux', channelCounts.linux],
+                  ['android', 'Android', channelCounts.android],
                 ] as const).map(([id, label, count]) => (
                   <button
                     key={id}
@@ -552,9 +677,9 @@ export function GrowthPage() {
                   onClick={() => setSelectedKey('all')}
                 >
                   <span>{t('growthAllKeys')}</span>
-                  <small>{new Set(allDevices.filter(d => includeAdmins || !admins.some(a => a.id === d.id)).map(d => d.id)).size}</small>
+                  <small>{filteredDevices.length}</small>
                 </button>
-                {keys.map((key) => (
+                {keyCohorts.map(({ key, devs }) => (
                   <button
                     key={key.id}
                     type="button"
@@ -565,7 +690,7 @@ export function GrowthPage() {
                   >
                     <i className="lm-growth-dot" aria-hidden="true" />
                     <span>{key.label}</span>
-                    <small>{key.devices?.length || 0}</small>
+                    <small>{devs.length}</small>
                   </button>
                 ))}
                 {admins.length > 0 && (
@@ -576,7 +701,7 @@ export function GrowthPage() {
                     onClick={() => setSelectedKey('__admin__')}
                   >
                     <span>{lang === 'en' ? 'Admin Devices' : '管理员设备'}</span>
-                    <small>{admins.length}</small>
+                    <small>{channelAdminCount}</small>
                   </button>
                 )}
               </div>
@@ -626,13 +751,17 @@ export function GrowthPage() {
                     ? linuxDownloads === null
                       ? '—'
                       : fmtNum(linuxDownloads)
-                    : totalInstallerDownloads === null
-                      ? '—'
-                      : fmtNum(totalInstallerDownloads)}
+                    : selectedChannel === 'android'
+                      ? androidDownloads === null
+                        ? '—'
+                        : fmtNum(androidDownloads)
+                      : totalInstallerDownloads === null
+                        ? '—'
+                        : fmtNum(totalInstallerDownloads)}
               </strong>
               <small className="lm-growth-kpi-sub">
                 {assets
-                  ? `Windows ${fmtNum(assets.installer + assets.legacyInstaller)} · Linux ${fmtNum(assets.linux || 0)}`
+                  ? `Windows ${fmtNum(assets.installer + assets.legacyInstaller)} · Linux ${fmtNum(assets.linux || 0)}${(assets.android || 0) > 0 || selectedChannel === 'android' ? ` · Android ${fmtNum(assets.android || 0)}` : ''}`
                   : lang === 'en'
                     ? 'GitHub · all releases'
                     : 'GitHub · 所有版本累计'}
@@ -678,7 +807,44 @@ export function GrowthPage() {
                   <h2 className="lm-h2">{t('growthFunnelTitle')}</h2>
                   <p className="lm-muted lm-small">{t('growthFunnelLead')}</p>
                 </div>
+                {metrics.activated > 0 && (
+                  <span
+                    className={'lm-growth-cov' + (missingTelemetryCount > 0 ? ' is-partial' : '')}
+                    title={
+                      lang === 'en'
+                        ? `${metrics.reportingCount} of ${metrics.activated} activated devices reported milestone telemetry`
+                        : `已激活 ${metrics.activated} 台设备中，有 ${metrics.reportingCount} 台上报了匿名里程碑遥测`
+                    }
+                  >
+                    {lang === 'en'
+                      ? `Telemetry ${metrics.reportingCount}/${metrics.activated}`
+                      : `已上报遥测 ${metrics.reportingCount}/${metrics.activated} 台`}
+                  </span>
+                )}
               </header>
+              {metrics.activated === 0 && admins.length > 0 && !includeAdmins && selectedKey === 'all' && (
+                <div className="lm-growth-hint-bar">
+                  <span>
+                    {lang === 'en'
+                      ? 'Admin devices are currently hidden from this funnel.'
+                      : '当前默认排除了管理员设备，开启后可查看自有设备的完整漏斗数据。'}
+                  </span>
+                  <button
+                    type="button"
+                    className="lm-btn small"
+                    onClick={() => setIncludeAdmins(true)}
+                  >
+                    {t('growthIncludeAdmins')}
+                  </button>
+                </div>
+              )}
+              {missingTelemetryCount > 0 && (
+                <p className="lm-growth-cov-note">
+                  {lang === 'en'
+                    ? `${missingTelemetryCount} device(s) have not reported usage yet (offline, older build, or pending heartbeat). Board/monitor/feature counts reflect the ${metrics.reportingCount} reporting device(s).`
+                    : `另有 ${missingTelemetryCount} 台已激活设备暂未上报遥测（可能离线、运行旧版本或尚未完成心跳）；面板、服务与功能统计基于已上报的 ${metrics.reportingCount} 台设备。`}
+                </p>
+              )}
               <AcquisitionDetails stats={ghStats} data={acquisition} lang={lang} />
               <ol className="lm-funnel">
                 {funnelSteps.map((step, idx) => {
@@ -694,7 +860,10 @@ export function GrowthPage() {
                           <b>{fmtNum(step.count)}</b>
                           {idx > 0 && (
                             <small>
-                              {lang === 'en' ? 'of activated devices' : '占已激活设备'} {pct(step.count, metrics.activated)}
+                              {lang === 'en' ? 'of activated' : '占已激活'} {pct(step.count, metrics.activated)}
+                              {metrics.reportingCount > 0 && metrics.reportingCount < metrics.activated
+                                ? ` · ${lang === 'en' ? 'of reported' : '占已上报'} ${pct(step.count, metrics.reportingCount)}`
+                                : ''}
                             </small>
                           )}
 
@@ -722,7 +891,7 @@ export function GrowthPage() {
               <ul className="lm-feat-bars">
                 {featureDefs.map((def) => {
                   const count = metrics.featureCounts.get(def.id) || 0
-                  const base = Math.max(metrics.activated, 1)
+                  const base = Math.max(metrics.reportingCount || metrics.activated, 1)
                   const widthPct = Math.min(100, (count / base) * 100)
                   return (
                     <li key={def.id} className="lm-feat-row">
@@ -730,7 +899,7 @@ export function GrowthPage() {
                         <span>{t(def.labelKey)}</span>
                         <span className="lm-feat-val">
                           <b>{count}</b>
-                          <small>{pct(count, metrics.activated)}</small>
+                          <small>{pct(count, metrics.reportingCount || metrics.activated)}</small>
                         </span>
                       </div>
                       <div className="lm-feat-track">
@@ -817,8 +986,8 @@ export function GrowthPage() {
                   <thead>
                     <tr>
                       {(lang === 'en'
-                        ? ['Version', 'Windows', 'Linux', 'Linux script', 'Legacy Win', 'Checksums', 'Metadata', 'Other', 'Total']
-                        : ['版本', 'Windows 安装包', 'Linux 安装包', 'Linux 脚本', '旧版安装包', '校验文件', '安装信息', '其他', '合计']
+                        ? ['Version', 'Windows', 'Linux', 'Linux script', 'Android', 'Legacy Win', 'Checksums', 'Metadata', 'Other', 'Total']
+                        : ['版本', 'Windows 安装包', 'Linux 安装包', 'Linux 脚本', 'Android APK', '旧版安装包', '校验文件', '安装信息', '其他', '合计']
                       ).map((label) => (
                         <th key={label}>{label}</th>
                       ))}
@@ -834,6 +1003,7 @@ export function GrowthPage() {
                           rel.assets?.installer,
                           rel.assets?.linux,
                           rel.assets?.linuxScript,
+                          rel.assets?.android,
                           rel.assets?.legacyInstaller,
                           rel.assets?.checksums,
                           rel.assets?.metadata,

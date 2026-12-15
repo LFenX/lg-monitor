@@ -275,6 +275,7 @@ type AssetCounts struct {
 	Installer       int `json:"installer"`
 	Linux           int `json:"linux"`
 	LinuxScript     int `json:"linuxScript"`
+	Android         int `json:"android"`
 	LegacyInstaller int `json:"legacyInstaller"`
 	Checksums       int `json:"checksums"`
 	Metadata        int `json:"metadata"`
@@ -290,6 +291,8 @@ func (a *AssetCounts) add(name string, count int) {
 		a.Linux += count
 	case name == "install.sh":
 		a.LinuxScript += count
+	case strings.HasPrefix(name, "lgmon-android-") && strings.HasSuffix(name, ".apk"):
+		a.Android += count
 	case strings.HasPrefix(name, "lgmon-") && strings.HasSuffix(name, "-windows-amd64-setup.exe"):
 		a.LegacyInstaller += count
 	case name == "sha256sums":

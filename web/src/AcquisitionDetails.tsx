@@ -20,8 +20,10 @@ export function AcquisitionDetails({ stats, data, lang }: { stats: GitHubStats |
     'windows-update': en ? 'Windows update' : 'Windows 更新',
     'linux-update': en ? 'Linux CLI update' : 'Linux CLI 更新',
     'linux-install': en ? 'Linux install script' : 'Linux 一键安装',
+    'android-update': en ? 'Android APK update' : 'Android 应用内更新',
     windows: 'Windows',
     linux: 'Linux',
+    android: 'Android',
     unknown: en ? 'Unattributed' : '来源未知',
   }
   const names = new Intl.DisplayNames([en ? 'en' : 'zh-CN'], { type: 'region' })
@@ -30,12 +32,13 @@ export function AcquisitionDetails({ stats, data, lang }: { stats: GitHubStats |
   const unavailable = en ? 'Data unavailable' : '数据暂不可用'
   const headings = (labels: string[]) => <thead><tr>{labels.map(label => <th key={label}>{label}</th>)}</tr></thead>
   const files = en
-    ? ['Windows installer', 'Linux package', 'Linux script', 'Legacy Windows', 'Checksums', 'Installer metadata', 'Other']
-    : ['Windows 主安装包', 'Linux 安装包', 'Linux 安装脚本', '旧版 Windows 包', '校验文件', '安装信息', '其他附件']
+    ? ['Windows installer', 'Linux package', 'Linux script', 'Android APK', 'Legacy Windows', 'Checksums', 'Installer metadata', 'Other']
+    : ['Windows 主安装包', 'Linux 安装包', 'Linux 安装脚本', 'Android 安装包', '旧版 Windows 包', '校验文件', '安装信息', '其他附件']
   const values = counts && [
     counts.installer,
     counts.linux || 0,
     counts.linuxScript || 0,
+    counts.android || 0,
     counts.legacyInstaller,
     counts.checksums,
     counts.metadata,

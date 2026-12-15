@@ -229,13 +229,19 @@ func licenseFault(err error) error {
 // reported alongside license heartbeats for the author's admin growth funnel dashboard.
 func (b *APIBackend) UsageSnapshot() license.UsageSnapshot {
 	cfg := b.options.Config.Snapshot()
-	snap := license.UsageSnapshot{
-		BoardsCount:     len(cfg.Boards),
-		MonitorsCount:   len(cfg.Targets),
-		HasFirstBoard:   len(cfg.Boards) > 0,
-		HasFirstMonitor: len(cfg.Targets) > 0,
+	boardsCount := len(cfg.Boards)
+	monitorsCount := len(cfg.Targets)
+	// Monitors placed on the implicit default board before an explicit boards.yaml entry still count as having a board.
+	if boardsCount == 0 && monitorsCount > 0 {
+		boardsCount = 1
 	}
-	features := make([]string, 0, 10)
+	snap := license.UsageSnapshot{
+		BoardsCount:     boardsCount,
+		MonitorsCount:   monitorsCount,
+		HasFirstBoard:   boardsCount > 0,
+		HasFirstMonitor: monitorsCount > 0,
+	}
+	features := make([]string, 0, 11)
 	add := func(name string) {
 		if !slices.Contains(features, name) {
 			features = append(features, name)
@@ -252,7 +258,7 @@ func (b *APIBackend) UsageSnapshot() license.UsageSnapshot {
 			add("batch_jobs")
 		}
 	}
-	if len(cfg.Rules) > 0 {
+	if len(cfg.Rules) > 0 || len(cfg.Notifiers) > 0 {
 		add("alerts")
 	}
 	if len(cfg.FeishuApps) > 0 || slices.ContainsFunc(cfg.Notifiers, func(n config.Notifier) bool {
@@ -266,8 +272,15 @@ func (b *APIBackend) UsageSnapshot() license.UsageSnapshot {
 	if seenAgent {
 		add("agent_mcp")
 	}
-	if cfg.Settings.Assistant.Connected {
+	assistantCfg := cfg.Settings.Assistant
+	b.codexProbe.mu.Lock()
+	codexReady := !b.codexProbe.at.IsZero() && b.codexProbe.result.Installed && b.codexProbe.result.LoggedIn
+	b.codexProbe.mu.Unlock()
+	if assistantCfg.Connected || assistantCfg.CodexPath != "" || assistantCfg.CodexHome != "" || codexReady {
 		add("bohemia")
+	}
+	if b.options.Cloud != nil && b.options.Cloud.ActiveSession() {
+		add("cloud_sync")
 	}
 	if cfg.Settings.LAN.Visible {
 		add("lan_share")
@@ -281,4 +294,21 @@ func (b *APIBackend) UsageSnapshot() license.UsageSnapshot {
 	slices.Sort(features)
 	snap.Features = features
 	return snap
+}
+
+func (b *APIBackend) maybeNotifyTelemetry(op api.Operation) {
+	if b.options.License == nil {
+		return
+	}
+	switch op {
+	case api.AddMonitor, api.EditMonitor, api.RemoveMonitor, api.PutMonitorDoc,
+		api.CreateBoard, api.UpdateBoard, api.DeleteBoard,
+		api.ConfigureAssistant, api.ConfigureLAN,
+		api.CreateDepartment, api.DeleteDepartment,
+		api.PutTargetsConfig, api.PutRulesConfig, api.PutNotifiersConfig,
+		api.PutJobMonitor, api.PutDeviceAlerts,
+		api.CloudVerifyOTP, api.CloudLoginPassword, api.CloudRegister, api.CloudLogout,
+		api.AgentPresence:
+		b.options.License.NotifyUsageChanged()
+	}
 }
