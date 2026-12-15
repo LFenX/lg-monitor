@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { API } from './api'
 import { Glyph } from './glyphs'
+import { type Translate, useI18n } from './i18n'
 import { CopyButton, Dialog, quote } from './parts'
 import { useApp } from './state'
 import type { Scope } from './types'
@@ -47,7 +48,12 @@ const scopeText: Record<string, string> = {
   config: '可以查看和修改',
   admin: '可以修改一切',
 }
-export function scopeName(scope: Scope) {
+export function scopeName(scope: Scope, t?: Translate) {
+  if (t) {
+    if (scope === 'config') return t('accessScopeConfig')
+    if (scope === 'admin') return t('accessScopeAdmin')
+    return t('accessScopeRead')
+  }
   return scopeText[scope] || '只能查看'
 }
 
@@ -57,13 +63,15 @@ export function scopeName(scope: Scope) {
  */
 export function TokenForm({
   complete,
-  submit = '使用这个令牌',
+  submit,
   remember = true,
 }: {
   complete: (token: string, scope: Scope, keep: boolean) => void
   submit?: string
   remember?: boolean
 }) {
+  const { t } = useI18n()
+  const submitLabel = submit ?? t('accessUseToken')
   const [value, setValue] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
@@ -90,7 +98,7 @@ export function TokenForm({
           })
           .catch((err: unknown) => {
             if (!controller.signal.aborted)
-              setError(err instanceof Error ? err.message : '连接失败，请检查地址和令牌')
+              setError(err instanceof Error ? err.message : t('accessConnectFailed'))
           })
           .finally(() => {
             if (!controller.signal.aborted) setBusy(false)
@@ -100,7 +108,7 @@ export function TokenForm({
       <input
         className="lm-input"
         type="password"
-        aria-label="访问令牌"
+        aria-label={t('accessTokenInputAria')}
         autoComplete="off"
         spellCheck={false}
         required
@@ -108,26 +116,22 @@ export function TokenForm({
         maxLength={512}
         value={value}
         onChange={(event) => setValue(event.target.value)}
-        placeholder="粘贴令牌"
+        placeholder={t('accessTokenPlaceholder')}
       />
       <button className="lm-btn primary" disabled={busy}>
-        {busy ? '正在核对…' : submit}
+        {busy ? t('accessTokenChecking') : submitLabel}
       </button>
       {remember && (
         <div className="lm-token-keep">
-          <div className="lm-seg" role="radiogroup" aria-label="令牌保存多久">
+          <div className="lm-seg" role="radiogroup" aria-label={t('accessTokenKeepAria')}>
             <button type="button" role="radio" aria-checked={!keep} onClick={() => setKeep(false)}>
-              只这个窗口
+              {t('accessTokenThisWindow')}
             </button>
             <button type="button" role="radio" aria-checked={keep} onClick={() => setKeep(true)}>
-              这台电脑上一直用
+              {t('accessTokenKeepHere')}
             </button>
           </div>
-          <p className="lm-muted lm-small">
-            {keep
-              ? '保存在这台电脑的这个浏览器里，以后打开的窗口自动有这个权限；在设置里可以随时忘掉它。'
-              : '一次性：关掉这个窗口就忘掉，下次需要时再粘贴。'}
-          </p>
+          <p className="lm-muted lm-small">{keep ? t('accessTokenKeepHint') : t('accessTokenOnceHint')}</p>
         </div>
       )}
       {error && <p className="lm-error">{error}</p>}
@@ -234,15 +238,19 @@ export function AccessDialog({
 /* A one-line note on read-only pages that still explains itself and offers the way out. */
 export function ReadOnlyNote({ need = 'config', what }: { need?: Need; what: string }) {
   const { scope } = useApp()
+  const { t } = useI18n()
   if (allows(scope, need)) return null
   return (
     <div className="lm-note" data-tone="info" role="note">
       <Glyph name="lock" size={16} />
       <span>
-        这个网页现在只能查看，{what}需要{need === 'admin' ? '管理员' : '修改'}权限。
+        {t('accessReadOnlyLine', {
+          what,
+          role: need === 'admin' ? t('accessRoleAdmin') : t('accessRoleConfig'),
+        })}
       </span>
       <button className="lm-btn small" onClick={() => askAccess(need, what)}>
-        怎么获得
+        {t('accessHowToGet')}
       </button>
     </div>
   )

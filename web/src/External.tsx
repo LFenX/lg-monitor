@@ -3,6 +3,7 @@
 import type { MouseEvent } from 'react'
 import { Avatar } from './avatar'
 import { useI18n } from './i18n'
+import { localizeReason } from './monitor-text'
 import { RoleIcon } from './roles'
 import { Dot, percentText } from './status'
 import type { BoardView, Dependency, ExternalService, Monitor } from './types'
@@ -61,16 +62,22 @@ export function externalGraph(board: BoardView): { items: Monitor[]; nodes: Moni
 
 /* The line above the board when something it uses elsewhere is in trouble; the board's own state is untouched. */
 export function ExternalNote({ board }: { board: BoardView }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const external = board.external || []
   const down = external.filter((service) => service.state === 'down')
   if (!down.length) return null
-  const names = down.slice(0, 3).map((service) => service.name + '（' + service.deviceName + '）')
+  const names = down
+    .slice(0, 3)
+    .map((service) =>
+      lang === 'en' ? `${service.name} (${service.deviceName})` : `${service.name}（${service.deviceName}）`,
+    )
   return (
     <p className="lm-note lm-ext-note" data-tone="down" role="status">
       {t('externalDownNote', {
         count: down.length,
-        names: names.join('、') + (down.length > 3 ? t('externalMore', { count: down.length - 3 }) : ''),
+        names:
+          names.join(lang === 'en' ? ', ' : '、') +
+          (down.length > 3 ? t('externalMore', { count: down.length - 3 }) : ''),
       })}
       <a href="#ext-deps" onClick={scrollToExternal}>
         {t('externalSee')}
@@ -109,7 +116,7 @@ export function ExternalSection({ board }: { board: BoardView }) {
 }
 
 function ExternalRow({ service, names }: { service: ExternalService; names: Map<string, string> }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const users = service.users.map((id) => names.get(id) || id)
   return (
     <li className="lm-ext-row" data-state={service.state}>
@@ -118,7 +125,11 @@ function ExternalRow({ service, names }: { service: ExternalService; names: Map<
         <span className="lm-ext-text">
           <b>{service.name}</b>
           <small>
-            {service.issue ? <span className="issue">{service.issue}</span> : t('externalUsedBy', { names: users.join('、') })}
+            {service.issue ? (
+              <span className="issue">{localizeReason(service.issue, lang, t)}</span>
+            ) : (
+              t('externalUsedBy', { names: users.join(lang === 'en' ? ', ' : '、') })
+            )}
           </small>
         </span>
         <span className="lm-ext-device" title={service.online ? t('externalOnline') : t('externalOffline')}>

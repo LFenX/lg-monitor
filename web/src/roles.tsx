@@ -2,6 +2,8 @@
 
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
+import { useI18n } from './i18n'
+import type { MessageKey, Translate } from './i18n'
 import type { Monitor, Relation, Role } from './types'
 import './roles.css'
 
@@ -25,6 +27,28 @@ export const roles: Record<Role, { name: string; glyph: GlyphName }> = {
   ai: { name: '模型服务', glyph: 'sparkle' },
   mcp: { name: 'MCP 服务', glyph: 'plug' },
   external: { name: '外部服务', glyph: 'external' },
+}
+
+const roleKey: Record<Role, MessageKey> = {
+  web: 'roleWeb',
+  api: 'roleApi',
+  app: 'roleApp',
+  database: 'roleDatabase',
+  cache: 'roleCache',
+  queue: 'roleQueue',
+  storage: 'roleStorage',
+  tunnel: 'roleTunnel',
+  gateway: 'roleGateway',
+  worker: 'roleWorker',
+  scheduler: 'roleScheduler',
+  ai: 'roleAi',
+  mcp: 'roleMcp',
+  external: 'roleExternal',
+}
+
+export function roleLabel(role: Role, t?: Translate): string {
+  const key = roleKey[role] || roleKey.app
+  return t ? t(key) : (roles[role] || roles.app).name
 }
 
 /*
@@ -57,6 +81,54 @@ export const relations: Record<
   monitors: { name: '监控', verb: '检查', head: 'circle', dash: 'dotted' },
 }
 
+const relationNameKey: Record<Relation, MessageKey> = {
+  uses: 'relUses',
+  calls: 'relCalls',
+  data: 'relData',
+  reads: 'relReads',
+  writes: 'relWrites',
+  via: 'relVia',
+  forwards: 'relForwards',
+  runs: 'relRuns',
+  sends: 'relSends',
+  consumes: 'relConsumes',
+  auth: 'relAuth',
+  syncs: 'relSyncs',
+  replicates: 'relReplicates',
+  backup: 'relBackup',
+  fallback: 'relFallback',
+  monitors: 'relMonitors',
+}
+
+const relationVerbKey: Record<Relation, MessageKey> = {
+  uses: 'relVerbUses',
+  calls: 'relVerbCalls',
+  data: 'relVerbData',
+  reads: 'relVerbReads',
+  writes: 'relVerbWrites',
+  via: 'relVerbVia',
+  forwards: 'relVerbForwards',
+  runs: 'relVerbRuns',
+  sends: 'relVerbSends',
+  consumes: 'relVerbConsumes',
+  auth: 'relVerbAuth',
+  syncs: 'relVerbSyncs',
+  replicates: 'relVerbReplicates',
+  backup: 'relVerbBackup',
+  fallback: 'relVerbFallback',
+  monitors: 'relVerbMonitors',
+}
+
+export function relationLabel(relation: Relation, t?: Translate): string {
+  const key = relationNameKey[relation] || relationNameKey.uses
+  return t ? t(key) : (relations[relation] || relations.uses).name
+}
+
+export function relationVerb(relation: Relation, t?: Translate): string {
+  const key = relationVerbKey[relation] || relationVerbKey.uses
+  return t ? t(key) : (relations[relation] || relations.uses).verb
+}
+
 /* The arrowhead's outline in a 10×10 box pointing right, its tip at (10, 5). */
 export function headPath(head: Head) {
   switch (head) {
@@ -81,13 +153,14 @@ export function roleOf(monitor: Pick<Monitor, 'role' | 'kind'>): Role {
 }
 
 export function RoleIcon({ role, size = 28, title }: { role: Role; size?: number; title?: string }) {
+  const { t } = useI18n()
   const meta = roles[role] || roles.app
   return (
     <span
       className="role-icon"
       data-role={role}
       style={{ width: size, height: size }}
-      title={title ?? meta.name}
+      title={title ?? roleLabel(role, t)}
       aria-hidden={title === '' ? true : undefined}
     >
       <Glyph name={meta.glyph} size={Math.round(size * 0.58)} />

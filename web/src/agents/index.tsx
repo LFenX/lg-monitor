@@ -5,6 +5,7 @@ import type { API } from '../api'
 import { Glyph } from '../glyphs'
 import { useApp } from '../state'
 import type { AgentSession } from '../types'
+import { useI18n } from '../i18n'
 import './agents.css'
 
 /*
@@ -176,10 +177,16 @@ export function groupAgents(list: AgentSession[]) {
 
 /* The connected agents as a row of signals, each with its logo and name. */
 export function AgentSignals({ list }: { list: AgentSession[] }) {
+  const { t } = useI18n()
   return (
-    <ul className="agent-signals" aria-label="已连接的 Agent">
+    <ul className="agent-signals" aria-label={t('agentConnectedSignalsAria')}>
       {groupAgents(list).map((group) => (
-        <li key={group.key} title={group.name + (group.version ? ' ' + group.version : '') + ' 已连接'}>
+        <li
+          key={group.key}
+          title={t('agentSignalConnectedTitle', {
+            name: group.name + (group.version ? ' ' + group.version : ''),
+          })}
+        >
           <AgentIcon kind={group.kind} size={20} />
           <span className="name">{group.name}</span>
           {group.count > 1 && <span className="count">×{group.count}</span>}

@@ -19,11 +19,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/durable"
 )
 
@@ -220,7 +220,7 @@ func NewManager(opts Options) *Manager {
 		if opts.Name != nil {
 			name = opts.Name()
 		}
-		return Device{ID: m.deviceID(), Name: name, Version: opts.Version, OS: runtime.GOOS}
+		return Device{ID: m.deviceID(), Name: name, Version: opts.Version, OS: androidrt.Platform()}
 	}
 	return m
 }

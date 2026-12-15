@@ -2,14 +2,16 @@
 
 import { useState } from 'react'
 import { useGate } from './access'
-import { ServiceCard, cardStyles, styleName } from './cards'
+import { ServiceCard, cardStyles, styleName, styleUse } from './cards'
 import type { StyleChoice } from './cards'
+import { useI18n } from './i18n'
+import type { Translate } from './i18n'
 import { Dialog } from './parts'
 import { useApp } from './state'
 import type { BoardView, CardStyle, Monitor } from './types'
 
 /* Sample data that makes each style show what it is for. */
-function sampleMonitor(now: number): { item: Monitor; below: Monitor[] } {
+function sampleMonitor(now: number, t: Translate): { item: Monitor; below: Monitor[] } {
   const hour = 3600 * 1000,
     day = 24 * hour
   const beats = Array.from(
@@ -18,7 +20,7 @@ function sampleMonitor(now: number): { item: Monitor; below: Monitor[] } {
   )
   const base = {
     collector: 'fake',
-    hosts: [{ collectorId: 'fake', hostname: '这台电脑', state: 'up', ts: now - 20000 }],
+    hosts: [{ collectorId: 'fake', hostname: t('cardGallerySampleHost'), state: 'up', ts: now - 20000 }],
     rules: [],
     firing: 0,
     kind: 'url' as const,
@@ -27,8 +29,8 @@ function sampleMonitor(now: number): { item: Monitor; below: Monitor[] } {
   const item: Monitor = {
     ...base,
     id: 'sample',
-    name: '示例网站',
-    watching: ['网址 https://example.com'],
+    name: t('cardGallerySampleSite'),
+    watching: [t('watchUrl', { url: 'https://example.com' })],
     state: 'up',
     overall: 'up',
     beats,
@@ -52,8 +54,8 @@ function sampleMonitor(now: number): { item: Monitor; below: Monitor[] } {
     {
       ...base,
       id: 'sample-tunnel',
-      name: 'Cloudflare 隧道',
-      watching: ['进程 cloudflared.exe'],
+      name: t('cardGallerySampleTunnel'),
+      watching: [t('watchProcess', { name: 'cloudflared.exe' })],
       state: 'up',
       beats,
       uptime: 100,
@@ -78,12 +80,13 @@ export function CardGallery({
   apply?: (choice: StyleChoice) => () => void
 }) {
   const { api, now, refresh } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('')
-  const { item, below } = sampleMonitor(now())
+  const { item, below } = sampleMonitor(now(), t)
   const save = (body: StyleChoice, key: string) =>
-    gate('config', '修改卡片样式', () => {
+    gate('config', t('boardChangeCardStyle'), () => {
       setBusy(key)
       setError('')
       const undo = apply?.(body)
@@ -95,43 +98,46 @@ export function CardGallery({
         })
         .catch((err: unknown) => {
           undo?.()
-          setError(err instanceof Error ? err.message : '保存失败')
+          setError(err instanceof Error ? err.message : t('saveFailed'))
         })
         .finally(() => setBusy(''))
     })
   const top = board.items.filter((service) => !service.depth)
   const fallback = board.cardStyle || 'pulse'
   return (
-    <Dialog title="卡片样式" close={close} wide>
+    <Dialog title={t('boardCardStyle')} close={close} wide>
       <p className="lm-muted" style={{ margin: 0 }}>
-        卡片视图里每个服务都可以用不同的样式。下面是同一个示例服务的十一种样子：点“设为默认”让整个面板用它，或在最下面给单个服务换。
+        {t('cardGalleryIntro')}
       </p>
       {error && <p className="lm-error">{error}</p>}
       <div className="lm-gallery">
-        {cardStyles.map((style) => (
-          <section key={style.id} className="lm-gallery-item" aria-label={'样式 ' + style.name}>
-            <ServiceCard item={item} below={below} style={style.id} sample />
-            <div className="about">
-              <strong>{style.name}</strong>
-              <span>{style.use}</span>
-              {fallback === style.id ? (
-                <span className="lm-tag">当前默认</span>
-              ) : (
-                <button
-                  className="lm-btn small"
-                  disabled={!!busy}
-                  onClick={() => save({ cardStyle: style.id }, 'default')}
-                >
-                  设为默认
-                </button>
-              )}
-            </div>
-          </section>
-        ))}
+        {cardStyles.map((style) => {
+          const name = styleName(style.id, t)
+          return (
+            <section key={style.id} className="lm-gallery-item" aria-label={t('cardGalleryItemAria', { name })}>
+              <ServiceCard item={item} below={below} style={style.id} sample />
+              <div className="about">
+                <strong>{name}</strong>
+                <span>{styleUse(style.id, t)}</span>
+                {fallback === style.id ? (
+                  <span className="lm-tag">{t('cardGalleryDefaultTag')}</span>
+                ) : (
+                  <button
+                    className="lm-btn small"
+                    disabled={!!busy}
+                    onClick={() => save({ cardStyle: style.id }, 'default')}
+                  >
+                    {t('cardGallerySetDefault')}
+                  </button>
+                )}
+              </div>
+            </section>
+          )
+        })}
       </div>
       {top.length > 0 && (
-        <section className="lm-gallery-services" aria-label="按服务选择样式">
-          <h3>给单个服务换样式</h3>
+        <section className="lm-gallery-services" aria-label={t('cardGalleryPerServiceAria')}>
+          <h3>{t('cardGalleryPerServiceTitle')}</h3>
           {top.map((service) => (
             <label key={service.id} className="lm-field-row">
               <span>{service.name}</span>
@@ -143,10 +149,10 @@ export function CardGallery({
                   save({ cards: { [service.id]: event.target.value as CardStyle | '' } }, service.id)
                 }
               >
-                <option value="">跟随默认（{styleName(fallback)}）</option>
+                <option value="">{t('cardGalleryFollowDefault', { style: styleName(fallback, t) })}</option>
                 {cardStyles.map((style) => (
                   <option key={style.id} value={style.id}>
-                    {style.name}
+                    {styleName(style.id, t)}
                   </option>
                 ))}
               </select>

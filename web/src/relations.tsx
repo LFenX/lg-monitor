@@ -4,11 +4,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Avatar } from './avatar'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type Lang, type Translate, useI18n } from './i18n'
+import { localizeReason } from './monitor-text'
+import { relationLabel, relations as relationDefs } from './roles'
 import { useApp, useResource } from './state'
 import { Dot } from './status'
 import { isIMEEvent, lockBodyScroll } from './viewport'
-import type { CrossDeviceRelation, CrossDeviceRelations, RelationEnd } from './types'
+import type { CrossDeviceRelation, CrossDeviceRelations, Relation, RelationEnd } from './types'
 import './relations.css'
 
 const shown = 3
@@ -47,18 +49,24 @@ function useRelations() {
   return useResource((signal) => api.request<CrossDeviceRelations>('/cloud/relations', { signal }), [pulse])
 }
 
-function sentence(relation: CrossDeviceRelation, en: boolean) {
-  const from = `${relation.from.name}（${relation.from.current ? (en ? 'this PC' : '本机') : relation.from.deviceName}）`
-  const to = `${relation.to.name}（${relation.to.current ? (en ? 'this PC' : '本机') : relation.to.deviceName}）`
-  const issue = relation.to.issue ? (en ? ' — ' : '：') + relation.to.issue : ''
-  return en ? `${from} depends on ${to}${issue}` : `${from} 依赖 ${to}${issue}`
+function sentence(relation: CrossDeviceRelation, lang: Lang, t: Translate) {
+  const fromDevice = relation.from.current ? t('cloudDeviceThis') : relation.from.deviceName
+  const toDevice = relation.to.current ? t('cloudDeviceThis') : relation.to.deviceName
+  const issueText = relation.to.issue ? localizeReason(relation.to.issue, lang, t) : ''
+  const issue = issueText ? (lang === 'en' ? ' — ' : '：') + issueText : ''
+  return t('xdevSentence', {
+    from: relation.from.name,
+    fromDevice,
+    to: relation.to.name,
+    toDevice,
+    issue,
+  })
 }
 
 /* Above "other people's boards": how many cross-device dependencies there are, between which devices, and
    which are in trouble, with a way into the full view. It stays out of the way when there are none. */
 export function CrossDeviceCard() {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const relations = useRelations()
   const [full, setFull] = useState(false)
   const value = relations.value
@@ -66,20 +74,18 @@ export function CrossDeviceCard() {
   if (!value || !Array.isArray(value.relations) || value.relations.length === 0) return null
   const rest = value.relations.length - shown
   return (
-    <section className="lm-side-sec lm-xdev" aria-label={en ? 'Cross-device dependencies' : '跨设备依赖'}>
+    <section className="lm-side-sec lm-xdev" aria-label={t('xdevTitle')}>
       <div className="lm-sec-head">
-        <span className="lm-sec-title">{en ? 'Cross-device' : '跨设备依赖'}</span>
+        <span className="lm-sec-title">{t('xdevShortTitle')}</span>
         <span className="lm-sec-meta">
           {value.problems > 0 && (
-            <span className="lm-sec-pill is-bad">
-              {en ? `${value.problems} issues` : `${value.problems} 个异常`}
-            </span>
+            <span className="lm-sec-pill is-bad">{t('xdevIssues', { count: value.problems })}</span>
           )}
           <button
             type="button"
             className="lm-xdev-open"
-            aria-label={en ? 'Open all cross-device dependencies' : '全屏查看跨设备依赖'}
-            title={en ? 'Full view' : '展开全屏'}
+            aria-label={t('xdevOpenAria')}
+            title={t('xdevOpenTitle')}
             onClick={() => setFull(true)}
           >
             <Glyph name="graph" size={13} />
@@ -87,17 +93,15 @@ export function CrossDeviceCard() {
         </span>
       </div>
       <p className="lm-xdev-sum">
-        {en
-          ? `${value.relations.length} links · ${value.devices} devices`
-          : `${value.relations.length} 条关系 · ${value.devices} 台设备`}
+        {t('xdevSummary', { links: value.relations.length, devices: value.devices })}
       </p>
       <ul className="lm-xdev-list">
         {value.relations.slice(0, shown).map((relation) => (
           <li key={relation.from.device + relation.from.id + relation.to.device + relation.to.id}>
             <a
               href={endLink(relation.from)}
-              title={sentence(relation, en)}
-              aria-label={sentence(relation, en)}
+              title={sentence(relation, lang, t)}
+              aria-label={sentence(relation, lang, t)}
             >
               <End end={relation.from} />
               <span className="lm-xdev-arrow" aria-hidden="true">
@@ -111,7 +115,7 @@ export function CrossDeviceCard() {
       </ul>
       {rest > 0 && (
         <button type="button" className="lm-xdev-more" onClick={() => setFull(true)}>
-          {en ? `${rest} more · view all` : `还有 ${rest} 条 · 查看全部`}
+          {t('xdevMore', { count: rest })}
         </button>
       )}
       {/* The sidebar is its own stacking layer; the full view goes to the page body to cover everything. */}
@@ -122,8 +126,7 @@ export function CrossDeviceCard() {
 
 /* The full picture: every link, grouped by the device whose service depends on the other one, searchable. */
 function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close: () => void }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const [query, setQuery] = useState('')
   useEffect(() => {
     const releaseScroll = lockBodyScroll()
@@ -144,6 +147,9 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
         relation.to.name,
         relation.to.deviceName,
         relation.relation || '',
+        relation.relation && relation.relation in relationDefs
+          ? relationLabel(relation.relation as Relation, t)
+          : '',
       ]
         .join(' ')
         .toLowerCase()
@@ -155,25 +161,22 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
       result.set(relation.from.device, group)
     }
     return [...result.values()]
-  }, [value, query])
+  }, [value, query, t])
   return (
-    <div
-      className="lm-xdev-full"
-      role="dialog"
-      aria-modal="true"
-      aria-label={en ? 'Cross-device dependencies' : '跨设备依赖'}
-    >
+    <div className="lm-xdev-full" role="dialog" aria-modal="true" aria-label={t('xdevTitle')}>
       <header>
         <button type="button" className="lm-btn small" onClick={close}>
           <Glyph name="back" size={14} />
-          {en ? 'Back' : '返回'}
+          {t('back')}
         </button>
         <div>
-          <h2>{en ? 'Cross-device dependencies' : '跨设备依赖'}</h2>
+          <h2>{t('xdevTitle')}</h2>
           <p>
-            {en
-              ? `${value.relations.length} links between ${value.devices} devices · ${value.problems} with issues. A → B means A depends on B.`
-              : `${value.devices} 台设备之间 ${value.relations.length} 条关系 · ${value.problems} 条有异常。A → B 表示 A 依赖 B。`}
+            {t('xdevFullSub', {
+              links: value.relations.length,
+              devices: value.devices,
+              problems: value.problems,
+            })}
           </p>
         </div>
         <input
@@ -181,21 +184,21 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder={en ? 'Find a service or device' : '搜索服务或设备'}
-          aria-label={en ? 'Find a service or device' : '搜索服务或设备'}
+          placeholder={t('xdevSearchPlaceholder')}
+          aria-label={t('xdevSearchPlaceholder')}
         />
       </header>
       <div className="lm-xdev-groups">
-        {groups.length === 0 && <p className="lm-muted">{en ? 'Nothing matches.' : '没有匹配的关系。'}</p>}
+        {groups.length === 0 && <p className="lm-muted">{t('xdevNoMatch')}</p>}
         {groups.map((group) => (
           <section
             key={group.end.device}
-            aria-label={group.end.current ? (en ? 'This PC' : '本机') : group.end.deviceName}
+            aria-label={group.end.current ? t('cloudDeviceThis') : group.end.deviceName}
           >
             <h3>
               <Avatar value={group.end.deviceAvatar} seed={group.end.device} size={20} />
-              {group.end.current ? (en ? 'This PC' : '本机') : group.end.deviceName}
-              {!group.end.online && <small>{en ? 'offline' : '离线'}</small>}
+              {group.end.current ? t('cloudDeviceThis') : group.end.deviceName}
+              {!group.end.online && <small>{t('offline')}</small>}
             </h3>
             <ul>
               {group.items.map((relation) => (
@@ -208,14 +211,22 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
                     <b>{relation.from.name}</b>
                   </a>
                   <span className="lm-xdev-rel">
-                    {en ? 'depends on' : '依赖'}
-                    {relation.relation ? ' · ' + relation.relation : ''} →
+                    {t('xdevDependsOn')}
+                    {relation.relation
+                      ? ' · ' +
+                        (relation.relation in relationDefs
+                          ? relationLabel(relation.relation as Relation, t)
+                          : relation.relation)
+                      : ''}{' '}
+                    →
                   </span>
-                  <a href={endLink(relation.to)} onClick={close} title={sentence(relation, en)}>
+                  <a href={endLink(relation.to)} onClick={close} title={sentence(relation, lang, t)}>
                     <End end={relation.to} size={18} />
                     <Dot state={endState(relation.to)} />
                   </a>
-                  {relation.to.issue && <small className="lm-xdev-issue">{relation.to.issue}</small>}
+                  {relation.to.issue && (
+                    <small className="lm-xdev-issue">{localizeReason(relation.to.issue, lang, t)}</small>
+                  )}
                 </li>
               ))}
             </ul>

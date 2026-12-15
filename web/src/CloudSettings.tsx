@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useGate } from './access'
+import { androidDeviceCopy, isEmptyAndroidCompanionDevice } from './android'
 import { Avatar } from './avatar'
 import { CloudAuthForm, bindingMessage } from './CloudAuth'
 import { Glyph } from './glyphs'
@@ -110,7 +111,7 @@ function PasswordDialog({
 
 export function CloudSettings() {
   const { api, cloudStatus, cloudDevices, now, refresh } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const gate = useGate()
 
   // null until edited; an empty draft saves as "use the built-in server".
@@ -275,7 +276,7 @@ export function CloudSettings() {
             <CloudAuthForm
               onSuccess={(status) => {
                 const bound = bindingMessage(status)
-                setMessage(bound ? t(bound) : '')
+                setMessage(bound ? androidDeviceCopy(t(bound)) : '')
                 setError('')
                 refresh()
               }}
@@ -376,13 +377,21 @@ export function CloudSettings() {
                               {dev.online ? t('cloudDeviceOnline') : t('cloudDeviceOffline')}
                             </span>
                             <OSBadge os={dev.os} />
+                            {isEmptyAndroidCompanionDevice(dev) && (
+                              <span className="lm-cloud-tag">
+                                {lang === 'en' ? 'Companion' : '手机伴侣'}
+                              </span>
+                            )}
                             {leftover(dev) && (
                               <span className="lm-cloud-tag is-warn">{t('cloudDeviceLeftover')}</span>
                             )}
                           </div>
                           <span className="lm-cloud-device-sub">
-                            {t('sideBoardCount', { count: dev.boards.length })} ·{' '}
-                            {t('sideServiceCount', { count: dev.totalCount })}
+                            {isEmptyAndroidCompanionDevice(dev)
+                              ? lang === 'en'
+                                ? 'Mobile companion · views synced boards'
+                                : '移动伴侣端 · 查看同步设备与面板'
+                              : `${t('sideBoardCount', { count: dev.boards.length })} · ${t('sideServiceCount', { count: dev.totalCount })}`}
                             {dev.downCount > 0 ? ` · ${t('sideDownCount', { count: dev.downCount })}` : ''}
                             {/* 304 pulls leave lastSeen as it was, so it only means something once offline. */}
                             {!dev.online && dev.lastSeen ? ` · ${ago(dev.lastSeen, now())}` : ''}
@@ -483,7 +492,7 @@ export function CloudSettings() {
             </>
           }
         >
-          <p style={{ margin: '0 0 12px' }}>{t('cloudLogoutConfirmBody')}</p>
+          <p style={{ margin: '0 0 12px' }}>{androidDeviceCopy(t('cloudLogoutConfirmBody'))}</p>
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             <input
               type="checkbox"
@@ -539,7 +548,7 @@ export function CloudSettings() {
           }
         >
           <p style={{ margin: 0 }}>
-            {t(unbinding.isCurrent ? 'cloudDeviceUnbindSelfBody' : 'cloudDeviceUnbindBody')}
+            {androidDeviceCopy(t(unbinding.isCurrent ? 'cloudDeviceUnbindSelfBody' : 'cloudDeviceUnbindBody'))}
           </p>
         </Dialog>
       )}
@@ -559,7 +568,7 @@ export function CloudSettings() {
             </>
           }
         >
-          <p style={{ margin: 0 }}>{t('cloudDeviceMergeBody')}</p>
+          <p style={{ margin: 0 }}>{androidDeviceCopy(t('cloudDeviceMergeBody'))}</p>
         </Dialog>
       )}
     </>

@@ -2,6 +2,7 @@
 
 import type { MouseEvent } from 'react'
 import type { API } from './api'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import './credits.css'
 
@@ -18,8 +19,9 @@ export const author = {
 }
 
 export function Signature() {
+  const { t } = useI18n()
   return (
-    <span className="lm-sign" title="作者 LFen">
+    <span className="lm-sign" title={t('creditsAuthorTitle')}>
       by <i>LFen</i>
     </span>
   )
@@ -59,14 +61,15 @@ export function openMargin(event: MouseEvent, api: API) {
 /* The author's places, small and quiet beside the name: the project's code, the personal site and 留白. */
 export function Credits() {
   const { api } = useApp()
+  const { t } = useI18n()
   return (
-    <nav className="lm-credits" aria-label="作者的链接">
+    <nav className="lm-credits" aria-label={t('creditsNavAria')}>
       <a
         href="https://github.com/LFenX/lg-monitor"
         target="_blank"
         rel="noreferrer"
-        title="lgmon 的 GitHub 仓库"
-        aria-label="GitHub 仓库"
+        title={t('creditsGithubTitle')}
+        aria-label={t('creditsGithubAria')}
       >
         <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
           <path
@@ -79,8 +82,8 @@ export function Credits() {
         href="https://lfen.ink/"
         target="_blank"
         rel="noreferrer"
-        title="LFen 的个人网站 lfen.ink"
-        aria-label="个人网站 lfen.ink"
+        title={t('creditsSiteTitle')}
+        aria-label={t('creditsSiteAria')}
       >
         <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">
           <path
@@ -93,8 +96,8 @@ export function Credits() {
         href="https://margin.lfen.ink/"
         target="_blank"
         rel="noreferrer"
-        title="留白 margin.lfen.ink"
-        aria-label="留白 margin.lfen.ink"
+        title={t('creditsMarginTitle')}
+        aria-label={t('creditsMarginAria')}
         data-lgmon-opens=""
         onClick={(event) => openMargin(event, api)}
       >

@@ -82,7 +82,7 @@ function cloudShared(view: CloudBoardView, t: Translate): Shared {
 
 export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardId: string }) {
   const { api, pulse, now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const storageKey = `lgmon-cloud-layout-${deviceId}-${boardId}`
   const [layout, setLayout] = useState<BoardLayout>(() => {
     try {
@@ -125,8 +125,8 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
     [groups, filterState],
   )
   const sections = useMemo(
-    () => sectionizeGroups(shown, filterState.groupBy),
-    [shown, filterState.groupBy],
+    () => sectionizeGroups(shown, filterState.groupBy, lang, t),
+    [shown, filterState.groupBy, lang, t],
   )
   const shared = useMemo(() => (view ? cloudShared(view, t) : undefined), [view, t])
 
@@ -137,7 +137,7 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
           <div className="lm-note" data-tone="down">
             {resource.error}
             <button type="button" className="lm-btn small" onClick={resource.reload}>
-              重试
+              {t('retry')}
             </button>
             <a className="lm-btn small" href="#/">
               {t('cloudBackToBoards')}
@@ -172,8 +172,8 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
               <span className="lm-fresh is-pill" data-stale={!view.online || undefined}>
                 <i aria-hidden="true" />
                 {view.online
-                  ? t('cloudUpdatedAgo', { ago: ago(updatedAt, now()) })
-                  : `${t('cloudDeviceOffline')} · ${ago(updatedAt, now())}`}
+                  ? t('cloudUpdatedAgo', { ago: ago(updatedAt, now(), lang, t) })
+                  : `${t('cloudDeviceOffline')} · ${ago(updatedAt, now(), lang, t)}`}
               </span>
             )}
             <a
@@ -187,7 +187,7 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
         </header>
         {empty ? (
           <div className="lm-filter-empty">
-            <p>这个云端同步面板里还没有服务。</p>
+            <p>{t('boardCloudEmpty')}</p>
           </div>
         ) : (
           <>
@@ -208,14 +208,14 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
               <BoardMap board={view.board} remote />
             ) : shown.length === 0 ? (
               <div className="lm-filter-empty">
-                <p>没有符合当前筛选条件的服务</p>
+                <p>{t('boardFilterEmpty')}</p>
                 {hasActiveBoardFilter(filterState) && (
                   <button
                     type="button"
                     className="lm-btn small"
                     onClick={() => setFilterState(defaultBoardFilter)}
                   >
-                    清除筛选
+                    {t('boardFilterClear')}
                   </button>
                 )}
               </div>

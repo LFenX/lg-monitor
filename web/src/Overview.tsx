@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useI18n } from './i18n'
+import { localizeReason } from './monitor-text'
 import { useApp } from './state'
 import { bytes, clockWarning, hostLink, percent, targetLink, timestamp, title } from './model'
 import { Badge, Empty, Icon, Panel } from './ui'
@@ -8,6 +10,7 @@ import { ServiceSwitchImport } from './ServiceSwitchImport'
 
 export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }) {
   const { data } = useApp()
+  const { lang, t } = useI18n()
   return (
     <div className="alert-rows">
       {alerts.slice(0, limit).map((alert) => (
@@ -18,8 +21,8 @@ export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }
           <div className="alert-copy">
             <div className="inline">
               <Badge state={alert.severity} />
-              <strong>{alert.summary || '监控条件触发'}</strong>
-              {alert.acknowledgedAt ? <span className="muted small">已确认</span> : null}
+              <strong>{alert.summary ? localizeReason(alert.summary, lang, t) : t('alertsDefaultSummary')}</strong>
+              {alert.acknowledgedAt ? <span className="muted small">{t('alertsAcked')}</span> : null}
             </div>
             <p>
               <a href={hostLink(alert.collectorId)}>
@@ -28,10 +31,10 @@ export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }
               </a>
               <span className="separator">/</span>
               <a href={targetLink(alert.collectorId, alert.targetId)}>
-                {title(data?.definitions || [], alert.targetId)}
+                {title(data?.definitions || [], alert.targetId, lang, t)}
               </a>
               <span className="separator">·</span>
-              {timestamp(alert.startedAt)}
+              {timestamp(alert.startedAt, lang, t)}
             </p>
           </div>
           <Badge state={alert.state} />

@@ -26,13 +26,15 @@ import type { BoardLayout } from './BoardViews'
 import { ServiceCard, styleOf } from './cards'
 import type { StyleChoice } from './cards'
 import type { ParentOption } from './AddService'
-import { Glyph, kindName } from './glyphs'
+import { Glyph, kindLabel } from './glyphs'
 import { useI18n } from './i18n'
+import type { Lang, Translate } from './i18n'
 import { JobBriefText, JobStatusBadge } from './Job'
 import { ago } from './kit'
+import { localizeReason, localizeWatchingList } from './monitor-text'
 import { useGate } from './access'
 import { Dialog, Menu } from './parts'
-import { RoleIcon, roleOf, roles } from './roles'
+import { RoleIcon, roleLabel, roleOf } from './roles'
 import {
   Beats,
   Dot,
@@ -106,16 +108,17 @@ export function parentOptions(items: Monitor[]): ParentOption[] {
 }
 
 /* What the row says under the name: the problem when there is one, otherwise what is watched. */
-function subtitle(item: Monitor, childCount: number, t: ReturnType<typeof useI18n>['t']) {
+function subtitle(item: Monitor, childCount: number, lang: Lang, t: Translate) {
   const host = item.hosts[0]
   const issue = ownIssue(item)
-  if (issue) return <span className="issue">{issue}</span>
+  if (issue) return <span className="issue">{localizeReason(issue, lang, t)}</span>
   // A job has no host checks: its line is its latest day.
   if (item.kind === 'job') return <JobBriefText brief={item.job} />
-  if (item.state === 'down') return <span className="issue">{host?.reason || t('boardCheckFailed')}</span>
+  if (item.state === 'down')
+    return <span className="issue">{localizeReason(host?.reason, lang, t) || t('boardCheckFailed')}</span>
   if (item.state === 'unknown')
-    return <span className="wait">{host?.reason || t('boardWaitingFirstCheck')}</span>
-  const parts = item.description ? [item.description] : [...item.watching]
+    return <span className="wait">{localizeReason(host?.reason, lang, t) || t('boardWaitingFirstCheck')}</span>
+  const parts = item.description ? [item.description] : [...localizeWatchingList(item.watching, lang, t)]
   if (childCount) parts.push(t('boardSubServicesCount', { count: childCount }))
   const links = (item.depends?.length || 0) + (item.external?.length || 0)
   if (links) parts.push(t('boardDependsCount', { count: links }))
@@ -149,7 +152,7 @@ export const ServiceRow = memo(function ServiceRow({
   onTogglePin?: (id: string) => void
 }) {
   const { now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const href = useMonitorHref()
   const overall = item.state
   const { beats, uptime } = item
@@ -165,7 +168,7 @@ export const ServiceRow = memo(function ServiceRow({
   const role = roleOf(item)
   const label = (
     <>
-      <RoleIcon role={role} size={depth ? 22 : 28} title={roles[role].name + ' · ' + kindName[item.kind]} />
+      <RoleIcon role={role} size={depth ? 22 : 28} title={roleLabel(role, t) + ' · ' + kindLabel(item.kind, t)} />
       <strong>{item.name}</strong>
     </>
   )
@@ -189,7 +192,7 @@ export const ServiceRow = memo(function ServiceRow({
         <button
           className="lm-chev"
           aria-expanded={!!expanded}
-          aria-label={(expanded ? '收起' : '展开') + item.name + '的子服务'}
+          aria-label={t(expanded ? 'boardCollapseChildren' : 'boardExpandChildren', { name: item.name })}
           onClick={(event: MouseEvent) => {
             event.stopPropagation()
             doToggle()
@@ -214,7 +217,7 @@ export const ServiceRow = memo(function ServiceRow({
           <a
             href={href(item.id)}
             onClick={(event) => event.stopPropagation()}
-            title={kindName[item.kind] + ' · ' + item.watching.join(' · ')}
+            title={kindLabel(item.kind, t) + ' · ' + localizeWatchingList(item.watching, lang, t).join(' · ')}
           >
             {label}
           </a>
@@ -225,8 +228,8 @@ export const ServiceRow = memo(function ServiceRow({
               className="lm-pin-btn"
               data-pinned={pinned || undefined}
               aria-pressed={pinned}
-              aria-label={(pinned ? '取消置顶 ' : '置顶 ') + item.name}
-              title={pinned ? '取消置顶' : '置顶到前面'}
+              aria-label={t(pinned ? 'boardUnpinItem' : 'boardPinItem', { name: item.name })}
+              title={t(pinned ? 'boardUnpinTitle' : 'boardPinTitle')}
               onClick={(event) => {
                 event.stopPropagation()
                 onTogglePin(item.id)
@@ -236,7 +239,7 @@ export const ServiceRow = memo(function ServiceRow({
             </button>
           )}
         </span>
-        <span className="lm-row-sub">{subtitle(item, childCount, t)}</span>
+        <span className="lm-row-sub">{subtitle(item, childCount, lang, t)}</span>
       </div>
       {item.kind === 'job' ? (
         <span className="lm-job-row">{item.job && <JobStatusBadge status={item.job.status} />}</span>
@@ -244,14 +247,14 @@ export const ServiceRow = memo(function ServiceRow({
         <Beats
           slots={rowSlots(beats, now(), item.beatSlots)}
           liveState={overall}
-          label={item.name + ' 最近 24 小时'}
+          label={t('serviceLast24hLabel', { name: item.name })}
         />
       )}
-      <span className="lm-latency" title="最近 5 分钟平均响应">
+      <span className="lm-latency" title={t('boardLatency5mTitle')}>
         {item.latencyMs != null
           ? latencyText(item.latencyMs)
           : item.hosts[0]?.ts
-            ? ago(item.hosts[0].ts, now())
+            ? ago(item.hosts[0].ts, now(), lang, t)
             : ''}
       </span>
     </div>
@@ -271,6 +274,7 @@ export function ServiceList({
   pins?: Set<string>
   onTogglePin?: (id: string) => void
 }) {
+  const { t } = useI18n()
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
   const [lastSeq, setLastSeq] = useState(0)
   if (expandOverride && expandOverride.seq !== lastSeq) {
@@ -285,7 +289,7 @@ export function ServiceList({
     setToggled((value) => ({ ...value, [id]: !currentExpanded }))
   }, [])
   return (
-    <div className="lm-list" role="list" aria-label="服务列表">
+    <div className="lm-list" role="list" aria-label={t('boardServiceListAria')}>
       {groups.map(({ item, below }) => {
         const expanded =
           forceOpen ||
@@ -340,8 +344,9 @@ export function ServiceCards({
   pick?: (id: string, style: CardStyle) => void
   more?: () => void
 }) {
+  const { t } = useI18n()
   return (
-    <div className="lm-cards" role="list" aria-label="服务卡片">
+    <div className="lm-cards" role="list" aria-label={t('boardServiceCardsAria')}>
       {groups.map(({ item, below }) => (
         <ServiceCard
           key={item.id}
@@ -360,7 +365,7 @@ export function Stats({ board }: { board: BoardView }) {
   const { t } = useI18n()
   const stats = board.summary
   return (
-    <dl className="lm-stats" aria-label="面板概况">
+    <dl className="lm-stats" aria-label={t('boardOverviewAria')}>
       <div className="lm-stat">
         <dt>{t('statServices')}</dt>
         <dd>{stats.services}</dd>
@@ -446,7 +451,7 @@ function EditBoard({ board, close }: { board: BoardView; close: () => void }) {
           event.preventDefault()
           const trimmed = name.trim()
           if (!trimmed) {
-            setError('面板名称不能为空')
+            setError(t('boardNameRequired'))
             return
           }
           setError('')
@@ -460,7 +465,7 @@ function EditBoard({ board, close }: { board: BoardView; close: () => void }) {
               refresh()
               close()
             })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('saveFailed')))
             .finally(() => setBusy(false))
         }}
       >
@@ -516,7 +521,7 @@ function RemoveBoard({ board, close }: { board: BoardView; close: () => void }) 
                   refresh()
                   window.location.hash = '#/'
                 })
-                .catch((err: unknown) => setError(err instanceof Error ? err.message : '删除失败'))
+                .catch((err: unknown) => setError(err instanceof Error ? err.message : t('deleteFailed')))
                 .finally(() => setBusy(false))
             }}
           >
@@ -532,7 +537,7 @@ function RemoveBoard({ board, close }: { board: BoardView; close: () => void }) 
 
 export function BoardPage({ id }: { id: string }) {
   const { api, pulse, refresh, guest } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const resource = useResource(
     (signal) => api.request<BoardView>('/boards/' + encodeURIComponent(id), { signal }),
     [pulse],
@@ -607,14 +612,14 @@ export function BoardPage({ id }: { id: string }) {
     [groups, filterState, pins],
   )
   const sections = useMemo(
-    () => sectionizeGroups(shown, filterState.groupBy),
-    [shown, filterState.groupBy],
+    () => sectionizeGroups(shown, filterState.groupBy, lang, t),
+    [shown, filterState.groupBy, lang, t],
   )
   const filteredActive = hasActiveBoardFilter(filterState)
   const pickCardStyle = useCallback(
     (service: string, style: CardStyle) => {
       if (!board) return
-      gate('config', '修改卡片样式', () => {
+      gate('config', t('boardChangeCardStyle'), () => {
         setActionError('')
         const undo = applyStyle({ cards: { [service]: style } })
         api
@@ -625,11 +630,11 @@ export function BoardPage({ id }: { id: string }) {
           .then(refresh)
           .catch((err: unknown) => {
             undo()
-            setActionError(err instanceof Error ? err.message : '保存卡片样式失败')
+            setActionError(err instanceof Error ? err.message : t('boardCardStyleSaveFailed'))
           })
       })
     },
-    [api, board, gate, refresh],
+    [api, board, gate, refresh, t],
   )
   const openCardsDialog = useCallback(() => setDialog('cards'), [])
   if (!board)
@@ -639,7 +644,7 @@ export function BoardPage({ id }: { id: string }) {
           <div className="lm-note" data-tone="down">
             <span>{resource.error}</span>
             <button type="button" className="lm-btn small" onClick={resource.reload}>
-              重试
+              {t('retry')}
             </button>
           </div>
         ) : (
@@ -664,8 +669,8 @@ export function BoardPage({ id }: { id: string }) {
             <button
               type="button"
               className="lm-btn ghost icon"
-              title="大屏 / TV 全屏模式"
-              aria-label="大屏模式"
+              title={t('boardWallboardTitle')}
+              aria-label={t('boardWallboardAria')}
               onClick={() => setWallboard(true)}
             >
               <Glyph name="expand" size={16} />
@@ -723,7 +728,7 @@ export function BoardPage({ id }: { id: string }) {
                   })
                   .then(refresh)
                   .catch((err: unknown) =>
-                    setActionError(err instanceof Error ? err.message : '收编服务失败'),
+                    setActionError(err instanceof Error ? err.message : t('boardAdoptFailed')),
                   )
                   .finally(() => setAdopting(false))
               })
@@ -807,14 +812,14 @@ export function BoardPage({ id }: { id: string }) {
             <BoardMap board={board} />
           ) : shown.length === 0 ? (
             <div className="lm-filter-empty">
-              <p>没有符合当前筛选条件的服务</p>
+              <p>{t('boardFilterEmpty')}</p>
               {filteredActive && (
                 <button
                   type="button"
                   className="lm-btn small"
                   onClick={() => setFilterState(defaultBoardFilter)}
                 >
-                  清除筛选
+                  {t('boardFilterClear')}
                 </button>
               )}
             </div>

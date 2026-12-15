@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { useGate } from './access'
+import { androidDeviceCopy } from './android'
 import { APIError } from './api'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
@@ -305,7 +306,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
             onChange={(e) => setDeviceName(e.target.value)}
           />
           <p className="lm-cloud-hint">
-            {known ? t('cloudDeviceKnownNote', { email: known }) : t('cloudDeviceAutoNote')}
+            {androidDeviceCopy(known ? t('cloudDeviceKnownNote', { email: known }) : t('cloudDeviceAutoNote'))}
           </p>
         </div>
       )}
@@ -315,7 +316,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
           <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
           <span>
             <b>{t('cloudRemember')}</b>
-            <small>{t(remember ? 'cloudRememberOn' : 'cloudRememberOff')}</small>
+            <small>{androidDeviceCopy(t(remember ? 'cloudRememberOn' : 'cloudRememberOff'))}</small>
           </span>
         </label>
       )}
@@ -362,7 +363,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
         </button>
       </div>
 
-      <p className="lm-cloud-note">{view === 'register' ? t('cloudRegisterNote') : t('cloudLoginNote')}</p>
+      <p className="lm-cloud-note">{androidDeviceCopy(view === 'register' ? t('cloudRegisterNote') : t('cloudLoginNote'))}</p>
     </form>
   )
 }
@@ -390,7 +391,7 @@ export function CloudLoginDialog({ close }: { close: () => void }) {
     >
       {done ? (
         <p className="lm-note" data-tone="info" role="status" style={{ margin: 0 }}>
-          {t(done)}
+          {androidDeviceCopy(t(done))}
         </p>
       ) : (
         <CloudAuthForm

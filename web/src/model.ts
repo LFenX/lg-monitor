@@ -1,19 +1,39 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { Lang, Translate } from './i18n'
 import type { Metric, Period, Target } from './types'
 
-export function title(targets: Target[], id: string) {
-  if (id === '@eventlog') return '事件日志'
-  return id ? targets.find((item) => item.id === id)?.name || id : '主机级告警'
+export function title(targets: Target[], id: string, lang: Lang = 'zh', t?: Translate) {
+  if (id === '@eventlog') return t ? t('detailEventLog') : lang === 'en' ? 'Event Log' : '事件日志'
+  return id
+    ? targets.find((item) => item.id === id)?.name || id
+    : t
+      ? t('detailHostAlert')
+      : lang === 'en'
+        ? 'Host Alert'
+        : '主机级告警'
 }
-export function timestamp(value?: number) {
-  return value && value > 0 ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '暂无记录'
+export function timestamp(value?: number, lang: Lang = 'zh', t?: Translate) {
+  return value && value > 0
+    ? new Date(value).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', { hour12: false })
+    : t
+      ? t('noRecords')
+      : lang === 'en'
+        ? 'No records'
+        : '暂无记录'
 }
-export function percent(value?: number | null) {
-  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) + '%' : '暂无数据'
+export function percent(value?: number | null, lang: Lang = 'zh', t?: Translate) {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? value.toFixed(1) + '%'
+    : t
+      ? t('noDataShort')
+      : lang === 'en'
+        ? 'No data'
+        : '暂无数据'
 }
-export function bytes(value?: number | null) {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return '暂无数据'
+export function bytes(value?: number | null, lang: Lang = 'zh', t?: Translate) {
+  if (typeof value !== 'number' || !Number.isFinite(value))
+    return t ? t('noDataShort') : lang === 'en' ? 'No data' : '暂无数据'
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let index = 0
   while (Math.abs(value) >= 1024 && index < units.length - 1) {
@@ -35,7 +55,38 @@ export function targetLink(collector: string, target: string) {
   if (target === '@eventlog') return hostLink(collector)
   return hostLink(collector) + (target ? '/targets/' + encodeURIComponent(target) : '')
 }
-export function targetState(value: string) {
+export function targetState(value: string, lang: Lang = 'zh', t?: Translate) {
+  if (t) {
+    const map: Record<string, Parameters<Translate>[0]> = {
+      up: 'up',
+      down: 'down',
+      unknown: 'unknown',
+      firing: 'alertsStateFiring',
+      resolved: 'alertsStateResolved',
+      pending: 'alertsStatePending',
+      critical: 'alertsSeverityCritical',
+      warning: 'alertsSeverityWarning',
+      info: 'alertsSeverityInfo',
+    }
+    return value in map ? t(map[value]) : value
+  }
+  if (lang === 'en') {
+    return (
+      (
+        {
+          up: 'Up',
+          down: 'Down',
+          unknown: 'Unknown',
+          firing: 'Firing',
+          resolved: 'Resolved',
+          pending: 'Pending',
+          critical: 'Critical',
+          warning: 'Warning',
+          info: 'Info',
+        } as Record<string, string>
+      )[value] || value
+    )
+  }
   return (
     (
       {
@@ -76,13 +127,18 @@ export function insertGaps(points: [number, number | null][], gap: number) {
   )
 }
 
-export function clockWarning(offset?: number) {
+export function clockWarning(offset?: number, lang: Lang = 'zh', t?: Translate) {
   if (offset == null || !Number.isFinite(offset) || Math.abs(offset) <= 10000) return ''
-  return (
-    '这台电脑的时钟比监控器' +
-    (offset > 0 ? '慢' : '快') +
-    ' ' +
-    Math.ceil(Math.abs(offset) / 1000) +
-    ' 秒，请同步时间'
-  )
+  const sec = Math.ceil(Math.abs(offset) / 1000)
+  if (t) return t(offset > 0 ? 'warnClockSlow' : 'warnClockFast', { sec })
+  if (lang === 'en') {
+    return (
+      'This computer clock is ' +
+      sec +
+      's ' +
+      (offset > 0 ? 'behind' : 'ahead of') +
+      ' the monitor; please sync time'
+    )
+  }
+  return '这台电脑的时钟比监控器' + (offset > 0 ? '慢' : '快') + ' ' + sec + ' 秒，请同步时间'
 }

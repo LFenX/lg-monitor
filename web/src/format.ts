@@ -1,47 +1,55 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { Lang, Translate } from './i18n'
+import { translate } from './i18n'
 import { bytes } from './model'
 
 export type Unit = 'percent' | 'bytes' | 'bytes_per_sec' | 'ms' | 'seconds' | 'count' | '' | undefined
 
-function trim(value: number, digits: number) {
-  return Number(value.toFixed(digits)).toLocaleString('zh-CN', { maximumFractionDigits: digits })
+function trim(value: number, digits: number, lang: Lang = 'zh') {
+  return Number(value.toFixed(digits)).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
+    maximumFractionDigits: digits,
+  })
 }
 
-function span(seconds: number) {
-  if (seconds < 60) return [trim(seconds, 0), '秒']
-  if (seconds < 3600) return [trim(seconds / 60, 0), '分钟']
-  if (seconds < 86400) return [trim(seconds / 3600, 1), '小时']
-  return [trim(seconds / 86400, 1), '天']
+function span(seconds: number, lang: Lang = 'zh', t?: Translate): [string, string] {
+  const tr = t ?? ((key: Parameters<Translate>[0]) => translate(lang, key))
+  if (seconds < 60) return [trim(seconds, 0, lang), tr('unitSec')]
+  if (seconds < 3600) return [trim(seconds / 60, 0, lang), tr('unitMin')]
+  if (seconds < 86400) return [trim(seconds / 3600, 1, lang), tr('unitHour')]
+  return [trim(seconds / 86400, 1, lang), tr('unitDay')]
 }
 
 /* Splits a reading into the figure and its unit, so the unit can be set smaller. */
-export function parts(value: unknown, unit: Unit): [string, string] {
+export function parts(value: unknown, unit: Unit, lang: Lang = 'zh', t?: Translate): [string, string] {
+  const tr = t ?? ((key: Parameters<Translate>[0]) => translate(lang, key))
   if (value == null) return ['—', '']
   if (typeof value !== 'number' || !Number.isFinite(value)) return [String(value), '']
   switch (unit) {
     case 'percent':
-      return [trim(value, 1), '%']
+      return [trim(value, 1, lang), '%']
     case 'bytes':
     case 'bytes_per_sec': {
-      const [figure, suffix] = bytes(value).split(' ')
+      const [figure, suffix] = bytes(value, lang).split(' ')
       return [figure, suffix + (unit === 'bytes_per_sec' ? '/s' : '')]
     }
     case 'ms':
-      return value >= 1000 ? [trim(value / 1000, 2), '秒'] : [trim(value, value < 10 ? 1 : 0), 'ms']
+      return value >= 1000
+        ? [trim(value / 1000, 2, lang), tr('unitSec')]
+        : [trim(value, value < 10 ? 1 : 0, lang), 'ms']
     case 'seconds': {
-      const [figure, suffix] = span(value)
+      const [figure, suffix] = span(value, lang, t)
       return [figure, suffix]
     }
     case 'count':
-      return [trim(value, 0), '']
+      return [trim(value, 0, lang), '']
     default:
-      return [trim(value, 2), '']
+      return [trim(value, 2, lang), '']
   }
 }
 
-export function display(value: unknown, unit: Unit) {
-  const [figure, suffix] = parts(value, unit)
+export function display(value: unknown, unit: Unit, lang: Lang = 'zh', t?: Translate) {
+  const [figure, suffix] = parts(value, unit, lang, t)
   return suffix ? (suffix === '%' || suffix === 'ms' ? figure + suffix : figure + ' ' + suffix) : figure
 }
 

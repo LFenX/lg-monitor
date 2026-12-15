@@ -3,7 +3,9 @@
 import { useMemo, useState } from 'react'
 import { quoteSQL } from './api'
 import { Chart } from './Chart'
+import { type MessageKey, useI18n } from './i18n'
 import { Inventory } from './Inventory'
+import { localizeReason } from './monitor-text'
 import { ServiceOperations } from './ServiceOperations'
 import {
   bytes,
@@ -25,6 +27,7 @@ import type { Alert, Gap, History, Metric, Service } from './types'
 
 export function HostDetail({ collector }: { collector: string }) {
   const { api, data, version, now } = useApp(),
+    { lang, t } = useI18n(),
     [hours, setHours] = useState(1),
     [metric, setMetric] = useState('system.cpu_percent')
   const host = data?.collectors.find((item) => item.id === collector),
@@ -69,21 +72,21 @@ export function HostDetail({ collector }: { collector: string }) {
   )
   if (!host)
     return (
-      <Empty title="主机不存在或已被移除">
-        <a href="#/">返回总览</a>
+      <Empty title={t('detailHostMissing')}>
+        <a href="#/">{t('detailBackOverview')}</a>
       </Empty>
     )
   const metricLabels: Record<string, string> = {
-    'system.cpu_percent': 'CPU 使用率',
-    'system.memory_percent': '内存使用率',
-    'disk.used_percent': '磁盘使用率',
-    'network.send_bytes_per_sec': '网络发送速率',
-    'network.receive_bytes_per_sec': '网络接收速率',
+    'system.cpu_percent': t('detailCpuUsage'),
+    'system.memory_percent': t('detailMemUsage'),
+    'disk.used_percent': t('detailDiskUsage'),
+    'network.send_bytes_per_sec': t('detailNetSend'),
+    'network.receive_bytes_per_sec': t('detailNetRecv'),
   }
   return (
     <>
       <div className="breadcrumbs">
-        <a href="#/">总览</a>
+        <a href="#/">{t('detailOverview')}</a>
         <span>/</span>
         <span>{host.hostname || collector}</span>
       </div>
@@ -91,10 +94,11 @@ export function HostDetail({ collector }: { collector: string }) {
         <div>
           <h1>
             {host.hostname || collector}{' '}
-            <Badge state={host.online ? 'online' : 'offline'}>{host.online ? '在线' : '离线'}</Badge>
+            <Badge state={host.online ? 'online' : 'offline'}>{host.online ? t('online') : t('offline')}</Badge>
           </h1>
           <p className="muted">
-            {collector} · {host.version || '尚未上报版本'} · 最近连接 {timestamp(host.lastSeen)}
+            {collector} · {host.version || t('detailNoVersion')} ·{' '}
+            {t('detailLastConnected', { time: timestamp(host.lastSeen, lang, t) })}
           </p>
         </div>
         <Range hours={hours} change={setHours} />
@@ -102,24 +106,24 @@ export function HostDetail({ collector }: { collector: string }) {
       {!host.online && (
         <div className="notice notice-warning">
           <Icon name="alert" />
-          <span>采集器已离线，以下为最近收到的数据。</span>
+          <span>{t('detailCollectorOffline')}</span>
         </div>
       )}
       <div className="stat-grid compact-stats">
-        <DetailStat label="CPU 使用率" value={percent(summary?.cpu)} />
-        <DetailStat label="内存使用率" value={percent(summary?.memory_percent)} />
-        <DetailStat label="内存使用量" value={bytes(summary?.memory_used)} />
+        <DetailStat label={t('detailCpuUsage')} value={percent(summary?.cpu, lang, t)} />
+        <DetailStat label={t('detailMemUsage')} value={percent(summary?.memory_percent, lang, t)} />
+        <DetailStat label={t('detailMemUsed')} value={bytes(summary?.memory_used, lang, t)} />
         <DetailStat
-          label="正常目标"
+          label={t('detailHealthyTargets')}
           value={targets.filter((item) => item.state === 'up').length + ' / ' + targets.length}
         />
       </div>
       <ErrorNotice message={resource.error} />
       <Panel
-        title="系统指标"
+        title={t('detailSystemMetrics')}
         extra={
           <label>
-            <span className="sr-only">系统指标</span>
+            <span className="sr-only">{t('detailSystemMetrics')}</span>
             <select value={metric} onChange={(event) => setMetric(event.target.value)}>
               {Object.entries(metricLabels).map(([value, label]) => (
                 <option value={value} key={value}>
@@ -136,16 +140,16 @@ export function HostDetail({ collector }: { collector: string }) {
           unit={metric.startsWith('network.') ? 'bytes/s' : '%'}
         />
       </Panel>
-      <Panel title="监控目标" extra={<span className="count">{targets.length}</span>}>
+      <Panel title={t('detailTargets')} extra={<span className="count">{targets.length}</span>}>
         {targets.length ? (
           <div className="table-scroll">
             <table>
               <thead>
                 <tr>
-                  <th>目标</th>
-                  <th>状态</th>
-                  <th>说明</th>
-                  <th>最近采样</th>
+                  <th>{t('detailColTarget')}</th>
+                  <th>{t('tableColState')}</th>
+                  <th>{t('detailColDesc')}</th>
+                  <th>{t('detailColLastSample')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -153,35 +157,37 @@ export function HostDetail({ collector }: { collector: string }) {
                   <tr key={target.targetId}>
                     <td>
                       <a className="strong" href={targetLink(collector, target.targetId)}>
-                        {title(data!.definitions, target.targetId)}
+                        {title(data!.definitions, target.targetId, lang, t)}
                       </a>
                       <p className="muted small mono">{target.targetId}</p>
                     </td>
                     <td>
                       <Badge state={target.state} />
                     </td>
-                    <td>{target.detail?.reason || '—'}</td>
-                    <td className="muted small">{timestamp(target.ts)}</td>
+                    <td>{target.detail?.reason ? localizeReason(target.detail.reason, lang, t) : '—'}</td>
+                    <td className="muted small">{timestamp(target.ts, lang, t)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <Empty title="这台主机还没有监控目标" />
+          <Empty title={t('detailNoTargets')} />
         )}
       </Panel>
       <ServiceList services={resource.value?.services} loading={resource.loading} />
       <Inventory collector={collector} />
       <ServiceOperations collector={collector} hostname={host.hostname || host.id} />
       {!!resource.value?.gaps.length && (
-        <Panel title="数据缺口">
+        <Panel title={t('detailDataGaps')}>
           <div className="gap-list">
             {resource.value.gaps.map((gap, index) => (
               <article key={index}>
-                <Badge state="warning">{gap.kind === 'late_dropped' ? '迟到采样丢弃' : '数据缺口'}</Badge>
+                <Badge state="warning">
+                  {gap.kind === 'late_dropped' ? t('detailLateDropped') : t('detailDataGaps')}
+                </Badge>
                 <span>{gap.message}</span>
-                <time>{timestamp(gap.ts)}</time>
+                <time>{timestamp(gap.ts, lang, t)}</time>
               </article>
             ))}
           </div>
@@ -191,25 +197,25 @@ export function HostDetail({ collector }: { collector: string }) {
   )
 }
 
-const serviceStates: Record<string, string> = {
-  running: '运行中',
-  stopped: '已停止',
-  start_pending: '正在启动',
-  stop_pending: '正在停止',
-  pause_pending: '正在暂停',
-  continue_pending: '正在继续',
-  missing: '不存在',
-  deleted: '已删除',
-  paused: '已暂停',
+const serviceStateKeys: Record<string, MessageKey> = {
+  running: 'svcStateRunning',
+  stopped: 'svcStateStopped',
+  start_pending: 'svcStateStartPending',
+  stop_pending: 'svcStateStopPending',
+  pause_pending: 'svcStatePausePending',
+  continue_pending: 'svcStateContinuePending',
+  missing: 'svcStateMissing',
+  deleted: 'svcStateDeleted',
+  paused: 'svcStatePaused',
 }
-const startTypes: Record<string, string> = {
-  auto: '自动',
-  automatic: '自动',
-  automatic_delayed: '自动（延迟）',
-  manual: '手动',
-  disabled: '已禁用',
-  boot: '引导',
-  system: '系统',
+const startTypeKeys: Record<string, MessageKey> = {
+  auto: 'startTypeAuto',
+  automatic: 'startTypeAuto',
+  automatic_delayed: 'startTypeAutoDelayed',
+  manual: 'startTypeManual',
+  disabled: 'startTypeDisabled',
+  boot: 'startTypeBoot',
+  system: 'startTypeSystem',
 }
 const servicePage = 12
 
@@ -219,6 +225,7 @@ function attention(service: Service) {
 
 /* A host can have hundreds of services, so the list starts short, searchable and filtered. */
 function ServiceList({ services, loading }: { services?: Service[]; loading: boolean }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState(''),
     [filter, setFilter] = useState<'attention' | 'running' | 'stopped' | ''>(''),
     [shown, setShown] = useState(servicePage)
@@ -242,10 +249,10 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
   }
   return (
     <Panel
-      title="Windows 服务"
+      title={t('kindService')}
       extra={
         <a className="text-link" href="#/explore?kind=services">
-          在探索中查看全部 <Icon name="arrow" size={16} />
+          {t('detailExploreAll')} <Icon name="arrow" size={16} />
         </a>
       }
     >
@@ -254,11 +261,11 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
           <div className="explore-toolbar" style={{ margin: '0 0 12px' }}>
             <label className="search-field">
               <Icon name="search" size={16} />
-              <span className="sr-only">搜索服务</span>
+              <span className="sr-only">{t('detailSearchServices')}</span>
               <input
                 type="search"
                 value={query}
-                placeholder="服务名或显示名"
+                placeholder={t('detailSearchServicePlaceholder')}
                 onChange={(event) => {
                   setQuery(event.target.value)
                   setShown(servicePage)
@@ -268,10 +275,10 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
             <div className="chips">
               {(
                 [
-                  ['', '全部', all.length],
-                  ['attention', '需要留意', counts.attention],
-                  ['running', '运行中', counts.running],
-                  ['stopped', '已停止', counts.stopped],
+                  ['', t('all'), all.length],
+                  ['attention', t('detailFilterAttention'), counts.attention],
+                  ['running', t('detailFilterRunning'), counts.running],
+                  ['stopped', t('detailFilterStopped'), counts.stopped],
                 ] as const
               ).map(([id, label, count]) => (
                 <button
@@ -293,9 +300,9 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
               <table>
                 <thead>
                   <tr>
-                    <th>服务</th>
-                    <th>状态</th>
-                    <th>启动类型</th>
+                    <th>{t('detailColService')}</th>
+                    <th>{t('tableColState')}</th>
+                    <th>{t('detailColStartType')}</th>
                     <th>PID</th>
                   </tr>
                 </thead>
@@ -318,10 +325,14 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
                                   : 'unknown'
                           }
                         >
-                          {serviceStates[service.state] || '未知'}
+                          {serviceStateKeys[service.state] ? t(serviceStateKeys[service.state]) : t('unknown')}
                         </Badge>
                       </td>
-                      <td>{startTypes[service.start_type] || service.start_type}</td>
+                      <td>
+                        {startTypeKeys[service.start_type]
+                          ? t(startTypeKeys[service.start_type])
+                          : service.start_type}
+                      </td>
                       <td className="mono">{service.pid || '—'}</td>
                     </tr>
                   ))}
@@ -329,21 +340,19 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
               </table>
             </div>
           ) : (
-            <Empty title="没有符合条件的服务" />
+            <Empty title={t('detailNoMatchingServices')} />
           )}
           {rows.length > shown && (
             <div className="explore-foot" style={{ borderTop: 0, padding: '12px 0 0' }}>
-              <span>
-                显示 {shown} / {rows.length} 项
-              </span>
+              <span>{t('detailShowingCount', { shown, total: rows.length })}</span>
               <button className="button small-button" onClick={() => setShown(shown + 30)}>
-                再显示 30 项
+                {t('detailShowMore30')}
               </button>
             </div>
           )}
         </>
       ) : (
-        <Empty title={loading ? '正在读取服务状态' : '尚未收到 Windows 服务数据'} />
+        <Empty title={loading ? t('detailLoadingServices') : t('detailNoWindowsServices')} />
       )}
     </Panel>
   )
@@ -370,6 +379,7 @@ function DetailStat({ label, value }: { label: string; value: string }) {
 
 export function TargetDetail({ collector, target }: { collector: string; target: string }) {
   const { api, data, version, now } = useApp(),
+    { lang, t } = useI18n(),
     [hours, setHours] = useState(1)
   const resource = useResource(
     async (signal) => {
@@ -402,11 +412,12 @@ export function TargetDetail({ collector, target }: { collector: string; target:
     ])
     const probes = new Map<number, { name: string; data: [number, number | null][] }>()
     for (const point of history?.probes || []) {
-      if (!probes.has(point.probe)) probes.set(point.probe, { name: '探测 ' + (point.probe + 1), data: [] })
+      if (!probes.has(point.probe))
+        probes.set(point.probe, { name: t('detailProbeNum', { num: point.probe + 1 }), data: [] })
       probes.get(point.probe)!.data.push([point.ts, point.averageLatencyMs])
     }
     return {
-      state: [{ name: '目标状态', data: insertGaps(states, 30000) }],
+      state: [{ name: t('detailTargetState'), data: insertGaps(states, 30000) }],
       probes: [...probes.values()].map((item) => ({
         ...item,
         data: insertGaps(item.data, gapFor(history?.step)),
@@ -420,25 +431,27 @@ export function TargetDetail({ collector, target }: { collector: string; target:
         gapFor(history?.step),
       ),
     }
-  }, [resource.value?.history])
+  }, [resource.value?.history, t])
   const current = data?.targets.find((item) => item.collectorId === collector && item.targetId === target)
   return (
     <>
       <div className="breadcrumbs">
-        <a href="#/">总览</a>
+        <a href="#/">{t('detailOverview')}</a>
         <span>/</span>
         <a href={hostLink(collector)}>
           {data?.collectors.find((host) => host.id === collector)?.hostname || collector}
         </a>
         <span>/</span>
-        <span>{title(data?.definitions || [], target)}</span>
+        <span>{title(data?.definitions || [], target, lang, t)}</span>
       </div>
       <div className="page-heading">
         <div>
           <h1>
-            {title(data?.definitions || [], target)} <Badge state={current?.state || 'unknown'} />
+            {title(data?.definitions || [], target, lang, t)} <Badge state={current?.state || 'unknown'} />
           </h1>
-          <p className="muted">{current?.detail?.reason || '查看状态变化、探测与进程资源。'}</p>
+          <p className="muted">
+            {current?.detail?.reason ? localizeReason(current.detail.reason, lang, t) : t('detailTargetLead')}
+          </p>
         </div>
         <Range hours={hours} change={setHours} />
       </div>
@@ -450,52 +463,57 @@ export function TargetDetail({ collector, target }: { collector: string; target:
         </div>
       ))}
       {!!resource.value?.history.certificates?.length && (
-        <Panel title="HTTPS 证书">
+        <Panel title={t('detailHttpsCert')}>
           <div className="gap-list">
             {resource.value.history.certificates.map((certificate) => (
               <article key={certificate.probe}>
                 <Badge state={certificate.tlsNotAfter <= now() ? 'down' : 'up'}>
-                  探测 {certificate.probe + 1}
+                  {t('detailProbeNum', { num: certificate.probe + 1 })}
                 </Badge>
                 <span>
-                  证书到期：{timestamp(certificate.tlsNotAfter)}（
-                  {certificate.tlsNotAfter <= now()
-                    ? '已过期'
-                    : '还剩 ' + Math.ceil((certificate.tlsNotAfter - now()) / 86400000) + ' 天'}
-                  ）{certificate.tlsSubject && <small className="muted"> · {certificate.tlsSubject}</small>}
+                  {t('detailCertExpireAt', {
+                    time: timestamp(certificate.tlsNotAfter, lang, t),
+                    status:
+                      certificate.tlsNotAfter <= now()
+                        ? t('detailCertExpired')
+                        : t('detailCertLeftDays', {
+                            days: Math.ceil((certificate.tlsNotAfter - now()) / 86400000),
+                          }),
+                  })}
+                  {certificate.tlsSubject && <small className="muted"> · {certificate.tlsSubject}</small>}
                 </span>
-                <time>观测于 {timestamp(certificate.ts)}</time>
+                <time>{t('detailObservedAt', { time: timestamp(certificate.ts, lang, t) })}</time>
               </article>
             ))}
           </div>
         </Panel>
       )}
-      <Panel title="状态时间线" extra={<span className="muted small">无采样区间不推断状态</span>}>
-        <Chart title="目标状态时间线" series={graphs.state} state />
+      <Panel title={t('detailStateTimeline')} extra={<span className="muted small">{t('detailNoGapInfer')}</span>}>
+        <Chart title={t('detailTargetStateTimeline')} series={graphs.state} state />
       </Panel>
       <div className="chart-grid">
-        <Panel title="探测耗时">
-          <Chart title="探测耗时" series={graphs.probes} unit="ms" />
+        <Panel title={t('detailProbeLatency')}>
+          <Chart title={t('detailProbeLatency')} series={graphs.probes} unit="ms" />
         </Panel>
-        <Panel title="进程 CPU">
-          <Chart title="进程 CPU 使用率" series={graphs.cpu} unit="%" />
+        <Panel title={t('detailProcCpu')}>
+          <Chart title={t('detailProcCpuTitle')} series={graphs.cpu} unit="%" />
         </Panel>
       </div>
-      <Panel title="进程内存">
-        <Chart title="进程内存使用量" series={graphs.memory} unit="bytes" />
+      <Panel title={t('detailProcMem')}>
+        <Chart title={t('detailProcMemTitle')} series={graphs.memory} unit="bytes" />
       </Panel>
       <Panel
-        title="最近告警"
+        title={t('detailRecentAlerts')}
         extra={
           <a className="text-link" href="#/alerts">
-            全部告警 <Icon name="arrow" size={16} />
+            {t('detailAllAlerts')} <Icon name="arrow" size={16} />
           </a>
         }
       >
         {resource.value?.alerts.length ? (
           <AlertRows alerts={resource.value.alerts} />
         ) : (
-          <Empty title={resource.loading ? '正在读取告警' : '这段时间没有相关告警'} />
+          <Empty title={resource.loading ? t('alertsEmptyLoading') : t('detailNoRecentAlerts')} />
         )}
       </Panel>
     </>

@@ -7,8 +7,9 @@ import { byDepartment } from './departments'
 import { useDeviceOrder } from './device-order'
 import type { CardSort } from './device-order'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type Lang, type Translate, useI18n } from './i18n'
 import { ago } from './kit'
+import { localizeReason } from './monitor-text'
 import { OSBadge, formatOS } from './os'
 import { useRemoteBoard, useRemoteSummaries } from './remote-cache'
 import type { RemoteSummaryEntry } from './remote-cache'
@@ -70,10 +71,10 @@ export function useDeviceFolds() {
 
 const rank = (state: string) => (state === 'down' ? 0 : state === 'up' ? 2 : 1)
 
-function note(monitor: Monitor) {
+function note(monitor: Monitor, t: Translate) {
   const state = monitor.state
-  if (state === 'down') return '异常'
-  if (state !== 'up') return '无数据'
+  if (state === 'down') return t('healthDown')
+  if (state !== 'up') return t('noDataShort')
   const uptime = monitor.uptime
   return typeof uptime === 'number' ? (uptime >= 99.95 ? '100%' : uptime.toFixed(1) + '%') : ''
 }
@@ -90,12 +91,13 @@ export function SideFold({
   open: boolean
   toggle: (id: string) => void
 }) {
+  const { t } = useI18n()
   return (
     <button
       type="button"
       className="lm-side-fold"
       aria-expanded={open}
-      aria-label={(open ? '收起' : '展开') + name + '的服务'}
+      aria-label={t(open ? 'sideCollapseBoard' : 'sideExpandBoard', { name })}
       onClick={(event) => {
         event.preventDefault()
         toggle(id)
@@ -119,7 +121,7 @@ function Rows({
   label: string
   activeMonitorId?: string
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const childrenByParent = useMemo(() => {
     const map = new Map<string, Monitor[]>()
     for (const item of all) {
@@ -135,17 +137,18 @@ function Rows({
     <ul className="lm-side-svcs" aria-label={label}>
       {items.map((monitor) => {
         const kids = childrenByParent.get(monitor.id) || []
+        const issue = ownIssue(monitor)
         return (
           <li key={monitor.id} data-state={monitor.state}>
             <a
               href={href(monitor.id)}
               aria-current={activeMonitorId === monitor.id ? 'page' : undefined}
-              title={ownIssue(monitor) || monitor.name}
+              title={issue ? localizeReason(issue, lang, t) : monitor.name}
             >
               <Dot state={monitor.state} />
               <span className="name">{monitor.name}</span>
               {kids.length > 0 && (
-                <span className="lm-side-kids" aria-label={kids.length + ' 个子服务'}>
+                <span className="lm-side-kids" aria-label={t('boardSubServicesCount', { count: kids.length })}>
                   {/* The ones in trouble come first, so a fold of eight still shows the red one. */}
                   {[...kids]
                     .sort((a, b) => rank(a.state) - rank(b.state))
@@ -156,7 +159,7 @@ function Rows({
                   {kids.length > 6 && <b>+{kids.length - 5}</b>}
                 </span>
               )}
-              <span className="note">{note(monitor)}</span>
+              <span className="note">{note(monitor, t)}</span>
             </a>
           </li>
         )
@@ -176,6 +179,7 @@ export function OwnServices({
   activeMonitorId?: string
 }) {
   const { monitors } = useApp()
+  const { t } = useI18n()
   const byID = new Map(monitors.map((monitor) => [monitor.id, monitor]))
   const items = ids.map((id) => byID.get(id)).filter((item): item is Monitor => !!item)
   return (
@@ -183,7 +187,7 @@ export function OwnServices({
       items={items}
       all={monitors}
       href={(id) => '#/monitors/' + encodeURIComponent(id)}
-      label={name + ' 的服务'}
+      label={t('sideBoardServicesAria', { name })}
       activeMonitorId={activeMonitorId}
     />
   )
@@ -199,6 +203,7 @@ export function RemoteServices({
   name: string
   activeMonitorId?: string
 }) {
+  const { t } = useI18n()
   const copy = useRemoteBoard(id)
   const board = copy.board?.board
   let body: ReactNode
@@ -209,12 +214,12 @@ export function RemoteServices({
         items={items}
         all={board.items}
         href={(monitor) => sharedHref(id, monitor)}
-        label={name + ' 的服务'}
+        label={t('sideBoardServicesAria', { name })}
         activeMonitorId={activeMonitorId}
       />
     )
-  } else if (copy.gone || copy.error) body = <p className="lm-side-empty">连不上对方</p>
-  else body = <p className="lm-side-empty">正在读取…</p>
+  } else if (copy.gone || copy.error) body = <p className="lm-side-empty">{t('unreachable')}</p>
+  else body = <p className="lm-side-empty">{t('loading')}</p>
   return <>{body}</>
 }
 
@@ -249,7 +254,7 @@ export function CloudServices({
         items={items}
         all={board.items}
         href={(mid) => '#/cloud/' + encodeURIComponent(deviceId) + '/monitors/' + encodeURIComponent(mid)}
-        label={name + ' 的服务'}
+        label={t('sideBoardServicesAria', { name })}
         activeMonitorId={activeMonitorId}
       />
     )
@@ -315,6 +320,7 @@ export function CloudDeviceGroups({
   selfId,
   self,
   selfName,
+  hideSelf = false,
   saveOrder,
   activeDeviceId,
   activeBoardId,
@@ -329,6 +335,7 @@ export function CloudDeviceGroups({
   selfId?: string
   self: (sort: CardSort) => ReactNode
   selfName: string
+  hideSelf?: boolean
   saveOrder?: (order: string[]) => Promise<unknown>
   activeDeviceId?: string
   activeBoardId?: string
@@ -340,15 +347,19 @@ export function CloudDeviceGroups({
   const { t } = useI18n()
   const devFolds = useDeviceFolds()
   const me = selfId || 'self'
-  const ids = order.filter((id) => id === selfId || devices.some((dev) => dev.id === id))
+  const ids = order.filter((id) => (!hideSelf && id === selfId) || devices.some((dev) => dev.id === id))
+  for (const dev of devices) {
+    if (!ids.includes(dev.id)) ids.push(dev.id)
+  }
+  const orderedIds = hideSelf ? ids : ids.includes(me) ? ids : [me, ...ids]
   // A guest's list leaves this computer out; its card then leads.
-  const sorting = useDeviceOrder(ids.includes(me) ? ids : [me, ...ids], selfId ? saveOrder : undefined)
+  const sorting = useDeviceOrder(orderedIds, selfId ? saveOrder : undefined)
   const byID = new Map(devices.map((dev) => [dev.id, dev]))
   return (
     <div className="lm-dev-list" ref={sorting.list}>
       {sorting.order.map((id) => {
         const dev = byID.get(id)
-        if (!dev) return <Fragment key={id}>{self(sorting.sort(id, selfName))}</Fragment>
+        if (!dev) return hideSelf ? null : <Fragment key={id}>{self(sorting.sort(id, selfName))}</Fragment>
         const sort = sorting.sort(id, dev.name)
         const collapsed = !!devFolds.collapsed[dev.id]
         const tip = [
@@ -365,7 +376,7 @@ export function CloudDeviceGroups({
             key={dev.id}
             {...sort.card}
             role="group"
-            aria-label={dev.name + ' 的面板'}
+            aria-label={t('sideDeviceBoards', { name: dev.name })}
             className="lm-dev-card"
             data-bad={dev.downCount > 0 || undefined}
             data-offline={!dev.online || undefined}
@@ -459,17 +470,23 @@ export function CloudDeviceGroups({
   )
 }
 
-function remoteTooltip(item: LANOutgoing, entry: RemoteSummaryEntry | undefined, nowTs: number) {
-  const parts = [item.ownerName + ' 的「' + item.boardName + '」']
+function remoteTooltip(
+  item: LANOutgoing,
+  entry: RemoteSummaryEntry | undefined,
+  nowTs: number,
+  lang: Lang,
+  t: Translate,
+) {
+  const parts = [t('sharedBoardOf', { owner: item.ownerName, board: item.boardName })]
   const summary = entry?.board?.board.summary
   if (summary) {
     const total = summary.services + summary.children
-    if (summary.down > 0) parts.push(`${summary.down} 异常 / 共 ${total} 项`)
-    else if (total > 0) parts.push(`共 ${total} 项正常`)
+    if (summary.down > 0) parts.push(t('boardTipDown', { down: summary.down, total }))
+    else if (total > 0) parts.push(t('boardTipUp', { total }))
     if (typeof summary.uptime === 'number') parts.push(`24h ${percentText(summary.uptime)}`)
   }
-  if (entry?.board?.fetchedAt) parts.push(`更新于 ${ago(entry.board.fetchedAt, nowTs)}`)
-  if (entry?.offline) parts.push('当前连不上对方')
+  if (entry?.board?.fetchedAt) parts.push(t('sideUpdatedAgo', { ago: ago(entry.board.fetchedAt, nowTs, lang, t) }))
+  if (entry?.offline) parts.push(t('sideCurrentlyOffline'))
   return parts.join(' · ')
 }
 
@@ -487,7 +504,7 @@ function RemoteSingleBoard({
   folds: { open: Record<string, boolean>; toggle: (id: string) => void }
 }) {
   const { now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const summary = entry?.board?.board.summary
   const offline = !!entry?.offline
   const totalSvcs = summary ? summary.services + summary.children : 0
@@ -567,7 +584,7 @@ function RemoteSingleBoard({
         href={'#/lan/remote/' + encodeURIComponent(item.id)}
         aria-current={isCurrent ? 'page' : undefined}
         data-branch={activeRemoteId === item.id ? 'active' : undefined}
-        title={remoteTooltip(item, entry, now())}
+        title={remoteTooltip(item, entry, now(), lang, t)}
       >
         <span className="lm-remote-ava">
           <Avatar value={item.ownerAvatar} seed={item.fingerprint} size={24} />
@@ -613,7 +630,7 @@ export function SharedBoardsNav({
   folds: { open: Record<string, boolean>; toggle: (id: string) => void }
 }) {
   const { now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const deptFolds = useDeptFolds()
   const summaries = useRemoteSummaries(remoteBoards.map((item) => item.id))
 
@@ -637,7 +654,7 @@ export function SharedBoardsNav({
           <span className="lm-sec-count">{remoteBoards.length}</span>
         </span>
       </div>
-      <nav className="lm-nav lm-shared-nav" aria-label="别人的面板">
+      <nav className="lm-nav lm-shared-nav" aria-label={t('sharedBoards')}>
         {groups.map((group) => {
           const dept = group.department
           const deptKey = dept?.key || 'none'
@@ -651,7 +668,7 @@ export function SharedBoardsNav({
             <div
               key={deptKey}
               role="group"
-              aria-label={dept ? dept.name : '其他'}
+              aria-label={dept ? dept.name : t('sideOtherGroupAria')}
               className={'lm-dept-card' + (dept ? '' : hasDepartments ? ' is-unassigned' : ' is-flat')}
               data-collapsed={collapsed || undefined}
               data-bad={deptDown > 0 || undefined}
@@ -693,7 +710,7 @@ export function SharedBoardsNav({
                         <div
                           key={ownerKey}
                           role="group"
-                          aria-label={ownerName + ' 的面板'}
+                          aria-label={t('sideDeviceBoards', { name: ownerName })}
                           className="lm-owner-block is-single"
                         >
                           <RemoteSingleBoard
@@ -714,7 +731,7 @@ export function SharedBoardsNav({
                       <div
                         key={ownerKey}
                         role="group"
-                        aria-label={ownerName + ' 的面板'}
+                        aria-label={t('sideDeviceBoards', { name: ownerName })}
                         className="lm-owner-block is-multi"
                       >
                         <div className="lm-owner-head">
@@ -745,7 +762,7 @@ export function SharedBoardsNav({
                                   aria-current={
                                     activeRemoteId === item.id && !activeRemoteMonitorId ? 'page' : undefined
                                   }
-                                  title={remoteTooltip(item, entry, now())}
+                                  title={remoteTooltip(item, entry, now(), lang, t)}
                                 >
                                   <Dot state={offline && !summary ? 'empty' : summary?.state || 'empty'} />
                                   <span className="name">{item.boardName}</span>

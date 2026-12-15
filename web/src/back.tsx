@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useRef, useState } from 'react'
+import { isAndroidApp } from './android'
 import { Glyph } from './glyphs'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import './back.css'
 
@@ -78,11 +80,15 @@ export function useTrail() {
 
 export function BackBar() {
   const { boardList, monitors, remoteBoards } = useApp()
+  const { t } = useI18n()
   const { trail, back } = useTrail()
   const here = clean(window.location.hash)
   const firstBoard = boardList[0]?.id
   const target = trail[trail.length - 1] || parentOf(here)
   const inSettings = (h: string) => h === '#/settings' || h.startsWith('#/settings/')
+  const isAndroidTopTab =
+    isAndroidApp() &&
+    (inSettings(here) || here === '#/alerts' || here === '#/devices' || /^#\/cloud\/[^/]+\/devices$/.test(here))
   const isTopBoard = (h: string) =>
     h === '#/' ||
     /^#\/boards\/[^/]+$/.test(h) ||
@@ -93,6 +99,7 @@ export function BackBar() {
     !target ||
     target === here ||
     here === '#/' ||
+    isAndroidTopTab ||
     (firstBoard && here === '#/boards/' + encodeURIComponent(firstBoard)) ||
     here.startsWith('#/start') ||
     here === '#/assistant' ||
@@ -103,32 +110,35 @@ export function BackBar() {
     return null
   const name = (hash: string) => {
     const [section, first, second, third, fourth] = hash.slice(2).split('/').map(decodeURIComponent)
-    if (!section) return boardList[0]?.name || '面板'
-    if (section === 'boards') return boardList.find((board) => board.id === first)?.name || '面板'
-    if (section === 'monitors') return monitors.find((monitor) => monitor.id === first)?.name || '服务'
+    if (!section) return boardList[0]?.name || t('boards')
+    if (section === 'boards') return boardList.find((board) => board.id === first)?.name || t('boards')
+    if (section === 'monitors') return monitors.find((monitor) => monitor.id === first)?.name || t('backService')
     if (section === 'lan' && first === 'remote') {
       const shared = remoteBoards.find((item) => item.id === second)
-      if (third === 'monitors') return fourth || '服务'
-      return shared ? shared.ownerName + ' 的「' + shared.boardName + '」' : '共享面板'
+      if (third === 'monitors') return fourth || t('backService')
+      return shared
+        ? t('sharedBoardOf', { owner: shared.ownerName, board: shared.boardName })
+        : t('startSharedSummary')
     }
     const pages: Record<string, string> = {
-      lan: '内网',
-      alerts: '告警',
-      assistant: '波西米亚',
-      settings: '设置',
-      views: '视图',
-      teams: '团队',
-      notifications: '通知',
-      explore: '发现',
-      connect: '接入',
+      lan: t('lan'),
+      devices: t('devicesNav'),
+      alerts: t('alerts'),
+      assistant: t('bohemia'),
+      settings: t('settings'),
+      views: t('backPageViews'),
+      teams: t('backPageTeams'),
+      notifications: t('backPageNotifications'),
+      explore: t('backPageExplore'),
+      connect: t('backPageConnect'),
     }
-    return pages[section] || '上一页'
+    return pages[section] || t('backPreviousPage')
   }
   return (
-    <nav className="lm-backbar" aria-label="返回">
+    <nav className="lm-backbar" aria-label={t('backAria')}>
       <button onClick={() => back(target)}>
         <Glyph name="back" size={15} />
-        返回 {name(target)}
+        {t('backTo', { name: name(target) })}
       </button>
     </nav>
   )

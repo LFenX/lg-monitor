@@ -135,14 +135,14 @@ export function SideRail({
     <>
       {!hideChrome && (
         <div className="lm-rail-head">
-          <a href="#/" className="lm-rail-brand" aria-label="lgmon 首页">
+          <a href="#/" className="lm-rail-brand" aria-label={t('appHomeAria')}>
             <BrandMark size={28} />
           </a>
           <SideToggle rail toggle={expand} />
         </div>
       )}
       <div className="lm-rail-scroll">
-        <nav className="lm-rail-nav" aria-label="面板">
+        <nav className="lm-rail-nav" aria-label={t('boards')}>
           {boards.map((board) => (
             <Tile
               key={board.id}
@@ -196,7 +196,7 @@ export function SideRail({
           })}
         </nav>
         {remoteBoards.length > 0 && (
-          <nav className="lm-rail-nav" aria-label="别人的面板">
+          <nav className="lm-rail-nav" aria-label={t('sharedBoards')}>
             <hr />
             {remoteBoards.map((item) => {
               const entry = summaries.get(item.id)
@@ -207,7 +207,7 @@ export function SideRail({
                   key={item.id}
                   href={'#/lan/remote/' + encodeURIComponent(item.id)}
                   label={[
-                    item.ownerName + ' 的「' + item.boardName + '」',
+                    t('sharedBoardOf', { owner: item.ownerName, board: item.boardName }),
                     down > 0 ? t('sideDownCount', { count: down }) : entry?.offline ? t('sideOffline') : '',
                   ]
                     .filter(Boolean)
@@ -225,7 +225,7 @@ export function SideRail({
       </div>
       {!hideChrome && (
         <div className="lm-rail-bottom">
-          <nav className="lm-rail-nav" aria-label="主导航">
+          <nav className="lm-rail-nav" aria-label={t('appMainNavAria')}>
             {pages.map((page) => (
               <Tile
                 key={page.href}

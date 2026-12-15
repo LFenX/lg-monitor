@@ -3,11 +3,22 @@
 import { createContext, lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
 import { API } from './api'
+import {
+  androidDeviceCopy,
+  isAndroidApp,
+  readAndroidClipboard,
+  syncAndroidTheme,
+  triggerAndroidHaptic,
+} from './android'
 import { BrandMark, Wordmark } from './brand'
+import { isCoarsePointer } from './viewport'
 import './license.css'
 
 const LicenseConsole = lazy(() =>
   import('./LicenseConsole').then((value) => ({ default: value.LicenseConsole })),
+)
+const AndroidHostSwitcherDialog = lazy(() =>
+  import('./AndroidSettings').then((value) => ({ default: value.AndroidHostSwitcherDialog })),
 )
 
 /*
@@ -76,10 +87,40 @@ export function format(value: string) {
 }
 
 function Gate({ api, license, done }: { api: API; license: License; done: () => void }) {
+  const android = isAndroidApp()
   const [key, setKey] = useState(''),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
+    [error, setError] = useState(''),
+    [pasteHint, setPasteHint] = useState(''),
+    [hostOpen, setHostOpen] = useState(false)
   const triple = useTripleClick()
+  useEffect(() => {
+    if (!android) return
+    const dark = document.documentElement.dataset.theme === 'dark'
+    syncAndroidTheme(dark ? 'dark' : 'light')
+  }, [android])
+  const handlePaste = async () => {
+    setError('')
+    setPasteHint('')
+    let clip = readAndroidClipboard()
+    if (!clip && navigator.clipboard?.readText) {
+      try {
+        clip = (await navigator.clipboard.readText()).trim()
+      } catch {
+        clip = ''
+      }
+    }
+    if (!clip) {
+      setPasteHint('剪贴板为空，请先复制内测密钥后再点粘贴')
+      return
+    }
+    const formatted = format(clip)
+    setKey(formatted)
+    triggerAndroidHaptic('confirm')
+    if (formatted.length < 29) {
+      setPasteHint('已粘贴剪贴板内容，请核对密钥是否完整')
+    }
+  }
   useEffect(() => {
     if (license.state !== 'missing' || navigator.doNotTrack === '1' ||
         (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl) return
@@ -112,8 +153,10 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
         </button>
         <Wordmark />
         <h1>输入内测密钥</h1>
-        <p>{reasons[license.state] || reasons.missing}</p>
-        {license.state === 'missing' && <small>安装版会匿名统计到达此页及后续激活，用于了解内测流程。支持浏览器的“请勿跟踪”设置。</small>}
+        <p>{androidDeviceCopy(reasons[license.state] || reasons.missing)}</p>
+        {license.state === 'missing' && (
+          <small>安装版会匿名统计到达此页及后续激活，用于了解内测流程。支持浏览器的“请勿跟踪”设置。</small>
+        )}
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -129,17 +172,42 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
           <input
             className="lm-gate-key"
             value={key}
-            onChange={(event) => setKey(format(event.target.value))}
+            onChange={(event) => {
+              setPasteHint('')
+              setKey(format(event.target.value))
+            }}
             placeholder="LGMON-XXXXX-XXXXX-XXXXX-XXXXX"
             aria-label="内测密钥"
             autoComplete="off"
             spellCheck={false}
-            autoFocus
+            autoFocus={!android && !isCoarsePointer()}
           />
+          {android && (
+            <div className="lm-gate-mobile-tools">
+              <button
+                type="button"
+                className="lm-gate-secondary"
+                onClick={() => void handlePaste()}
+              >
+                粘贴剪贴板密钥
+              </button>
+              <button
+                type="button"
+                className="lm-gate-secondary"
+                onClick={() => {
+                  triggerAndroidHaptic('tap')
+                  setHostOpen(true)
+                }}
+              >
+                直连已有主机
+              </button>
+            </div>
+          )}
           <button className="lm-gate-go" disabled={busy || key.length < 29}>
-            {busy ? '正在激活…' : '激活这台电脑'}
+            {busy ? '正在激活…' : android ? '激活这台设备' : '激活这台电脑'}
           </button>
         </form>
+        {pasteHint && !error && <p className="lm-gate-note">{pasteHint}</p>}
         {error && (
           <p className="lm-gate-error" role="alert">
             {error}
@@ -147,9 +215,14 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
         )}
         {license.problem && !error && <p className="lm-gate-note">{license.problem}</p>}
         <p className="lm-gate-foot">
-          密钥由管理员生成，有效期和能用的电脑数各不相同；到期或被收回时这里会再出现。
+          {androidDeviceCopy('密钥由管理员生成，有效期和能用的电脑数各不相同；到期或被收回时这里会再出现。')}
         </p>
       </main>
+      {hostOpen && (
+        <Suspense fallback={null}>
+          <AndroidHostSwitcherDialog close={() => setHostOpen(false)} />
+        </Suspense>
+      )}
     </div>
   )
 }

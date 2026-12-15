@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import { Empty } from './ui'
 import { bytes } from './model'
@@ -143,6 +144,7 @@ export function Chart({
   const ref = useRef<HTMLDivElement>(null)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const { theme } = useApp()
+  const { lang, t } = useI18n()
   const [size, setSize] = useState({ width: 640, height: 240 })
   const [hidden, setHidden] = useState<Set<number>>(() => new Set())
   const [zoom, setZoom] = useState<[number, number] | null>(null)
@@ -177,12 +179,12 @@ export function Chart({
   const format = useMemo(() => {
     return (value: unknown) => {
       if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-      if (state) return ['异常', '未知', '正常'][Math.round(value)] ?? '未知'
+      if (state) return [t('healthDown'), t('unknown'), t('healthUp')][Math.round(value)] ?? t('unknown')
       return unit.startsWith('bytes')
-        ? bytes(value) + (unit.endsWith('/s') ? '/s' : '')
+        ? bytes(value, lang, t) + (unit.endsWith('/s') ? '/s' : '')
         : (Math.abs(value) >= 100 ? value.toFixed(0) : value.toFixed(1)) + unit
     }
-  }, [state, unit])
+  }, [state, unit, lang, t])
 
   const domain = useMemo(() => {
     let minT = period?.from ?? Infinity
@@ -212,7 +214,7 @@ export function Chart({
   }, [series, hidden, period?.from, period?.to, zoom, state, unit])
 
   if (!hasData) {
-    return <Empty title="这段时间暂无数据">采集到数据后，曲线会自动更新。</Empty>
+    return <Empty title={t('chartEmptyTitle')}>{t('chartEmptyBody')}</Empty>
   }
 
   const showLegend = series.length > 1

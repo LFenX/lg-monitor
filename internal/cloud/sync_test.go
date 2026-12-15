@@ -348,6 +348,14 @@ func TestRegisterAsksForARegisterCodeAndKeepsThePasswordOptional(t *testing.T) {
 	if got := bodies["/v1/auth/otp/request"]; got["purpose"] != "login" || got["lang"] != "zh" {
 		t.Fatalf("unknown purpose and language should fall back to login and zh: %v", got)
 	}
+	t.Setenv("LGMON_ANDROID", "1")
+	if _, err := mgr.RequestOTP(ctx, "new@example.com", "login", "zh"); err != nil {
+		t.Fatal(err)
+	}
+	if got := bodies["/v1/auth/otp/request"]; got["os"] != "android" {
+		t.Fatalf("Android OTP request must report os=android, got %v", got["os"])
+	}
+	t.Setenv("LGMON_ANDROID", "")
 
 	st, err := mgr.Register(ctx, "new@example.com", "123456", "", "公司主机", true)
 	if err != nil || !st.LoggedIn || st.HasPassword {

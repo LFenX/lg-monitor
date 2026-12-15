@@ -577,7 +577,7 @@ func (m *Manager) RequestOTP(ctx context.Context, email, purpose, lang string) (
 		"purpose":    purpose,
 		"lang":       lang,
 		"deviceName": deviceName,
-		"os":         runtime.GOOS,
+		"os":         androidrt.Platform(),
 	}, false)
 	if err != nil {
 		return OTPSentResult{}, err

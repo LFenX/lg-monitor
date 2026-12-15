@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { Glyph } from './glyphs'
+import { useI18n } from './i18n'
 import { bytes, clockWarning, hostLink } from './model'
 import { ServiceSwitchImport } from './ServiceSwitchImport'
 import { useApp } from './state'
@@ -22,25 +23,23 @@ function cacheShort(host: Collector) {
 /* Problems with a computer itself, shown above every page because they make every number less trustworthy. */
 export function HostWarnings() {
   const { data } = useApp()
+  const { lang, t } = useI18n()
+  const sep = lang === 'en' ? ': ' : '：'
   const notes: { key: string; text: string }[] = []
   for (const host of data?.collectors || []) {
     const name = host.hostname || host.id
-    const clock = clockWarning(host.clockOffsetMs)
-    if (clock) notes.push({ key: host.id + ':clock', text: name + '：' + clock })
+    const clock = clockWarning(host.clockOffsetMs, lang, t)
+    if (clock) notes.push({ key: host.id + ':clock', text: name + sep + clock })
     const hours = cacheShort(host)
     if (hours != null)
       notes.push({
         key: host.id + ':cache',
-        text:
-          name +
-          '：按当前数据量，断网时只能缓存约 ' +
-          hours.toFixed(1) +
-          ' 小时。可以减少目标，或者调大 cache.maxSize。',
+        text: name + sep + t('warnCacheShort', { hours: hours.toFixed(1) }),
       })
   }
   if (!notes.length) return null
   return (
-    <div className="notice notice-warning" role="status" aria-label="电脑提醒">
+    <div className="notice notice-warning" role="status" aria-label={t('warnHostAria')}>
       {notes.map((note) => (
         <span key={note.key}>{note.text}</span>
       ))}

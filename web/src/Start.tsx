@@ -8,7 +8,8 @@ import { Avatar, AvatarPicker, byOwner } from './avatar'
 import { BrandMark, Wordmark } from './brand'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
-import type { Lang } from './i18n'
+import type { Lang, Translate } from './i18n'
+import { localizeReason } from './monitor-text'
 import { OSBadge } from './os'
 import { useAgentSetup } from './agent-setup'
 import { Dialog } from './parts'
@@ -117,19 +118,24 @@ function troubledFirst(items: Monitor[], families?: Set<string>) {
   return [...items.filter(troubled), ...items.filter((item) => !troubled(item))]
 }
 
-function rowNote(monitor: Monitor, lang: Lang = 'zh') {
+function rowNote(monitor: Monitor, lang: Lang = 'zh', t?: Translate) {
   const en = lang === 'en'
   const state = monitor.state
-  if (state === 'down') return ownIssue(monitor) || (en ? 'Down' : '异常')
+  if (state === 'down') {
+    const issue = ownIssue(monitor)
+    return issue ? (t ? localizeReason(issue, lang, t) : issue) : t ? t('healthDown') : en ? 'Down' : '异常'
+  }
   if (state !== 'up') return en ? 'No data yet' : '还没有数据'
   const uptime = monitor.uptime
   return typeof uptime === 'number'
     ? uptime >= 99.95
       ? '100%'
       : uptime.toFixed(1) + '%'
-    : en
-      ? 'Up'
-      : '正常'
+    : t
+      ? t('healthUp')
+      : en
+        ? 'Up'
+        : '正常'
 }
 
 /* Every state under a service, so a collapsed row still tells whether something below it is wrong. */
@@ -184,7 +190,7 @@ function ServiceRow({
   /* Keeps another device's folds apart from this computer's services of the same ID. */
   foldKey?: string
 }) {
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const en = lang === 'en'
   const [more, setMore] = useState(false)
   const children = level < 3 ? troubledFirst(all.filter((item) => item.parent === monitor.id)) : []
@@ -199,7 +205,7 @@ function ServiceRow({
         <a {...boardLink(href(monitor.id))}>
           <Dot state={monitor.state} />
           <span className="name">{monitor.name}</span>
-          <span className="note">{rowNote(monitor, lang)}</span>
+          <span className="note">{rowNote(monitor, lang, t)}</span>
         </a>
         {children.length > 0 && (
           <button
@@ -474,7 +480,10 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
           const counts = countText(services, children, en)
           const meta = device.online
             ? (en ? 'Online · ' : '在线 · ') + counts
-            : (en ? 'Last seen ' : '') + (seen ? ago(seen, now()) : '—') + (en ? ' · ' : '在线 · ') + counts
+            : (en ? 'Last seen ' : '') +
+              (seen ? ago(seen, now(), lang, t) : '—') +
+              (en ? ' · ' : '在线 · ') +
+              counts
           const pill =
             tone === 'off'
               ? t('startCloudOffline')
@@ -635,7 +644,7 @@ function Me() {
         if (saved?.avatar !== undefined) showProfile(saved)
         refresh()
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '没有换成'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('startShuffleFailed')))
       .finally(() => setBusy(false))
   }
   return (
@@ -681,7 +690,7 @@ function Me() {
         className="lm-start-me"
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label={'我的账户：' + lan.name}
+        aria-label={t('startMyAccountAria', { name: lan.name })}
         title={lan.name}
         onClick={() => setOpen((value) => !value)}
       >
@@ -888,8 +897,8 @@ export function StartPage({
     state === 'offline'
       ? [
           staleSince
-            ? '下面是 ' + ago(staleSince, now()) + '的状态，lgmon 可能还在启动'
-            : 'lgmon 可能还在启动，稍后会自动重试',
+            ? t('startOfflineStale', { ago: ago(staleSince, now(), lang, t) })
+            : t('startOfflineRetry'),
         ]
       : scoped(
           [localCount, firing ? (lang === 'en' ? firing + ' alerts' : firing + ' 条告警') : ''].filter(
@@ -1224,7 +1233,7 @@ export function StartPage({
           <Glyph name="board" size={17} />
           {t('startOpenBoard')}
         </a>
-        <nav aria-label="更多">
+        <nav aria-label={t('settingsMore')}>
           <a {...boardLink('#/alerts')}>
             {t('alerts')}
             {firing ? ' ' + firing : ''}

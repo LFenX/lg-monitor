@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { MessageKey, Translate } from './i18n'
+
 /* One line weight, one corner style: every glyph is drawn on a 20px grid with 1.5px strokes. */
 const paths = {
   board: 'M3.5 5.5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2zM7 8h6M7 12h4',
@@ -128,4 +130,19 @@ export const kindName: Record<string, string> = {
   task: '计划任务',
   job: '批处理任务',
   other: '自定义',
+}
+
+const kindKey: Record<string, MessageKey> = {
+  port: 'kindPort',
+  url: 'kindUrl',
+  service: 'kindService',
+  process: 'kindProcess',
+  task: 'kindTask',
+  job: 'kindJob',
+  other: 'kindOther',
+}
+
+export function kindLabel(kind: string, t?: Translate): string {
+  if (t && kind in kindKey) return t(kindKey[kind])
+  return kindName[kind] || kind
 }

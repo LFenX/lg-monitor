@@ -4,10 +4,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { buildCSV, copyText, downloadText, safeFilename } from './export'
-import { Glyph, kindName } from './glyphs'
+import { Glyph, kindLabel } from './glyphs'
 import { useI18n } from './i18n'
-import { roleOf, roles } from './roles'
-import { healthText, latencyText, percentText, severity } from './status'
+import type { Lang, MessageKey, Translate } from './i18n'
+import { localizeWatchingList } from './monitor-text'
+import { roleLabel, roleOf } from './roles'
+import { healthLabel, latencyText, percentText, severity } from './status'
 import { useToast } from './toast'
 import { getVisualViewportRect, isIMEEvent } from './viewport'
 import type { BoardView, Health, Monitor } from './types'
@@ -122,7 +124,12 @@ export function filterAndSortGroups(
     .map((entry) => entry.group)
 }
 
-export function sectionizeGroups(groups: ServiceGroup[], groupBy: GroupByMode): GroupSection[] {
+export function sectionizeGroups(
+  groups: ServiceGroup[],
+  groupBy: GroupByMode,
+  lang: Lang = 'zh',
+  t?: Translate,
+): GroupSection[] {
   if (groupBy === 'none') return [{ key: 'all', label: '', groups }]
   const buckets = new Map<string, GroupSection>()
   const add = (key: string, label: string, group: ServiceGroup) => {
@@ -134,62 +141,77 @@ export function sectionizeGroups(groups: ServiceGroup[], groupBy: GroupByMode): 
     const item = group.item
     if (groupBy === 'role') {
       const r = roleOf(item)
-      add(r, roles[r]?.name || r, group)
+      add(r, roleLabel(r, t), group)
     } else if (groupBy === 'kind') {
-      add(item.kind, kindName[item.kind] || item.kind, group)
+      add(item.kind, kindLabel(item.kind, t), group)
     } else if (groupBy === 'status') {
       const worst = groupWorstState(group)
-      add(worst, healthText[worst] || worst, group)
+      add(worst, healthLabel(worst, t), group)
     } else if (groupBy === 'host') {
-      const host = item.hosts[0]?.hostname || item.collector || '未指定主机'
+      const host =
+        item.hosts[0]?.hostname ||
+        item.collector ||
+        (t ? t('boardGroupUnassignedHost') : lang === 'en' ? 'Unassigned host' : '未指定主机')
       add(host, host, group)
     }
   }
   return [...buckets.values()]
 }
 
-export function buildBoardMarkdown(board: BoardView): string {
+export function buildBoardMarkdown(board: BoardView, lang: Lang = 'zh', t?: Translate): string {
   const s = board.summary
-  const lines = [
-    `# ${board.name} 状态摘要`,
-    '',
-    `- 生成时间：${new Date().toLocaleString()}`,
-    `- 概况：正常 ${s.up} · 异常 ${s.down} · 等待 ${s.unknown}（共 ${s.services} 个服务，${s.children} 个子服务）`,
-    '',
-    '| 服务 | 状态 | 24h 可用率 | 7d 可用率 | 响应 | 主机 | 监控项 |',
-    '| --- | --- | ---: | ---: | ---: | --- | --- |',
-  ]
+  const en = lang === 'en'
+  const lines = en
+    ? [
+        `# ${board.name} Status Summary`,
+        '',
+        `- Generated: ${new Date().toLocaleString('en-US')}`,
+        `- Summary: Up ${s.up} · Down ${s.down} · Waiting ${s.unknown} (${s.services} services, ${s.children} sub-services)`,
+        '',
+        '| Service | State | 24h Uptime | 7d Uptime | Latency | Host | Watching |',
+        '| --- | --- | ---: | ---: | ---: | --- | --- |',
+      ]
+    : [
+        `# ${board.name} 状态摘要`,
+        '',
+        `- 生成时间：${new Date().toLocaleString()}`,
+        `- 概况：正常 ${s.up} · 异常 ${s.down} · 等待 ${s.unknown}（共 ${s.services} 个服务，${s.children} 个子服务）`,
+        '',
+        '| 服务 | 状态 | 24h 可用率 | 7d 可用率 | 响应 | 主机 | 监控项 |',
+        '| --- | --- | ---: | ---: | ---: | --- | --- |',
+      ]
   for (const item of board.items) {
     const prefix = item.depth ? '↳ '.repeat(Math.min(item.depth, 3)) : ''
+    const watching = t ? localizeWatchingList(item.watching, lang, t) : item.watching
     lines.push(
-      `| ${prefix}${item.name.replace(/\|/g, '\\|')} | ${healthText[item.state]} | ${percentText(item.uptime)} | ${percentText(item.uptime7d)} | ${item.latencyMs != null ? latencyText(item.latencyMs) : '—'} | ${item.hosts[0]?.hostname || '—'} | ${item.watching.join(' · ').replace(/\|/g, '\\|')} |`,
+      `| ${prefix}${item.name.replace(/\|/g, '\\|')} | ${healthLabel(item.state, t)} | ${percentText(item.uptime)} | ${percentText(item.uptime7d)} | ${item.latencyMs != null ? latencyText(item.latencyMs) : '—'} | ${item.hosts[0]?.hostname || '—'} | ${watching.join(' · ').replace(/\|/g, '\\|')} |`,
     )
   }
   return lines.join('\n') + '\n'
 }
 
-const sortLabels: Record<SortMode, { zh: string; en: string }> = {
-  severity: { zh: '异常优先', en: 'Severity' },
-  name: { zh: '名称 A→Z', en: 'Name A→Z' },
-  uptimeAsc: { zh: '可用率低→高', en: 'Uptime ↑' },
-  uptimeDesc: { zh: '可用率高→低', en: 'Uptime ↓' },
-  latencyDesc: { zh: '响应慢→快', en: 'Slowest' },
-  checked: { zh: '最近检查', en: 'Last check' },
+const sortKeys: Record<SortMode, MessageKey> = {
+  severity: 'boardSortSeverity',
+  name: 'boardSortName',
+  uptimeAsc: 'boardSortUptimeAsc',
+  uptimeDesc: 'boardSortUptimeDesc',
+  latencyDesc: 'boardSortLatencyDesc',
+  checked: 'boardSortChecked',
 }
 
-const groupLabels: Record<GroupByMode, { zh: string; en: string }> = {
-  none: { zh: '无', en: 'None' },
-  role: { zh: '角色', en: 'Role' },
-  kind: { zh: '类型', en: 'Kind' },
-  status: { zh: '状态', en: 'State' },
-  host: { zh: '主机', en: 'Host' },
+const groupKeys: Record<GroupByMode, MessageKey> = {
+  none: 'boardGroupNone',
+  role: 'boardGroupRole',
+  kind: 'boardGroupKind',
+  status: 'boardGroupStatus',
+  host: 'boardGroupHost',
 }
 
-const statusLabels: Record<StatusFilter, { zh: string; en: string }> = {
-  all: { zh: '全部', en: 'All' },
-  down: { zh: '异常', en: 'Down' },
-  unknown: { zh: '等待', en: 'Wait' },
-  up: { zh: '正常', en: 'Up' },
+const statusKeys: Record<StatusFilter, MessageKey> = {
+  all: 'all',
+  down: 'statDown',
+  unknown: 'waiting',
+  up: 'statUp',
 }
 
 type PanelPos = { left: number; top: number; maxHeight: number }
@@ -231,7 +253,6 @@ export function BoardToolbar({
 }) {
   const { t, lang } = useI18n()
   const toast = useToast()
-  const en = lang === 'en'
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<PanelPos | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
@@ -266,40 +287,40 @@ export function BoardToolbar({
     if (state.status !== 'all') {
       chips.push({
         key: 'status',
-        label: (en ? 'State: ' : '状态：') + (en ? statusLabels[state.status].en : statusLabels[state.status].zh),
+        label: t('boardToolbarChipState', { value: t(statusKeys[state.status]) }),
         clear: () => onChange({ status: 'all' }),
       })
     }
     if (state.onlyPinned) {
       chips.push({
         key: 'pinned',
-        label: en ? 'Pinned only' : '仅看置顶',
+        label: t('boardToolbarPinnedOnly'),
         clear: () => onChange({ onlyPinned: false }),
       })
     }
     if (state.kind) {
       chips.push({
         key: 'kind',
-        label: (en ? 'Kind: ' : '类型：') + (kindName[state.kind] || state.kind),
+        label: t('boardToolbarChipKind', { value: kindLabel(state.kind, t) }),
         clear: () => onChange({ kind: '' }),
       })
     }
     if (state.sort !== 'severity') {
       chips.push({
         key: 'sort',
-        label: (en ? 'Sort: ' : '排序：') + (en ? sortLabels[state.sort].en : sortLabels[state.sort].zh),
+        label: t('boardToolbarChipSort', { value: t(sortKeys[state.sort]) }),
         clear: () => onChange({ sort: 'severity' }),
       })
     }
     if (state.groupBy !== 'none') {
       chips.push({
         key: 'group',
-        label: (en ? 'Group: ' : '分组：') + (en ? groupLabels[state.groupBy].en : groupLabels[state.groupBy].zh),
+        label: t('boardToolbarChipGroup', { value: t(groupKeys[state.groupBy]) }),
         clear: () => onChange({ groupBy: 'none' }),
       })
     }
     return chips
-  }, [state.status, state.onlyPinned, state.kind, state.sort, state.groupBy, en, onChange])
+  }, [state.status, state.onlyPinned, state.kind, state.sort, state.groupBy, t, onChange])
 
   const activeCount = activeChips.length
 
@@ -364,8 +385,12 @@ export function BoardToolbar({
   }, [open])
 
   const exportCSV = () => {
+    const headers =
+      lang === 'en'
+        ? ['ID', 'Name', 'Depth', 'State', 'Kind', '24h Uptime(%)', '7d Uptime(%)', '30d Uptime(%)', 'Latency(ms)', 'Host', 'Watching']
+        : ['ID', '名称', '层级', '状态', '类型', '24h可用率(%)', '7d可用率(%)', '30d可用率(%)', '响应(ms)', '主机', '监控项']
     const csv = buildCSV(
-      ['ID', '名称', '层级', '状态', '类型', '24h可用率(%)', '7d可用率(%)', '30d可用率(%)', '响应(ms)', '主机', '监控项'],
+      headers,
       board.items.map((item) => [
         item.id,
         item.name,
@@ -377,11 +402,11 @@ export function BoardToolbar({
         item.uptime30d ?? '',
         item.latencyMs ?? '',
         item.hosts[0]?.hostname || '',
-        item.watching.join(' | '),
+        localizeWatchingList(item.watching, lang, t).join(' | '),
       ]),
     )
     downloadText(safeFilename(board.name, 'csv'), csv, 'text/csv;charset=utf-8')
-    toast.success(en ? 'CSV exported' : '已导出 CSV')
+    toast.success(t('boardToolbarCsvDone'))
     setOpen(false)
   }
 
@@ -395,14 +420,14 @@ export function BoardToolbar({
       ),
       'application/json;charset=utf-8',
     )
-    toast.success(en ? 'JSON exported' : '已导出 JSON')
+    toast.success(t('boardToolbarJsonDone'))
     setOpen(false)
   }
 
   const copyMarkdown = () => {
-    void copyText(buildBoardMarkdown(board)).then((ok) => {
-      if (ok) toast.success(en ? 'Markdown summary copied' : '已复制 Markdown 状态摘要')
-      else toast.error(en ? 'Copy failed' : '复制失败')
+    void copyText(buildBoardMarkdown(board, lang, t)).then((ok) => {
+      if (ok) toast.success(t('boardToolbarMdDone'))
+      else toast.error(t('copyFailed'))
     })
     setOpen(false)
   }
@@ -416,7 +441,7 @@ export function BoardToolbar({
 
   return (
     <div className="lm-btool-wrap">
-      <div className="lm-btool" role="region" aria-label={en ? 'View, filter and sort services' : '视图、筛选与排序'}>
+      <div className="lm-btool" role="region" aria-label={t('boardToolbarAria')}>
         {left && <div className="lm-btool-views">{left}</div>}
 
         {showControls && (
@@ -440,9 +465,9 @@ export function BoardToolbar({
                 data-tone="down"
                 aria-pressed={state.status === 'down'}
                 onClick={() => onChange({ status: state.status === 'down' ? 'all' : 'down' })}
-                title={en ? 'Toggle failing services only' : '一键只看异常服务'}
+                title={t('boardToolbarOnlyDownTitle')}
               >
-                {en ? 'Down' : '异常'}
+                {t('statDown')}
                 <span>{counts.down}</span>
               </button>
             )}
@@ -454,11 +479,11 @@ export function BoardToolbar({
               data-active={open || activeCount > 0 ? 'true' : undefined}
               aria-expanded={open}
               aria-haspopup="dialog"
-              aria-label={en ? 'Display and filter options' : '筛选与显示选项'}
+              aria-label={t('boardToolbarDisplayAria')}
               onClick={() => setOpen((prev) => !prev)}
             >
               <Glyph name="settings" size={14} />
-              <span>{en ? 'Display' : '筛选与显示'}</span>
+              <span>{t('boardToolbarDisplay')}</span>
               {activeCount > 0 && <b className="lm-bdisp-badge">{activeCount}</b>}
             </button>
           </div>
@@ -466,14 +491,14 @@ export function BoardToolbar({
       </div>
 
       {showControls && activeChips.length > 0 && (
-        <div className="lm-bactive" role="region" aria-label={en ? 'Active filters' : '当前已启用筛选'}>
+        <div className="lm-bactive" role="region" aria-label={t('boardToolbarActiveAria')}>
           {activeChips.map((chip) => (
             <button
               key={chip.key}
               type="button"
               className="lm-bactive-chip"
               onClick={chip.clear}
-              title={en ? 'Remove filter' : '取消此项'}
+              title={t('boardToolbarRemoveFilter')}
             >
               <span>{chip.label}</span>
               <Glyph name="close" size={11} />
@@ -485,7 +510,7 @@ export function BoardToolbar({
               className="lm-bactive-clear"
               onClick={() => onChange(defaultBoardFilter)}
             >
-              {en ? 'Reset all' : '重置全部'}
+              {t('boardToolbarResetAll')}
             </button>
           )}
         </div>
@@ -499,12 +524,12 @@ export function BoardToolbar({
             ref={popRef}
             className="lm-bdisp-pop"
             role="dialog"
-            aria-label={en ? 'Display and filter options' : '筛选与显示选项'}
+            aria-label={t('boardToolbarDisplayAria')}
             style={{ left: pos.left, top: pos.top, maxHeight: pos.maxHeight }}
           >
             <div className="lm-bdisp-sec">
-              <span className="lm-bdisp-label">{en ? 'Status' : '状态'}</span>
-              <div className="lm-bdisp-chips" role="group" aria-label={en ? 'Status filter' : '按状态筛选'}>
+              <span className="lm-bdisp-label">{t('boardToolbarStatus')}</span>
+              <div className="lm-bdisp-chips" role="group" aria-label={t('boardToolbarStatusAria')}>
                 {(
                   [
                     ['all', counts.all],
@@ -523,7 +548,7 @@ export function BoardToolbar({
                     aria-pressed={state.status === id}
                     onClick={() => onChange({ status: id })}
                   >
-                    {en ? statusLabels[id].en : statusLabels[id].zh}
+                    {t(statusKeys[id])}
                     <span>{count}</span>
                   </button>
                 ))}
@@ -535,7 +560,7 @@ export function BoardToolbar({
                     onClick={() => onChange({ onlyPinned: !state.onlyPinned })}
                   >
                     <Glyph name="pin" size={12} />
-                    {en ? 'Pinned' : '置顶'}
+                    {t('boardToolbarPinned')}
                     <span>{counts.pinned}</span>
                   </button>
                 )}
@@ -545,17 +570,17 @@ export function BoardToolbar({
             <div className="lm-bdisp-grid">
               {kinds.length > 1 && (
                 <label className="lm-bdisp-row">
-                  <span>{en ? 'Kind' : '类型'}</span>
+                  <span>{t('boardToolbarKind')}</span>
                   <select
                     className="lm-input"
-                    aria-label={en ? 'Kind filter' : '按类型筛选'}
+                    aria-label={t('boardToolbarKindAria')}
                     value={state.kind}
                     onChange={(e) => onChange({ kind: e.target.value })}
                   >
-                    <option value="">{en ? 'All kinds' : '全部类型'}</option>
+                    <option value="">{t('boardToolbarAllKinds')}</option>
                     {kinds.map((k) => (
                       <option key={k} value={k}>
-                        {kindName[k] || k}
+                        {kindLabel(k, t)}
                       </option>
                     ))}
                   </select>
@@ -563,32 +588,32 @@ export function BoardToolbar({
               )}
 
               <label className="lm-bdisp-row">
-                <span>{en ? 'Sort' : '排序'}</span>
+                <span>{t('boardToolbarSort')}</span>
                 <select
                   className="lm-input"
-                  aria-label={en ? 'Sort services' : '排序方式'}
+                  aria-label={t('boardToolbarSortAria')}
                   value={state.sort}
                   onChange={(e) => onChange({ sort: e.target.value as SortMode })}
                 >
-                  {(Object.keys(sortLabels) as SortMode[]).map((mode) => (
+                  {(Object.keys(sortKeys) as SortMode[]).map((mode) => (
                     <option key={mode} value={mode}>
-                      {en ? sortLabels[mode].en : sortLabels[mode].zh}
+                      {t(sortKeys[mode])}
                     </option>
                   ))}
                 </select>
               </label>
 
               <label className="lm-bdisp-row">
-                <span>{en ? 'Group' : '分组'}</span>
+                <span>{t('boardToolbarGroup')}</span>
                 <select
                   className="lm-input"
-                  aria-label={en ? 'Group services' : '分组方式'}
+                  aria-label={t('boardToolbarGroupAria')}
                   value={state.groupBy}
                   onChange={(e) => onChange({ groupBy: e.target.value as GroupByMode })}
                 >
-                  {(Object.keys(groupLabels) as GroupByMode[]).map((mode) => (
+                  {(Object.keys(groupKeys) as GroupByMode[]).map((mode) => (
                     <option key={mode} value={mode}>
-                      {en ? groupLabels[mode].en : groupLabels[mode].zh}
+                      {t(groupKeys[mode])}
                     </option>
                   ))}
                 </select>
@@ -597,7 +622,7 @@ export function BoardToolbar({
 
             {showExpand && onExpandAll && onCollapseAll && (
               <div className="lm-bdisp-sec">
-                <span className="lm-bdisp-label">{en ? 'Sub-services' : '子服务层级'}</span>
+                <span className="lm-bdisp-label">{t('boardToolbarChildrenLevel')}</span>
                 <div className="lm-bdisp-btns">
                   <button
                     type="button"
@@ -606,7 +631,7 @@ export function BoardToolbar({
                       setOpen(false)
                     }}
                   >
-                    {en ? 'Expand all' : '全部展开'}
+                    {t('boardToolbarExpandAll')}
                   </button>
                   <button
                     type="button"
@@ -615,14 +640,14 @@ export function BoardToolbar({
                       setOpen(false)
                     }}
                   >
-                    {en ? 'Collapse all' : '全部收起'}
+                    {t('boardToolbarCollapseAll')}
                   </button>
                 </div>
               </div>
             )}
 
             <div className="lm-bdisp-sec">
-              <span className="lm-bdisp-label">{en ? 'Export snapshot' : '导出状态'}</span>
+              <span className="lm-bdisp-label">{t('boardToolbarExport')}</span>
               <div className="lm-bdisp-btns">
                 <button type="button" onClick={exportCSV}>
                   <Glyph name="download" size={13} />
@@ -648,7 +673,7 @@ export function BoardToolbar({
                     setOpen(false)
                   }}
                 >
-                  {en ? 'Reset to default' : '恢复默认显示'}
+                  {t('boardToolbarResetDefault')}
                 </button>
               </div>
             )}

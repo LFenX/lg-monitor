@@ -5361,3 +5361,20 @@ README、web-panel、teams（改为内网共享）、mcp、agent-guide 更新。
 - 发现的问题，未在本次修：
   - 英文界面不完整：列表行的端口/网址/访问、卡片内文字、关系图连线标签和图例、服务详情页的大部分标题、告警页空状态仍是中文。英文 README 如实使用这些截图，并注明部分标签尚未翻译。
   - 从看板页内跳转到 `#/start`（不刷新页面）会进入错误边界，报 React #300（渲染的 Hook 少于上一次）；直接打开 `#/start` 正常。
+
+### 2026-12-15 README 截图第二轮：排版、波西米亚、多设备（本人当次要求）
+
+- 本人原话：“截图的排版很丑，甚至连波西米亚的截图都没有，包括多机器连接也没有体现，这是非常重要的功能”；随后补充：“英文版的readme的截图中也要是全英单独”。
+- [x] 截图改成统一外框（同一背景、窗口栏、圆角和阴影），`截图` 一节改为逐项图文导览：多设备、波西米亚、依赖关系图、服务详情、深色卡片、设备资源、手机与启动小窗；关系图改用全屏模式并裁到图本身，手机和启动小窗合成一张。
+- [x] 多设备：系统临时目录里起三台演示设备（家里电脑 / 办公室 NAS / 云服务器），用 `cloud/sync-worker/dev/server.ts` 的本地同步服务登录同一账号，商城加两条跨设备依赖；新增 `remote.png`（在本机查看 NAS 的面板）和 `account.png`（账号下的设备）。两台远端设备的系统名和进程在截图时替换成 Linux 的虚构值。
+- [x] 波西米亚：用一个只回放固定脚本的假 `codex app-server`（系统临时目录，未进仓库）跑一轮“订单接口为什么挂了”，工具调用由 lgmon 真实执行；新增 `bohemia.png`。
+- [x] 中文截图用 HEAD（v0.42.0）构建；英文截图用当时工作区里尚未提交的英文翻译改动的快照构建（只复制到临时 worktree，未改动工作区），并逐页扫描界面里的中文，全英。英文 README 去掉了“部分标签尚未翻译”的说明。
+- 仍有中文、未在本次修：
+  - 波西米亚的工具卡片标题和工具步骤名由后端生成（`internal/app/assistant_widgets.go` 等，约 43 处中文），英文界面下仍是中文。英文截图里的对话因此改用不生成卡片的工具（读历史和运维文档），工具步骤保持折叠。
+  - 账号页“最近同步”的相对时间（如“6 秒前”）在英文界面下仍是中文；英文截图裁掉了这一块。
+
+### U52：Android 手机伴侣模式重构、多尺寸响应式适配、移动端波西米亚/设置重设计与验证码系统上报修复（2026-12-15，发布 v0.42.1）
+
+- [x] U52-01 Android 手机伴侣模式与文案统一（`android/.../LgmonPrefs.kt`、`MainActivity.kt`、`AndroidManifest.xml`、`web/src/android.ts`、`App.tsx`、`side.tsx`、`Welcome.tsx`、`Devices.tsx`、`MobileBottomNav.tsx`、`CloudAuth.tsx`、`CloudSettings.tsx`、`AndroidSettings.tsx`、`license.tsx`）：Android 客户端默认启用「手机伴侣模式」，不再为无本地看板的手机强建空看板或展示「本机 + 新建面板」空卡片（手机端与桌面端侧栏同步隐藏空手机伴侣设备）；首页 `#/` 与底部「设备」标签自动直达首台云同步主机看板与实时指标页，并在设置页提供可选「手机本机监控模式」开关；授权激活页新增原生剪贴板一键粘贴密钥（`LgmonAndroid.readClipboard()`）与「直连已有主机」入口，修复浅色三键导航栏对比度遮罩，并将移动端全部「电脑 / Windows 桌面弹窗 / 启动小窗」文案适配为设备/Android 原生表述；移除 `AndroidManifest.xml` 中 `configChanges` 的 `density` 以修复动态调整系统显示缩放时 WebView 越界的问题。
+- [x] U52-02 移动端波西米亚聚焦重构、设置页换行导航与全站边界防穿模（`web/src/Assistant.tsx`、`assistant.css`、`Settings.tsx`、`settings.css`、`AssistantSettings.tsx`、`Notifications.tsx`、`NotificationControls.tsx`、`NotificationBell.tsx`、`notifications-ui.css`、`back.tsx`、`style.css`、`android.css`）：移动端波西米亚全屏覆盖顶栏、移除看板备注条，合并为 50px 单行顶栏（`波西米亚` 强制 `white-space: nowrap`、`360dp` 窄屏不折行 + 可点主机切换胶囊与不透底下拉菜单），底部输入栏重设计为零横滑控制条（`/` + 弹性模型胶囊 + 合并「思考强度 / 执行权限 / 执行设备」底部参数面板 + 发送钮）；设置页精简伴侣模式桌面项并改为自动换行胶囊标签（彻底消除右侧截断），清理手机抽屉重复入口与突出拖拽手柄；全面清扫 `#/notifications`、通知中心底部抽屉、`WorkspaceBehaviorCard` 与表单输入控件的 0px 贴边穿模与系统导航栏遮挡问题。
+- [x] U52-03 修复 Android 邮箱验证码与激活请求误报 `Linux`（`internal/cloud/manager.go`、`internal/license/license.go`、`internal/cloud/sync_test.go`、`cloud/sync-worker/src/mail-templates.ts`、`cloud/sync-worker/test/mail.test.ts`）：验证码与激活上报改用 `androidrt.Platform()` 替换 `runtime.GOOS`（发送 `"os": "android"`），并在 `cloud/sync-worker` 邮件模板 `osLabel()` 补齐 `android` / `android/<ver>` 识别；经 412dp 与真实 360dp Android 16 模拟器全页面核验、`gofmt`/`go vet`（含 `linux/arm64`）、全量 Go 单测、前端 Vitest 47/47（251/251）、`cloud/sync-worker` 20/20、Kotlin 单测、`scripts/build.ps1` 及双架构 RSA-4096 正式签名验签全部通过后发布 `v0.42.1`。注：服务端验证码邮件需在 Cloudflare Workers 执行 `pnpm --dir cloud/sync-worker run deploy` 后生效 `· Android` 标签展示。

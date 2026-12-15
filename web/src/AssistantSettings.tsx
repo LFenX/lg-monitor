@@ -2,6 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useGate } from './access'
+import { isAndroidApp, triggerAndroidHaptic, useAndroidHostInfo } from './android'
+import { selectAssistantDevice } from './assistant-store'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { copyText } from './export'
@@ -58,7 +60,7 @@ function WorkspaceBehaviorCard() {
         </span>
       </div>
 
-      <div className="lm-field">
+      <div className="lm-field" style={{ padding: '14px 18px 16px', borderTop: '1px solid var(--line)' }}>
         <span>窗口布局</span>
         <div className="lm-seg" role="group" aria-label="波西米亚默认打开位置">
           <button
@@ -84,6 +86,8 @@ function WorkspaceBehaviorCard() {
 export function AssistantSettings({ open }: { open: () => void }) {
   const { api } = useApp()
   const gate = useGate()
+  const android = isAndroidApp()
+  const [androidHost] = useAndroidHostInfo()
   const status = useResource((signal) => api.request<AssistantStatus>('/assistant', { signal }), [api])
   const value = status.value && status.value.codex ? status.value : undefined
 
@@ -217,6 +221,98 @@ export function AssistantSettings({ open }: { open: () => void }) {
   }
 
   const codex = value.codex
+  const remoteTargets = (value.targets || []).filter((t) => !t.local)
+  const readyRemoteTargets = remoteTargets.filter((t) => t.codexReady)
+
+  if (android && androidHost?.mode !== 'remote' && !value.configured) {
+    return (
+      <>
+        <div className="set-card ai-set-hero" data-ready={readyRemoteTargets.length > 0 || undefined}>
+          <div className="ai-set-hero-main">
+            <BohemiaMark size={34} />
+            <div className="ai-set-hero-copy">
+              <b>
+                {readyRemoteTargets.length > 0
+                  ? `已有 ${readyRemoteTargets.length} 台远端设备可运行波西米亚`
+                  : '在电脑端接入 Codex 后，手机即可远程对话'}
+              </b>
+              <small>
+                {readyRemoteTargets.length > 0
+                  ? '手机端通过云同步直接指挥已就绪电脑/服务器上的 Codex CLI，随时排查与修复服务。'
+                  : '手机本机不运行 Codex CLI。请在你的 Windows / Linux 电脑上登录同一云同步账号并接入 Codex。'}
+              </small>
+            </div>
+          </div>
+          <div className="ai-set-hero-acts">
+            <button
+              type="button"
+              className={'set-btn' + (readyRemoteTargets.length > 0 ? ' primary' : '')}
+              onClick={() => {
+                triggerAndroidHaptic('tap')
+                open()
+              }}
+            >
+              打开波西米亚
+            </button>
+          </div>
+        </div>
+
+        <div className="set-card" aria-label="远端可执行设备">
+          <div className="set-row set-row-head">
+            <span className="set-row-t">
+              <b>远端可执行设备</b>
+              <small>点击已就绪设备可直接切换目标并开始对话</small>
+            </span>
+            <span className="set-chip" data-tone={readyRemoteTargets.length > 0 ? 'up' : undefined}>
+              {readyRemoteTargets.length} / {remoteTargets.length} 就绪
+            </span>
+          </div>
+          {remoteTargets.length === 0 ? (
+            <div className="set-row">
+              <span className="set-row-t">
+                <b>尚未同步其他设备</b>
+                <small>请先在「账号与同步」登录你的账号。</small>
+              </span>
+              <a className="set-btn" href="#/settings/account">
+                去登录
+              </a>
+            </div>
+          ) : (
+            remoteTargets.map((target) => (
+              <div key={target.id} className="set-row">
+                <span className="set-row-t">
+                  <b>{target.name}</b>
+                  <small>
+                    {target.codexReady
+                      ? `Codex 就绪${target.model ? ` · ${target.model}` : ''}`
+                      : target.online
+                        ? target.problem || '该设备尚未接入 Codex'
+                        : '设备离线'}
+                  </small>
+                </span>
+                {target.codexReady ? (
+                  <button
+                    type="button"
+                    className="set-btn primary"
+                    onClick={() => {
+                      triggerAndroidHaptic('tap')
+                      selectAssistantDevice(target.id, target.name, api)
+                      open()
+                    }}
+                  >
+                    开始对话
+                  </button>
+                ) : (
+                  <span className="set-chip">{target.online ? '待接入' : '离线'}</span>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      </>
+    )
+  }
+
   const catalog: AssistantModelInfo[] = value.modelCatalog?.length
     ? value.modelCatalog
     : (value.models || []).map((id) => ({ id, displayName: id }))

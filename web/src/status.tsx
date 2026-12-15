@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { Glyph } from './glyphs'
+import { useI18n } from './i18n'
+import type { Lang, Translate } from './i18n'
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
@@ -8,6 +10,17 @@ import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
 import { getVisualViewportRect } from './viewport'
 
 export const healthText: Record<string, string> = { up: '正常', down: '异常', unknown: '等待', '': '无数据' }
+
+export function healthLabel(state: string | undefined, t?: Translate): string {
+  const key = state || ''
+  if (t) {
+    if (key === 'up') return t('healthUp')
+    if (key === 'down') return t('healthDown')
+    if (key === 'unknown') return t('healthUnknown')
+    if (key === '') return t('healthEmpty')
+  }
+  return healthText[key] ?? key
+}
 
 // Older shared boards and browser snapshots can carry a child's issue on its parent.
 export function ownIssue(item: Monitor) {
@@ -40,16 +53,19 @@ function clockSeconds(ts: number) {
   return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds())
 }
 
-export function dayText(ts: number) {
+export function dayText(ts: number, lang: Lang = 'zh') {
   const date = new Date(ts)
+  if (lang === 'en') {
+    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+  }
   return date.getMonth() + 1 + '月' + date.getDate() + '日'
 }
 
-export function moment(ts: number, now: number) {
+export function moment(ts: number, now: number, lang: Lang = 'zh') {
   const date = new Date(ts)
   const today = new Date(now)
   const sameDay = date.toDateString() === today.toDateString()
-  return sameDay ? clock(ts) : dayText(ts) + ' ' + clock(ts)
+  return sameDay ? clock(ts) : dayText(ts, lang) + ' ' + clock(ts)
 }
 
 /* Abnormal first, then waiting, then healthy; ties keep the order the board was arranged in. */
@@ -69,23 +85,25 @@ export function Dot({ state, label }: { state: Health | Beat | 'empty' | undefin
 }
 
 export function StateBadge({ state, children }: { state: Health | undefined; children?: string }) {
+  const { t } = useI18n()
   return (
     <span className="lm-badge" data-state={state || 'unknown'}>
-      {children || healthText[state || 'unknown']}
+      {children || healthLabel(state || 'unknown', t)}
     </span>
   )
 }
 
 /* Like the classic uptime list: the pill's colour is the service's state now, its text the last 24 hours. */
 export function UptimePill({ value, state }: { value: number | null | undefined; state?: Health }) {
+  const { t } = useI18n()
   const tone = state || (value == null ? 'none' : value >= 99.9 ? 'up' : value >= 95 ? 'unknown' : 'down')
   return (
     <span
       className="lm-pill"
       data-state={tone}
-      title={'现在' + healthText[state || ''] + '，最近 24 小时可用率 ' + percentText(value)}
+      title={t('uptimePillTitle', { state: healthLabel(state || '', t), uptime: percentText(value) })}
     >
-      {value == null ? healthText[state || ''] : percentText(value)}
+      {value == null ? healthLabel(state || '', t) : percentText(value)}
     </span>
   )
 }
@@ -104,25 +122,37 @@ function segmentUptime(segment: StatusSegment) {
   return Math.max(0, Math.min(100, segment.uptime))
 }
 
-function segmentTitle(segment: StatusSegment, uptime: number | null) {
+function segmentTitle(segment: StatusSegment, uptime: number | null, lang: Lang, t: Translate) {
   if (segment.summary) {
     if (uptime == null && segment.state === 'down') {
-      return `${dayText(segment.from)} ${clock(segment.from)}–${clock(segment.to)} 该时段曾有异常（旧设备仅上传半小时摘要，未保留精确时点）`
+      return t('beatsSegLegacyDown', {
+        day: dayText(segment.from, lang),
+        from: clock(segment.from),
+        to: clock(segment.to),
+      })
     }
-    const share = uptime == null ? healthText[segment.state] : '正常 ' + percentText(uptime)
-    return `${dayText(segment.from)} ${clock(segment.from)}–${clock(segment.to)} 汇总 ${share} · 未保留精确时点`
+    const share =
+      uptime == null
+        ? healthLabel(segment.state, t)
+        : t('beatsSegSummaryUp', { uptime: percentText(uptime) })
+    return t('beatsSegSummary', {
+      day: dayText(segment.from, lang),
+      from: clock(segment.from),
+      to: clock(segment.to),
+      share,
+    })
   }
   const duration = segment.to - segment.from
-  return (
-    dayText(segment.from) +
-    ' ' +
-    clockSeconds(segment.from) +
-    '–' +
-    clockSeconds(segment.to) +
-    ' ' +
-    healthText[segment.state] +
-    (duration ? ' · ' + (duration / 1000).toFixed(3).replace(/\.?0+$/, '') + ' 秒' : ' · 观测时点')
-  )
+  const extra = duration
+    ? t('beatsSegDuration', { sec: (duration / 1000).toFixed(3).replace(/\.?0+$/, '') })
+    : t('beatsSegObserved')
+  return t('beatsSegExact', {
+    day: dayText(segment.from, lang),
+    from: clockSeconds(segment.from),
+    to: clockSeconds(segment.to),
+    state: healthLabel(segment.state, t),
+    extra,
+  })
 }
 
 /* Kuma-style heartbeat bar: rounded pills, newest on the right. Only as many as fit are drawn,
@@ -138,6 +168,7 @@ export const Beats = memo(function Beats({
   label?: string
   liveState?: Health
 }) {
+  const { lang, t } = useI18n()
   const [hover, setHover] = useState<{ idx: number; left: number; top: number } | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const hasHover = hover !== null
@@ -160,7 +191,7 @@ export const Beats = memo(function Beats({
     () =>
       slots.map((slot, slotIndex) => {
         const end = slot.from + slot.span
-        const range = size === 'day' ? dayText(slot.from) : clock(slot.from) + '–' + clock(end)
+        const range = size === 'day' ? dayText(slot.from, lang) : clock(slot.from) + '–' + clock(end)
         // Worst state records an incident; known availability says how much of the bucket was healthy.
         const uptime =
           (slot.state === 'up' || slot.state === 'down') &&
@@ -175,32 +206,32 @@ export const Beats = memo(function Beats({
         const text =
           uptime == null
             ? summaryOnly && slot.state === 'down'
-              ? '该时段曾有异常'
-              : healthText[slot.state]
-            : '正常 ' + percentText(uptime) + ' · 异常 ' + percentText(100 - uptime)
+              ? t('beatsHadOutage')
+              : healthLabel(slot.state, t)
+            : t('beatsUpDownShare', { up: percentText(uptime), down: percentText(100 - uptime) })
         const live = liveState === 'down' && slotIndex === slots.length - 1
         const note =
           uptime != null && !timed
-            ? '汇总占比'
+            ? t('beatsSummaryShare')
             : summaryOnly
-              ? '仅时段摘要'
+              ? t('beatsSummaryOnly')
               : summarized
-                ? '部分为汇总占比'
+                ? t('beatsPartialSummary')
                 : ''
         const titleText =
-          (live ? '当前异常；' : '') +
+          (live ? t('beatsLiveDownPrefix') : '') +
           range +
           ' ' +
           text +
-          (uptime != null && !timed ? ' · 汇总占比，未保留精确时点' : '') +
+          (uptime != null && !timed ? t('beatsSummaryShareTitle') : '') +
           (summaryOnly
-            ? ' · 仅时段摘要，未保留精确时点'
+            ? t('beatsSummaryOnlyTitle')
             : summarized
-              ? ' · 部分时段只有汇总占比，未保留精确时点'
+              ? t('beatsPartialSummaryTitle')
               : '')
         return { slot, slotIndex, range, uptime, timed, text, live, note, titleText }
       }),
-    [slots, size, liveState],
+    [slots, size, liveState, lang, t],
   )
   const active = hover != null && hover.idx >= 0 && hover.idx < entries.length ? entries[hover.idx] : null
   const showTip = (slotIndex: number, el: HTMLElement) => {
@@ -216,7 +247,7 @@ export const Beats = memo(function Beats({
       className="lm-beats"
       data-size={size}
       role="img"
-      aria-label={label || '状态历史'}
+      aria-label={label || t('beatsHistoryAria')}
       onMouseLeave={() => setHover(null)}
     >
       {active &&
@@ -232,7 +263,7 @@ export const Beats = memo(function Beats({
             <span className="lm-beat-tip-body">
               <strong>
                 {active.range}
-                {active.live ? ' · 当前异常' : ''}
+                {active.live ? t('beatsLiveDownBadge') : ''}
               </strong>
               <span>
                 {active.text}
@@ -267,7 +298,7 @@ export const Beats = memo(function Beats({
                 data-to={segment.to}
                 data-summary={segment.summary || undefined}
                 data-uptime={share ?? undefined}
-                title={segmentTitle(segment, share)}
+                title={segmentTitle(segment, share, lang, t)}
                 style={
                   {
                     '--segment-left':
@@ -302,6 +333,7 @@ export function LatencyChart({
   from: number
   to: number
 }) {
+  const { t } = useI18n()
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')
   const box = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(640)
@@ -319,7 +351,7 @@ export function LatencyChart({
   if (!points.length)
     return (
       <div className="lm-chart-empty" ref={box}>
-        这个服务没有网络探测，所以没有响应时间。
+        {t('latencyChartEmpty')}
       </div>
     )
   let maxMs = 1
@@ -348,11 +380,11 @@ export function LatencyChart({
   const spanMs = Math.max(0, to - from)
   const startLabel =
     spanMs >= 48 * 3600_000
-      ? Math.round(spanMs / 86400_000) + ' 天前'
+      ? t('agoDays', { n: Math.round(spanMs / 86400_000) })
       : spanMs >= 2 * 3600_000
-        ? Math.round(spanMs / 3600_000) + ' 小时前'
+        ? t('agoHours', { n: Math.round(spanMs / 3600_000) })
         : spanMs >= 60_000
-          ? Math.round(spanMs / 60_000) + ' 分钟前'
+          ? t('agoMinutes', { n: Math.round(spanMs / 60_000) })
           : clock(from)
   const scrubAt = (clientX: number, rect: DOMRect) => {
     const inner = Math.max(1, width - pad.left - pad.right)
@@ -370,7 +402,7 @@ export function LatencyChart({
         height={height}
         tabIndex={0}
         role="img"
-        aria-label="响应时间曲线（支持悬停、触摸或左右方向键查看采样点）"
+        aria-label={t('latencyChartAria')}
         style={{ touchAction: 'pan-y', outline: 'none' }}
         onPointerMove={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
         onPointerDown={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
@@ -428,7 +460,7 @@ export function LatencyChart({
               className="axis"
               fill="var(--accent)"
             >
-              均值 {latencyText(average)}
+              {t('latencyChartAvg', { value: latencyText(average) })}
             </text>
           </g>
         )}
@@ -465,7 +497,7 @@ export function LatencyChart({
           {startLabel}
         </text>
         <text x={width - pad.right} y={height - 6} className="axis" textAnchor="end">
-          现在
+          {t('latencyChartNow')}
         </text>
         <text x={width - pad.right} y={pad.top + 10} className="axis" textAnchor="end">
           {latencyText(top / 1.15)}
@@ -483,6 +515,7 @@ export function LatencyChart({
 /* A service's own page or app, opened in a new tab; only http and https addresses ever become links. */
 /* The way into the service itself: a small "访问" pill beside its name, or a labelled button on its page. */
 export function EntryLink({ href, name, label }: { href?: string; name: string; label?: string }) {
+  const { t } = useI18n()
   if (!href || !/^https?:\/\//i.test(href)) return null
   return (
     <a
@@ -490,8 +523,8 @@ export function EntryLink({ href, name, label }: { href?: string; name: string; 
       href={href}
       target="_blank"
       rel="noreferrer noopener"
-      title={'打开 ' + href}
-      aria-label={'打开 ' + name}
+      title={t('entryOpenUrl', { url: href })}
+      aria-label={t('entryOpenName', { name })}
       onClick={(event) => event.stopPropagation()}
     >
       {label ? (
@@ -502,7 +535,7 @@ export function EntryLink({ href, name, label }: { href?: string; name: string; 
         </>
       ) : (
         <>
-          访问
+          {t('entryVisit')}
           <Glyph name="external" size={11} />
         </>
       )}

@@ -9,6 +9,7 @@ import {
   requestAndroidNotificationPermission,
   restartAndroidEngine,
   setAndroidBackgroundService,
+  setAndroidLocalMonitorEnabled,
   startAndroidApkUpdate,
   switchAndroidToLocalMode,
   switchAndroidToRemoteHost,
@@ -187,6 +188,7 @@ export function AndroidSettingsSection({ version }: { version: string }) {
   if (!isAndroidApp()) return null
 
   const bgEnabled = info?.backgroundService ?? true
+  const localMonitorEnabled = info?.localMonitorEnabled ?? false
   const notifyGranted = info?.notificationsGranted ?? false
   const remoteMode = info?.mode === 'remote'
   const canInstallApk =
@@ -228,6 +230,34 @@ export function AndroidSettingsSection({ version }: { version: string }) {
             {en ? 'Switch host' : '切换主机'}
           </button>
         </Row>
+
+        {!remoteMode && (
+          <Row
+            title={en ? 'Phone local monitoring mode' : '手机本机监控模式'}
+            hint={
+              localMonitorEnabled
+                ? en
+                  ? 'Enabled — shows this phone in the board sidebar so you can create local monitors.'
+                  : '已开启：侧边栏将显示手机本机卡片，可在手机上创建本地面板与监控探测。'
+                : en
+                  ? 'Off (Companion mode) — focuses on synced PCs and servers without showing an empty phone board.'
+                  : '默认关闭（伴侣模式）：专注查看同步的电脑与服务器，不在侧边栏显示空的手机看板。'
+            }
+          >
+            <label className="lm-switch">
+              <input
+                type="checkbox"
+                checked={localMonitorEnabled}
+                onChange={(e) => {
+                  triggerAndroidHaptic('tap')
+                  setAndroidLocalMonitorEnabled(e.target.checked)
+                  refreshInfo()
+                }}
+              />
+              <span className="lm-switch-track" aria-hidden="true" />
+            </label>
+          </Row>
+        )}
 
         <Row
           title={en ? 'Background monitoring service' : '后台监控保活服务'}

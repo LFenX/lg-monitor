@@ -447,23 +447,64 @@
   color: var(--down-ink);
 }
 
-/* Reusable rich Windows toast settings preview & control grid */
+.lm-nt-panel-body {
+  padding: 16px 18px;
+  box-sizing: border-box;
+}
+
+.lm-nt-pause-box {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+  box-sizing: border-box;
+}
+.lm-nt-pause-box.is-frameless {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 14px 16px;
+}
+.lm-nt-pause-box[data-paused='true'] {
+  border-color: var(--pending);
+  background: var(--pending-soft);
+}
+.lm-nt-pause-box.is-frameless[data-paused='true'] {
+  border: 0;
+}
+
+.lm-nt-quiet-card {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  display: grid;
+  gap: 10px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+/* Reusable rich Windows toast / Android notification settings preview & control grid */
 .lm-nt-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
   gap: 12px;
+  min-width: 0;
 }
 
 .lm-nt-field {
   display: grid;
   min-width: 0;
-  gap: 5px;
+  gap: 6px;
   font-size: 12.5px;
   color: var(--text-2);
 }
 
 .lm-nt-field small {
   font-size: 11.5px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
@@ -472,10 +513,19 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--card);
+  box-sizing: border-box;
+  min-width: 0;
+}
+.lm-nt-switch-row > div {
+  min-width: 0;
+}
+.lm-nt-switch-row input[type='checkbox'],
+.lm-nt-quiet-head input[type='checkbox'] {
+  flex: none;
 }
 .lm-nt-switch-row strong {
   display: block;
@@ -484,22 +534,27 @@
 }
 .lm-nt-switch-row small {
   display: block;
-  margin-top: 2px;
+  margin-top: 3px;
   font-size: 11.5px;
+  line-height: 1.5;
   color: var(--muted);
 }
 
 .lm-nt-preview-wrap {
-  padding: 16px;
+  padding: 14px 16px;
   border: 1px dashed var(--line-2);
   border-radius: 12px;
   background: var(--fill);
   display: grid;
   gap: 10px;
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .lm-nt-win-toast {
-  width: min(364px, 100%);
+  width: 100%;
+  max-width: 364px;
   padding: 13px 14px;
   border-radius: 10px;
   border: 1px solid var(--line-2);
@@ -507,6 +562,8 @@
   box-shadow: var(--shadow-2);
   display: grid;
   gap: 8px;
+  box-sizing: border-box;
+  min-width: 0;
 }
 
 .lm-nt-win-top {
@@ -577,19 +634,32 @@
 }
 
 @media (max-width: 640px) {
+  .lm-nt-panel-body {
+    padding: 14px;
+  }
+  .lm-nt-pause-box,
+  .lm-nt-pause-box.is-frameless {
+    padding: 13px 14px;
+  }
+  .lm-nt-preview-wrap {
+    padding: 12px;
+  }
+  .lm-nt-win-toast {
+    padding: 12px;
+  }
   .lm-toast-stack {
-    right: max(12px, env(safe-area-inset-right, 0px));
-    left: max(12px, env(safe-area-inset-left, 0px));
-    bottom: max(12px, env(safe-area-inset-bottom, 0px));
+    right: max(12px, var(--android-inset-right, env(safe-area-inset-right, 0px)));
+    left: max(12px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
+    bottom: calc(12px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
     width: auto;
   }
   .lm-nc-panel {
-    left: max(10px, env(safe-area-inset-left, 0px)) !important;
-    right: max(10px, env(safe-area-inset-right, 0px)) !important;
-    bottom: max(10px, env(safe-area-inset-bottom, 0px)) !important;
+    left: max(10px, var(--android-inset-left, env(safe-area-inset-left, 0px))) !important;
+    right: max(10px, var(--android-inset-right, env(safe-area-inset-right, 0px))) !important;
+    bottom: calc(10px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px))) !important;
     top: auto !important;
     width: auto;
-    max-height: min(78dvh, calc(var(--vvh, 100dvh) - 24px));
+    max-height: min(76dvh, calc(var(--vvh, 100dvh) - 24px - var(--android-inset-bottom, env(safe-area-inset-bottom, 0px))));
   }
 }
 

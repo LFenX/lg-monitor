@@ -1,14 +1,17 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useI18n } from './i18n'
 import './loading.css'
 
 /*
  * What a page shows while its data is on the way: the shape of what is coming, softly shimmering, with one quiet
  * line saying what is being read. People who only look in now and then see a page forming instead of a blank one.
  */
-export function PageLoading({ label = '正在读取…', rows = 4 }: { label?: string; rows?: number }) {
+export function PageLoading({ label, rows = 4 }: { label?: string; rows?: number }) {
+  const { t } = useI18n()
+  const text = label ?? t('loading')
   return (
-    <div className="lm-loading" role="status" aria-live="polite" aria-label={label}>
+    <div className="lm-loading" role="status" aria-live="polite" aria-label={text}>
       <div className="lm-loading-head">
         <i className="lm-skel" style={{ width: 44, height: 44, borderRadius: 14 }} />
         <span>
@@ -27,7 +30,7 @@ export function PageLoading({ label = '正在读取…', rows = 4 }: { label?: s
       </div>
       <p className="lm-loading-label">
         <span className="lm-loading-dot" aria-hidden="true" />
-        {label}
+        {text}
       </p>
     </div>
   )

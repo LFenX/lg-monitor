@@ -46,7 +46,14 @@ export function escapeHtml(value: string): string {
 }
 
 function osLabel(os: string | undefined): string {
-  switch ((os || '').toLowerCase()) {
+  const raw = (os || '').trim()
+  const lower = raw.toLowerCase()
+  if (lower === 'android') return 'Android'
+  if (lower.startsWith('android/')) {
+    const ver = raw.slice('android/'.length).trim()
+    return ver ? `Android ${ver}` : 'Android'
+  }
+  switch (lower) {
     case 'windows':
       return 'Windows'
     case 'darwin':

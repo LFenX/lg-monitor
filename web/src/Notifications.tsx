@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { allows, useGate } from './access'
+import { isAndroidApp } from './android'
 import { CardActionsSettings } from './CardActionsSettings'
 import {
   ActiveSilencesPanel,
@@ -26,6 +27,7 @@ export function Notifications() {
   const { api, data, scope, guest } = useApp()
   const gate = useGate()
   const toast = useToast()
+  const android = isAndroidApp()
   const [testing, setTesting] = useState('')
   const apps = data?.notifiers.feishuApps || [],
     channels = data?.notifiers.notifiers || []
@@ -53,7 +55,11 @@ export function Notifications() {
         <div>
           <p className="eyebrow">NOTIFICATIONS</p>
           <h1>通知</h1>
-          <p className="muted">管理桌面弹窗防打扰、全局暂停、免打扰时段、静音规则、发送记录与飞书渠道。</p>
+          <p className="muted">
+            {android
+              ? '管理 Android 系统通知防打扰、全局暂停、免打扰时段、静音规则、发送记录与飞书渠道。'
+              : '管理桌面弹窗防打扰、全局暂停、免打扰时段、静音规则、发送记录与飞书渠道。'}
+          </p>
         </div>
         <a className="button primary" href="#/notifications/setup">
           <Icon name="bell" size={17} />
@@ -65,8 +71,13 @@ export function Notifications() {
         <GlobalPauseBar />
       </div>
 
-      <Panel title="Windows 桌面弹窗与防打扰" extra={<span className="small muted">单通道合并 · 声音冷却</span>}>
-        <DesktopToastSettings />
+      <Panel
+        title={android ? 'Android 系统通知与防打扰' : 'Windows 桌面弹窗与防打扰'}
+        extra={<span className="small muted">单通道合并 · 声音冷却</span>}
+      >
+        <div className="lm-nt-panel-body">
+          <DesktopToastSettings />
+        </div>
       </Panel>
 
       <Panel title="通知渠道" extra={<span className="count">{channels.length}</span>}>
@@ -94,7 +105,13 @@ export function Notifications() {
                           <p className="small muted mono">{channel.id}</p>
                         )}
                       </td>
-                      <td>{channel.openId ? '飞书个人通知' : kinds[channel.type] || channel.type}</td>
+                      <td>
+                        {channel.openId
+                          ? '飞书个人通知'
+                          : channel.type === 'toast' && android
+                            ? 'Android 系统通知'
+                            : kinds[channel.type] || channel.type}
+                      </td>
                       <td>
                         <span className="lm-nc-pill" data-tone={enabled ? 'ok' : 'skip'}>
                           {enabled ? '已启用' : '已停用'}

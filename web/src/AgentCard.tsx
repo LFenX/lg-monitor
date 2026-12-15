@@ -46,7 +46,7 @@ export function AgentArt() {
  */
 export function AgentStatus() {
   const { guide, now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const agents = useAgents()
   const connected = agents?.filter((agent) => agent.connected) || []
   if (connected.length)
@@ -68,8 +68,8 @@ export function AgentStatus() {
       {last ? <AgentIcon kind={last.kind} size={18} /> : <i aria-hidden="true" />}
       {seen
         ? name
-          ? t('agentDisconnectedNamed', { name, ago: ago(seen, now()) })
-          : t('agentDisconnected', { ago: ago(seen, now()) })
+          ? t('agentDisconnectedNamed', { name, ago: ago(seen, now(), lang, t) })
+          : t('agentDisconnected', { ago: ago(seen, now(), lang, t) })
         : t('agentWaiting')}
     </p>
   )

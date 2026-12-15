@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
+import { useI18n } from './i18n'
 import { targetState } from './model'
 import { isIMEEvent, lockBodyScroll } from './viewport'
 
@@ -252,24 +253,26 @@ export function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
   )
 }
 export function Range({ hours, change }: { hours: number; change: (value: number) => void }) {
+  const { t } = useI18n()
   return (
     <label className="range-control">
       <Icon name="clock" size={16} />
-      <span className="sr-only">时间范围</span>
+      <span className="sr-only">{t('rangeAria')}</span>
       <select value={hours} onChange={(event) => change(Number(event.target.value))}>
-        <option value={1}>最近 1 小时</option>
-        <option value={6}>最近 6 小时</option>
-        <option value={24}>最近 24 小时</option>
-        <option value={168}>最近 7 天</option>
+        <option value={1}>{t('period1h')}</option>
+        <option value={6}>{t('period6h')}</option>
+        <option value={24}>{t('periodLast24h')}</option>
+        <option value={168}>{t('periodLast7d')}</option>
       </select>
     </label>
   )
 }
 export function Badge({ state, children }: { state: string; children?: ReactNode }) {
+  const { lang, t } = useI18n()
   return (
     <span className={'badge badge-' + state}>
       <span className="dot" />
-      {children || targetState(state)}
+      {children || targetState(state, lang, t)}
     </span>
   )
 }
@@ -314,6 +317,7 @@ export function Panel({
   )
 }
 export function Modal({ title, close, children }: { title: string; close: () => void; children: ReactNode }) {
+  const { t } = useI18n()
   const ref = useRef<HTMLDialogElement>(null)
   const closing = useRef(close)
   useEffect(() => {
@@ -364,7 +368,7 @@ export function Modal({ title, close, children }: { title: string; close: () => 
     >
       <div className="modal-heading">
         <h2>{title}</h2>
-        <button className="icon-button" aria-label="关闭" onClick={close}>
+        <button className="icon-button" aria-label={t('close')} onClick={close}>
           <Icon name="close" />
         </button>
       </div>

@@ -4,9 +4,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { allows } from './access'
+import { isAndroidApp } from './android'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
+import { localizeReason } from './monitor-text'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { Alert, NotificationLogEntry } from './types'
@@ -172,9 +174,10 @@ type Tab = 'firing' | 'history' | 'prefs'
 
 export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 'top' }) {
   const { api, data, scope, guest, now, refresh } = useApp()
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const toast = useToast()
   const en = lang === 'en'
+  const android = isAndroidApp()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<Tab>('firing')
   const [busy, setBusy] = useState('')
@@ -408,7 +411,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         <Glyph name={paused ? 'bellOff' : 'bell'} size={16} />
         {(firing.length > 0 || paused) && (
           <span className="lm-bell-badge" data-paused={paused || undefined}>
-            {paused ? '静' : firing.length > 99 ? '99+' : firing.length}
+            {paused ? (en ? 'Z' : '静') : firing.length > 99 ? '99+' : firing.length}
           </span>
         )}
       </button>
@@ -462,7 +465,11 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     {en
                       ? `Muted until ${formatClock(data?.pause?.until ?? null)}`
                       : `免打扰中，至 ${formatClock(data?.pause?.until ?? null)} 恢复`}
-                    {data?.pause?.suppressed ? ` · 已拦截 ${data.pause.suppressed} 条` : ''}
+                    {data?.pause?.suppressed
+                      ? en
+                        ? ` · ${data.pause.suppressed} suppressed`
+                        : ` · 已拦截 ${data.pause.suppressed} 条`
+                      : ''}
                   </span>
                   <button
                     type="button"
@@ -482,7 +489,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     disabled={!!busy}
                     onClick={() => pauseFor('15m', en ? '15m' : '15 分钟')}
                   >
-                    15分
+                    {en ? '15m' : '15分'}
                   </button>
                   <button
                     type="button"
@@ -490,7 +497,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     disabled={!!busy}
                     onClick={() => pauseFor('1h', en ? '1h' : '1 小时')}
                   >
-                    1小时
+                    {en ? '1h' : '1小时'}
                   </button>
                   <button
                     type="button"
@@ -498,7 +505,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     disabled={!!busy}
                     onClick={() => pauseFor('4h', en ? '4h' : '4 小时')}
                   >
-                    4小时
+                    {en ? '4h' : '4小时'}
                   </button>
                   <button
                     type="button"
@@ -506,7 +513,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     disabled={!!busy}
                     onClick={() => pauseFor(minutesUntilTomorrowNine(now()), en ? 'until 09:00' : '至明早 9 点')}
                   >
-                    明早9点
+                    {en ? '9 AM' : '明早9点'}
                   </button>
                 </div>
               ))}
@@ -536,7 +543,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                 aria-selected={tab === 'prefs'}
                 onClick={() => setTab('prefs')}
               >
-                {en ? 'Browser' : '网页提醒'}
+                {en ? (android ? 'In-app' : 'Browser') : android ? '应用提醒' : '网页提醒'}
               </button>
             </div>
 
@@ -546,13 +553,27 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   firing.map((alert) => (
                     <article key={alert.id} className="lm-nc-item" data-severity={alert.severity}>
                       <div className="lm-nc-item-top">
-                        <p className="lm-nc-item-title">{alert.summary || alert.ruleId}</p>
-                        <span className="lm-nc-item-time">{ago(alert.startedAt, now())}</span>
+                        <p className="lm-nc-item-title">
+                          {alert.summary ? localizeReason(alert.summary, lang, t) : alert.ruleId}
+                        </p>
+                        <span className="lm-nc-item-time">{ago(alert.startedAt, now(), lang, t)}</span>
                       </div>
                       <div className="lm-nc-item-meta">
-                        <span>{alert.severity === 'critical' ? '严重' : alert.severity === 'warning' ? '警告' : '提示'}</span>
+                        <span>
+                          {alert.severity === 'critical'
+                            ? en
+                              ? 'Critical'
+                              : '严重'
+                            : alert.severity === 'warning'
+                              ? en
+                                ? 'Warning'
+                                : '警告'
+                              : en
+                                ? 'Info'
+                                : '提示'}
+                        </span>
                         {alert.targetId && <span>· {alert.targetId}</span>}
-                        {alert.acknowledgedAt ? <span>· 已确认</span> : null}
+                        {alert.acknowledgedAt ? <span>· {en ? 'Acknowledged' : '已确认'}</span> : null}
                       </div>
                       <div className="lm-nc-item-actions">
                         {canEdit && !alert.acknowledgedAt && (
@@ -591,7 +612,9 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     <strong>{en ? 'Everything looks healthy' : '此刻风平浪静'}</strong>
                     {en
                       ? 'No alerts are firing right now.'
-                      : '没有触发中的告警。Windows 桌面弹窗已自动开启 4 秒合并与 60 秒声音冷却。'}
+                      : android
+                        ? '没有触发中的告警。系统通知已自动开启 4 秒合并与 60 秒声音冷却。'
+                        : '没有触发中的告警。Windows 桌面弹窗已自动开启 4 秒合并与 60 秒声音冷却。'}
                   </div>
                 ))}
 
@@ -614,18 +637,32 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   history.map((entry) => (
                     <article key={entry.id} className="lm-nc-item">
                       <div className="lm-nc-item-top">
-                        <p className="lm-nc-item-title">{entry.summary || entry.ruleId || entry.alertId}</p>
-                        <span className="lm-nc-item-time">{ago(entry.ts, now())}</span>
+                        <p className="lm-nc-item-title">
+                          {entry.summary ? localizeReason(entry.summary, lang, t) : entry.ruleId || entry.alertId}
+                        </p>
+                        <span className="lm-nc-item-time">{ago(entry.ts, now(), lang, t)}</span>
                       </div>
                       <div className="lm-nc-item-meta">
                         <span
                           className="lm-nc-pill"
                           data-tone={entry.skipped ? 'skip' : entry.ok ? 'ok' : 'fail'}
                         >
-                          {entry.skipped ? '已跳过' : entry.ok ? '已送达' : '失败'}
+                          {entry.skipped
+                            ? en
+                              ? 'Skipped'
+                              : '已跳过'
+                            : entry.ok
+                              ? en
+                                ? 'Sent'
+                                : '已送达'
+                              : en
+                                ? 'Failed'
+                                : '失败'}
                         </span>
                         <span>{entry.notifierId}</span>
-                        <span>· {entry.state === 'resolved' ? '恢复' : '触发'}</span>
+                        <span>
+                          · {entry.state === 'resolved' ? (en ? 'Resolved' : '恢复') : en ? 'Firing' : '触发'}
+                        </span>
                         {entry.error && <span style={{ color: 'var(--down-ink)' }}>· {entry.error}</span>}
                       </div>
                     </article>
@@ -639,7 +676,13 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   <label className="lm-nc-pref">
                     <span>
                       <strong>{en ? 'In-page quiet banner' : '页内静默横幅'}</strong>
-                      <small>{en ? 'At most 1 snackbar every 30s on new alerts' : '新告警出现时在右下角轻提示（30 秒内最多 1 条）'}</small>
+                      <small>
+                        {en
+                          ? 'At most 1 snackbar every 30s on new alerts'
+                          : android
+                            ? '新告警出现时在页面底部轻提示（30 秒内最多 1 条）'
+                            : '新告警出现时在右下角轻提示（30 秒内最多 1 条）'}
+                      </small>
                     </span>
                     <input
                       type="checkbox"
@@ -658,17 +701,19 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                       onChange={() => void togglePref('sound')}
                     />
                   </label>
-                  <label className="lm-nc-pref">
-                    <span>
-                      <strong>{en ? 'Browser notification' : '浏览器通知'}</strong>
-                      <small>{en ? 'Useful when viewing from another computer' : '在远程电脑打开网页时使用，60 秒冷却'}</small>
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={prefs.desktop}
-                      onChange={() => void togglePref('desktop')}
-                    />
-                  </label>
+                  {!android && (
+                    <label className="lm-nc-pref">
+                      <span>
+                        <strong>{en ? 'Browser notification' : '浏览器通知'}</strong>
+                        <small>{en ? 'Useful when viewing from another computer' : '在远程电脑打开网页时使用，60 秒冷却'}</small>
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={prefs.desktop}
+                        onChange={() => void togglePref('desktop')}
+                      />
+                    </label>
+                  )}
                 </div>
               )}
             </div>
@@ -679,7 +724,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
               </a>
               {!guest && (
                 <a href="#/notifications" onClick={() => setOpen(false)}>
-                  {en ? 'Popup & quiet hours' : '弹窗与免打扰设置'}
+                  {en ? (android ? 'Notification & quiet hours' : 'Popup & quiet hours') : android ? '通知与免打扰设置' : '弹窗与免打扰设置'}
                 </a>
               )}
             </footer>

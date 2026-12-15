@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useState } from 'react'
+import { formatOS } from './os'
 
 export type AndroidSavedHost = {
   url: string
@@ -17,6 +18,7 @@ export type AndroidHostInfo = {
   serverUrl: string
   serverName: string
   backgroundService: boolean
+  localMonitorEnabled: boolean
   notificationsGranted: boolean
   savedHosts: AndroidSavedHost[]
 }
@@ -37,7 +39,9 @@ export interface LgmonAndroidBridge {
   openExternal?: (url: string) => void
   saveTextFile?: (filename: string, content: string, mime: string) => boolean
   copyText?: (text: string) => boolean
+  readClipboard?: () => string
   setBackgroundService?: (enabled: boolean) => boolean
+  setLocalMonitorEnabled?: (enabled: boolean) => boolean
   openNotificationSettings?: () => void
   requestNotificationPermission?: () => void
   switchToLocalMode?: () => void
@@ -82,6 +86,7 @@ export function getAndroidHostInfo(): AndroidHostInfo | null {
       serverUrl: typeof parsed.serverUrl === 'string' ? parsed.serverUrl : '',
       serverName: typeof parsed.serverName === 'string' ? parsed.serverName : '',
       backgroundService: parsed.backgroundService === true,
+      localMonitorEnabled: parsed.localMonitorEnabled === true,
       notificationsGranted: parsed.notificationsGranted === true,
       savedHosts: Array.isArray(parsed.savedHosts)
         ? parsed.savedHosts.filter(
@@ -194,6 +199,69 @@ export function copyAndroidClipboard(text: string): boolean {
   } catch {
     return false
   }
+}
+
+export function readAndroidClipboard(): string {
+  const bridge = getBridge()
+  if (!bridge?.readClipboard) return ''
+  try {
+    return (bridge.readClipboard() || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+export function setAndroidLocalMonitorEnabled(enabled: boolean): boolean {
+  const bridge = getBridge()
+  if (!bridge?.setLocalMonitorEnabled) return false
+  try {
+    return bridge.setLocalMonitorEnabled(enabled) === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Phones rarely host monitored services locally: by default Android runs in Companion Mode
+ * (viewing synced PCs/servers without showing an empty local phone board) unless the user
+ * connects directly to a remote host, creates a local board, or enables local monitoring.
+ */
+export function isAndroidCompanionMode(hostInfo: AndroidHostInfo | null, ownBoardCount: number): boolean {
+  if (!isAndroidApp()) return false
+  if (hostInfo?.mode === 'remote') return false
+  if (hostInfo?.localMonitorEnabled) return false
+  return ownBoardCount === 0
+}
+
+/**
+ * Filters out empty Android companion devices from board sidebars on BOTH phone and desktop
+ * while keeping them visible in Settings -> Account & Sync for device management.
+ */
+export function isEmptyAndroidCompanionDevice(dev: {
+  os?: string
+  boards?: unknown[]
+  totalCount?: number
+}): boolean {
+  return (
+    formatOS(dev.os)?.family === 'android' &&
+    (!dev.boards || dev.boards.length === 0) &&
+    (dev.totalCount || 0) === 0
+  )
+}
+
+/**
+ * Adapts desktop "电脑" wording to neutral "设备" wording inside the Android app without
+ * altering existing desktop strings or breaking desktop assertions.
+ */
+export function androidDeviceCopy(text: string): string {
+  if (!isAndroidApp()) return text
+  return text
+    .replace(/这台电脑/g, '这台设备')
+    .replace(/每台电脑/g, '每台设备')
+    .replace(/那台电脑/g, '那台设备')
+    .replace(/电脑或 lgmon/g, '设备或 lgmon')
+    .replace(/能用的电脑数/g, '能用的设备数')
+    .replace(/电脑端/g, '电脑/服务器端')
 }
 
 export function setAndroidBackgroundService(enabled: boolean): boolean {

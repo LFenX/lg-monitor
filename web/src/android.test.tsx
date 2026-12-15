@@ -3,9 +3,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import {
+  androidDeviceCopy,
   getAndroidHostInfo,
   isAndroidApp,
+  isAndroidCompanionMode,
+  isEmptyAndroidCompanionDevice,
+  readAndroidClipboard,
   registerAndroidBackHandler,
+  setAndroidLocalMonitorEnabled,
   syncAndroidTheme,
 } from './android'
 import type { LgmonAndroidBridge } from './android'
@@ -100,6 +105,8 @@ describe('Android host bridge & UI parity', () => {
           hash="#/boards/main"
           boardsHref="#/boards/main"
           boardsActive
+          devicesHref="#/devices"
+          devicesActive={false}
           alertsCount={3}
           guest={false}
           assistantOpen={false}
@@ -118,6 +125,8 @@ describe('Android host bridge & UI parity', () => {
           hash="#/boards/main"
           boardsHref="#/boards/main"
           boardsActive
+          devicesHref="#/cloud/dev-pc/devices"
+          devicesActive={false}
           alertsCount={3}
           guest={false}
           assistantOpen={false}
@@ -136,13 +145,15 @@ describe('Android host bridge & UI parity', () => {
     expect(haptic).toHaveBeenCalledWith('tap')
     cleanup()
 
-    // Even if boardsActive is true on #/devices, only the Devices tab may be highlighted.
+    // Even if boardsActive is true on #/cloud/dev-pc/devices, only the Devices tab may be highlighted.
     render(
       <I18nProvider>
         <MobileBottomNav
-          hash="#/devices"
-          boardsHref="#/boards/main"
+          hash="#/cloud/dev-pc/devices"
+          boardsHref="#/cloud/dev-pc/boards/main"
           boardsActive
+          devicesHref="#/cloud/dev-pc/devices"
+          devicesActive
           alertsCount={0}
           guest={false}
           assistantOpen={false}
@@ -153,7 +164,51 @@ describe('Android host bridge & UI parity', () => {
     const links = screen.getAllByRole('link')
     const activeLinks = links.filter((el) => el.getAttribute('aria-current') === 'page')
     expect(activeLinks).toHaveLength(1)
-    expect(activeLinks[0].getAttribute('href')).toBe('#/devices')
+    expect(activeLinks[0].getAttribute('href')).toBe('#/cloud/dev-pc/devices')
+  })
+
+  it('activates Android Companion Mode by default, filters empty phone cards, and adapts device copy', () => {
+    expect(isAndroidCompanionMode(null, 0)).toBe(false)
+    expect(androidDeviceCopy('激活这台电脑')).toBe('激活这台电脑')
+
+    const setLocal = vi.fn(() => true)
+    const readClip = vi.fn(() => 'LGMON-AAAAA-BBBBB-CCCCC-DDDDD')
+    installAndroidBridge({
+      setLocalMonitorEnabled: setLocal,
+      readClipboard: readClip,
+      getHostInfo: () =>
+        JSON.stringify({
+          version: '0.42.1',
+          versionCode: 4201,
+          sdkInt: 36,
+          deviceModel: 'Pixel 9',
+          mode: 'local',
+          serverUrl: 'http://127.0.0.1:7444',
+          serverName: 'Pixel 9',
+          backgroundService: true,
+          localMonitorEnabled: false,
+          notificationsGranted: true,
+          savedHosts: [],
+        }),
+    })
+
+    const info = getAndroidHostInfo()
+    expect(info?.localMonitorEnabled).toBe(false)
+    expect(isAndroidCompanionMode(info, 0)).toBe(true)
+    expect(isAndroidCompanionMode(info, 1)).toBe(false)
+    expect(isAndroidCompanionMode({ ...info!, localMonitorEnabled: true }, 0)).toBe(false)
+    expect(isAndroidCompanionMode({ ...info!, mode: 'remote' }, 0)).toBe(false)
+
+    expect(isEmptyAndroidCompanionDevice({ os: 'Android 16', boards: [], totalCount: 0 })).toBe(true)
+    expect(isEmptyAndroidCompanionDevice({ os: 'Android 16', boards: [{ id: 'b1' }], totalCount: 1 })).toBe(false)
+    expect(isEmptyAndroidCompanionDevice({ os: 'windows/11', boards: [], totalCount: 0 })).toBe(false)
+
+    expect(androidDeviceCopy('激活后这台电脑会记住它，每台电脑都能登录')).toBe(
+      '激活后这台设备会记住它，每台设备都能登录',
+    )
+    expect(readAndroidClipboard()).toBe('LGMON-AAAAA-BBBBB-CCCCC-DDDDD')
+    expect(setAndroidLocalMonitorEnabled(true)).toBe(true)
+    expect(setLocal).toHaveBeenCalledWith(true)
   })
 
   it('handles Android back navigation priority: dialog -> drawer -> assistant -> route -> root exit', () => {

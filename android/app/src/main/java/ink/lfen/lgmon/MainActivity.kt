@@ -215,6 +215,10 @@ class MainActivity : AppCompatActivity() {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
         controller.isAppearanceLightNavigationBars = !dark
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            // Prevent Android 10–16 from drawing a dark contrast scrim over light 3-button nav bars.
+            window.isNavigationBarContrastEnforced = false
+        }
     }
 
     private fun setupInsets() {
@@ -692,6 +696,7 @@ class MainActivity : AppCompatActivity() {
                 put("serverUrl", if (prefs.mode == LgmonPrefs.MODE_REMOTE) prefs.remoteUrl else loadedBaseUrl)
                 put("serverName", if (prefs.mode == LgmonPrefs.MODE_REMOTE) prefs.remoteName else LgmonEngine.formatDeviceModel())
                 put("backgroundService", prefs.backgroundServiceEnabled)
+                put("localMonitorEnabled", prefs.localMonitorEnabled)
                 put("notificationsGranted", LgmonNotifications.hasPostPermission(this@MainActivity))
                 put("savedHosts", saved)
             }.toString()
@@ -728,6 +733,23 @@ class MainActivity : AppCompatActivity() {
                 cm.setPrimaryClip(ClipData.newPlainText("lgmon", text))
                 true
             }.getOrDefault(false)
+        }
+
+        @JavascriptInterface
+        fun readClipboard(): String {
+            return runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val clip = cm.primaryClip ?: return@runCatching ""
+                if (clip.itemCount <= 0) return@runCatching ""
+                clip.getItemAt(0).coerceToText(this@MainActivity)?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+        }
+
+        @JavascriptInterface
+        fun setLocalMonitorEnabled(enabled: Boolean): Boolean {
+            prefs.localMonitorEnabled = enabled
+            mainHandler.post { notifyHostChanged() }
+            return true
         }
 
         @JavascriptInterface

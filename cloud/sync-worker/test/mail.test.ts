@@ -39,6 +39,13 @@ test('registration mail welcomes and explains; sign-in mail names the computer',
   assert.match(login.text, /请求来自: 家里电脑 · Windows/)
   assert.ok(!login.html.includes('多台电脑，一个面板'))
 
+  const androidLogin = renderMail({ ...base, deviceName: 'Pixel 9', os: 'android' })
+  assert.match(androidLogin.html, /Pixel 9 · Android/)
+  assert.match(androidLogin.text, /请求来自: Pixel 9 · Android/)
+
+  const androidVersioned = renderMail({ ...base, deviceName: 'Pixel 9', os: 'android/16' })
+  assert.match(androidVersioned.html, /Pixel 9 · Android 16/)
+
   const anonymous = renderMail(base)
   assert.ok(!anonymous.html.includes('请求来自'), 'no empty device line')
 })

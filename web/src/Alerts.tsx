@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildCSV, downloadText, safeFilename } from './export'
-import { useI18n } from './i18n'
+import { type Lang, type Translate, useI18n } from './i18n'
 import { hostLink, targetLink, timestamp, title } from './model'
+import { localizeReason } from './monitor-text'
 import { useApp, useResource } from './state'
 import { useToast } from './toast'
 import { Badge, Empty, ErrorNotice, Modal, Panel, Range } from './ui'
@@ -14,7 +15,7 @@ import { ActiveSilencesPanel } from './NotificationControls'
 
 export function Alerts() {
   const { api, data, scope, version, now, refresh } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const toast = useToast()
   const [state, setState] = useState('firing'),
     [severity, setSeverity] = useState(''),
@@ -109,7 +110,7 @@ export function Alerts() {
         next.delete(alert.id)
         return next
       })
-      setError(err instanceof Error ? err.message : '确认失败，请重试')
+      setError(err instanceof Error ? err.message : t('alertsAckFailed'))
     } finally {
       setBusy('')
     }
@@ -117,7 +118,7 @@ export function Alerts() {
   const bulkAck = async (list: Alert[]) => {
     const targets = list.filter((a) => a.state === 'firing' && !a.acknowledgedAt)
     if (!targets.length) {
-      toast.info('所选告警中没有待确认的触发项')
+      toast.info(t('alertsBulkAckNone'))
       return
     }
     setBulkBusy(true)
@@ -145,8 +146,12 @@ export function Alerts() {
     const failCount = failedIds.size
     setSelectedIds([])
     setBulkBusy(false)
-    if (okCount > 0) toast.success(`已批量确认 ${okCount} 条告警`, failCount ? `另有 ${failCount} 条失败` : undefined)
-    else setError('批量确认失败，请重试')
+    if (okCount > 0)
+      toast.success(
+        t('alertsBulkAckDone', { count: okCount }),
+        failCount ? t('alertsBulkAckPartialFail', { count: failCount }) : undefined,
+      )
+    else setError(t('alertsBulkAckFailed'))
     refresh()
   }
   const bulkSilence = async (list: Alert[]) => {
@@ -158,20 +163,22 @@ export function Alerts() {
       uniqueRules.map((rule) =>
         api.request('/silences', {
           method: 'POST',
-          body: JSON.stringify({ rule, for: '1h', reason: '批量静音 1 小时' }),
+          body: JSON.stringify({ rule, for: '1h', reason: t('alertsBulkSilenceReason') }),
         }),
       ),
     )
     const okCount = settled.filter((r) => r.status === 'fulfilled').length
     setSelectedIds([])
     setBulkBusy(false)
-    if (okCount > 0) toast.success(`已静音 ${okCount} 条规则（1 小时）`)
-    else setError('批量静音失败，请重试')
+    if (okCount > 0) toast.success(t('alertsBulkSilenceDone', { count: okCount }))
+    else setError(t('alertsBulkSilenceFailed'))
     refresh()
   }
   const exportCSV = () => {
     const csv = buildCSV(
-      ['ID', '规则', '严重程度', '状态', '主机', '目标', '摘要', '开始时间', '恢复时间', '已确认'],
+      lang === 'en'
+        ? ['ID', 'Rule', 'Severity', 'State', 'Host', 'Target', 'Summary', 'Started At', 'Resolved At', 'Acknowledged']
+        : ['ID', '规则', '严重程度', '状态', '主机', '目标', '摘要', '开始时间', '恢复时间', '已确认'],
       alerts.map((a) => [
         a.id,
         a.ruleId,
@@ -182,11 +189,11 @@ export function Alerts() {
         a.summary,
         new Date(a.startedAt).toISOString(),
         a.resolvedAt > 0 ? new Date(a.resolvedAt).toISOString() : '',
-        a.acknowledgedAt ? '是' : '否',
+        a.acknowledgedAt ? t('yes') : t('no'),
       ]),
     )
     downloadText(safeFilename('alerts-' + state, 'csv'), csv, 'text/csv;charset=utf-8')
-    toast.success('已导出告警 CSV')
+    toast.success(t('alertsExportCsvDone'))
   }
   const exportJSON = () => {
     downloadText(
@@ -194,7 +201,7 @@ export function Alerts() {
       JSON.stringify(alerts, null, 2),
       'application/json;charset=utf-8',
     )
-    toast.success('已导出告警 JSON')
+    toast.success(t('alertsExportJsonDone'))
   }
   const currentNow = now()
   return (
@@ -214,13 +221,13 @@ export function Alerts() {
               disabled={bulkBusy}
               onClick={() => void bulkAck(unackedFiring)}
             >
-              一键确认全部 ({unackedFiring.length})
+              {t('alertsAckAllBtn', { count: unackedFiring.length })}
             </button>
           )}
           {alerts.length > 0 && (
             <>
               <button type="button" className="button small-button" onClick={exportCSV}>
-                导出 CSV
+                {t('serviceExportCsv')}
               </button>
               <button type="button" className="button small-button" onClick={exportJSON}>
                 JSON
@@ -229,7 +236,7 @@ export function Alerts() {
           )}
         </div>
       </div>
-      <ReadOnlyNote what="确认告警和静音" />
+      <ReadOnlyNote what={t('alertsReadOnlyWhat')} />
       <ErrorNotice message={resource.error || error} />
       <div className="filters">
         <label>
@@ -277,14 +284,14 @@ export function Alerts() {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
             {editable && visibleSelected.length > 0 && (
               <>
-                <span className="small muted">已选 {visibleSelected.length} 条</span>
+                <span className="small muted">{t('alertsSelectedCount', { count: visibleSelected.length })}</span>
                 <button
                   type="button"
                   className="button small-button"
                   disabled={bulkBusy}
                   onClick={() => void bulkAck(visibleSelected)}
                 >
-                  批量确认
+                  {t('alertsBulkAckBtn')}
                 </button>
                 <button
                   type="button"
@@ -292,7 +299,7 @@ export function Alerts() {
                   disabled={bulkBusy}
                   onClick={() => void bulkSilence(visibleSelected)}
                 >
-                  批量静音 1h
+                  {t('alertsBulkSilenceBtn')}
                 </button>
                 <button
                   type="button"
@@ -300,7 +307,7 @@ export function Alerts() {
                   disabled={bulkBusy}
                   onClick={() => setSelectedIds([])}
                 >
-                  取消选择
+                  {t('alertsClearSelect')}
                 </button>
               </>
             )}
@@ -317,7 +324,7 @@ export function Alerts() {
                     <th style={{ width: 32 }}>
                       <input
                         type="checkbox"
-                        aria-label="全选当前告警"
+                        aria-label={t('alertsSelectAllAria')}
                         checked={allChecked}
                         onChange={toggleAll}
                       />
@@ -331,95 +338,117 @@ export function Alerts() {
                 </tr>
               </thead>
               <tbody>
-                {alerts.map((alert) => (
-                  <tr key={alert.id}>
-                    {editable && (
+                {alerts.map((alert) => {
+                  const summaryText = alert.summary
+                    ? localizeReason(alert.summary, lang, t)
+                    : t('alertsDefaultSummary')
+                  return (
+                    <tr key={alert.id}>
+                      {editable && (
+                        <td>
+                          <input
+                            type="checkbox"
+                            aria-label={t('alertsSelectOneAria', { name: alert.summary || alert.id })}
+                            checked={selectedSet.has(alert.id)}
+                            onChange={() => toggleSelect(alert.id)}
+                          />
+                        </td>
+                      )}
                       <td>
-                        <input
-                          type="checkbox"
-                          aria-label={'选择告警 ' + (alert.summary || alert.id)}
-                          checked={selectedSet.has(alert.id)}
-                          onChange={() => toggleSelect(alert.id)}
-                        />
+                        <Badge state={alert.severity} />
+                        <p className="strong alert-summary">{summaryText}</p>
+                        <span className="muted small">
+                          {alert.ruleId}
+                          {alert.flapping ? t('alertsFlappingMerged') : ''}
+                        </span>
                       </td>
-                    )}
-                    <td>
-                      <Badge state={alert.severity} />
-                      <p className="strong alert-summary">{alert.summary || '监控条件触发'}</p>
-                      <span className="muted small">
-                        {alert.ruleId}
-                        {alert.flapping ? ' · 抖动已合并' : ''}
-                      </span>
-                    </td>
-                    <td>
-                      <a href={hostLink(alert.collectorId)}>
-                        {collectorNameById.get(alert.collectorId) || alert.collectorId}
-                      </a>
-                      <p className="small">
-                        <a className="muted" href={targetLink(alert.collectorId, alert.targetId)}>
-                          {defTitleById.get(alert.targetId) || alert.targetId}
+                      <td>
+                        <a href={hostLink(alert.collectorId)}>
+                          {collectorNameById.get(alert.collectorId) || alert.collectorId}
                         </a>
-                      </p>
-                    </td>
-                    <td>
-                      <Badge state={alert.state} />
-                      {!!alert.acknowledgedAt && <p className="positive small">已确认</p>}
-                    </td>
-                    <td className="muted small">
-                      {timestamp(alert.startedAt)}
-                      {alert.resolvedAt > 0 ? (
-                        <p>
-                          恢复 {timestamp(alert.resolvedAt)}（持续 {durationText(alert.resolvedAt - alert.startedAt)}）
+                        <p className="small">
+                          <a className="muted" href={targetLink(alert.collectorId, alert.targetId)}>
+                            {defTitleById.get(alert.targetId) || alert.targetId}
+                          </a>
                         </p>
-                      ) : currentNow > alert.startedAt ? (
-                        <p>已持续 {durationText(currentNow - alert.startedAt)}</p>
-                      ) : null}
-                    </td>
-                    <td>
-                      <div className="row-actions">
-                        <a
-                          className="button small-button"
-                          href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
-                        >
-                          诊断包
-                        </a>
-                        <button className="button small-button" onClick={() => setDetail(alert)}>
-                          事件详情
-                        </button>
-                        <button
-                          className="button small-button"
-                          disabled={
-                            !editable ||
-                            busy === alert.id ||
-                            alert.state !== 'firing' ||
-                            !!alert.acknowledgedAt
-                          }
-                          onClick={() => void ack(alert)}
-                        >
-                          {busy === alert.id ? '处理中' : alert.acknowledgedAt ? '已确认' : '确认'}
-                        </button>
-                        <button
-                          className="button small-button"
-                          disabled={!editable}
-                          onClick={() => {
-                            setError('')
-                            setSilence(alert)
-                          }}
-                        >
-                          静音
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td>
+                        <Badge state={alert.state} />
+                        {!!alert.acknowledgedAt && <p className="positive small">{t('alertsAcked')}</p>}
+                      </td>
+                      <td className="muted small">
+                        {timestamp(alert.startedAt, lang, t)}
+                        {alert.resolvedAt > 0 ? (
+                          <p>
+                            {t('alertsResolvedLine', {
+                              time: timestamp(alert.resolvedAt, lang, t),
+                              duration: durationText(alert.resolvedAt - alert.startedAt, lang, t),
+                            })}
+                          </p>
+                        ) : currentNow > alert.startedAt ? (
+                          <p>
+                            {t('alertsDurationOngoing', {
+                              duration: durationText(currentNow - alert.startedAt, lang, t),
+                            })}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td>
+                        <div className="row-actions">
+                          <a
+                            className="button small-button"
+                            href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
+                          >
+                            {t('alertsBtnDiag')}
+                          </a>
+                          <button className="button small-button" onClick={() => setDetail(alert)}>
+                            {t('alertsBtnEvents')}
+                          </button>
+                          <button
+                            className="button small-button"
+                            disabled={
+                              !editable ||
+                              busy === alert.id ||
+                              alert.state !== 'firing' ||
+                              !!alert.acknowledgedAt
+                            }
+                            onClick={() => void ack(alert)}
+                          >
+                            {busy === alert.id
+                              ? t('alertsBtnBusy')
+                              : alert.acknowledgedAt
+                                ? t('alertsAcked')
+                                : t('alertsBtnAck')}
+                          </button>
+                          <button
+                            className="button small-button"
+                            disabled={!editable}
+                            onClick={() => {
+                              setError('')
+                              setSilence(alert)
+                            }}
+                          >
+                            {t('alertsBtnSilence')}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
         ) : (
           <Empty
-            title={resource.loading ? '正在读取告警' : quiet ? '现在没有触发中的告警' : '没有符合条件的告警'}
+            title={
+              resource.loading
+                ? t('alertsEmptyLoading')
+                : quiet
+                  ? t('alertsEmptyQuietTitle')
+                  : t('alertsEmptyFilteredTitle')
+            }
           >
-            {quiet ? '服务异常持续满 1 分钟会出现在这里，同时通知你。' : '可调整状态、严重程度或主机筛选。'}
+            {quiet ? t('alertsEmptyQuietHint') : t('alertsEmptyFilteredHint')}
           </Empty>
         )}
       </Panel>
@@ -441,7 +470,7 @@ export function Alerts() {
           close={() => setSilence(undefined)}
           complete={() => {
             setSilence(undefined)
-            toast.success('已设置静音。监控仍会记录状态，静音期间不发送匹配的通知。')
+            toast.success(t('alertsSilenceToast'))
             refresh()
           }}
         />
@@ -450,19 +479,14 @@ export function Alerts() {
   )
 }
 
-const historyRanges = [
-  { days: 1, label: '24 小时' },
-  { days: 7, label: '7 天' },
-  { days: 30, label: '30 天' },
-]
-
-function dayLabel(ts: number, now: number) {
+function dayLabel(ts: number, now: number, lang: Lang, t: Translate) {
   const day = new Date(ts),
     today = new Date(now)
   const start = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime()
   const diff = Math.round((start(today) - start(day)) / 86400000)
-  if (diff === 0) return '今天'
-  if (diff === 1) return '昨天'
+  if (diff === 0) return t('aiToday')
+  if (diff === 1) return t('aiYesterday')
+  if (lang === 'en') return day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
   return day.getMonth() + 1 + ' 月 ' + day.getDate() + ' 日'
 }
 
@@ -487,6 +511,12 @@ export function AlertHistory({
   search?: string
 }) {
   const { api, data, version, now } = useApp()
+  const { lang, t } = useI18n()
+  const historyRanges = [
+    { days: 1, label: t('period24h') },
+    { days: 7, label: t('period7d') },
+    { days: 30, label: t('period30d') },
+  ]
   const [days, setDays] = useState(7)
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
   const historyTick = Math.floor(version / 12)
@@ -502,7 +532,7 @@ export function AlertHistory({
         (!severity || alert.severity === severity) &&
         (!collector || alert.collectorId === collector) &&
         (!q ||
-          [alert.summary, alert.targetId, alert.ruleId, title(data?.definitions || [], alert.targetId)]
+          [alert.summary, alert.targetId, alert.ruleId, title(data?.definitions || [], alert.targetId, lang, t)]
             .join(' ')
             .toLowerCase()
             .includes(q)),
@@ -510,19 +540,19 @@ export function AlertHistory({
     .sort((a, b) => b.startedAt - a.startedAt)
   const groups: { label: string; items: Alert[] }[] = []
   for (const alert of items) {
-    const label = dayLabel(alert.startedAt, now())
+    const label = dayLabel(alert.startedAt, now(), lang, t)
     const group = groups[groups.length - 1]
     if (group?.label === label) group.items.push(alert)
     else groups.push({ label, items: [alert] })
   }
   return (
-    <section className="lm-history" aria-label="历史告警">
+    <section className="lm-history" aria-label={t('alertsHistoryTitle')}>
       <header>
         <div>
-          <h2>历史告警</h2>
-          <p className="muted small">已经恢复的告警，按发生时间从新到旧；点一条看当时的事件。</p>
+          <h2>{t('alertsHistoryTitle')}</h2>
+          <p className="muted small">{t('alertsHistoryLead')}</p>
         </div>
-        <div className="lm-seg" role="group" aria-label="历史范围">
+        <div className="lm-seg" role="group" aria-label={t('alertsHistoryRangeAria')}>
           {historyRanges.map((range) => (
             <button key={range.days} aria-pressed={days === range.days} onClick={() => setDays(range.days)}>
               {range.label}
@@ -535,7 +565,7 @@ export function AlertHistory({
           <div className="lm-history-day" key={group.label}>
             <h3>
               {group.label}
-              <small>{group.items.length} 条</small>
+              <small>{t('alertsHistoryCount', { count: group.items.length })}</small>
             </h3>
             <ol>
               {group.items.map((alert) => (
@@ -547,12 +577,16 @@ export function AlertHistory({
                     </span>
                     <i aria-hidden="true" />
                     <span className="lm-history-text">
-                      <b>{alert.summary || '监控条件触发'}</b>
+                      <b>
+                        {alert.summary ? localizeReason(alert.summary, lang, t) : t('alertsDefaultSummary')}
+                      </b>
                       <small>
-                        {title(data?.definitions || [], alert.targetId)}
+                        {title(data?.definitions || [], alert.targetId, lang, t)}
                         {alert.resolvedAt > 0 &&
-                          ' · 持续 ' + durationText(alert.resolvedAt - alert.startedAt)}
-                        {alert.acknowledgedAt ? ' · 已确认' : ''}
+                          t('alertsHistoryDuration', {
+                            duration: durationText(alert.resolvedAt - alert.startedAt, lang, t),
+                          })}
+                        {alert.acknowledgedAt ? t('alertsHistoryAcked') : ''}
                       </small>
                     </span>
                     <Badge state={alert.severity} />
@@ -565,9 +599,11 @@ export function AlertHistory({
       ) : (
         <p className="muted small lm-history-empty">
           {resource.loading
-            ? '正在读取历史告警…'
+            ? t('alertsHistoryLoading')
             : resource.error ||
-              '最近 ' + historyRanges.find((range) => range.days === days)?.label + '没有告警。'}
+              t('alertsHistoryEmpty', {
+                range: historyRanges.find((range) => range.days === days)?.label || '',
+              })}
         </p>
       )}
     </section>
@@ -576,6 +612,7 @@ export function AlertHistory({
 
 export function AlertEventDetails({ alert, close }: { alert: Alert; close: () => void }) {
   const { api } = useApp()
+  const { lang, t } = useI18n()
   const [page, setPage] = useState<AlertEvents>(),
     [busy, setBusy] = useState(true),
     [error, setError] = useState('')
@@ -601,42 +638,41 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
             events: cursor ? [...(previous?.events || []), ...result.events] : result.events,
           }))
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '读取事件失败，请重试')
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('alertsEventsLoadFailed'))
       } finally {
         if (!controller.signal.aborted) setBusy(false)
       }
     },
-    [api, alert.id],
+    [api, alert.id, t],
   )
   useEffect(() => {
     void load()
     return () => pending.current?.abort()
   }, [load])
   return (
-    <Modal title="告警事件详情" close={close}>
-      <p className="strong">{alert.summary}</p>
+    <Modal title={t('alertsEventsTitle')} close={close}>
+      <p className="strong">{alert.summary ? localizeReason(alert.summary, lang, t) : ''}</p>
       <p className="muted small">
         {alert.collectorId} / {alert.targetId}
       </p>
       <div className="row-actions">
         <button className="button small-button" disabled={busy} onClick={() => void load()}>
-          刷新事件
+          {t('alertsEventsRefresh')}
         </button>
-        <span className="muted small">{page?.events.length || 0} 条已加载</span>
+        <span className="muted small">{t('alertsEventsLoaded', { count: page?.events.length || 0 })}</span>
       </div>
       <ErrorNotice message={error} />
       {page?.from !== null && page?.from !== undefined && (
         <p className="muted small">
-          故障采样前后各 60 秒：{timestamp(page.from)} 至 {timestamp(page.to!)}
+          {t('alertsEventsWindow', {
+            from: timestamp(page.from, lang, t),
+            to: timestamp(page.to!, lang, t),
+          })}
         </p>
       )}
-      {!page && busy && <p role="status">正在读取事件</p>}
-      {page && page.from === null && (
-        <p className="muted">此告警没有进程或服务故障的原始采样时间，无法确定事件窗口。</p>
-      )}
-      {page && page.from !== null && !page.events.length && (
-        <p className="muted">窗口内尚未收到归属此目标的事件。迟到事件到达后可刷新查看。</p>
-      )}
+      {!page && busy && <p role="status">{t('alertsEventsLoading')}</p>}
+      {page && page.from === null && <p className="muted">{t('alertsEventsNoWindow')}</p>}
+      {page && page.from !== null && !page.events.length && <p className="muted">{t('alertsEventsNone')}</p>}
       <div className="eventlog-list">
         {page?.events.map((event) => (
           <article className="eventlog-entry" key={event.ts + ':' + event.channel + ':' + event.recordId}>
@@ -644,16 +680,21 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
               {event.provider} · {event.eventId}
             </p>
             <p className="muted small">
-              {timestamp(event.ts)} · {event.channel} · 记录 {event.recordId} · 级别 {event.level}
+              {t('alertsEventsMeta', {
+                time: timestamp(event.ts, lang, t),
+                channel: event.channel,
+                recordId: event.recordId,
+                level: event.level,
+              })}
             </p>
             {event.subject && <p className="small">{event.subject}</p>}
-            <p className="eventlog-message">{event.message || '事件没有可用消息文本'}</p>
+            <p className="eventlog-message">{event.message || t('alertsEventsNoMessage')}</p>
           </article>
         ))}
       </div>
       {page?.nextCursor && (
         <button className="button" disabled={busy} onClick={() => void load(page.nextCursor!)}>
-          {busy ? '读取中' : '加载更多事件'}
+          {busy ? t('alertsEventsLoadingMore') : t('alertsEventsLoadMore')}
         </button>
       )}
     </Modal>
@@ -662,6 +703,7 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
 
 function Silence({ alert, close, complete }: { alert: Alert; close: () => void; complete: () => void }) {
   const { api } = useApp(),
+    { t } = useI18n(),
     [duration, setDuration] = useState('1h'),
     [custom, setCustom] = useState('2h'),
     [reason, setReason] = useState(''),
@@ -669,12 +711,12 @@ function Silence({ alert, close, complete }: { alert: Alert; close: () => void; 
     [busy, setBusy] = useState(false)
   const effectiveDuration = duration === 'custom' ? custom.trim() : duration
   return (
-    <Modal title="静音告警规则" close={close}>
+    <Modal title={t('silenceModalTitle')} close={close}>
       <form
         onSubmit={(event) => {
           event.preventDefault()
           if (!effectiveDuration) {
-            setError('请输入有效的静音时长，例如 2h 或 45m')
+            setError(t('silenceDurationInvalid'))
             return
           }
           setBusy(true)
@@ -689,52 +731,54 @@ function Silence({ alert, close, complete }: { alert: Alert; close: () => void; 
               }),
             })
             .then(complete)
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : '设置静音失败'))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('serviceSilenceFailed')))
             .finally(() => setBusy(false))
         }}
       >
         <p className="muted">
-          规则 <strong>{alert.ruleId}</strong> 的所有匹配告警将在选定时间内停止通知，状态继续记录。
+          {t('silenceRulePrefix')}
+          <strong>{alert.ruleId}</strong>
+          {t('silenceRuleSuffix')}
         </p>
         <ErrorNotice message={error} />
         <label className="field">
-          静音时长
+          {t('silenceDurationLabel')}
           <select value={duration} onChange={(event) => setDuration(event.target.value)}>
-            <option value="15m">15 分钟</option>
-            <option value="30m">30 分钟</option>
-            <option value="1h">1 小时</option>
-            <option value="4h">4 小时</option>
-            <option value="12h">12 小时</option>
-            <option value="24h">24 小时</option>
-            <option value="custom">自定义时长…</option>
+            <option value="15m">{t('silenceOpt15m')}</option>
+            <option value="30m">{t('silenceOpt30m')}</option>
+            <option value="1h">{t('silenceOpt1h')}</option>
+            <option value="4h">{t('silenceOpt4h')}</option>
+            <option value="12h">{t('silenceOpt12h')}</option>
+            <option value="24h">{t('silenceOpt24h')}</option>
+            <option value="custom">{t('silenceOptCustom')}</option>
           </select>
         </label>
         {duration === 'custom' && (
           <label className="field">
-            自定义时长（如 45m、2h、3d）
+            {t('silenceCustomLabel')}
             <input
               value={custom}
               maxLength={32}
               onChange={(event) => setCustom(event.target.value)}
-              placeholder="例如：2h"
+              placeholder={t('silenceCustomPlaceholder')}
             />
           </label>
         )}
         <label className="field">
-          原因（选填）
+          {t('silenceReasonLabel')}
           <input
             value={reason}
             maxLength={500}
             onChange={(event) => setReason(event.target.value)}
-            placeholder="例如：计划内维护（留空默认「手动静音」）"
+            placeholder={t('silenceReasonPlaceholder')}
           />
         </label>
         <div className="modal-actions">
           <button className="button" type="button" onClick={close} disabled={busy}>
-            取消
+            {t('cancel')}
           </button>
           <button className="button primary" disabled={busy}>
-            {busy ? '正在设置' : '设置静音'}
+            {busy ? t('silenceSubmitting') : t('silenceSubmit')}
           </button>
         </div>
       </form>

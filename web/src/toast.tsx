@@ -4,6 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph } from './glyphs'
+import { useI18n } from './i18n'
 import './notifications-ui.css'
 
 export type ToastTone = 'info' | 'success' | 'warn' | 'error'
@@ -55,6 +56,7 @@ const noopAPI: ToastAPI = {
 const ToastContext = createContext<ToastAPI>(noopAPI)
 
 function ToastCard({ item, dismiss }: { item: ToastItem; dismiss: (id: number) => void }) {
+  const { t } = useI18n()
   const paused = useRef(false)
   const remaining = useRef(item.durationMs)
   const started = useRef(Date.now())
@@ -113,7 +115,7 @@ function ToastCard({ item, dismiss }: { item: ToastItem; dismiss: (id: number) =
       <button
         type="button"
         className="lm-toast-close"
-        aria-label="关闭提示"
+        aria-label={t('toastClose')}
         onClick={() => dismiss(item.id)}
       >
         <Glyph name="close" size={14} />

@@ -549,7 +549,7 @@ export const TopMenuBar = memo(function TopMenuBar({
         }
       >
         <TopResizeStrip enabled={customChrome && !maximized} onResizeTop={onResizeTop} />
-        <button type="button" className="lm-btn ghost icon" aria-label="打开导航" onClick={onOpenDrawer}>
+        <button type="button" className="lm-btn ghost icon" aria-label={t('appOpenNavAria')} onClick={onOpenDrawer}>
           <Glyph name="menu" />
         </button>
         <BrandMark size={22} />
@@ -633,7 +633,7 @@ export const TopMenuBar = memo(function TopMenuBar({
 
       <span className="lm-mb-sep" aria-hidden="true" />
 
-      <nav className="lm-mb-nav" aria-label="主导航">
+      <nav className="lm-mb-nav" aria-label={t('appMainNavAria')}>
         <a href="#/" className="lm-mb-item" aria-current={boardsActive ? 'page' : undefined}>
           <Glyph name="board" size={15} />
           <span>{en ? 'Boards' : '看板'}</span>
@@ -733,7 +733,7 @@ export const TopMenuBar = memo(function TopMenuBar({
           type="button"
           className="lm-mb-live"
           onClick={onRefresh}
-          aria-label="刷新数据"
+          aria-label={t('appRefreshAria')}
           title={liveTitle}
           data-connected={liveConnected ? 'true' : undefined}
         >

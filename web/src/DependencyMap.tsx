@@ -3,11 +3,11 @@
 import { useMonitorHref } from './shared'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { downloadText, safeFilename } from './export'
-import { RelationLine, RoleIcon, headPath, relations, roleOf, roles } from './roles'
-import { latencyText, percentText } from './status'
+import { RelationLine, RoleIcon, headPath, relationLabel, relations, roleLabel, roleOf, roles } from './roles'
+import { healthLabel, latencyText, percentText } from './status'
 import { Glyph } from './glyphs'
 import { useCopy } from './kit'
-import { useI18n } from './i18n'
+import { type Lang, type Translate, useI18n } from './i18n'
 import type { BoardGraphNode, Monitor, Relation } from './types'
 import { cloudMonitorHref } from './External'
 import { isIMEEvent, lockBodyScroll } from './viewport'
@@ -345,57 +345,84 @@ export function relationsText(
   ids: Set<string>,
   title: string,
   format: 'markdown' | 'text',
+  lang: Lang = 'zh',
+  t?: Translate,
 ) {
+  const en = lang === 'en'
   const byID = new Map(monitors.map((monitor) => [monitor.id, monitor]))
   const shown = monitors.filter((monitor) => ids.has(monitor.id))
   const edges = mapEdges(monitors, ids)
   const name = (id: string) => byID.get(id)?.name || id
-  const role = (monitor: Monitor) => roles[roleOf(monitor)].name
+  const role = (monitor: Monitor) => roleLabel(roleOf(monitor), t)
   const links = edges.filter((edge) => edge.relation !== 'part')
   const parts = new Map<string, string[]>()
   for (const edge of edges)
     if (edge.relation === 'part') parts.set(edge.from, [...(parts.get(edge.from) || []), name(edge.to)])
-  const relationName = (edge: MapEdge) => relations[edge.relation as Relation]?.name || '依赖'
+  const relationName = (edge: MapEdge) =>
+    edge.relation in relations ? relationLabel(edge.relation as Relation, t) : en ? 'Depends on' : '依赖'
   const cell = (text: string) => text.replace(/\|/g, '\\|').replace(/\n/g, ' ')
   if (format === 'text') {
-    const lines = [title, '', '服务：']
+    const lines = [title, '', en ? 'Services:' : '服务：']
     for (const monitor of shown)
       lines.push(
-        '- ' +
-          monitor.name +
-          '（' +
-          role(monitor) +
-          '）' +
-          (monitor.description ? '：' + monitor.description : ''),
+        en
+          ? '- ' +
+              monitor.name +
+              ' (' +
+              role(monitor) +
+              ')' +
+              (monitor.description ? ': ' + monitor.description : '')
+          : '- ' +
+              monitor.name +
+              '（' +
+              role(monitor) +
+              '）' +
+              (monitor.description ? '：' + monitor.description : ''),
       )
-    lines.push('', '关系（使用方 → 被使用方）：')
-    if (!links.length) lines.push('- 还没有写依赖关系')
+    lines.push('', en ? 'Dependencies (caller → target):' : '关系（使用方 → 被使用方）：')
+    if (!links.length) lines.push(en ? '- No dependencies recorded yet' : '- 还没有写依赖关系')
     for (const edge of links)
       lines.push(
-        '- ' +
-          name(edge.from) +
-          ' → ' +
-          name(edge.to) +
-          '：' +
-          relationName(edge) +
-          (edge.optional ? '（可选）' : '') +
-          (edge.note ? '，' + edge.note : ''),
+        en
+          ? '- ' +
+              name(edge.from) +
+              ' → ' +
+              name(edge.to) +
+              ': ' +
+              relationName(edge) +
+              (edge.optional ? ' (optional)' : '') +
+              (edge.note ? ', ' + edge.note : '')
+          : '- ' +
+              name(edge.from) +
+              ' → ' +
+              name(edge.to) +
+              '：' +
+              relationName(edge) +
+              (edge.optional ? '（可选）' : '') +
+              (edge.note ? '，' + edge.note : ''),
       )
     if (parts.size) {
-      lines.push('', '子服务：')
-      for (const [parent, kids] of parts) lines.push('- ' + name(parent) + ' 包含 ' + kids.join('、'))
+      lines.push('', en ? 'Sub-services:' : '子服务：')
+      for (const [parent, kids] of parts)
+        lines.push(
+          en
+            ? '- ' + name(parent) + ' includes ' + kids.join(', ')
+            : '- ' + name(parent) + ' 包含 ' + kids.join('、'),
+        )
     }
     return lines.join('\n') + '\n'
   }
   const lines = [
     '# ' + title,
     '',
-    '## 服务',
+    en ? '## Services' : '## 服务',
     '',
-    '| 服务 | ID | 角色 | 状态 | 说明 |',
+    en ? '| Service | ID | Role | State | Description |' : '| 服务 | ID | 角色 | 状态 | 说明 |',
     '|---|---|---|---|---|',
   ]
-  const stateText: Record<string, string> = { up: '正常', down: '异常', unknown: '未知', pending: '等待数据' }
+  const stateText: Record<string, string> = en
+    ? { up: 'Up', down: 'Down', unknown: 'Unknown', pending: 'Pending' }
+    : { up: '正常', down: '异常', unknown: '未知', pending: '等待数据' }
   for (const monitor of shown)
     lines.push(
       '| ' +
@@ -403,14 +430,17 @@ export function relationsText(
           cell(monitor.name),
           '`' + monitor.id + '`',
           role(monitor),
-          stateText[monitor.state] || '未知',
+          stateText[monitor.state] || (en ? 'Unknown' : '未知'),
           cell(monitor.description || ''),
         ].join(' | ') +
         ' |',
     )
-  lines.push('', '## 关系', '')
+  lines.push('', en ? '## Dependencies' : '## 关系', '')
   if (links.length) {
-    lines.push('| 使用方 | 关系 | 被使用方 | 可选 | 说明 |', '|---|---|---|---|---|')
+    lines.push(
+      en ? '| Caller | Relation | Target | Optional | Note |' : '| 使用方 | 关系 | 被使用方 | 可选 | 说明 |',
+      '|---|---|---|---|---|',
+    )
     for (const edge of links)
       lines.push(
         '| ' +
@@ -418,15 +448,16 @@ export function relationsText(
             cell(name(edge.from)),
             relationName(edge),
             cell(name(edge.to)),
-            edge.optional ? '是' : '',
+            edge.optional ? (en ? 'Yes' : '是') : '',
             cell(edge.note || ''),
           ].join(' | ') +
           ' |',
       )
-  } else lines.push('还没有写依赖关系。')
+  } else lines.push(en ? 'No dependencies recorded yet.' : '还没有写依赖关系。')
   if (parts.size) {
-    lines.push('', '## 子服务', '')
-    for (const [parent, kids] of parts) lines.push('- ' + name(parent) + '：' + kids.join('、'))
+    lines.push('', en ? '## Sub-services' : '## 子服务', '')
+    for (const [parent, kids] of parts)
+      lines.push(en ? '- ' + name(parent) + ': ' + kids.join(', ') : '- ' + name(parent) + '：' + kids.join('、'))
   }
   const node = (id: string) => id.replace(/[^a-zA-Z0-9_]/g, '_') + '["' + name(id).replace(/"/g, "'") + '"]'
   lines.push('', '```mermaid', 'graph LR')
@@ -435,7 +466,9 @@ export function relationsText(
       '  ' +
         node(edge.from) +
         (edge.relation === 'part'
-          ? ' -.-|子服务| '
+          ? en
+            ? ' -.-|Sub-service| '
+            : ' -.-|子服务| '
           : edge.optional
             ? ' -.->|' + relationName(edge) + '| '
             : ' -->|' + relationName(edge) + '| ') +
@@ -521,10 +554,12 @@ export function boardScope(monitors: Monitor[], ids: string[]) {
 }
 
 /* What a line says in words: its relation, whether the service can live without the other, and the note. */
-export function edgeText(edge: MapEdge) {
-  if (edge.relation === 'part') return '子服务'
+export function edgeText(edge: MapEdge, t?: Translate) {
+  if (edge.relation === 'part') return t ? t('depPart') : '子服务'
   return (
-    relations[edge.relation].name + (edge.optional ? ' · 可选' : '') + (edge.note ? ' · ' + edge.note : '')
+    relationLabel(edge.relation, t) +
+    (edge.optional ? (t ? t('depOptionalSuffix') : ' · 可选') : '') +
+    (edge.note ? ' · ' + edge.note : '')
   )
 }
 
@@ -538,7 +573,7 @@ export function DependencyMap({
   inside,
   focus,
   fold = false,
-  label = '依赖关系图',
+  label,
 }: {
   monitors: Monitor[]
   boardGraph?: BoardGraphNode[]
@@ -550,7 +585,8 @@ export function DependencyMap({
   fold?: boolean
   label?: string
 }) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
+  const resolvedLabel = label ?? t('depMapDefaultLabel')
   const { nodes: monitors, hidden: restricted } = useMemo(() => {
     const graph = diagramMonitors(services)
     if (!boardGraph?.length) return graph
@@ -615,14 +651,14 @@ export function DependencyMap({
   const map = useMemo(() => layoutMap(ordered, edges, columns), [ordered, edges, columns])
   const labels = useMemo(() => {
     const wanted = map.edges
-      .map((edge, index) => ({ edge: index, text: edgeText(edge) }))
+      .map((edge, index) => ({ edge: index, text: edgeText(edge, t) }))
       .filter((item) => labelled(map.edges[item.edge]))
     const spots = placeLabels(
       map,
       wanted.map((item) => ({ edge: item.edge, width: labelWidth(item.text) })),
     )
     return wanted.map((item, index) => ({ ...item, at: spots[index] }))
-  }, [map])
+  }, [map, t])
   const crowded = useMemo(() => new Set(labels.filter((item) => !item.at).map((item) => item.edge)), [labels])
   const neighbours = useMemo(() => {
     const links = new Map(ordered.map((id) => [id, new Set<string>()]))
@@ -656,7 +692,7 @@ export function DependencyMap({
     const m = byID.get(id)
     if (!m) return false
     const r = roleOf(m)
-    return (m.name + ' ' + m.id + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)
+    return (m.name + ' ' + m.id + ' ' + roleLabel(r, t) + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)
   }
   // Rebuild the layout only when column capacity changes. Smaller resizes only adjust the scale.
   useEffect(() => {
@@ -700,7 +736,7 @@ export function DependencyMap({
     }
   }, [whole])
   const copyAs = (format: 'markdown' | 'text') => {
-    copy(relationsText(monitors, ids, label, format))
+    copy(relationsText(monitors, ids, resolvedLabel, format, lang, t))
     setCopiedAs(format)
   }
   const exportSVG = () => {
@@ -712,7 +748,7 @@ export function DependencyMap({
         const down =
           byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
         const dash = edge.relation === 'part' ? '4 4' : edge.optional ? '5 4' : ''
-        return `<path d="${esc(edge.path)}" fill="none" stroke="${down ? '#dc3545' : '#8a8880'}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''}><title>${esc(edgeText(edge))}</title></path>`
+        return `<path d="${esc(edge.path)}" fill="none" stroke="${down ? '#dc3545' : '#8a8880'}" stroke-width="1.6"${dash ? ` stroke-dasharray="${dash}"` : ''}><title>${esc(edgeText(edge, t))}</title></path>`
       })
       .join('\n  ')
     const nodeBoxes = map.nodes
@@ -721,7 +757,7 @@ export function DependencyMap({
         if (!m) return ''
         const st = stateColor(m.state)
         const sub = [
-          roles[roleOf(m)]?.name || m.kind,
+          roleLabel(roleOf(m), t) || m.kind,
           m.uptime != null ? percentText(m.uptime) : '',
           m.latencyMs != null ? latencyText(m.latencyMs) : '',
         ]
@@ -739,55 +775,62 @@ export function DependencyMap({
       )
       .join('\n  ')
     const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${map.width}" height="${map.height}" viewBox="0 0 ${map.width} ${map.height}">\n  <rect width="100%" height="100%" fill="#faf9f5" />\n  ${edgeLines}\n  ${labelNodes}\n  ${nodeBoxes}\n</svg>\n`
-    downloadText(safeFilename(label || 'dependency-map', 'svg'), svg, 'image/svg+xml;charset=utf-8')
+    downloadText(safeFilename(resolvedLabel || 'dependency-map', 'svg'), svg, 'image/svg+xml;charset=utf-8')
   }
   return (
-    <figure className="dm" aria-label={label} data-whole={whole || undefined}>
-      <div className="dm-tools" role="toolbar" aria-label="关系图操作">
+    <figure className="dm" aria-label={resolvedLabel} data-whole={whole || undefined}>
+      <div className="dm-tools" role="toolbar" aria-label={t('depToolbarAria')}>
         {map.nodes.length >= 4 && (
           <input
             type="search"
             className="dm-search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="高亮节点…"
-            aria-label="高亮关系图节点"
+            placeholder={t('depSearchPlaceholder')}
+            aria-label={t('depSearchAria')}
           />
         )}
-        <span className="dm-zoom" role="group" aria-label="缩放">
-          <button type="button" onClick={() => zoomBy(-0.15)} title="缩小" aria-label="缩小关系图">
+        <span className="dm-zoom" role="group" aria-label={t('depZoomAria')}>
+          <button
+            type="button"
+            onClick={() => zoomBy(-0.15)}
+            title={t('depZoomOutTitle')}
+            aria-label={t('depZoomOutAria')}
+          >
             −
           </button>
           <button
             type="button"
             onClick={() => setZoom(null)}
-            title="适配宽度（Ctrl + 滚轮缩放）"
-            aria-label="重置缩放"
+            title={t('depZoomResetTitle')}
+            aria-label={t('depZoomResetAria')}
           >
             {Math.round(scale * 100)}%
           </button>
-          <button type="button" onClick={() => zoomBy(0.15)} title="放大" aria-label="放大关系图">
+          <button
+            type="button"
+            onClick={() => zoomBy(0.15)}
+            title={t('depZoomInTitle')}
+            aria-label={t('depZoomInAria')}
+          >
             +
           </button>
         </span>
-        <button
-          onClick={() => copyAs('markdown')}
-          title="复制成 Markdown：服务表、关系表和 mermaid 图，可直接交给 Agent"
-        >
+        <button onClick={() => copyAs('markdown')} title={t('depCopyMdTitle')}>
           <Glyph name={copied && copiedAs === 'markdown' ? 'check' : 'copy'} size={13} />
-          {copied && copiedAs === 'markdown' ? '已复制' : 'Markdown'}
+          {copied && copiedAs === 'markdown' ? t('copied') : 'Markdown'}
         </button>
-        <button onClick={() => copyAs('text')} title="复制成一段纯文本的关系说明">
+        <button onClick={() => copyAs('text')} title={t('depCopyTextTitle')}>
           <Glyph name={copied && copiedAs === 'text' ? 'check' : 'copy'} size={13} />
-          {copied && copiedAs === 'text' ? '已复制' : '文本'}
+          {copied && copiedAs === 'text' ? t('copied') : t('depCopyText')}
         </button>
-        <button type="button" onClick={exportSVG} title="导出为矢量 SVG 图片">
+        <button type="button" onClick={exportSVG} title={t('depExportSvgTitle')}>
           <Glyph name="download" size={13} />
           SVG
         </button>
         <button type="button" onClick={() => setWhole((value) => !value)} aria-pressed={whole}>
           <Glyph name={whole ? 'minimize' : 'expand'} size={13} />
-          {whole ? '退出全屏' : '全屏查看'}
+          {whole ? t('depExitFullscreen') : t('depFullscreen')}
         </button>
       </div>
       <div
@@ -873,8 +916,8 @@ export function DependencyMap({
                       {(byID.get(edge.from)?.name || edge.from) +
                         ' → ' +
                         (byID.get(edge.to)?.name || edge.to) +
-                        '：' +
-                        edgeText(edge)}
+                        (lang === 'en' ? ': ' : '：') +
+                        edgeText(edge, t)}
                     </title>
                     <path className="dm-hit" d={edge.path} />
                     <path
@@ -954,23 +997,29 @@ export function DependencyMap({
                           ? t('externalNodeLabel', { device: remote.deviceName })
                           : locked
                             ? t('lanRestrictedService')
-                            : roles[role].name}
+                            : roleLabel(role, t)}
                         {locked || remote
                           ? ''
                           : outside
-                            ? ' · 在别的面板'
+                            ? t('depOutsideBoard')
                             : monitor.latencyMs != null
                               ? ' · ' + latencyText(monitor.latencyMs)
                               : monitor.uptime != null
                                 ? ' · ' + percentText(monitor.uptime)
                                 : monitor.parent
-                                  ? ' · 子服务'
+                                  ? t('depChildSuffix')
                                   : ''}
                       </small>
                     </span>
                     <i
                       className="dm-dot"
-                      aria-label={state === 'up' ? '正常' : state === 'down' ? '异常' : '未知'}
+                      aria-label={
+                        state === 'up'
+                          ? healthLabel('up', t)
+                          : state === 'down'
+                            ? healthLabel('down', t)
+                            : t('unknown')
+                      }
                     />
                   </Node>
                   {kids && (
@@ -981,7 +1030,9 @@ export function DependencyMap({
                       data-failing={failing || undefined}
                       aria-expanded={opened}
                       aria-label={
-                        (opened ? '收起' : '展开') + monitor.name + '的 ' + kids.length + ' 个子服务'
+                        opened
+                          ? t('depCollapseKidsAria', { name: monitor.name, count: kids.length })
+                          : t('depExpandKidsAria', { name: monitor.name, count: kids.length })
                       }
                       onClick={() => toggle(node.id)}
                     >
@@ -991,8 +1042,9 @@ export function DependencyMap({
                         ))}
                       </span>
                       {opened
-                        ? '收起子服务'
-                        : kids.length + ' 个子服务' + (failing ? ' · ' + failing + ' 异常' : '')}
+                        ? t('depCollapseKids')
+                        : t('boardSubServicesCount', { count: kids.length }) +
+                          (failing ? t('depKidsFailing', { count: failing }) : '')}
                     </button>
                   )}
                 </Fragment>
@@ -1006,7 +1058,7 @@ export function DependencyMap({
           {used.includes('part') && (
             <span>
               <i className="dm-part" />
-              子服务
+              {t('depPart')}
             </span>
           )}
           {(Object.keys(relations) as Relation[])
@@ -1014,13 +1066,13 @@ export function DependencyMap({
             .map((relation) => (
               <span key={relation}>
                 <RelationLine relation={relation} />
-                {relations[relation].name}
+                {relationLabel(relation, t)}
               </span>
             ))}
           {anyOptional && (
             <span>
               <RelationLine relation="uses" optional />
-              可选依赖
+              {t('depOptionalLegend')}
             </span>
           )}
           {anyExternal && (

@@ -241,14 +241,14 @@ export function CopyButton({
 /* How an agent gets the MCP tools; the command uses this install's real program and data paths. */
 export function ConnectSteps({ compact = false, last }: { compact?: boolean; last?: string }) {
   const { guide, now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   if (!guide) return null
   const seen = guide.state.agentSeenAt
   const resolvedLast = last ?? t('connectLastDefault')
   const command =
     '& ' + quote(guide.install.executable) + ' agent connect --home ' + quote(guide.install.home)
   if (seen && compact)
-    return <p className="lm-muted lm-small">{t('connectSeenCompact', { ago: ago(seen, now()) })}</p>
+    return <p className="lm-muted lm-small">{t('connectSeenCompact', { ago: ago(seen, now(), lang, t) })}</p>
   return (
     <details className="lm-steps-wrap">
       <summary>{t('manualSetupOptional')}</summary>
@@ -269,7 +269,9 @@ export function ConnectSteps({ compact = false, last }: { compact?: boolean; las
           <div>{resolvedLast}</div>
         </li>
       </ol>
-      {seen ? <p className="lm-muted lm-small">{t('connectSeenBefore', { ago: ago(seen, now()) })}</p> : null}
+      {seen ? (
+        <p className="lm-muted lm-small">{t('connectSeenBefore', { ago: ago(seen, now(), lang, t) })}</p>
+      ) : null}
     </details>
   )
 }

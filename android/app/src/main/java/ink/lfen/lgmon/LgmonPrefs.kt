@@ -42,6 +42,12 @@ class LgmonPrefs(private val context: Context) {
             prefs.edit().putBoolean(KEY_BG_SERVICE, value).apply()
         }
 
+    var localMonitorEnabled: Boolean
+        get() = prefs.getBoolean(KEY_LOCAL_MONITOR, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_LOCAL_MONITOR, value).apply()
+        }
+
     var localAdminToken: String
         get() = prefs.getString(KEY_LOCAL_ADMIN_TOKEN, "") ?: ""
         set(value) {
@@ -129,6 +135,7 @@ class LgmonPrefs(private val context: Context) {
         private const val KEY_REMOTE_URL = "remote_url"
         private const val KEY_REMOTE_NAME = "remote_name"
         private const val KEY_BG_SERVICE = "bg_service"
+        private const val KEY_LOCAL_MONITOR = "local_monitor"
         private const val KEY_LOCAL_ADMIN_TOKEN = "local_admin_token"
         private const val KEY_SAVED_HOSTS = "saved_hosts"
         private const val KEY_MACHINE_ID = "machine_id"

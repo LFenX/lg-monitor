@@ -370,7 +370,12 @@
 .lm-dev-card[data-dragging] > .lm-dev-grip {
   opacity: 1;
 }
-@media (hover: none) {
+@media (max-width: 820px) {
+  .lm-nav button.lm-dev-grip {
+    display: none;
+  }
+}
+@media (hover: none) and (min-width: 821px) {
   .lm-nav button.lm-dev-grip {
     opacity: 0.78;
     width: 22px;

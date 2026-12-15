@@ -53,12 +53,23 @@ export function notifyServerLang(next: unknown) {
   window.dispatchEvent(new CustomEvent<Lang>(langEvent, { detail: next }))
 }
 
+export type Translate = (key: MessageKey, params?: Record<string, string | number>) => string
+
+export function translate(
+  lang: Lang,
+  key: MessageKey,
+  params?: Record<string, string | number>,
+): string {
+  const dict = lang === 'en' && cachedEn ? cachedEn : zh
+  return formatMessage(dict[key], params)
+}
+
 type LangSaver = (next: Lang) => void
 
 type I18nValue = {
   lang: Lang
   setLang: (next: Lang) => void
-  t: (key: MessageKey, params?: Record<string, string | number>) => string
+  t: Translate
   registerSaver: (saver: LangSaver | null) => void
   applyRemoteLang: (next: Lang) => void
 }

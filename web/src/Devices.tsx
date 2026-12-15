@@ -2,10 +2,17 @@
 
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { useGate } from './access'
+import {
+  androidDeviceCopy,
+  isAndroidCompanionMode,
+  isEmptyAndroidCompanionDevice,
+  useAndroidHostInfo,
+} from './android'
 import { Avatar } from './avatar'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
+import { localizeNotifierName, localizeReason } from './monitor-text'
 import { PageLoading } from './loading'
 import { bytes } from './model'
 import { OSBadge } from './os'
@@ -424,6 +431,7 @@ function RenameProgram({ item, close, saved }: { item: ProcessUsage; close: () =
 
 function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
   const { now } = useApp()
+  const { lang, t } = useI18n()
   const L = useL()
   const gate = useGate()
   const [renaming, setRenaming] = useState<ProcessUsage>()
@@ -493,7 +501,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
         <h3>{L('内存去向', 'Where the memory goes')}</h3>
         <small>
           {L('约 30 秒采样 · ', 'Sampled about every 30 s · ')}
-          {ago(usage.ts, now())}
+          {ago(usage.ts, now(), lang, t)}
         </small>
         <input
           type="search"
@@ -514,7 +522,7 @@ function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
           </div>
         )}
       </header>
-      {usage.containerError && <p className="lm-note">{usage.containerError}</p>}
+      {usage.containerError && <p className="lm-note">{localizeReason(usage.containerError, lang, t)}</p>}
       <div className="dv-table-wrap">
         <table className="dv-table">
         <thead>
@@ -809,6 +817,7 @@ function DeviceSection({
   renamed?: () => void
 }) {
   const { now } = useApp()
+  const { lang, t } = useI18n()
   const L = useL()
   const system = device.system
   return (
@@ -821,7 +830,7 @@ function DeviceSection({
           <Dot state={device.online ? 'up' : 'unknown'} />
           {device.online
             ? L('在线', 'Online')
-            : L('离线 · ', 'Offline · ') + (device.lastSeen ? ago(device.lastSeen, now()) : '')}
+            : L('离线 · ', 'Offline · ') + (device.lastSeen ? ago(device.lastSeen, now(), lang, t) : '')}
         </span>
         {alerts.map((alert) => (
           <a
@@ -831,7 +840,7 @@ function DeviceSection({
             href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
           >
             <Glyph name="bell" size={13} />
-            {alert.summary}
+            {localizeReason(alert.summary, lang, t)}
           </a>
         ))}
       </header>
@@ -905,6 +914,7 @@ const presetOrder: {
 const holds = ['30s', '1m', '2m', '5m', '10m', '30m']
 
 function AlertsDialog({ close }: { close: () => void }) {
+  const { lang, t } = useI18n()
   const L = useL()
   const { api, refresh } = useApp()
   const current = useResource((signal) => api.request<DeviceAlerts>('/devices/alerts', { signal }), [])
@@ -971,7 +981,8 @@ function AlertsDialog({ close }: { close: () => void }) {
               'Each computer is checked on its own; a warning goes out once the threshold has held for a while.',
             )}
             {draft.notify?.length
-              ? L(' 发到：', ' Sent to: ') + draft.notify.join('、')
+              ? L(' 发到：', ' Sent to: ') +
+                draft.notify.map((n) => localizeNotifierName(n, lang, t)).join(lang === 'en' ? ', ' : '、')
               : L(
                   ' 还没有通知渠道，保存时会启用本机 Windows 通知。',
                   ' No channel yet; a local notification is enabled on save.',
@@ -1048,8 +1059,14 @@ function AlertsDialog({ close }: { close: () => void }) {
 
 export function DevicesPage({ focus, cloudDevice }: { focus?: string; cloudDevice?: string }) {
   const L = useL()
-  const { api, data } = useApp()
+  const { api, data, boardList, cloudDevices = [] } = useApp()
+  const [androidHost] = useAndroidHostInfo()
   if (cloudDevice) return <SyncedDevicesPage key={cloudDevice} deviceId={cloudDevice} />
+  if (!focus && isAndroidCompanionMode(androidHost, boardList.length)) {
+    const synced = cloudDevices.filter((dev) => !dev.isCurrent && !isEmptyAndroidCompanionDevice(dev))
+    const target = synced.find((dev) => dev.online) || synced[0]
+    if (target) return <SyncedDevicesPage key={target.id} deviceId={target.id} />
+  }
   return <LocalDevicesPage focus={focus} L={L} api={api} data={data} />
 }
 
@@ -1058,7 +1075,7 @@ export function DevicesPage({ focus, cloudDevice }: { focus?: string; cloudDevic
 function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
   const L = useL()
   const { api, cloudDevices = [], now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const [tick, setTick] = useState(0)
   useVisibleInterval(() => setTick((value) => value + 1), 30_000)
   const resource = useResource(
@@ -1071,11 +1088,29 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
   )
   const value = resource.value
   const summary = cloudDevices.find((item) => item.id === deviceId)
+  const peerDevices = useMemo(
+    () => cloudDevices.filter((item) => !item.isCurrent && !isEmptyAndroidCompanionDevice(item)),
+    [cloudDevices],
+  )
   const sampled = value?.devices.reduce((latest, device) => Math.max(latest, device.system?.ts || 0), 0) || 0
   const firstBoard = summary?.boards[0]
   const displayName = value?.deviceName || summary?.name
   return (
     <div className="lm-page wide dv-page">
+      {peerDevices.length > 1 && (
+        <nav className="dv-jump" aria-label={L('切换同步设备', 'Switch synced device')}>
+          {peerDevices.map((dev) => (
+            <a
+              key={dev.id}
+              href={'#/cloud/' + encodeURIComponent(dev.id) + '/devices'}
+              aria-current={dev.id === deviceId ? 'page' : undefined}
+            >
+              <Dot state={dev.downCount > 0 ? 'down' : dev.online ? 'up' : 'unknown'} />
+              <span>{dev.name}</span>
+            </a>
+          ))}
+        </nav>
+      )}
       <header className="lm-head lm-head-remote">
         <div className="lm-head-main">
           <h1 className="lm-title">
@@ -1093,8 +1128,8 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
           )}
           <p className="lm-lead lm-remote-desc">
             {L(
-              '同一账号的这台设备同步过来的采样和历史曲线（1 小时到 7 天），大约每 5 分钟更新。预警设置留在那台电脑上。',
-              "This device's synced sample and curves (1 hour to 7 days), refreshed about every five minutes. Warnings stay on that computer.",
+              '同一账号的这台设备同步过来的采样和历史曲线（1 小时到 7 天），大约每 5 分钟更新。预警设置保留在原设备上。',
+              "This device's synced sample and curves (1 hour to 7 days), refreshed about every five minutes. Warning rules remain on that device.",
             )}
           </p>
         </div>
@@ -1104,8 +1139,8 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
               <span className="lm-fresh is-pill" data-stale={value && !value.online ? true : undefined}>
                 <i aria-hidden="true" />
                 {value && !value.online
-                  ? `${t('cloudDeviceOffline')} · ${ago(sampled, now())}`
-                  : L('采样于 ', 'Sampled ') + ago(sampled, now())}
+                  ? `${t('cloudDeviceOffline')} · ${ago(sampled, now(), lang, t)}`
+                  : L('采样于 ', 'Sampled ') + ago(sampled, now(), lang, t)}
               </span>
             )}
             {firstBoard && (
@@ -1181,9 +1216,11 @@ function LocalDevicesPage({
         <div>
           <h1 className="lm-title">{L('设备', 'Devices')}</h1>
           <p className="lm-lead">
-            {L(
-              '电脑本身的数值：CPU、内存、交换区、磁盘、网络，以及每个程序和容器占了多少。和服务面板分开，不影响服务的正常或异常。',
-              'The computers themselves: CPU, memory, swap, disks, network, and what each program and container uses. Kept apart from the service boards.',
+            {androidDeviceCopy(
+              L(
+                '电脑本身的数值：CPU、内存、交换区、磁盘、网络，以及每个程序和容器占了多少。和服务面板分开，不影响服务的正常或异常。',
+                'The computers themselves: CPU, memory, swap, disks, network, and what each program and container uses. Kept apart from the service boards.',
+              ),
             )}
           </p>
         </div>

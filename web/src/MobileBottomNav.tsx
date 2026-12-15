@@ -11,6 +11,8 @@ export type MobileBottomNavProps = {
   hash: string
   boardsHref: string
   boardsActive: boolean
+  devicesHref?: string
+  devicesActive?: boolean
   alertsCount: number
   guest: boolean
   assistantOpen: boolean
@@ -26,6 +28,8 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   hash,
   boardsHref,
   boardsActive,
+  devicesHref = '#/devices',
+  devicesActive = false,
   alertsCount,
   guest,
   assistantOpen,
@@ -37,7 +41,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
 
   const clean = (hash || '#/').split('?')[0] || '#/'
   const isAlerts = clean === '#/alerts' || clean.startsWith('#/alerts/')
-  const isDevices = clean === '#/devices' || clean.startsWith('#/devices/')
+  const isDevices = devicesActive || clean === '#/devices' || clean.startsWith('#/devices/')
   const isSettings = clean === '#/settings' || clean.startsWith('#/settings/')
   const isAssistant = clean === '#/assistant' || assistantOpen
   const isBoard = boardsActive && !isAlerts && !isDevices && !isSettings && !isAssistant
@@ -100,7 +104,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
 
       {!guest && (
         <a
-          href="#/devices"
+          href={devicesHref}
           className="lm-atab"
           aria-current={isDevices && !isAssistant ? 'page' : undefined}
           onClick={() => triggerAndroidHaptic('tap')}

@@ -5,6 +5,8 @@ import type { CSSProperties, ReactNode } from 'react'
 import { API } from './api'
 import {
   isAndroidApp,
+  isAndroidCompanionMode,
+  isEmptyAndroidCompanionDevice,
   registerAndroidBackHandler,
   syncAndroidHealth,
   triggerAndroidHaptic,
@@ -374,10 +376,11 @@ export function App() {
 }
 
 function Brand() {
+  const { t } = useI18n()
   // Three clicks on the mark open the beta console; one still goes home.
   const triple = useTripleClick()
   return (
-    <a href="#/" className="lm-brand" aria-label="lgmon 首页" onClick={triple}>
+    <a href="#/" className="lm-brand" aria-label={t('appHomeAria')} onClick={triple}>
       <BrandMark size={28} />
       <Wordmark />
       <Signature />
@@ -641,8 +644,86 @@ function Shell({
   useEffect(() => {
     if (launcher) syncHostTitle(hostTitle)
   }, [launcher, hostTitle])
+  const isStart = parts[0] === 'start'
+  const ownDown = boardList.reduce((sum, board) => sum + (board.summary.down || 0), 0)
+  // A guest's list holds only the boards the owner shared from their other devices.
+  // Empty Android companion devices stay in Account & Sync settings rather than cluttering board sidebars.
+  const otherCloudDevices = (cloudStatus?.loggedIn || guest ? cloudDevices.filter((dev) => !dev.isCurrent) : [])
+    .filter((dev) => !isEmptyAndroidCompanionDevice(dev))
+  const companionMode = isAndroidCompanionMode(androidHost, boardList.length)
+  const preferredCloudDevice =
+    otherCloudDevices.find((dev) => dev.online && dev.boards.length > 0) ||
+    otherCloudDevices.find((dev) => dev.boards.length > 0) ||
+    otherCloudDevices.find((dev) => dev.online) ||
+    otherCloudDevices[0]
+  const firstSyncedBoard = preferredCloudDevice?.boards[0]
+    ? { deviceId: preferredCloudDevice.id, boardId: preferredCloudDevice.boards[0].id }
+    : undefined
+  const cloudDown = otherCloudDevices.reduce((sum, dev) => sum + (dev.downCount || 0), 0)
+  const totalOwnAndCloudDown = ownDown + cloudDown
+  const totalOwnAndCloudServices =
+    boardList.reduce((sum, board) => sum + (board.summary.services || 0), 0) +
+    otherCloudDevices.reduce((sum, dev) => sum + (dev.totalCount || 0), 0)
+  const defaultBoardHref = firstBoard
+    ? '#/boards/' + encodeURIComponent(firstBoard)
+    : companionMode && firstSyncedBoard
+      ? '#/cloud/' + encodeURIComponent(firstSyncedBoard.deviceId) + '/boards/' + encodeURIComponent(firstSyncedBoard.boardId)
+      : '#/'
+  const devicesNavHref =
+    companionMode && preferredCloudDevice
+      ? '#/cloud/' + encodeURIComponent(preferredCloudDevice.id) + '/devices'
+      : '#/devices'
+
+  // Keep all Shell hooks above route returns so hash navigation to/from #/start preserves hook order.
+  const androidBackRef = useRef({
+    drawerOpen: !isStart && drawer,
+    paletteOpen: !isStart && palette,
+    shortcutsOpen: !isStart && shortcutsOpen,
+    assistantOpen: !isStart && assistant && parts[0] !== 'assistant',
+    hash,
+    defaultBoardHash: defaultBoardHref,
+  })
+  androidBackRef.current = {
+    drawerOpen: !isStart && drawer,
+    paletteOpen: !isStart && palette,
+    shortcutsOpen: !isStart && shortcutsOpen,
+    assistantOpen: !isStart && assistant && parts[0] !== 'assistant',
+    hash,
+    defaultBoardHash: defaultBoardHref,
+  }
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    return registerAndroidBackHandler(() => ({
+      ...androidBackRef.current,
+      closeDrawer: () => setDrawer(false),
+      closePalette: () => setPalette(false),
+      closeShortcuts: () => setShortcutsOpen(false),
+      closeAssistant: () => {
+        setAssistant(false)
+        store('lgmon-assistant', '')
+      },
+    }))
+  }, [])
+
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const summary =
+      totalOwnAndCloudDown > 0
+        ? lang === 'en'
+          ? `${totalOwnAndCloudDown} down · ${totalOwnAndCloudServices} services`
+          : `${totalOwnAndCloudDown} 项异常 · 共 ${totalOwnAndCloudServices} 个服务`
+        : totalOwnAndCloudServices > 0
+          ? lang === 'en'
+            ? `All healthy · ${totalOwnAndCloudServices} services`
+            : `全部正常 · 共 ${totalOwnAndCloudServices} 个服务`
+          : lang === 'en'
+            ? 'Monitoring active'
+            : '正在守护你的服务'
+    syncAndroidHealth(totalOwnAndCloudDown, totalOwnAndCloudServices, summary)
+  }, [totalOwnAndCloudDown, totalOwnAndCloudServices, lang])
+
   // The compact overview window can still be opened anytime (#/start), standalone without the sidebar.
-  if (parts[0] === 'start')
+  if (isStart)
     return (
       <Suspense fallback={null}>
         <StartPage theme={theme} onSetTheme={(next) => setTheme(next)} />
@@ -690,26 +771,34 @@ function Shell({
       : []),
   ]
   const current = boardList.find((board) => board.id === currentBoard)
+  const activeCloudDeviceId = parts[0] === 'cloud' ? parts[1] : undefined
+  const activeCloudBoardId = activeCloudDeviceId && parts[2] === 'boards' ? parts[3] : undefined
+  const activeCloudMonitorId = activeCloudDeviceId && parts[2] === 'monitors' ? parts[3] : undefined
+  const activeCloudDev = activeCloudDeviceId
+    ? cloudDevices.find((dev) => dev.id === activeCloudDeviceId)
+    : undefined
+  const activeCloudBoardName = activeCloudBoardId
+    ? activeCloudDev?.boards.find((b) => b.id === activeCloudBoardId)?.name
+    : !parts.length && companionMode && firstSyncedBoard
+      ? preferredCloudDevice?.boards[0]?.name
+      : undefined
   const title =
     current?.name ||
+    activeCloudBoardName ||
+    (parts[0] === 'notifications' ? t('paneNotifications') : undefined) ||
+    (activeCloudDeviceId && parts[2] === 'devices'
+      ? activeCloudDev?.name || t('devicesNav')
+      : undefined) ||
     pages.find((page) => page.match)?.label ||
     (parts[0] === 'devices' ? t('devicesNav') : 'lgmon')
-  const ownDown = boardList.reduce((sum, board) => sum + (board.summary.down || 0), 0)
-  // A guest's list holds only the boards the owner shared from their other devices.
-  const otherCloudDevices = cloudStatus?.loggedIn || guest ? cloudDevices.filter((dev) => !dev.isCurrent) : []
   const selfName = (!guest && cloudStatus?.deviceName) || lan?.name || lan?.hostname || t('cloudDeviceThis')
   const selfOS = (!guest && (cloudStatus?.os || cloudDevices.find((dev) => dev.isCurrent)?.os)) || lan?.os
-  const cloudDown = otherCloudDevices.reduce((sum, dev) => sum + (dev.downCount || 0), 0)
-  const totalOwnAndCloudDown = ownDown + cloudDown
   const totalOwnAndCloudBoards =
     boardList.length + otherCloudDevices.reduce((sum, dev) => sum + dev.boards.length, 0)
   const activeMonitorId = parts[0] === 'monitors' ? parts[1] : undefined
   const activeRemoteId = parts[0] === 'lan' && parts[1] === 'remote' ? parts[2] : undefined
   const activeRemoteMonitorId = activeRemoteId && parts[3] === 'monitors' && parts[4] ? parts[4] : undefined
-  const activeCloudDeviceId = parts[0] === 'cloud' ? parts[1] : undefined
-  const activeCloudBoardId = activeCloudDeviceId && parts[2] === 'boards' ? parts[3] : undefined
-  const activeCloudMonitorId = activeCloudDeviceId && parts[2] === 'monitors' ? parts[3] : undefined
-  const boardsActive = !pages.some((page) => page.match)
+  const boardsActive = !pages.some((page) => page.match) && !(parts[0] === 'cloud' && parts[2] === 'devices') && parts[0] !== 'devices'
 
   const saveDeviceOrder = (order: string[]) =>
     new Promise<void>((done, failed) => {
@@ -735,9 +824,9 @@ function Shell({
         const tip = [
           board.description || board.name,
           board.summary.down > 0
-            ? `${board.summary.down} 异常 / 共 ${total} 项`
+            ? t('boardTipDown', { down: board.summary.down, total })
             : total > 0
-              ? `共 ${total} 项正常`
+              ? t('boardTipUp', { total })
               : '',
           typeof board.summary.uptime === 'number' ? `24h ${percentText(board.summary.uptime)}` : '',
         ]
@@ -842,9 +931,9 @@ function Shell({
   const liveState =
     status === 'connected' ? t('live') : status === 'connecting' ? t('connecting') : t('reconnecting')
   const liveTitle =
-    (status === 'connected' ? '实时连接' : '正在重新连接') +
-    (updated ? ' · 上次更新 ' + Math.max(0, Math.round((now() - updated) / 1000)) + ' 秒前' : '') +
-    ' · 点击刷新 (R)'
+    (status === 'connected' ? t('liveTitleConnected') : t('liveTitleReconnecting')) +
+    (updated ? t('liveTitleUpdated', { sec: Math.max(0, Math.round((now() - updated) / 1000)) }) : '') +
+    t('liveTitleRefresh')
 
   const railNodes = (
     <SideRail
@@ -883,8 +972,8 @@ function Shell({
           <button
             className="lm-btn ghost small icon"
             onClick={refresh}
-            aria-label="刷新数据"
-            title={liveState + '，' + liveTitle}
+            aria-label={t('appRefreshAria')}
+            title={liveState + (lang === 'en' ? ', ' : '，') + liveTitle}
           >
             <Dot state={status === 'connected' ? 'up' : 'unknown'} />
           </button>
@@ -894,57 +983,6 @@ function Shell({
   )
 
   const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
-  const totalOwnAndCloudServices =
-    boardList.reduce((sum, board) => sum + (board.summary.services || 0), 0) +
-    otherCloudDevices.reduce((sum, dev) => sum + (dev.totalCount || 0), 0)
-  const defaultBoardHref = firstBoard ? '#/boards/' + encodeURIComponent(firstBoard) : '#/'
-
-  const androidBackRef = useRef({
-    drawerOpen: drawer,
-    paletteOpen: palette,
-    shortcutsOpen,
-    assistantOpen: assistant && parts[0] !== 'assistant',
-    hash,
-    defaultBoardHash: defaultBoardHref,
-  })
-  androidBackRef.current = {
-    drawerOpen: drawer,
-    paletteOpen: palette,
-    shortcutsOpen,
-    assistantOpen: assistant && parts[0] !== 'assistant',
-    hash,
-    defaultBoardHash: defaultBoardHref,
-  }
-  useEffect(() => {
-    if (!isAndroidApp()) return
-    return registerAndroidBackHandler(() => ({
-      ...androidBackRef.current,
-      closeDrawer: () => setDrawer(false),
-      closePalette: () => setPalette(false),
-      closeShortcuts: () => setShortcutsOpen(false),
-      closeAssistant: () => {
-        setAssistant(false)
-        store('lgmon-assistant', '')
-      },
-    }))
-  }, [])
-
-  useEffect(() => {
-    if (!isAndroidApp()) return
-    const summary =
-      totalOwnAndCloudDown > 0
-        ? lang === 'en'
-          ? `${totalOwnAndCloudDown} down · ${totalOwnAndCloudServices} services`
-          : `${totalOwnAndCloudDown} 项异常 · 共 ${totalOwnAndCloudServices} 个服务`
-        : totalOwnAndCloudServices > 0
-          ? lang === 'en'
-            ? `All healthy · ${totalOwnAndCloudServices} services`
-            : `全部正常 · 共 ${totalOwnAndCloudServices} 个服务`
-          : lang === 'en'
-            ? 'Monitoring active'
-            : '正在守护你的服务'
-    syncAndroidHealth(totalOwnAndCloudDown, totalOwnAndCloudServices, summary)
-  }, [totalOwnAndCloudDown, totalOwnAndCloudServices, lang])
 
   return (
     <div
@@ -1019,7 +1057,7 @@ function Shell({
           ) : undefined
         }
       />
-      <aside className="lm-side" aria-label="导航">
+      <aside className="lm-side" aria-label={t('appNavAria')}>
         {folded ? (
           railNodes
         ) : (
@@ -1052,72 +1090,104 @@ function Shell({
                     )}
                   </span>
                 </div>
-                <nav className="lm-nav" aria-label="面板">
-                  {/* One device or several, signed in or not: this computer always has its own card. */}
-                  <CloudDeviceGroups
-                    devices={otherCloudDevices}
-                    order={cloudDevices.map((dev) => dev.id)}
-                    selfId={guest ? undefined : cloudDevices.find((dev) => dev.isCurrent)?.id}
-                    saveOrder={guest ? undefined : saveDeviceOrder}
-                    self={(sort) => (
-                      <div
-                        {...sort.card}
-                        role="group"
-                        aria-label={t('sideDeviceBoards', { name: selfName })}
-                        className="lm-dev-card is-self"
-                        data-bad={ownDown > 0 || undefined}
-                      >
-                        {sort.grip}
-                        <div className="lm-dev-head-static" {...sort.head}>
-                          <span className="lm-dev-ava">
-                            <Avatar
-                              value={lan?.avatar}
-                              seed={cloudStatus?.deviceId || lan?.fingerprint || 'self'}
-                              size={20}
-                            />
-                            <span className="lm-dev-online is-on" aria-hidden="true" />
-                          </span>
-                          <span className="lm-dev-ident">
-                            <span className="lm-dev-title-row">
-                              <span
-                                className="lm-dev-name"
-                                title={[
-                                  ...new Set([guest ? '' : selfName, lan?.hostname, formatOS(selfOS)?.label]),
-                                ]
-                                  .filter(Boolean)
-                                  .join(' · ')}
-                              >
-                                {selfName}
-                              </span>
-                              {!guest && selfName !== t('cloudDeviceThis') && (
-                                <span className="lm-dev-self-tag">{t('cloudDeviceThis')}</span>
-                              )}
-                            </span>
-                            <OSBadge os={selfOS} compact />
-                          </span>
-                          <HealthPill down={ownDown} empty={boardList.length === 0} />
-                        </div>
-                        <div className="lm-dev-body">
-                          {ownBoardNodes}
-                          {!guest && (
-                            <DeviceNavLink
-                              href="#/devices"
-                              label={t('devicesNav')}
-                              count={deviceAlerts}
-                              current={parts[0] === 'devices'}
-                            />
-                          )}
-                        </div>
+                <nav className="lm-nav" aria-label={t('boards')}>
+                  {/* Companion Android phones without local boards hide their empty self card and spotlight synced hosts. */}
+                  {companionMode && otherCloudDevices.length === 0 ? (
+                    <div className="lm-dev-card lm-android-side-empty">
+                      <p>
+                        {lang === 'en'
+                          ? 'Sign in to Cloud Sync or connect a LAN/Tailscale host to view your boards.'
+                          : '登录云同步账号或直连局域网主机，查看你的电脑与服务器看板。'}
+                      </p>
+                      <div className="lm-android-side-empty-acts">
+                        <a
+                          href="#/settings/account"
+                          className="lm-btn primary small"
+                          onClick={() => setDrawer(false)}
+                        >
+                          <Glyph name="cloud" size={14} />
+                          {lang === 'en' ? 'Cloud Sync' : '登录云同步'}
+                        </a>
+                        <button
+                          type="button"
+                          className="lm-btn small"
+                          onClick={() => {
+                            setDrawer(false)
+                            setHostSwitcherOpen(true)
+                          }}
+                        >
+                          <Glyph name="computer" size={14} />
+                          {lang === 'en' ? 'Direct Host' : '直连主机'}
+                        </button>
                       </div>
-                    )}
-                    selfName={selfName}
-                    activeDeviceId={activeCloudDeviceId}
-                    activeBoardId={activeCloudBoardId}
-                    activeMonitorId={activeCloudMonitorId}
-                    activeDevices={parts[0] === 'cloud' && parts[2] === 'devices'}
-                    devicesEntry={!guest}
-                    folds={folds}
-                  />
+                    </div>
+                  ) : (
+                    <CloudDeviceGroups
+                      devices={otherCloudDevices}
+                      order={cloudDevices.map((dev) => dev.id)}
+                      selfId={guest ? undefined : cloudDevices.find((dev) => dev.isCurrent)?.id}
+                      hideSelf={companionMode}
+                      saveOrder={guest ? undefined : saveDeviceOrder}
+                      self={(sort) => (
+                        <div
+                          {...sort.card}
+                          role="group"
+                          aria-label={t('sideDeviceBoards', { name: selfName })}
+                          className="lm-dev-card is-self"
+                          data-bad={ownDown > 0 || undefined}
+                        >
+                          {sort.grip}
+                          <div className="lm-dev-head-static" {...sort.head}>
+                            <span className="lm-dev-ava">
+                              <Avatar
+                                value={lan?.avatar}
+                                seed={cloudStatus?.deviceId || lan?.fingerprint || 'self'}
+                                size={20}
+                              />
+                              <span className="lm-dev-online is-on" aria-hidden="true" />
+                            </span>
+                            <span className="lm-dev-ident">
+                              <span className="lm-dev-title-row">
+                                <span
+                                  className="lm-dev-name"
+                                  title={[
+                                    ...new Set([guest ? '' : selfName, lan?.hostname, formatOS(selfOS)?.label]),
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                >
+                                  {selfName}
+                                </span>
+                                {!guest && selfName !== t('cloudDeviceThis') && (
+                                  <span className="lm-dev-self-tag">{t('cloudDeviceThis')}</span>
+                                )}
+                              </span>
+                              <OSBadge os={selfOS} compact />
+                            </span>
+                            <HealthPill down={ownDown} empty={boardList.length === 0} />
+                          </div>
+                          <div className="lm-dev-body">
+                            {ownBoardNodes}
+                            {!guest && (
+                              <DeviceNavLink
+                                href="#/devices"
+                                label={t('devicesNav')}
+                                count={deviceAlerts}
+                                current={parts[0] === 'devices'}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      selfName={selfName}
+                      activeDeviceId={activeCloudDeviceId || (!parts.length && companionMode ? firstSyncedBoard?.deviceId : undefined)}
+                      activeBoardId={activeCloudBoardId || (!parts.length && companionMode ? firstSyncedBoard?.boardId : undefined)}
+                      activeMonitorId={activeCloudMonitorId}
+                      activeDevices={parts[0] === 'cloud' && parts[2] === 'devices'}
+                      devicesEntry={!guest}
+                      folds={folds}
+                    />
+                  )}
                 </nav>
               </section>
               {!guest && otherCloudDevices.length > 0 && <CrossDeviceCard />}
@@ -1133,25 +1203,33 @@ function Shell({
             </div>
             {isMobile ? (
               <div className="lm-side-bottom">
-                <nav className="lm-nav lm-nav-main" aria-label="主导航">
-                  {pages.map((page) => (
-                    <a key={page.href} href={page.href} aria-current={page.match ? 'page' : undefined}>
-                      {page.bohemia ? <BohemiaMark size={17} /> : <Glyph name={page.glyph} size={17} />}
-                      <span className="name">{page.label}</span>
-                      {page.count ? (
-                        <span className={'count ' + (page.href === '#/alerts' ? 'bad' : 'accent')}>
-                          {page.count}
-                        </span>
-                      ) : null}
-                    </a>
-                  ))}
-                </nav>
+                {(() => {
+                  const drawerPages = isAndroidApp()
+                    ? pages.filter((p) => !['#/alerts', '#/assistant', '#/settings'].includes(p.href))
+                    : pages
+                  if (!drawerPages.length) return null
+                  return (
+                    <nav className="lm-nav lm-nav-main" aria-label={t('appMainNavAria')}>
+                      {drawerPages.map((page) => (
+                        <a key={page.href} href={page.href} aria-current={page.match ? 'page' : undefined}>
+                          {page.bohemia ? <BohemiaMark size={17} /> : <Glyph name={page.glyph} size={17} />}
+                          <span className="name">{page.label}</span>
+                          {page.count ? (
+                            <span className={'count ' + (page.href === '#/alerts' ? 'bad' : 'accent')}>
+                              {page.count}
+                            </span>
+                          ) : null}
+                        </a>
+                      ))}
+                    </nav>
+                  )
+                })()}
                 {!guest && drawer && (
                   <div className="lm-side-dock">
-                    <SideAgents />
-                    <HostVisitorsPill />
+                    {!isAndroidApp() && <SideAgents />}
+                    {!isAndroidApp() && <HostVisitorsPill />}
                     <CloudAccountPill />
-                    {!launcher && <WebUpdatePill />}
+                    {!launcher && !isAndroidApp() && <WebUpdatePill />}
                   </div>
                 )}
                 {launcher && (
@@ -1187,11 +1265,33 @@ function Shell({
                   <Credits />
                 </div>
                 <div className="lm-side-foot">
-                  <button className="live" onClick={refresh} aria-label="刷新数据" title={liveTitle}>
+                  <button className="live" onClick={refresh} aria-label={t('appRefreshAria')} title={liveTitle}>
                     <Dot state={status === 'connected' ? 'up' : 'unknown'} />
                     {liveState}
                   </button>
-                  {drawerTools}
+                  {isAndroidApp() ? (
+                    <div className="lm-side-android-tools">
+                      <button
+                        className="lm-btn ghost small icon"
+                        onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+                        title={t('langSwitchTitle')}
+                        aria-label={t('langSwitchTitle')}
+                        style={{ fontSize: 11.5, fontWeight: 600, letterSpacing: '-0.02em' }}
+                      >
+                        {lang === 'zh' ? 'EN' : '中'}
+                      </button>
+                      <button
+                        className="lm-btn ghost small icon"
+                        onClick={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+                        title={theme === 'light' ? t('toDark') : t('toLight')}
+                        aria-label={theme === 'light' ? t('toDark') : t('toLight')}
+                      >
+                        <Glyph name={theme === 'light' ? 'moon' : 'sun'} size={16} />
+                      </button>
+                    </div>
+                  ) : (
+                    drawerTools
+                  )}
                 </div>
               </div>
             ) : (
@@ -1248,7 +1348,7 @@ function Shell({
               <Suspense
                 fallback={
                   <div className="lm-page">
-                    <PageLoading label="正在打开页面…" />
+                    <PageLoading label={t('appOpeningPage')} />
                   </div>
                 }
               >
@@ -1259,6 +1359,7 @@ function Shell({
                   openAssistant={() => !assistant && toggleAssistant()}
                   switchAssistantToPanel={switchAssistantToPanel}
                   switchAssistantToDock={switchAssistantToDock}
+                  companionBoard={companionMode ? firstSyncedBoard : undefined}
                 />
               </Suspense>
             </ErrorBoundary>
@@ -1266,13 +1367,13 @@ function Shell({
             <div className="lm-page">
               {error ? (
                 <div className="lm-note" data-tone="down">
-                  <span>暂时无法读取监控数据，请检查监控器是否在运行。</span>
+                  <span>{t('appLoadError')}</span>
                   <button type="button" className="lm-btn small" onClick={refresh}>
-                    重试
+                    {t('retry')}
                   </button>
                 </div>
               ) : (
-                <PageLoading label="正在读取监控数据…" />
+                <PageLoading label={t('appLoadingData')} />
               )}
             </div>
           )}
@@ -1319,6 +1420,8 @@ function Shell({
         hash={hash}
         boardsHref={defaultBoardHref}
         boardsActive={boardsActive}
+        devicesHref={devicesNavHref}
+        devicesActive={parts[0] === 'devices' || (parts[0] === 'cloud' && parts[2] === 'devices')}
         alertsCount={firing}
         guest={guest}
         assistantOpen={assistant && parts[0] !== 'assistant'}
@@ -1341,12 +1444,13 @@ function Legacy({ children }: { children: ReactNode }) {
 }
 
 function Missing({ title }: { title: string }) {
+  const { t } = useI18n()
   return (
     <div className="lm-page">
       <div className="lm-note">
         {title}
         <a className="lm-btn small" href="#/">
-          回到面板
+          {t('cloudBackToBoards')}
         </a>
       </div>
     </div>
@@ -1360,6 +1464,7 @@ function Route({
   openAssistant,
   switchAssistantToPanel,
   switchAssistantToDock,
+  companionBoard,
 }: {
   parts: string[] | null
   themeChoice: ThemeChoice
@@ -1367,13 +1472,23 @@ function Route({
   openAssistant: () => void
   switchAssistantToPanel: () => void
   switchAssistantToDock: () => void
+  companionBoard?: { deviceId: string; boardId: string }
 }) {
   const { boardList, boardsLoaded, boards: views } = useApp()
-  if (!parts) return <Missing title="页面地址无效" />
+  const { t } = useI18n()
+  if (!parts) return <Missing title={t('appInvalidUrl')} />
   const [section, first, second, third] = parts
   const home = () => {
     if (boardList.length) return <BoardPage key={boardList[0].id} id={boardList[0].id} />
-    if (!boardsLoaded) return <div className="lm-page lm-muted">正在读取面板…</div>
+    if (companionBoard)
+      return (
+        <CloudBoardPage
+          key={companionBoard.deviceId + ':' + companionBoard.boardId}
+          deviceId={companionBoard.deviceId}
+          boardId={companionBoard.boardId}
+        />
+      )
+    if (!boardsLoaded) return <div className="lm-page lm-muted">{t('boardLoading')}</div>
     return <Welcome />
   }
   switch (section) {
@@ -1513,18 +1628,22 @@ function Route({
         )
       break
   }
-  return <Missing title="页面不存在" />
+  return <Missing title={t('appPageNotFound')} />
 }
 
 function CollectorConfigWarnings() {
   const { data } = useApp()
+  const { t } = useI18n()
   return (
     <>
       {data?.collectors
         .filter((host) => host.config?.state === 'rejected' || host.config?.state === 'outdated')
         .map((host) => (
           <div className="notice notice-warning" role="status" key={host.id}>
-            采集器 {host.hostname || host.id} 配置未更新：{host.config?.message}
+            {t('warnCollectorConfig', {
+              name: host.hostname || host.id,
+              message: host.config?.message || '',
+            })}
           </div>
         ))}
     </>
@@ -1533,24 +1652,26 @@ function CollectorConfigWarnings() {
 
 function RuleErrorWarnings() {
   const { data } = useApp()
+  const { t } = useI18n()
   const active = data?.ruleErrors.filter((row) => row.active) || []
   if (!active.length) return null
   return (
-    <div className="notice notice-warning rule-errors" role="status" aria-label="规则错误">
+    <div className="notice notice-warning rule-errors" role="status" aria-label={t('warnRuleErrorsAria')}>
       <ul>
         {active.slice(0, 3).map((row) => (
           <li key={row.ruleId}>
-            规则 {row.ruleName || row.ruleId}：{row.error}
+            {t('warnRuleErrorItem', { name: row.ruleName || row.ruleId, error: row.error })}
           </li>
         ))}
       </ul>
-      {active.length > 3 && <p>等 {active.length} 条规则错误</p>}
+      {active.length > 3 && <p>{t('warnRuleErrorsMore', { count: active.length })}</p>}
     </div>
   )
 }
 
 function NotificationPauseBanner() {
   const { api, data, scope, refresh } = useApp()
+  const { lang, t } = useI18n()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
@@ -1560,18 +1681,19 @@ function NotificationPauseBanner() {
   return (
     <div className="notice notice-warning" role="status" data-control="notification-pause">
       <span>
-        通知已暂停到{' '}
-        {new Date(pause.until).toLocaleTimeString('zh-CN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          hour12: false,
+        {t('warnNotifPausedUntil', {
+          time: new Date(pause.until).toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            hour12: false,
+          }),
         })}
       </span>{' '}
       <button
         className="button small-button"
         disabled={busy}
         onClick={() => {
-          if (scope !== 'config' && scope !== 'admin') return askAccess('config', '恢复通知')
+          if (scope !== 'config' && scope !== 'admin') return askAccess('config', t('warnNotifResume'))
           const controller = new AbortController()
           pending.current = controller
           setBusy(true)
@@ -1582,14 +1704,15 @@ function NotificationPauseBanner() {
               if (!controller.signal.aborted) refresh()
             })
             .catch((err: unknown) => {
-              if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '恢复通知失败')
+              if (!controller.signal.aborted)
+                setError(err instanceof Error ? err.message : t('warnNotifResumeFailed'))
             })
             .finally(() => {
               if (!controller.signal.aborted) setBusy(false)
             })
         }}
       >
-        {busy ? '正在恢复…' : '恢复通知'}
+        {busy ? t('warnNotifResuming') : t('warnNotifResume')}
       </button>
       <ErrorNotice message={error} />
     </div>
@@ -1598,18 +1721,21 @@ function NotificationPauseBanner() {
 
 /* The agents connected right now, at the foot of the side bar: their logos and a live signal. */
 function SideAgents() {
+  const { lang, t } = useI18n()
   const connected = (useAgents() || []).filter((agent) => agent.connected)
   if (!connected.length) return null
   const groups = groupAgents(connected)
   const label =
     groups.length === 1 && connected.length === 1
-      ? agentName(connected[0]) + ' 已连接'
-      : connected.length + ' 个 Agent 已连接'
+      ? t('agentConnectedNamed', { name: agentName(connected[0]) })
+      : t('agentConnectedMany', { count: connected.length })
   return (
     <a
       className="lm-side-agents"
       href="#/settings/agent"
-      title={groups.map((group) => group.name).join('、') + ' 已连接'}
+      title={t('agentSignalConnectedTitle', {
+        name: groups.map((group) => group.name).join(lang === 'en' ? ', ' : '、'),
+      })}
     >
       <AgentStack list={connected} max={3} />
       <span className="name">{label}</span>

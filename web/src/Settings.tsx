@@ -13,7 +13,7 @@ import {
 import type { Accent, Density } from './appearance'
 import { AgentCard } from './AgentCard'
 import { AndroidSettingsSection } from './AndroidSettings'
-import { isAndroidApp, useAndroidHostInfo } from './android'
+import { isAndroidApp, isAndroidCompanionMode, useAndroidHostInfo } from './android'
 import { AgentIcon, Signal, agentName, useAgents } from './agents'
 import { AssistantSettings } from './AssistantSettings'
 import { BohemiaMark } from './bohemia'
@@ -140,7 +140,10 @@ function General({
             ))}
           </div>
         </Row>
-        <Row title={t('languageLabel')} hint={t('languageHint')}>
+        <Row
+          title={t('languageLabel')}
+          hint={androidLocal ? (lang === 'en' ? 'Display language for this app.' : '界面显示语言。') : t('languageHint')}
+        >
           <div className="lm-seg" role="group" aria-label={t('languageLabel')}>
             <button aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>
               简体中文
@@ -290,9 +293,7 @@ function Notifications() {
   return (
     <>
       <Group title="免打扰与暂停">
-        <div style={{ padding: 12 }}>
-          <GlobalPauseBar />
-        </div>
+        <GlobalPauseBar frameless />
       </Group>
       <Group
         title={android ? 'Android 系统通知' : 'Windows 桌面弹窗'}
@@ -302,7 +303,7 @@ function Notifications() {
             : '突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，全屏模式自动静默。'
         }
       >
-        <div style={{ padding: 14 }}>
+        <div className="lm-nt-panel-body">
           <DesktopToastSettings compact />
         </div>
       </Group>
@@ -330,14 +331,18 @@ function Notifications() {
         ) : (
           <Row
             title={<a href="#/notifications/setup">还没有设置告警通知</a>}
-            hint="保存上方桌面弹窗设置，或加第一个服务时会自动启用本机 Windows 通知。"
+            hint={
+              android
+                ? '保存上方系统通知设置，或接入飞书渠道后即可实时接收服务异常提醒。'
+                : '保存上方桌面弹窗设置，或加第一个服务时会自动启用本机 Windows 通知。'
+            }
           />
         )}
       </Group>
       <Group>
         <Row
-          title="管理全部通知与弹窗预览"
-          hint="桌面弹窗预览、静音规则、最近发送记录与渠道测试"
+          title={android ? '管理全部通知与样式预览' : '管理全部通知与弹窗预览'}
+          hint={android ? '通知样式预览、静音规则、最近发送记录与渠道测试' : '桌面弹窗预览、静音规则、最近发送记录与渠道测试'}
           href="#/notifications"
         />
         {!feishu && <Row title="接入飞书" hint="把告警发到手机上的飞书群" href="#/notifications/setup" />}
@@ -461,7 +466,13 @@ export function Settings({
   setTheme: (theme: ThemeChoice) => void
   openAssistant: () => void
 }) {
-  const { t } = useI18n()
+  const { boardList } = useApp()
+  const { lang, t } = useI18n()
+  const [androidHost] = useAndroidHostInfo()
+  const androidCompanion = isAndroidCompanionMode(androidHost, boardList.length)
+  const visiblePanes = androidCompanion
+    ? panes.filter((item) => ['general', 'account', 'notifications', 'assistant'].includes(item.id))
+    : panes
   const paneLabels: Record<PaneID, { label: string; lead: string }> = {
     general: { label: t('paneGeneral'), lead: t('paneGeneralLead') },
     account: { label: t('paneAccount'), lead: t('paneAccountLead') },
@@ -469,27 +480,32 @@ export function Settings({
     notifications: { label: t('paneNotifications'), lead: t('paneNotificationsLead') },
     computers: { label: t('paneComputers'), lead: t('paneComputersLead') },
     agent: { label: t('paneAgent'), lead: t('paneAgentLead') },
-    assistant: { label: t('paneAssistant'), lead: t('paneAssistantLead') },
+    assistant: {
+      label: t('paneAssistant'),
+      lead: androidCompanion
+        ? lang === 'en'
+          ? 'Connect over Cloud Sync to Codex CLI on your ready PCs or servers: inspect processes, ports, and logs remotely, then fix services after your approval.'
+          : '通过云同步连接已就绪电脑或服务器上的 Codex CLI：实时排查远端进程、端口与日志，确认后直接修复服务。'
+        : t('paneAssistantLead'),
+    },
     access: { label: t('paneAccess'), lead: t('paneAccessLead') },
   }
-  const pane = panes.find((item) => item.id === section) || panes[0]
+  const pane = visiblePanes.find((item) => item.id === section) || visiblePanes[0]
   const navRef = useRef<HTMLElement>(null)
-  // Each group starts at the top, like a page of its own; keep active mobile tab scrolled into view.
+  // Each group starts at the top, like a page of its own.
   useEffect(() => {
     window.scrollTo?.({ top: 0 })
-    const active = navRef.current?.querySelector<HTMLElement>('[aria-current="page"]')
-    active?.scrollIntoView?.({ inline: 'center', block: 'nearest' })
   }, [pane.id])
   return (
     <div className="lm-page lm-settings">
-      <header className="lm-head">
+      <header className="lm-head lm-settings-head">
         <div>
           <h1 className="lm-title">{t('settingsTitle')}</h1>
         </div>
       </header>
       <div className="set-layout">
         <nav className="set-nav" ref={navRef} aria-label="设置分组">
-          {panes.map((item) => (
+          {visiblePanes.map((item) => (
             <a
               key={item.id}
               href={'#/settings/' + item.id}

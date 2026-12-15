@@ -3,13 +3,15 @@
 import { useId, useState } from 'react'
 import { display, level, parts } from './format'
 import type { Unit } from './format'
+import { useI18n } from './i18n'
 
 const palette = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--muted)']
 
 type Limits = { unit?: Unit; warn?: number | null; critical?: number | null }
 
 export function Stat({ value, unit, warn, critical }: { value: unknown } & Limits) {
-  const [figure, suffix] = parts(value, unit)
+  const { lang, t } = useI18n()
+  const [figure, suffix] = parts(value, unit, lang, t)
   return (
     <div className="viz-stat dashboard-stat" data-level={level(value, warn, critical)}>
       {figure}
@@ -26,11 +28,12 @@ export function Gauge({
   max,
   label,
 }: { value: unknown; max?: number | null; label: string } & Limits) {
+  const { lang, t } = useI18n()
   const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const number = typeof value === 'number' && Number.isFinite(value) ? value : null
   const full = max ?? (unit === 'percent' ? 100 : Math.max(1, (number ?? 0) * 1.25))
   const ratio = number == null ? 0 : Math.max(0, Math.min(1, number / full))
-  const [figure, suffix] = parts(value, unit)
+  const [figure, suffix] = parts(value, unit, lang, t)
   // A 180° arc of radius 80 around (100, 100).
   const length = Math.PI * 80
   const mark = (limit?: number | null) => {
@@ -57,7 +60,7 @@ export function Gauge({
       className="viz-gauge"
       data-level={level(value, warn, critical)}
       role="img"
-      aria-label={label + ' ' + display(value, unit)}
+      aria-label={label + ' ' + display(value, unit, lang, t)}
     >
       <svg viewBox="0 0 200 112">
         <defs>
@@ -101,12 +104,13 @@ export function Trend({
   critical,
   label,
 }: { points: [number, number | null][]; label: string } & Limits) {
+  const { lang, t } = useI18n()
   const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const known = points.filter((point): point is [number, number] => typeof point[1] === 'number')
   const last = known.length ? known[known.length - 1][1] : null
   const active = hoverIdx != null && known[hoverIdx] ? known[hoverIdx] : null
-  const [figure, suffix] = parts(active ? active[1] : last, unit)
+  const [figure, suffix] = parts(active ? active[1] : last, unit, lang, t)
   let low = Math.min(...known.map((point) => point[1])),
     high = Math.max(...known.map((point) => point[1]))
   if (!known.length) low = high = 0
@@ -132,7 +136,7 @@ export function Trend({
           viewBox="0 0 300 58"
           preserveAspectRatio="none"
           role="img"
-          aria-label={label + ' 趋势'}
+          aria-label={t('vizTrendAria', { label })}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect()
             if (!rect.width) return
@@ -185,6 +189,7 @@ export function Donut({
   unit?: Unit
   label: string
 }) {
+  const { lang, t } = useI18n()
   const indexed = rows.map((row, index) => ({ row, index }))
   const items = indexed.filter(
     (entry): entry is { row: [string, number]; index: number } =>
@@ -221,10 +226,10 @@ export function Donut({
           return segment
         })}
         <text x="60" y="60" textAnchor="middle" className="center">
-          {display(total, unit === 'percent' ? 'count' : unit || 'count')}
+          {display(total, unit === 'percent' ? 'count' : unit || 'count', lang, t)}
         </text>
         <text x="60" y="76" textAnchor="middle" className="center-label">
-          合计
+          {t('vizTotal')}
         </text>
       </svg>
       <ul className="viz-legend">
@@ -233,7 +238,7 @@ export function Donut({
             <i style={{ background: colorByRow.get(index) || 'var(--track)' }} />
             <span title={row[0]}>{row[0]}</span>
             <b>
-              {display(row[1], unit || 'count')}
+              {display(row[1], unit || 'count', lang, t)}
               {total && typeof row[1] === 'number' ? (
                 <span className="muted"> · {((row[1] / total) * 100).toFixed(0)}%</span>
               ) : null}
@@ -246,6 +251,7 @@ export function Donut({
 }
 
 export function TopList({ rows, unit, warn, critical }: { rows: [string, number | null][] } & Limits) {
+  const { lang, t } = useI18n()
   const numbers = rows.map((row) => (typeof row[1] === 'number' ? row[1] : 0))
   const full = unit === 'percent' ? 100 : Math.max(1, ...numbers)
   return (
@@ -254,7 +260,7 @@ export function TopList({ rows, unit, warn, critical }: { rows: [string, number 
         <li key={row[0] + index} data-level={level(row[1], warn, critical)}>
           <div>
             <span title={row[0]}>{row[0]}</span>
-            <b>{display(row[1], unit)}</b>
+            <b>{display(row[1], unit, lang, t)}</b>
           </div>
           <div className="bar">
             <i style={{ width: Math.max(0, Math.min(100, (numbers[index] / full) * 100)) + '%' }} />
@@ -265,8 +271,6 @@ export function TopList({ rows, unit, warn, critical }: { rows: [string, number 
   )
 }
 
-const stateNames: Record<string, string> = { up: '正常', down: '异常', unknown: '未知' }
-
 export function Timeline({
   rows,
   period,
@@ -274,13 +278,19 @@ export function Timeline({
   rows: [number, string, string][]
   period?: { from: number; to: number }
 }) {
+  const { lang, t } = useI18n()
+  const stateNames: Record<string, string> = {
+    up: t('healthUp'),
+    down: t('healthDown'),
+    unknown: t('unknown'),
+  }
   const sorted = [...rows].sort((a, b) => a[0] - b[0])
   const from = period?.from ?? sorted[0]?.[0] ?? 0
   const to = Math.max(period?.to ?? 0, sorted[sorted.length - 1]?.[0] ?? 1, from + 1)
   const labels = [...new Set(sorted.map((row) => row[1]))].slice(0, 12)
   const clock = (ts: number) =>
     new Date(ts).toLocaleString(
-      'zh-CN',
+      lang === 'en' ? 'en-US' : 'zh-CN',
       to - from > 86400000
         ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }
         : { hour: '2-digit', minute: '2-digit', hour12: false },
@@ -299,7 +309,7 @@ export function Timeline({
         return (
           <div className="row" key={name}>
             <span title={name}>{name}</span>
-            <div className="strip" role="img" aria-label={name + ' 状态时间线'}>
+            <div className="strip" role="img" aria-label={t('vizTimelineAria', { name })}>
               {segments.map((segment, index) => {
                 const end = segments[index + 1]?.start ?? to
                 const width = ((end - segment.start) / (to - from)) * 100
@@ -333,38 +343,46 @@ export function Heatmap({
   unit?: Unit
   label: string
 }) {
+  const { lang, t } = useI18n()
   const sorted = [...points].sort((a, b) => a[0] - b[0]).slice(-96)
   const vals = sorted.map((p) => p[1]).filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
   const min = vals.length ? Math.min(...vals) : 0
   const max = vals.length ? Math.max(...vals) : 1
   const span = Math.max(0.0001, max - min)
   return (
-    <div className="viz-heatmap" role="img" aria-label={label + ' 热力图'}>
+    <div className="viz-heatmap" role="img" aria-label={t('vizHeatmapAria', { label })}>
       <div className="viz-heatmap-grid">
         {sorted.map(([ts, val], idx) => {
           const valid = typeof val === 'number' && Number.isFinite(val)
           const ratio = valid ? Math.max(0.12, Math.min(1, (val - min) / span)) : 0
           const timeText = Number.isFinite(new Date(ts).getTime())
-            ? new Date(ts).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
+            ? new Date(ts).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
+                month: 'numeric',
+                day: 'numeric',
+                hour: '2-digit',
+                minute: '2-digit',
+                hour12: false,
+              })
             : String(ts)
           return (
             <i
               key={`${ts}-${idx}`}
               style={valid ? { background: 'var(--c1)', opacity: Number(ratio.toFixed(2)) } : undefined}
-              title={`${timeText} · ${valid ? display(val, unit) : '无数据'}`}
+              title={`${timeText} · ${valid ? display(val, unit, lang, t) : t('noDataShort')}`}
             />
           )
         })}
       </div>
       <div className="viz-heatmap-legend">
-        <span>低 ({display(min, unit)})</span>
-        <span>高 ({display(max, unit)})</span>
+        <span>{t('vizLow', { value: display(min, unit, lang, t) })}</span>
+        <span>{t('vizHigh', { value: display(max, unit, lang, t) })}</span>
       </div>
     </div>
   )
 }
 
 export function SLAWidget({ value, target = 99.9 }: { value: unknown; target?: number }) {
+  const { t } = useI18n()
   const num = typeof value === 'number' && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : null
   const budget = 100 - target
   const used = num == null ? 0 : Math.max(0, 100 - num)
@@ -375,18 +393,26 @@ export function SLAWidget({ value, target = 99.9 }: { value: unknown; target?: n
       <div className="viz-sla-top">
         <b>{num == null ? '—' : num.toFixed(2) + '%'}</b>
         <span className="lm-sla-pill" data-tone={tone}>
-          {num == null ? '待统计' : tone === 'down' ? '超出预算' : `余量 ${remainPct.toFixed(0)}%`}
+          {num == null ? t('slaPending') : tone === 'down' ? t('slaOverBudget') : t('vizSlaRemain', { pct: remainPct.toFixed(0) })}
         </span>
       </div>
       <div className="lm-sla-bar" data-tone={tone}>
         <i style={{ width: remainPct + '%' }} />
       </div>
-      <small className="muted">目标 {target}% · 消耗 {num == null ? '—' : used.toFixed(3)}%</small>
+      <small className="muted">
+        {t('vizSlaMeta', { target, used: num == null ? '—' : used.toFixed(3) + '%' })}
+      </small>
     </div>
   )
 }
 
 export function UptimeBar({ rows }: { rows: [number, string, string][] }) {
+  const { lang, t } = useI18n()
+  const stateNames: Record<string, string> = {
+    up: t('healthUp'),
+    down: t('healthDown'),
+    unknown: t('unknown'),
+  }
   const byLabel = new Map<string, [number, string][]>()
   for (const [ts, label, state] of [...rows].sort((a, b) => a[0] - b[0])) {
     const arr = byLabel.get(label) || []
@@ -409,7 +435,7 @@ export function UptimeBar({ rows }: { rows: [number, string, string][] }) {
                 <i
                   key={`${ts}-${idx}`}
                   data-state={st}
-                  title={`${new Date(ts).toLocaleString()} · ${stateNames[st] || st}`}
+                  title={`${new Date(ts).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')} · ${stateNames[st] || st}`}
                 />
               ))}
             </div>

@@ -3,11 +3,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Glyph, kindName } from './glyphs'
+import { Glyph, kindLabel } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
-import { RoleIcon, roleOf, roles } from './roles'
+import { localizeReason, localizeWatchingList } from './monitor-text'
+import { RoleIcon, roleLabel, roleOf } from './roles'
 import { useMonitorHref } from './shared'
 import { useApp } from './state'
 import {
@@ -15,7 +16,7 @@ import {
   Dot,
   EntryLink,
   UptimePill,
-  healthText,
+  healthLabel,
   latencyText,
   ownIssue,
   percentText,
@@ -67,14 +68,13 @@ export function BoardViewSwitcher({
   onChange: (next: BoardLayout) => void
   includeMap?: boolean
 }) {
-  const { t, lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const items: { id: BoardLayout; glyph: GlyphName; label: string }[] = [
     { id: 'list', glyph: 'list', label: t('viewList') },
     { id: 'cards', glyph: 'cards', label: t('viewCards') },
-    { id: 'table', glyph: 'table', label: en ? 'Table' : '表格' },
-    { id: 'matrix', glyph: 'grid', label: en ? 'Matrix' : '矩阵' },
-    { id: 'metrics', glyph: 'activity', label: en ? 'Wall' : '指标墙' },
+    { id: 'table', glyph: 'table', label: t('viewTable') },
+    { id: 'matrix', glyph: 'grid', label: t('viewMatrix') },
+    { id: 'metrics', glyph: 'activity', label: t('viewMetrics') },
     ...(includeMap ? [{ id: 'map' as const, glyph: 'graph' as const, label: t('viewMap') }] : []),
   ]
   return (
@@ -115,8 +115,7 @@ type TableSortKey = 'severity' | 'name' | 'uptime' | 'uptime7d' | 'latency' | 'c
 
 export function ServiceTable({ groups }: { groups: GroupItem[] }) {
   const { now } = useApp()
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const href = useMonitorHref()
   const [sortKey, setSortKey] = useState<TableSortKey>('severity')
   const [asc, setAsc] = useState(true)
@@ -156,23 +155,23 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
 
   return (
     <div className="lm-btable-wrap">
-      <table className="lm-btable" aria-label={en ? 'Services table' : '服务表格视图'}>
+      <table className="lm-btable" aria-label={t('tableAria')}>
         <thead>
           <tr>
             <th>
               <button type="button" data-active={sortKey === 'severity'} onClick={() => toggleSort('severity')}>
-                {en ? 'State' : '状态'} {indicator('severity')}
+                {t('tableColState')} {indicator('severity')}
               </button>
             </th>
             <th>
               <button type="button" data-active={sortKey === 'name'} onClick={() => toggleSort('name')}>
-                {en ? 'Service' : '服务名称'} {indicator('name')}
+                {t('tableColService')} {indicator('name')}
               </button>
             </th>
-            <th>{en ? 'Kind / Host' : '类型 / 主机'}</th>
+            <th>{t('tableColKindHost')}</th>
             <th className="num">
               <button type="button" data-active={sortKey === 'uptime'} onClick={() => toggleSort('uptime')}>
-                {en ? '24h Uptime' : '24h 可用率'} {indicator('uptime')}
+                {t('tableColUptime24h')} {indicator('uptime')}
               </button>
             </th>
             <th className="num">
@@ -182,22 +181,22 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
             </th>
             <th className="num">
               <button type="button" data-active={sortKey === 'latency'} onClick={() => toggleSort('latency')}>
-                {en ? 'Latency' : '响应'} {indicator('latency')}
+                {t('tableColLatency')} {indicator('latency')}
               </button>
             </th>
             <th className="num">
               <button type="button" data-active={sortKey === 'checked'} onClick={() => toggleSort('checked')}>
-                {en ? 'Last check' : '最近检查'} {indicator('checked')}
+                {t('tableColChecked')} {indicator('checked')}
               </button>
             </th>
-            <th className="num">{en ? 'Actions' : '操作'}</th>
+            <th className="num">{t('tableColActions')}</th>
           </tr>
         </thead>
         <tbody>
           {rows.map(({ item, depth }) => {
             const role = roleOf(item)
             const host = item.hosts[0]
-            const issue = ownIssue(item) || (item.state === 'down' ? host?.reason : '')
+            const issue = localizeReason(ownIssue(item) || (item.state === 'down' ? host?.reason : ''), lang, t)
             const pct = item.uptime == null ? null : Math.max(0, Math.min(100, item.uptime))
             const showIndent = sortKey === 'severity' && asc && depth > 0
             return (
@@ -211,7 +210,7 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
                 <td style={{ whiteSpace: 'nowrap' }}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <Dot state={item.state} />
-                    <span className="small">{healthText[item.state]}</span>
+                    <span className="small">{healthLabel(item.state, t)}</span>
                   </span>
                 </td>
                 <td>
@@ -220,19 +219,19 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
                     style={showIndent ? { paddingLeft: Math.min(depth, 4) * 16 } : undefined}
                   >
                     {showIndent && <span className="lm-btable-branch" aria-hidden="true" />}
-                    <RoleIcon role={role} size={22} title={roles[role].name} />
+                    <RoleIcon role={role} size={22} title={roleLabel(role, t)} />
                     <div>
                       <a href={href(item.id)} onClick={(e) => e.stopPropagation()}>
                         {item.name}
                       </a>
                       <span className="lm-btable-sub" data-bad={!!issue || undefined}>
-                        {issue || item.description || item.watching.join(' · ') || '—'}
+                        {issue || item.description || localizeWatchingList(item.watching, lang, t).join(' · ') || '—'}
                       </span>
                     </div>
                   </div>
                 </td>
                 <td className="small muted" style={{ whiteSpace: 'nowrap' }}>
-                  {kindName[item.kind] || item.kind}
+                  {kindLabel(item.kind, t)}
                   {host?.hostname ? ` · ${host.hostname}` : ''}
                 </td>
                 <td className="num">
@@ -245,12 +244,12 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
                 </td>
                 <td className="num small muted">{percentText(item.uptime7d)}</td>
                 <td className="num small">{item.latencyMs != null ? latencyText(item.latencyMs) : '—'}</td>
-                <td className="num small muted">{host?.ts ? ago(host.ts, tsNow) : '—'}</td>
+                <td className="num small muted">{host?.ts ? ago(host.ts, tsNow, lang, t) : '—'}</td>
                 <td className="num" onClick={(e) => e.stopPropagation()}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <EntryLink href={item.entry} name={item.name} />
                     <a className="lm-btn ghost small" href={href(item.id)}>
-                      {en ? 'Detail' : '详情'}
+                      {t('tableDetail')}
                     </a>
                   </span>
                 </td>
@@ -265,16 +264,16 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
 
 export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
   const { now } = useApp()
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const href = useMonitorHref()
   const rows = useMemo(() => flattenGroups(groups), [groups])
   const tsNow = now()
 
   return (
-    <div className="lm-matrix" role="list" aria-label={lang === 'en' ? 'Status matrix' : '状态矩阵视图'}>
+    <div className="lm-matrix" role="list" aria-label={t('matrixAria')}>
       {rows.map(({ item }) => {
         const host = item.hosts[0]
-        const issue = ownIssue(item) || (item.state === 'down' ? host?.reason : '')
+        const issue = localizeReason(ownIssue(item) || (item.state === 'down' ? host?.reason : ''), lang, t)
         return (
           <a key={item.id} href={href(item.id)} className="lm-mtile" data-state={item.state} role="listitem">
             <div className="lm-mtile-top">
@@ -282,22 +281,24 @@ export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
               <strong>{item.name}</strong>
             </div>
             <div className="lm-mtile-foot">
-              <b>{item.uptime != null ? percentText(item.uptime) : healthText[item.state]}</b>
-              <span>{item.latencyMs != null ? latencyText(item.latencyMs) : kindName[item.kind]}</span>
+              <b>{item.uptime != null ? percentText(item.uptime) : healthLabel(item.state, t)}</b>
+              <span>{item.latencyMs != null ? latencyText(item.latencyMs) : kindLabel(item.kind, t)}</span>
             </div>
             <span className="lm-mtile-tip" role="tooltip">
               <strong>{item.name}</strong>
               <span>
-                {healthText[item.state]} · {kindName[item.kind]}
+                {healthLabel(item.state, t)} · {kindLabel(item.kind, t)}
                 {host?.hostname ? ` · ${host.hostname}` : ''}
               </span>
               {issue ? (
                 <span style={{ color: 'var(--down-ink)' }}>{issue}</span>
               ) : (
-                <span style={{ color: 'var(--muted)' }}>{item.watching.join(' · ')}</span>
+                <span style={{ color: 'var(--muted)' }}>
+                  {localizeWatchingList(item.watching, lang, t).join(' · ')}
+                </span>
               )}
               <span style={{ color: 'var(--muted)' }}>
-                {host?.ts ? `${ago(host.ts, tsNow)}检查` : '等待首次检查'}
+                {host?.ts ? t('cardCheckedAgo', { ago: ago(host.ts, tsNow, lang, t) }) : t('boardWaitingFirstCheck')}
               </span>
             </span>
           </a>
@@ -364,13 +365,13 @@ function MetricSpark({
 
 export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
   const { now } = useApp()
-  const { lang } = useI18n()
+  const { lang, t } = useI18n()
   const href = useMonitorHref()
   const rows = useMemo(() => flattenGroups(groups), [groups])
   const tsNow = now()
 
   return (
-    <div className="lm-mwall" role="list" aria-label={lang === 'en' ? 'Metrics wall' : '指标墙视图'}>
+    <div className="lm-mwall" role="list" aria-label={t('metricsWallAria')}>
       {rows.map(({ item }) => {
         const pts = item.latency || []
         const sorted = pts.map((p) => p.ms).sort((a, b) => a - b)
@@ -389,8 +390,8 @@ export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
               <span>{item.latencyMs != null ? latencyText(item.latencyMs) : percentText(item.uptime)}</span>
               <small>
                 {avg != null && p95 != null
-                  ? `均值 ${latencyText(avg)} · P95 ${latencyText(p95)}`
-                  : kindName[item.kind]}
+                  ? t('metricsWallAvgP95', { avg: latencyText(avg), p95: latencyText(p95) })
+                  : kindLabel(item.kind, t)}
               </small>
             </div>
             {pts.length > 0 ? (
@@ -401,8 +402,10 @@ export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
               </div>
             )}
             <div className="lm-mcard-meta">
-              <span>{item.hosts[0]?.hostname || kindName[item.kind]}</span>
-              <span>{item.hosts[0]?.ts ? ago(item.hosts[0].ts, tsNow) + '检查' : '等待检查'}</span>
+              <span>{item.hosts[0]?.hostname || kindLabel(item.kind, t)}</span>
+              <span>
+                {item.hosts[0]?.ts ? t('cardCheckedAgo', { ago: ago(item.hosts[0].ts, tsNow, lang, t) }) : t('cardWaitingCheck')}
+              </span>
             </div>
           </a>
         )
@@ -425,8 +428,7 @@ export function WallboardOverlay({
   children: ReactNode
 }) {
   const { boardList } = useApp()
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour12: false }))
   const [rotateSec, setRotateSec] = useState<number>(() => readWallboardRotate())
   const rotatingRef = useRef(false)
@@ -507,7 +509,7 @@ export function WallboardOverlay({
   }, [board.items])
 
   return createPortal(
-    <div className="lm-wallboard" role="dialog" aria-modal="true" aria-label={board.name + ' 大屏模式'}>
+    <div className="lm-wallboard" role="dialog" aria-modal="true" aria-label={t('boardWallboardDialogAria', { name: board.name })}>
       <header className="lm-wb-head">
         <div className="lm-wb-title">
           <Dot state={stats.down > 0 ? 'down' : stats.up > 0 ? 'up' : 'unknown'} />
@@ -517,14 +519,14 @@ export function WallboardOverlay({
 
         <div className="lm-wb-kpis">
           <span className="lm-wb-kpi" data-tone="up">
-            {en ? 'Up' : '正常'} <b>{stats.up}</b>
+            {t('statUp')} <b>{stats.up}</b>
           </span>
           <span className="lm-wb-kpi" data-tone={stats.down > 0 ? 'down' : undefined}>
-            {en ? 'Down' : '异常'} <b>{stats.down}</b>
+            {t('statDown')} <b>{stats.down}</b>
           </span>
           {stats.unknown > 0 && (
             <span className="lm-wb-kpi" data-tone="warn">
-              {en ? 'Waiting' : '等待'} <b>{stats.unknown}</b>
+              {t('waiting')} <b>{stats.unknown}</b>
             </span>
           )}
           {avgUptime != null && (
@@ -540,19 +542,19 @@ export function WallboardOverlay({
             <select
               className="lm-input"
               style={{ width: 'auto', padding: '5px 28px 5px 10px', fontSize: 12.5 }}
-              aria-label={en ? 'Auto-rotate boards' : '自动轮播面板'}
+              aria-label={t('boardWallboardRotateAria')}
               value={rotateSec}
               onChange={(e) => setRotateSec(Number(e.target.value))}
             >
-              <option value={0}>{en ? 'Rotate: Off' : '轮播：关'}</option>
-              <option value={15}>{en ? 'Rotate: 15s' : '每 15 秒轮播'}</option>
-              <option value={30}>{en ? 'Rotate: 30s' : '每 30 秒轮播'}</option>
-              <option value={60}>{en ? 'Rotate: 60s' : '每 60 秒轮播'}</option>
+              <option value={0}>{t('boardWallboardRotateOff')}</option>
+              <option value={15}>{t('boardWallboardRotateSec', { sec: 15 })}</option>
+              <option value={30}>{t('boardWallboardRotateSec', { sec: 30 })}</option>
+              <option value={60}>{t('boardWallboardRotateSec', { sec: 60 })}</option>
             </select>
           )}
           <button type="button" className="lm-btn small" onClick={onExit}>
             <Glyph name="minimize" size={15} />
-            {en ? 'Exit' : '退出大屏'}
+            {t('boardWallboardExit')}
           </button>
         </div>
       </header>

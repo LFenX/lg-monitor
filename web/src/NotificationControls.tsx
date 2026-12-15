@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { allows, useGate } from './access'
+import { isAndroidApp } from './android'
 import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type Translate, useI18n } from './i18n'
 import { ago } from './kit'
 import { minutesUntilTomorrowNine } from './NotificationBell'
 import { useApp, useResource } from './state'
@@ -35,13 +36,14 @@ const SOUND_OPTIONS: { value: 'auto' | 'silent' | 'always'; label: string }[] = 
   { value: 'always', label: '每次响铃（仍受声音冷却保护）' },
 ]
 
-function remainingText(until: number | null, nowMs: number): string {
+function remainingText(until: number | null, nowMs: number, t?: Translate): string {
   if (!until) return ''
   const diff = Math.max(0, until - nowMs)
   const mins = Math.ceil(diff / 60_000)
-  if (mins < 60) return `还剩 ${mins} 分钟`
+  if (mins < 60) return t ? t('silencesRemainMins', { mins }) : `还剩 ${mins} 分钟`
   const hours = Math.floor(mins / 60)
   const rem = mins % 60
+  if (t) return rem ? t('silencesRemainHoursMins', { hours, mins: rem }) : t('silencesRemainHours', { hours })
   return rem ? `还剩 ${hours} 小时 ${rem} 分钟` : `还剩 ${hours} 小时`
 }
 
@@ -51,7 +53,7 @@ function clockHHMM(ts: number | null): string {
   return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0')
 }
 
-export function GlobalPauseBar() {
+export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = {}) {
   const { api, data, scope, guest, now, refresh } = useApp()
   const gate = useGate()
   const toast = useToast()
@@ -112,14 +114,8 @@ export function GlobalPauseBar() {
 
   return (
     <div
-      style={{
-        padding: '14px 16px',
-        borderRadius: 12,
-        border: '1px solid ' + (paused ? 'var(--amber-border, var(--line-2))' : 'var(--line)'),
-        background: paused ? 'var(--pending-soft)' : 'var(--card)',
-        display: 'grid',
-        gap: 10,
-      }}
+      className={'lm-nt-pause-box' + (frameless ? ' is-frameless' : '')}
+      data-paused={paused ? 'true' : undefined}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 10, justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
@@ -177,7 +173,7 @@ export function GlobalPauseBar() {
             <span style={{ fontSize: 12, color: 'var(--muted)', marginRight: 2 }}>自定义</span>
             <input
               className="lm-input"
-              style={{ width: 82, height: 30, minHeight: 30, padding: '0 9px' }}
+              style={{ width: 82, minHeight: 34, padding: '4px 9px' }}
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
               placeholder="如 2h"
@@ -186,11 +182,10 @@ export function GlobalPauseBar() {
             <input
               className="lm-input"
               style={{
-                flex: '1 1 180px',
+                flex: '1 1 160px',
                 maxWidth: 280,
-                height: 30,
-                minHeight: 30,
-                padding: '0 9px',
+                minHeight: 34,
+                padding: '4px 9px',
               }}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -264,6 +259,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
   const toast = useToast()
   const { lang } = useI18n()
   const en = lang === 'en'
+  const android = isAndroidApp()
 
   const existing = useMemo(
     () => (data?.notifiers.notifiers || []).find((n) => n.type === 'toast'),
@@ -291,7 +287,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
       toast.warn('免打扰开始与结束时间不能相同')
       return
     }
-    gate('config', '保存桌面弹窗设置', () => {
+    gate('config', android ? '保存系统通知设置' : '保存桌面弹窗设置', () => {
       setSaving(true)
       void api
         .request<Notifiers>('/config/notifiers')
@@ -329,10 +325,18 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         .then(() => {
           setDirty(false)
           toast.success(
-            en ? 'Desktop popup settings saved' : '桌面弹窗设置已保存',
+            en
+              ? android
+                ? 'Notification settings saved'
+                : 'Desktop popup settings saved'
+              : android
+                ? '系统通知设置已保存'
+                : '桌面弹窗设置已保存',
             draft.enabled
               ? `合并窗口 ${draft.batchWindow} · 声音冷却 ${draft.soundCooldown}`
-              : '已停用本机桌面弹窗',
+              : android
+                ? '已停用本机系统通知'
+                : '已停用本机桌面弹窗',
           )
           refresh()
         })
@@ -345,19 +349,24 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 
   const sendTest = () => {
     if (!existing) {
-      toast.info('请先点击“保存设置”启用本机桌面弹窗渠道')
+      toast.info(android ? '请先点击“保存设置”启用本机系统通知渠道' : '请先点击“保存设置”启用本机桌面弹窗渠道')
       return
     }
-    gate('config', '发送测试弹窗', () => {
+    gate('config', android ? '发送测试通知' : '发送测试弹窗', () => {
       setTesting(true)
       void api
         .request('/notifiers/' + encodeURIComponent(existing.id) + '/test', {
           method: 'POST',
           body: JSON.stringify({}),
         })
-        .then(() => toast.success('测试弹窗已发出', '请留意电脑右下角 Windows 通知'))
+        .then(() =>
+          toast.success(
+            android ? '测试通知已发出' : '测试弹窗已发出',
+            android ? '请留意手机顶部系统通知栏' : '请留意电脑右下角 Windows 通知',
+          ),
+        )
         .catch((err: unknown) =>
-          toast.error('发送测试弹窗失败', err instanceof Error ? err.message : undefined),
+          toast.error(android ? '发送测试通知失败' : '发送测试弹窗失败', err instanceof Error ? err.message : undefined),
         )
         .finally(() => setTesting(false))
     })
@@ -401,15 +410,17 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="lm-nt-switch-row">
         <div>
-          <strong>启用本机 Windows 桌面弹窗</strong>
+          <strong>{android ? '启用 Android 系统通知' : '启用本机 Windows 桌面弹窗'}</strong>
           <small>
-            关闭后不再在本机右下角弹出，全屏游戏/演示模式下会自动静默收入通知中心。
-            {!existing && '（当前未配置弹窗渠道，保存后自动创建）'}
+            {android
+              ? '关闭后不再推送本机系统通知栏提醒，告警仍可在应用内通知中心查看。'
+              : '关闭后不再在本机右下角弹出，全屏游戏/演示模式下会自动静默收入通知中心。'}
+            {!existing && (android ? '（当前未配置通知渠道，保存后自动创建）' : '（当前未配置弹窗渠道，保存后自动创建）')}
           </small>
         </div>
         <input
           type="checkbox"
-          aria-label="启用本机 Windows 桌面弹窗"
+          aria-label={android ? '启用 Android 系统通知' : '启用本机 Windows 桌面弹窗'}
           checked={draft.enabled}
           disabled={guest}
           onChange={(e) => patch({ enabled: e.target.checked })}
@@ -465,35 +476,31 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
               </option>
             ))}
           </select>
-          <small>冷却期内后续弹窗自动静音，绝不连续叮咚轰炸</small>
+          <small>
+            {android ? '冷却期内后续通知自动静音，绝不连续叮咚轰炸' : '冷却期内后续弹窗自动静音，绝不连续叮咚轰炸'}
+          </small>
         </label>
       </div>
 
       <div className="lm-nt-switch-row" style={{ opacity: draft.enabled ? 1 : 0.58 }}>
         <div>
-          <strong>服务恢复时发送弹窗</strong>
-          <small>默认静默推送并在 5 分钟后自动从通知中心收起，同时替换同告警的旧弹窗。</small>
+          <strong>{android ? '服务恢复时发送提醒' : '服务恢复时发送弹窗'}</strong>
+          <small>
+            {android
+              ? '默认静默推送并自动替换同告警的旧通知，避免恢复提醒频繁打扰。'
+              : '默认静默推送并在 5 分钟后自动从通知中心收起，同时替换同告警的旧弹窗。'}
+          </small>
         </div>
         <input
           type="checkbox"
-          aria-label="服务恢复时发送弹窗"
+          aria-label={android ? '服务恢复时发送提醒' : '服务恢复时发送弹窗'}
           checked={draft.notifyResolved}
           disabled={guest || !draft.enabled}
           onChange={(e) => patch({ notifyResolved: e.target.checked })}
         />
       </div>
 
-      <div
-        style={{
-          padding: '12px 14px',
-          border: '1px solid var(--line)',
-          borderRadius: 10,
-          background: 'var(--card)',
-          display: 'grid',
-          gap: 10,
-          opacity: draft.enabled ? 1 : 0.58,
-        }}
-      >
+      <div className="lm-nt-quiet-card" style={{ opacity: draft.enabled ? 1 : 0.58 }}>
         <label
           className="lm-nt-quiet-head"
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}
@@ -573,7 +580,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         <div className="lm-nt-preview-wrap">
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-2)' }}>
-              Windows 桌面弹窗实时预览
+              {android ? 'Android 通知卡片实时预览' : 'Windows 桌面弹窗实时预览'}
             </span>
             <div className="lm-seg" role="group" aria-label="弹窗预览样例">
               <button type="button" aria-pressed={sample === 'critical'} onClick={() => setSample('critical')}>
@@ -630,7 +637,17 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
             disabled={saving || (!dirty && !!existing)}
             onClick={save}
           >
-            {saving ? '正在保存…' : existing ? (dirty ? '保存弹窗设置' : '已保存') : '启用并保存桌面弹窗'}
+            {saving
+              ? '正在保存…'
+              : existing
+                ? dirty
+                  ? android
+                    ? '保存通知设置'
+                    : '保存弹窗设置'
+                  : '已保存'
+                : android
+                  ? '启用并保存系统通知'
+                  : '启用并保存桌面弹窗'}
           </button>
           <button
             type="button"
@@ -639,7 +656,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
             onClick={sendTest}
           >
             <Glyph name="bell" size={15} />
-            {testing ? '发送中…' : '发送测试弹窗'}
+            {testing ? '发送中…' : android ? '发送测试通知' : '发送测试弹窗'}
           </button>
           {dirty && (
             <button
@@ -662,6 +679,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 
 export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?: boolean }) {
   const { api, scope, guest, now, version, refresh } = useApp()
+  const { lang, t } = useI18n()
   const toast = useToast()
   const [removing, setRemoving] = useState('')
   const canEdit = !guest && allows(scope, 'config')
@@ -682,12 +700,12 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
     void api
       .request('/silences/' + encodeURIComponent(silence.id), { method: 'DELETE' })
       .then(() => {
-        toast.success('已取消静音', silence.ruleId || silence.targetId || silence.id)
+        toast.success(t('silencesCanceledToast'), silence.ruleId || silence.targetId || silence.id)
         resource.reload()
         refresh()
       })
       .catch((err: unknown) =>
-        toast.error('取消静音失败', err instanceof Error ? err.message : undefined),
+        toast.error(t('silencesCancelFailed'), err instanceof Error ? err.message : undefined),
       )
       .finally(() => setRemoving(''))
   }
@@ -702,16 +720,16 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
         display: 'grid',
         gap: 10,
       }}
-      aria-label="生效中的静音"
+      aria-label={t('silencesActiveTitle')}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Glyph name="bellOff" size={16} />
-          <h3 style={{ margin: 0, fontSize: 14.5 }}>生效中的静音</h3>
+          <h3 style={{ margin: 0, fontSize: 14.5 }}>{t('silencesActiveTitle')}</h3>
           <span className="count">{items.length}</span>
         </div>
         <button type="button" className="lm-btn ghost small" onClick={resource.reload}>
-          刷新
+          {t('refresh')}
         </button>
       </div>
 
@@ -721,30 +739,36 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
         </p>
       ) : items.length === 0 ? (
         <p className="small muted" style={{ margin: 0 }}>
-          当前没有生效中的静音规则。你可以在告警列表或通知中心对单条规则设置临时静音。
+          {t('silencesActiveEmpty')}
         </p>
       ) : (
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
-                <th>静音对象</th>
-                <th>原因</th>
-                <th>结束时间</th>
-                {canEdit && <th>操作</th>}
+                <th>{t('silencesColTarget')}</th>
+                <th>{t('silencesColReason')}</th>
+                <th>{t('silencesColEnds')}</th>
+                {canEdit && <th>{t('tableColActions')}</th>}
               </tr>
             </thead>
             <tbody>
               {items.map((item) => (
                 <tr key={item.id}>
                   <td className="mono small">
-                    {[item.ruleId && `规则 ${item.ruleId}`, item.targetId && `目标 ${item.targetId}`]
+                    {[
+                      item.ruleId && t('silencesRulePrefix', { id: item.ruleId }),
+                      item.targetId && t('silencesTargetPrefix', { id: item.targetId }),
+                    ]
                       .filter(Boolean)
-                      .join(' · ') || '全部'}
+                      .join(' · ') || t('all')}
                   </td>
-                  <td className="small">{item.reason || '手动静音'}</td>
+                  <td className="small">{item.reason || t('silencesManualReason')}</td>
                   <td className="small muted">
-                    {clockHHMM(item.endsAt)}（{remainingText(item.endsAt, now())}）
+                    {clockHHMM(item.endsAt)}
+                    {lang === 'en'
+                      ? ` (${remainingText(item.endsAt, now(), t)})`
+                      : `（${remainingText(item.endsAt, now(), t)}）`}
                   </td>
                   {canEdit && (
                     <td>
@@ -754,7 +778,7 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
                         disabled={removing === item.id}
                         onClick={() => remove(item)}
                       >
-                        {removing === item.id ? '取消中…' : '取消静音'}
+                        {removing === item.id ? t('silencesCancelingBtn') : t('silencesCancelBtn')}
                       </button>
                     </td>
                   )}
@@ -770,6 +794,7 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
 
 export function NotificationHistoryPanel() {
   const { api, guest, now, version } = useApp()
+  const { lang, t } = useI18n()
   const [filter, setFilter] = useState<'all' | 'ok' | 'skip' | 'fail'>('all')
   const tick = Math.floor(version / 6)
 
@@ -853,7 +878,7 @@ export function NotificationHistoryPanel() {
               {visible.map((entry) => (
                 <tr key={entry.id}>
                   <td className="small muted" style={{ whiteSpace: 'nowrap' }}>
-                    {ago(entry.ts, now())}
+                    {ago(entry.ts, now(), lang, t)}
                   </td>
                   <td className="small">
                     <a href={'#/alerts/' + encodeURIComponent(entry.alertId) + '/diagnostics'}>

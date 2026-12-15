@@ -260,8 +260,8 @@ export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
                       </span>
                     </div>
                     <small>
-                      {t('visitorsFirstSeen')} {ago(item.firstSeen, now())} · {t('visitorsLastSeen')}{' '}
-                      {ago(item.lastSeen, now())}
+                      {t('visitorsFirstSeen')} {ago(item.firstSeen, now(), lang, t)} · {t('visitorsLastSeen')}{' '}
+                      {ago(item.lastSeen, now(), lang, t)}
                     </small>
                   </div>
                 </li>

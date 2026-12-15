@@ -882,3 +882,31 @@ it("signs the panel with the author's name and places, small, in the sidebar and
   )
   open.mockRestore()
 })
+
+it('switches between the board and #/start via hash change without tripping the error boundary', async () => {
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  try {
+    monitors = board.items
+    render(<App />)
+    await screen.findByRole('list', { name: '服务列表' })
+    expect(screen.queryByText('页面遇到了意外错误')).not.toBeInTheDocument()
+
+    window.location.hash = '#/start'
+    fireEvent(window, new HashChangeEvent('hashchange'))
+
+    expect(await screen.findByRole('link', { name: '打开看板' })).toBeVisible()
+    expect(screen.queryByText('页面遇到了意外错误')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '面板' })).not.toBeInTheDocument()
+
+    window.location.hash = '#/'
+    fireEvent(window, new HashChangeEvent('hashchange'))
+
+    expect(await screen.findByRole('list', { name: '服务列表' })).toBeVisible()
+    expect(screen.queryByText('页面遇到了意外错误')).not.toBeInTheDocument()
+    expect(
+      errors.mock.calls.some((args) => args.some((arg) => String(arg).includes('UI boundary caught error'))),
+    ).toBe(false)
+  } finally {
+    errors.mockRestore()
+  }
+})

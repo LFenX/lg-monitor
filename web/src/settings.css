@@ -407,25 +407,41 @@
 @media (max-width: 760px) {
   .set-layout {
     grid-template-columns: minmax(0, 1fr);
-    gap: 18px;
+    gap: 16px;
   }
   .set-nav {
     position: static;
     display: flex;
-    gap: 6px;
-    margin: 0 -14px;
-    padding: 0 14px 2px;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    overflow: visible;
   }
   .set-nav a {
-    flex: none;
-    height: 34px;
+    flex: 0 1 auto;
+    height: 36px;
+    padding: 0 13px;
+    gap: 7px;
     border-radius: 999px;
     background: var(--fill);
+    font-size: 13.5px;
+    white-space: nowrap;
+  }
+  .set-nav a[aria-current='page'] {
+    background: var(--card);
+    color: var(--accent);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--accent) 40%, var(--line)),
+      var(--s1);
+  }
+  .set-nav a[aria-current='page'] > svg {
+    color: var(--accent);
   }
   .set-row {
     flex-wrap: wrap;
+    padding: 13px 15px;
+    gap: 10px 14px;
   }
   /* The words keep a readable width; a control that does not fit beside them moves under them. */
   .set-row-t {
@@ -438,8 +454,12 @@
   .set-model-extra {
     grid-template-columns: minmax(0, 1fr);
   }
+  .set-model form {
+    padding: 14px 15px 16px;
+  }
   .set-host dl {
     grid-template-columns: 80px minmax(0, 1fr);
+    padding: 12px 15px;
   }
 }
 

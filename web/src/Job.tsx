@@ -2,9 +2,11 @@
 
 import { useState } from 'react'
 import { Glyph } from './glyphs'
+import { type Lang, type MessageKey, type Translate, useI18n } from './i18n'
 import { durationText } from './Incidents'
 import { ago } from './kit'
-import { Dot, healthText } from './status'
+import { localizeReason } from './monitor-text'
+import { Dot, healthLabel } from './status'
 import { sharedApiPrefix, useMonitorHref, useShared } from './shared'
 import { useApp, useResource } from './state'
 import type {
@@ -34,6 +36,21 @@ export const jobStatusName: Record<JobStatus, string> = {
   disabled: '未启用',
 }
 
+const jobStatusKey: Record<JobStatus, MessageKey> = {
+  pending: 'jobStatusPending',
+  running: 'jobStatusRunning',
+  success: 'jobStatusSuccess',
+  partial: 'jobStatusPartial',
+  failed: 'jobStatusFailed',
+  missed: 'jobStatusMissed',
+  unknown: 'jobStatusUnknown',
+  disabled: 'jobStatusDisabled',
+}
+
+export function jobStatusLabel(status: JobStatus, t?: Translate): string {
+  return t ? t(jobStatusKey[status]) : jobStatusName[status]
+}
+
 /* Colour for a day or a run: only business evidence of success is green. */
 export function jobTone(status: JobStatus): string {
   if (status === 'success') return 'up'
@@ -44,44 +61,61 @@ export function jobTone(status: JobStatus): string {
   return 'unknown'
 }
 
-const stageStateName: Record<JobStageView['state'], string> = {
-  pending: '没有上报',
-  running: '进行中',
-  success: '成功',
-  failed: '失败',
-  unknown: '结果未知',
-  skipped: '跳过',
+const stageStateKey: Record<JobStageView['state'], MessageKey> = {
+  pending: 'jobStagePending',
+  running: 'jobStageRunning',
+  success: 'jobStageSuccess',
+  failed: 'jobStageFailed',
+  unknown: 'jobStageUnknown',
+  skipped: 'jobStageSkipped',
 }
 
-const verifyName: Record<string, string> = { ok: '通过', failed: '不通过', unknown: '未知' }
-const uploadName: Record<string, string> = { ok: '成功', failed: '失败', unknown: '未知' }
+const verifyKey: Record<string, MessageKey> = {
+  ok: 'jobVerifyOk',
+  failed: 'jobVerifyFailed',
+  unknown: 'unknown',
+}
+const uploadKey: Record<string, MessageKey> = {
+  ok: 'jobUploadOk',
+  failed: 'jobUploadFailed',
+  unknown: 'unknown',
+}
 
 const weekday = ['日', '一', '二', '三', '四', '五', '六']
+const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const monthEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
 export function JobStatusBadge({ status }: { status: JobStatus }) {
+  const { t } = useI18n()
   return (
     <span className="lm-badge lm-job-badge" data-state={jobTone(status)}>
-      {jobStatusName[status]}
+      {jobStatusLabel(status, t)}
     </span>
   )
 }
 
 /* The board row's line for a job: what its latest day with news says. */
 export function JobBriefText({ brief }: { brief?: JobBrief }) {
-  if (!brief) return <span className="wait">还没有任何运行记录</span>
-  const text = shortDate(brief.date) + ' ' + jobStatusName[brief.status] + ' · ' + brief.summary
+  const { t, lang } = useI18n()
+  if (!brief) return <span className="wait">{t('jobBriefEmpty')}</span>
+  const text = shortDate(brief.date, lang) + ' ' + jobStatusLabel(brief.status, t) + ' · ' + brief.summary
   const tone = jobTone(brief.status)
   return <span className={tone === 'down' ? 'issue' : tone === 'up' ? '' : 'wait'}>{text}</span>
 }
 
-function shortDate(date: string) {
+function shortDate(date: string, lang: Lang = 'zh') {
   const [, month, day] = date.split('-')
-  return Number(month) + '月' + Number(day) + '日'
+  const m = Number(month)
+  const d = Number(day)
+  if (lang === 'en') return `${monthEn[m - 1] || m} ${d}`
+  return m + '月' + d + '日'
 }
 
-function dateLabel(date: string) {
+function dateLabel(date: string, lang: Lang = 'zh') {
   const [year, month, day] = date.split('-').map(Number)
-  return shortDate(date) + ' 周' + weekday[new Date(Date.UTC(year, month - 1, day)).getUTCDay()]
+  const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+  if (lang === 'en') return `${weekdayEn[dow]}, ${shortDate(date, 'en')}`
+  return shortDate(date, 'zh') + ' 周' + weekday[dow]
 }
 
 /* Business dates and stage times are shown in Beijing time, the calendar the job is judged by. */
@@ -97,8 +131,8 @@ function timeText(ts?: number) {
   return ts ? beijing.format(ts) : '—'
 }
 
-function count(value?: number) {
-  return value == null ? '—' : value.toLocaleString('zh-CN')
+function count(value: number | undefined, lang: Lang = 'zh') {
+  return value == null ? '—' : value.toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')
 }
 
 function bytes(value?: number) {
@@ -118,35 +152,46 @@ function todayInBeijing(now: number) {
 }
 
 function SourceLine({ job, now }: { job: JobInfo; now: number }) {
-  if (job.source !== 'file')
+  const { t, lang } = useI18n()
+  if (job.source !== 'file') {
+    const [before, after = ''] = t('jobSourceApi').split('{cmd}')
     return (
       <p className="lm-job-source">
         <Glyph name="plug" size={14} />
         <span>
-          任务自己调用上报接口；上报密钥在监控器电脑上用 <code>lgmon job key {job.id}</code> 生成
+          {before}
+          <code>lgmon job key {job.id}</code>
+          {after}
         </span>
       </p>
     )
+  }
   const file = job.file
   return (
     <div className="lm-job-source" data-state={file?.state === 'error' ? 'down' : undefined}>
       <Glyph name="computer" size={14} />
       <span>
-        采集器 <strong>{file?.collectorId || job.collector}</strong> 读取{' '}
+        {t('jobSourceCollectorPrefix')}
+        <strong>{file?.collectorId || job.collector}</strong>
+        {t('jobSourceReads')}
         <code>{file?.path || job.path}</code>
         {!file
-          ? '，还没有读过（采集器连上并收到配置后开始）'
+          ? t('jobSourceNeverRead')
           : file.state === 'error'
-            ? '，现在读不了'
+            ? t('jobSourceUnreadable')
             : file.lastEventAt
-              ? '，' + ago(file.lastEventAt, now) + '收到新事件'
-              : '，还没有读到事件'}
+              ? t('jobSourceLastEvent', { ago: ago(file.lastEventAt, now, lang, t) })
+              : t('jobSourceNoEvents')}
       </span>
       {file?.problem && (
         <small>
-          {file.state === 'error' ? '' : '最近一次问题：'}
-          {file.problem}
-          {file.problemAt ? '（' + ago(file.problemAt, now) + '）' : ''}
+          {file.state === 'error' ? '' : t('jobSourceLastProblem')}
+          {localizeReason(file.problem, lang, t)}
+          {file.problemAt
+            ? lang === 'en'
+              ? ` (${ago(file.problemAt, now, lang, t)})`
+              : `（${ago(file.problemAt, now, lang, t)}）`
+            : ''}
         </small>
       )}
     </div>
@@ -155,15 +200,16 @@ function SourceLine({ job, now }: { job: JobInfo; now: number }) {
 
 function Production({ items }: { items: JobDependency[] }) {
   const monitorHref = useMonitorHref()
-  if (!items.length) return <p className="lm-muted lm-small">没有设置生产通路依赖（production）。</p>
+  const { t, lang } = useI18n()
+  if (!items.length) return <p className="lm-muted lm-small">{t('jobProductionEmpty')}</p>
   return (
     <ul className="lm-job-deps">
       {items.map((item) => (
         <li key={item.id}>
           <Dot state={item.state} />
           <a href={monitorHref(item.id)}>{item.name || item.id}</a>
-          <span className="lm-muted">{healthText[item.state] || item.state}</span>
-          {item.issue && <small>{item.issue}</small>}
+          <span className="lm-muted">{healthLabel(item.state, t)}</span>
+          {item.issue && <small>{localizeReason(item.issue, lang, t)}</small>}
         </li>
       ))}
     </ul>
@@ -178,6 +224,7 @@ function DependencyVersusFetch({
   production: JobDependency[]
   attempt?: JobAttempt
 }) {
+  const { t, lang } = useI18n()
   const fetch = attempt?.stages.find((stage) => stage.id === 'fetch')
   const down = production.filter((item) => item.state !== 'up')
   const now: Health = !production.length ? 'unknown' : down.length ? 'down' : 'up'
@@ -192,19 +239,25 @@ function DependencyVersusFetch({
   return (
     <div className="lm-job-compare">
       <div data-state={now}>
-        <small>生产通路现在</small>
+        <small>{t('jobComparePathNow')}</small>
         <strong>
-          {!production.length ? '没有设置' : down.length ? down.length + ' 个不正常' : '全部正常'}
+          {!production.length
+            ? t('jobCompareUnset')
+            : down.length
+              ? t('jobCompareDown', { count: down.length })
+              : t('jobCompareAllUp')}
         </strong>
         {down.map((item) => (
           <span key={item.id}>
-            {item.name}：{item.issue || healthText[item.state]}
+            {item.name}
+            {lang === 'en' ? ': ' : '：'}
+            {item.issue ? localizeReason(item.issue, lang, t) : healthLabel(item.state, t)}
           </span>
         ))}
       </div>
       <div data-state={fetchTone}>
-        <small>本次生产取数</small>
-        <strong>{fetch ? stageStateName[fetch.state] : '这次运行没有取数阶段'}</strong>
+        <small>{t('jobCompareFetch')}</small>
+        <strong>{fetch ? t(stageStateKey[fetch.state]) : t('jobCompareNoFetch')}</strong>
         {fetch?.error && <span>{fetch.error}</span>}
       </div>
     </div>
@@ -212,6 +265,7 @@ function DependencyVersusFetch({
 }
 
 function StageTimeline({ stages, now }: { stages: JobStageView[]; now: number }) {
+  const { t, lang } = useI18n()
   return (
     <ol className="lm-job-stages">
       {stages.map((stage) => {
@@ -221,16 +275,16 @@ function StageTimeline({ stages, now }: { stages: JobStageView[]; now: number })
             <i aria-hidden="true" />
             <div>
               <strong>{stage.name}</strong>
-              <span className="lm-job-stage-state">{stageStateName[stage.state]}</span>
+              <span className="lm-job-stage-state">{t(stageStateKey[stage.state])}</span>
               {stage.needsReceipt && stage.state === 'success' && !stage.receipt && (
-                <span className="lm-job-warn">没有回执，不算成功</span>
+                <span className="lm-job-warn">{t('jobNoReceiptWarn')}</span>
               )}
             </div>
             <small>
               {stage.startedAt || stage.finishedAt
                 ? timeText(stage.startedAt) + ' – ' + timeText(stage.finishedAt)
-                : '没有时间'}
-              {stage.startedAt && end ? ' · ' + durationText(end - stage.startedAt) : ''}
+                : t('jobNoTime')}
+              {stage.startedAt && end ? ' · ' + durationText(end - stage.startedAt, lang, t) : ''}
             </small>
             {stage.state === 'running' && stage.progress != null && (
               <span
@@ -246,7 +300,7 @@ function StageTimeline({ stages, now }: { stages: JobStageView[]; now: number })
             {stage.error && <p className="lm-job-error">{stage.error}</p>}
             {stage.receipt && (
               <p className="lm-job-receipt">
-                回执 <code>{stage.receipt}</code>
+                {t('jobReceiptLabel')} <code>{stage.receipt}</code>
               </p>
             )}
           </li>
@@ -257,23 +311,24 @@ function StageTimeline({ stages, now }: { stages: JobStageView[]; now: number })
 }
 
 function PartitionTable({ rows }: { rows: JobPartition[] }) {
-  if (!rows.length) return <p className="lm-muted lm-small">这次运行没有上报小时分区数据。</p>
+  const { t, lang } = useI18n()
+  if (!rows.length) return <p className="lm-muted lm-small">{t('jobNoPartitions')}</p>
   return (
-    <div className="lm-job-table" role="region" aria-label="小时分区数据" tabIndex={0}>
+    <div className="lm-job-table" role="region" aria-label={t('jobPartitionAria')} tabIndex={0}>
       <table>
         <thead>
           <tr>
-            <th>区域</th>
-            <th>小时分区</th>
-            <th>独立收件数</th>
-            <th>独立发件数</th>
-            <th>收件数据条数</th>
-            <th>发件数据条数</th>
-            <th>gz 文件数</th>
-            <th>压缩大小</th>
-            <th>目标目录</th>
-            <th>校验</th>
-            <th>上传</th>
+            <th>{t('jobColRegion')}</th>
+            <th>{t('jobColHour')}</th>
+            <th>{t('jobColRecipients')}</th>
+            <th>{t('jobColSenders')}</th>
+            <th>{t('jobColRecvRows')}</th>
+            <th>{t('jobColSentRows')}</th>
+            <th>{t('jobColGzFiles')}</th>
+            <th>{t('jobColCompressed')}</th>
+            <th>{t('jobColTargetDir')}</th>
+            <th>{t('jobColVerify')}</th>
+            <th>{t('jobColUpload')}</th>
           </tr>
         </thead>
         <tbody>
@@ -281,18 +336,21 @@ function PartitionTable({ rows }: { rows: JobPartition[] }) {
             <tr key={row.region + row.hour}>
               <td>{row.regionName}</td>
               <td className="nowrap">{row.hourLabel}</td>
-              <td className="num">{count(row.uniqueRecipients)}</td>
-              <td className="num">{count(row.uniqueSenders)}</td>
-              <td className="num">{count(row.receivedRows)}</td>
-              <td className="num">{count(row.sentRows)}</td>
-              <td className="num">{count(row.gzFiles)}</td>
+              <td className="num">{count(row.uniqueRecipients, lang)}</td>
+              <td className="num">{count(row.uniqueSenders, lang)}</td>
+              <td className="num">{count(row.receivedRows, lang)}</td>
+              <td className="num">{count(row.sentRows, lang)}</td>
+              <td className="num">{count(row.gzFiles, lang)}</td>
               <td className="num">{bytes(row.compressedBytes)}</td>
               <td className="dir" title={row.targetDir}>
                 {row.targetDir || '—'}
               </td>
-              <td data-outcome={row.verify}>{row.verify ? verifyName[row.verify] : '—'}</td>
-              <td data-outcome={row.upload} title={row.receipt ? '回执 ' + row.receipt : undefined}>
-                {row.upload ? uploadName[row.upload] : '—'}
+              <td data-outcome={row.verify}>{row.verify && verifyKey[row.verify] ? t(verifyKey[row.verify]) : '—'}</td>
+              <td
+                data-outcome={row.upload}
+                title={row.receipt ? t('jobReceiptLabel') + ' ' + row.receipt : undefined}
+              >
+                {row.upload && uploadKey[row.upload] ? t(uploadKey[row.upload]) : '—'}
               </td>
             </tr>
           ))}
@@ -313,27 +371,31 @@ function AttemptView({
   total: number
   now: number
 }) {
+  const { t, lang } = useI18n()
   const end = attempt.finishedAt || (attempt.status === 'running' ? now : attempt.lastEventAt)
   return (
     <article className="lm-job-attempt" data-state={jobTone(attempt.status)}>
       <header>
         <strong>
-          第 {total - index} 次 · {attempt.trigger === 'manual' ? '手动补跑' : '计划运行'}
+          {t('jobAttemptTitle', {
+            num: total - index,
+            trigger: attempt.trigger === 'manual' ? t('jobTriggerManual') : t('jobTriggerScheduled'),
+          })}
         </strong>
         <JobStatusBadge status={attempt.status} />
         <small>
-          {timeText(attempt.startedAt)} 开始
-          {attempt.finishedAt ? '，' + timeText(attempt.finishedAt) + ' 结束' : ''}
-          {end > attempt.startedAt ? ' · ' + durationText(end - attempt.startedAt) : ''} · {attempt.events}{' '}
-          条事件
+          {t('jobAttemptStarted', { time: timeText(attempt.startedAt) })}
+          {attempt.finishedAt ? t('jobAttemptFinished', { time: timeText(attempt.finishedAt) }) : ''}
+          {end > attempt.startedAt ? ' · ' + durationText(end - attempt.startedAt, lang, t) : ''} ·{' '}
+          {t('jobAttemptEvents', { count: attempt.events })}
         </small>
       </header>
       <p className="lm-job-summary">{attempt.summary}</p>
-      <h4>阶段</h4>
+      <h4>{t('jobStagesHeading')}</h4>
       <StageTimeline stages={attempt.stages} now={now} />
-      <h4>小时分区</h4>
+      <h4>{t('jobPartitionsHeading')}</h4>
       <PartitionTable rows={attempt.partitions} />
-      <p className="lm-muted lm-small">运行 ID {attempt.id}</p>
+      <p className="lm-muted lm-small">{t('jobRunId', { id: attempt.id })}</p>
     </article>
   )
 }
@@ -351,6 +413,7 @@ function DayRow({
   production: JobDependency[]
   now: number
 }) {
+  const { t, lang } = useI18n()
   return (
     <li
       className="lm-job-day"
@@ -365,10 +428,10 @@ function DayRow({
         disabled={!day.attempts.length && !day.enabled}
       >
         <Glyph name="chevron" size={14} />
-        <span className="lm-job-date">{dateLabel(day.date)}</span>
+        <span className="lm-job-date">{dateLabel(day.date, lang)}</span>
         <JobStatusBadge status={day.status} />
         <span className="lm-job-day-summary">{day.summary}</span>
-        {day.attempts.length > 1 && <small>{day.attempts.length} 次运行</small>}
+        {day.attempts.length > 1 && <small>{t('jobAttemptsCount', { count: day.attempts.length })}</small>}
       </button>
       {open && (
         <div className="lm-job-day-body">
@@ -387,8 +450,8 @@ function DayRow({
             </>
           ) : (
             <p className="lm-muted lm-small">
-              {day.expected ? '计划北京时间 ' + timeText(day.expected).slice(0, 5) + ' 开始。' : ''}
-              这一天还没有收到任何运行的事件。
+              {day.expected ? t('jobPlannedStart', { time: timeText(day.expected).slice(0, 5) }) : ''}
+              {t('jobNoDayEvents')}
             </p>
           )}
         </div>
@@ -420,6 +483,7 @@ function quietRuns(days: JobDay[]): (JobDay | { off: JobDay[] })[] {
 /* A batch job's page: one record per business day, each opening onto its runs, stages and hourly data. */
 export function JobSection({ monitor }: { monitor: Monitor }) {
   const { api, pulse, now } = useApp()
+  const { t, lang } = useI18n()
   const shared = useShared()
   const current = now()
   const id = encodeURIComponent(monitor.id)
@@ -441,13 +505,13 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
   const value = days.value
   if (!value)
     return (
-      <section className="lm-section lm-job-section" aria-label="每日记录">
+      <section className="lm-section lm-job-section" aria-label={t('jobDailyRecords')}>
         {days.error ? (
           <p className="lm-reason" data-state="down">
             {days.error}
           </p>
         ) : (
-          <p className="lm-muted">正在读取每日记录…</p>
+          <p className="lm-muted">{t('jobLoadingDaily')}</p>
         )}
       </section>
     )
@@ -459,20 +523,20 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
   const shown = all ? value.days : value.days.slice(0, 14)
   return (
     <>
-      <section className="lm-section lm-job-section" aria-label="每日记录">
+      <section className="lm-section lm-job-section" aria-label={t('jobDailyRecords')}>
         <header>
-          <h2 className="lm-h2">每日记录</h2>
-          <small>{job.schedule}；业务日期按北京时间，一天一条</small>
+          <h2 className="lm-h2">{t('jobDailyRecords')}</h2>
+          <small>{t('jobScheduleNote', { schedule: job.schedule })}</small>
         </header>
-        <div className="lm-job-strip" role="list" aria-label="最近 30 天">
+        <div className="lm-job-strip" role="list" aria-label={t('serviceLast30d')}>
           {[...value.days].reverse().map((day) => (
             <a
               key={day.date}
               role="listitem"
               href={'#job-day-' + day.date}
               data-state={jobTone(day.status)}
-              title={dateLabel(day.date) + ' ' + jobStatusName[day.status] + ' · ' + day.summary}
-              aria-label={dateLabel(day.date) + ' ' + jobStatusName[day.status]}
+              title={dateLabel(day.date, lang) + ' ' + jobStatusLabel(day.status, t) + ' · ' + day.summary}
+              aria-label={dateLabel(day.date, lang) + ' ' + jobStatusLabel(day.status, t)}
               onClick={(event) => {
                 event.preventDefault()
                 setAll(all || value.days.indexOf(day) >= 14)
@@ -485,8 +549,8 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
           ))}
         </div>
         <div className="lm-axis">
-          <span>{value.days.length ? shortDate(value.days[value.days.length - 1].date) : ''}</span>
-          <span>今天</span>
+          <span>{value.days.length ? shortDate(value.days[value.days.length - 1].date, lang) : ''}</span>
+          <span>{t('aiToday')}</span>
         </div>
         <SourceLine job={job} now={current} />
         <ul className="lm-job-days">
@@ -494,9 +558,9 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
             'off' in item ? (
               <li key={item.off[0].date} className="lm-job-day lm-job-off" data-state="off">
                 <span>
-                  {shortDate(item.off[item.off.length - 1].date)} – {shortDate(item.off[0].date)}
+                  {shortDate(item.off[item.off.length - 1].date, lang)} – {shortDate(item.off[0].date, lang)}
                 </span>
-                <span className="lm-muted">未启用，共 {item.off.length} 天（不算漏跑）</span>
+                <span className="lm-muted">{t('jobDisabledSpan', { count: item.off.length })}</span>
               </li>
             ) : (
               <DayRow
@@ -512,14 +576,14 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
         </ul>
         {!all && value.days.length > 14 && (
           <button className="lm-btn small" onClick={() => setAll(true)}>
-            显示 30 天
+            {t('jobShow30d')}
           </button>
         )}
       </section>
-      <section className="lm-section lm-job-section" aria-label="生产通路">
+      <section className="lm-section lm-job-section" aria-label={t('jobProductionTitle')}>
         <header>
-          <h2 className="lm-h2">生产通路</h2>
-          <small>这些服务现在是否正常；每次运行的取数结果在当天记录里</small>
+          <h2 className="lm-h2">{t('jobProductionTitle')}</h2>
+          <small>{t('jobProductionHint')}</small>
         </header>
         <Production items={production} />
       </section>

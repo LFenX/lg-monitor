@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { copyTextFallback } from './export'
+import { useI18n } from './i18n'
+import type { Lang, Translate } from './i18n'
 import type { IconName } from './ui'
 import type { Scope } from './types'
 
@@ -31,11 +33,12 @@ export function useCopy() {
 
 export function CopyBox({ text, prose = false, label }: { text: string; prose?: boolean; label?: string }) {
   const { copied, copy } = useCopy()
+  const { t } = useI18n()
   return (
     <div className={'copy-box' + (prose ? ' prose' : '')} aria-label={label}>
       {text}
       <button type="button" onClick={() => copy(text)}>
-        {copied ? '已复制' : '复制'}
+        {copied ? t('copied') : t('copy')}
       </button>
     </div>
   )
@@ -118,13 +121,23 @@ export function LayoutPreview({ layout }: { layout?: { type: string; width: numb
 
 /* 48 half-hour slots over the last day, newest on the right. */
 export function Heartbeat({ beats, size = 'md' }: { beats: string[]; size?: 'sm' | 'md' }) {
+  const { t, lang } = useI18n()
   const shown = size === 'sm' ? beats.slice(-24) : beats
-  const labels: Record<string, string> = { up: '正常', down: '异常', unknown: '未知', '': '无数据' }
+  const labels: Record<string, string> = {
+    up: t('up'),
+    down: t('down'),
+    unknown: t('unknown'),
+    '': t('noData'),
+  }
   return (
     <div
       className={'heartbeat ' + size}
       role="img"
-      aria-label={'最近 ' + (size === 'sm' ? 12 : 24) + ' 小时状态'}
+      aria-label={
+        lang === 'en'
+          ? `Last ${size === 'sm' ? 12 : 24} hours status`
+          : '最近 ' + (size === 'sm' ? 12 : 24) + ' 小时状态'
+      }
     >
       {shown.map((beat, index) => (
         <i key={index} className={'hb-' + (beat || 'none')} title={labels[beat] || beat} />
@@ -137,13 +150,21 @@ export function nowMs(): number {
   return Date.now()
 }
 
-export function stateName(state: string, lang: 'zh' | 'en' = 'zh') {
+export function stateName(state: string, lang: Lang = 'zh', t?: Translate) {
+  if (t) return state === 'up' ? t('up') : state === 'down' ? t('down') : t('unknown')
   if (lang === 'en') return state === 'up' ? 'Up' : state === 'down' ? 'Down' : 'Unknown'
   return state === 'up' ? '正常' : state === 'down' ? '异常' : '未知'
 }
-export function ago(ts: number, now: number, lang: 'zh' | 'en' = 'zh') {
-  if (!ts) return lang === 'en' ? 'Never' : '暂无'
+export function ago(ts: number, now: number, lang: Lang = 'zh', t?: Translate) {
+  if (!ts) return t ? t('agoNever') : lang === 'en' ? 'Never' : '暂无'
   const seconds = Math.max(0, Math.round((now - ts) / 1000))
+  if (t) {
+    if (seconds < 5) return t('agoJustNow')
+    if (seconds < 60) return t('agoSeconds', { n: seconds })
+    if (seconds < 3600) return t('agoMinutes', { n: Math.floor(seconds / 60) })
+    if (seconds < 86400) return t('agoHours', { n: Math.floor(seconds / 3600) })
+    return t('agoDays', { n: Math.floor(seconds / 86400) })
+  }
   if (lang === 'en') {
     if (seconds < 5) return 'just now'
     if (seconds < 60) return seconds + 's ago'
