@@ -52,6 +52,16 @@ function write<T>(chats: SavedChat<T>[]) {
   return []
 }
 
+function cleanChatTitle(raw: string): string {
+  return raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[#>*_~[\]]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 64)
+}
+
 /* Saves a conversation as the newest one; an empty one is not kept. */
 export function keepChat<T extends { question: string; at: number }>(
   id: string,
@@ -62,7 +72,7 @@ export function keepChat<T extends { question: string; at: number }>(
 ): SavedChat<T>[] {
   const others = readChats<T>().filter((chat) => chat.id !== id)
   if (!turns.length) return write(others)
-  const title = turns[0].question.replace(/\s+/g, ' ').trim().slice(0, 60)
+  const title = cleanChatTitle(turns[0].question) || turns[0].question.trim().slice(0, 64)
   const at = turns[turns.length - 1].at || Date.now()
   return write(
     [{ id, title, at, threadId, deviceId: deviceId || undefined, deviceName: deviceName || undefined, turns: turns.slice(-keptTurns) }, ...others].slice(

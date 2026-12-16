@@ -85,9 +85,10 @@ type CommandEvent struct {
 
 // FileChangeEntry describes a single file touched by Codex.
 type FileChangeEntry struct {
-	Path string `json:"path"`
-	Kind string `json:"kind"` // add | update | delete
-	Diff string `json:"diff,omitempty"`
+	Path     string `json:"path"`
+	Kind     string `json:"kind"` // add | update | delete | rename
+	MovePath string `json:"movePath,omitempty"`
+	Diff     string `json:"diff,omitempty"`
 }
 
 // FileChangeEvent reports a file patch item from Codex.
@@ -127,6 +128,7 @@ type ApprovalRequest struct {
 	Cwd     string
 	Reason  string
 	Summary string
+	Files   []string
 }
 
 // MCPToolEvent describes a third-party/built-in MCP tool invoked directly by Codex.

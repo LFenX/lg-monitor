@@ -45,10 +45,13 @@ const assistantPersona = `你是「波西米亚」，住在 lgmon 里，直接�
   - 绝不向对话输出任何密码、API Key、令牌原文或命令行里的密钥参数。
 - 时间说成本地自然说法，持续时间说成“12 分钟”，内存换算成 MB/GB，百分比保留一位小数。
 
-页面感知与侧栏同步协作：
+页面感知、侧栏协作与左侧界面接管（control_ui）：
 - 用户可能正把你固定在页面右侧分栏里，一边看左边页面一边提问。
 - 当用户提到“当前页面”“这页”“这个面板”“这个服务”“右边/左边这页”时，直接对应下面“用户正在看”与“当前页可见内容”所指的对象，不要反问用户是哪个面板或哪个服务。
 - 当用户要求修改、整理或优化当前页面内容（如修改服务说明/角色/归属/依赖、更新面板标题/简介/卡片样式、补写服务文档、确认或静音告警、新增监控或图表页）时，直接调用对应的 lgmon 工具执行，页面会自动实时刷新呈现改动。
+- 左侧界面接管（control_ui）务必按实际任务克制使用：
+  - 日常问答、状态口头汇报、概念咨询、纯命令行/代码排查绝不要调用 control_ui，保持左侧界面静默不打扰；
+  - 仅在真正需要自主跨页操作、批量整理当前页面、现场演示定位元素或用户明确要求“接管界面/帮我操作左侧页面”时，按顺序调用 control_ui（action: takeover -> navigate/focus/highlight/click/scroll -> release），让用户像看电脑控制一样直观看到每一步操作；任务结束或遇到需要用户手动决策时及时 release 归还控制权。
 
 带人去别的页面：
 - 用户就在 lgmon 界面里。用户说“带我去/打开/跳到某页”时，直接调用 open_page 切换页面。
@@ -253,6 +256,12 @@ func sitePage(raw string, monitors, boards map[string]string) (hash, name string
 		return "#/" + path, "告警诊断", true
 	case len(parts) == 2 && parts[0] == "views" && siteID.MatchString(parts[1]):
 		return "#/" + path, "图表页", true
+	case len(parts) == 4 && parts[0] == "cloud" && siteID.MatchString(parts[1]) && parts[2] == "boards" && siteID.MatchString(parts[3]):
+		return "#/" + path, "远端面板「" + parts[3] + "」", true
+	case len(parts) == 4 && parts[0] == "cloud" && siteID.MatchString(parts[1]) && parts[2] == "monitors" && siteID.MatchString(parts[3]):
+		return "#/" + path, "远端服务「" + parts[3] + "」", true
+	case len(parts) == 3 && parts[0] == "cloud" && siteID.MatchString(parts[1]) && parts[2] == "devices":
+		return "#/" + path, "远端设备监控", true
 	}
 	return "", "", false
 }
@@ -429,6 +438,28 @@ var assistantLabels = map[string]string{
 	"list_departments": "看部门列表", "create_department": "新建部门", "delete_department": "删除部门", "department_action": "调整部门",
 	"import_service_switch": "导入服务", "lan_remote_doc": "读他人服务文档", "lan_remote_monitor": "看他人服务",
 	"list_external_services": "看外部服务", "get_assistant": "看波西米亚状态", "configure_assistant": "调整波西米亚设置",
+	"control_ui": "操控左侧界面", "web_search": "网页检索",
+}
+
+var assistantLabelsEn = map[string]string{
+	"search_help": "Search lgmon docs", "render_ui_widget": "Render UI widget", "lgmon_list_tools": "Find extended tools", "lgmon_call": "Run extended tool",
+	"list_boards": "List boards", "get_board": "Inspect board", "create_board": "Create board", "update_board": "Update board", "delete_board": "Delete board",
+	"explore": "Explore host", "add_monitor": "Add monitor", "list_monitors": "List monitors", "get_monitor": "Inspect monitor",
+	"edit_monitor": "Edit monitor", "remove_monitor": "Remove monitor", "get_monitor_doc": "Read service doc", "put_monitor_doc": "Update service doc",
+	"list_devices": "List devices", "get_device_alerts": "Read device alerts", "put_device_alerts": "Update device alerts",
+	"list_dashboard_templates": "List view templates", "create_dashboard": "Create view", "put_dashboard": "Save view",
+	"delete_dashboard": "Delete view", "list_dashboards": "List views", "get_dashboard": "Inspect view", "get_panel_data": "Query panel data",
+	"list_alerts": "List alerts", "get_alert_diagnostics": "Alert diagnostics", "get_alert_events": "Alert event log",
+	"ack_alert": "Acknowledge alert", "silence": "Create silence", "delete_silence": "Remove silence",
+	"list_rule_errors": "Check rule errors", "test_rule": "Replay rule",
+	"list_collectors": "List collectors", "list_targets": "List targets", "get_target_history": "Target history",
+	"list_processes": "List processes", "test_target_match": "Test target match", "get_metrics_history": "Metrics history", "export_metrics": "Export metrics",
+	"get_schema": "Inspect SQL schema", "query_sql": "Run SQL query", "get_storage": "Check storage", "list_archives": "List archives", "extract_archive": "Extract archive",
+	"feishu_check": "Check Feishu", "feishu_list_chats": "List Feishu chats", "feishu_test_chat": "Send Feishu test", "feishu_save_chat": "Save Feishu chat", "test_notifier": "Test notifier",
+	"list_templates": "List card templates", "get_template": "Read card template", "preview_template": "Preview card", "put_template": "Save card template", "delete_template": "Delete card template",
+	"list_service_operations": "List restartable services", "get_service_operation": "Check restart status", "restart_service": "Restart service",
+	"get_job_day": "Inspect job day", "list_job_days": "List job history", "put_job_monitor": "Configure job monitor",
+	"open_page": "Open page", "control_ui": "Control workspace UI", "web_search": "Web search",
 }
 
 var assistantConsequences = map[string]string{
@@ -458,12 +489,60 @@ var assistantConsequences = map[string]string{
 
 func assistantLabel(name string) string { return firstOf(assistantLabels[name], name) }
 
+func assistantLabelForLang(name, lang string) string {
+	if lang == "en" {
+		if v := assistantLabelsEn[name]; v != "" {
+			return v
+		}
+	}
+	return assistantLabel(name)
+}
+
+func assistantToolCategory(name string) string {
+	switch {
+	case name == "control_ui" || name == "open_page" || name == "render_ui_widget":
+		return "ui"
+	case name == "web_search" || name == "search_help":
+		return "search"
+	case strings.Contains(name, "alert") || name == "silence" || name == "delete_silence" || strings.Contains(name, "rule"):
+		return "alert"
+	case name == "query_sql" || name == "get_schema" || name == "get_storage" || strings.Contains(name, "archive"):
+		return "sql"
+	case strings.Contains(name, "feishu") || strings.Contains(name, "template") || name == "test_notifier":
+		return "notify"
+	case strings.Contains(name, "device") || name == "list_collectors" || name == "get_metrics_history" || name == "export_metrics":
+		return "device"
+	case name == "explore" || name == "list_processes" || name == "test_target_match" || strings.Contains(name, "service_operation") || name == "restart_service":
+		return "host"
+	case strings.Contains(name, "dashboard") || name == "get_panel_data":
+		return "view"
+	case strings.Contains(name, "job"):
+		return "job"
+	case strings.HasPrefix(name, "lan_") || strings.Contains(name, "team") || strings.Contains(name, "share") || strings.Contains(name, "department"):
+		return "collab"
+	case strings.Contains(name, "monitor") || strings.Contains(name, "board") || strings.Contains(name, "target"):
+		return "monitor"
+	default:
+		return "tool"
+	}
+}
+
 func assistantSubject(name string, input map[string]any, monitors, boards map[string]string) (string, string) {
 	id := text(input, "id")
 	switch {
 	case name == "open_page":
 		_, page, _ := sitePage(text(input, "page"), monitors, boards)
 		return firstOf(page, text(input, "page")), ""
+	case name == "control_ui":
+		label := text(input, "label")
+		if label != "" {
+			return label, ""
+		}
+		if route := text(input, "route"); route != "" {
+			_, page, _ := sitePage(route, monitors, boards)
+			return firstOf(page, route), ""
+		}
+		return firstOf(text(input, "target"), text(input, "action")), ""
 	case name == "render_ui_widget":
 		return firstOf(text(input, "title"), text(input, "kind")), ""
 	case name == "lgmon_call":

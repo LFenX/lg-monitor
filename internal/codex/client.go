@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -283,7 +284,9 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
-		if p.Turn.Status == "failed" {
+		if p.Turn.Status == "interrupted" || p.Turn.Status == "cancelled" {
+			s.finish(context.Canceled)
+		} else if p.Turn.Status == "failed" {
 			errText := ""
 			if p.Turn.Error != nil {
 				errText = p.Turn.Error.Message
@@ -1192,11 +1195,21 @@ func handleServerRequest(ctx context.Context, conn *rpcConn, id json.RawMessage,
 		_ = conn.respond(id, map[string]any{"decision": decision})
 	case "item/fileChange/requestApproval":
 		var p struct {
-			ItemID    string `json:"itemId"`
-			Reason    string `json:"reason"`
-			GrantRoot string `json:"grantRoot"`
+			ItemID    string   `json:"itemId"`
+			Reason    string   `json:"reason"`
+			GrantRoot string   `json:"grantRoot"`
+			Files     []string `json:"files"`
+			Changes   []struct {
+				Path string `json:"path"`
+			} `json:"changes"`
 		}
 		_ = json.Unmarshal(params, &p)
+		files := append([]string(nil), p.Files...)
+		for _, ch := range p.Changes {
+			if ch.Path != "" {
+				files = append(files, ch.Path)
+			}
+		}
 		decision := "decline"
 		if cb.OnApproval != nil {
 			ans := cb.OnApproval(ctx, ApprovalRequest{
@@ -1205,6 +1218,7 @@ func handleServerRequest(ctx context.Context, conn *rpcConn, id json.RawMessage,
 				Cwd:     p.GrantRoot,
 				Reason:  p.Reason,
 				Summary: "修改本机文件",
+				Files:   files,
 			})
 			if ans.Approved {
 				if ans.Scope == "session" {
@@ -1217,11 +1231,19 @@ func handleServerRequest(ctx context.Context, conn *rpcConn, id json.RawMessage,
 		_ = conn.respond(id, map[string]any{"decision": decision})
 	case "applyPatchApproval":
 		var p struct {
-			CallID    string `json:"callId"`
-			Reason    string `json:"reason"`
-			GrantRoot string `json:"grantRoot"`
+			CallID    string                     `json:"callId"`
+			Reason    string                     `json:"reason"`
+			GrantRoot string                     `json:"grantRoot"`
+			FileChgs  map[string]json.RawMessage `json:"fileChanges"`
 		}
 		_ = json.Unmarshal(params, &p)
+		var files []string
+		for path := range p.FileChgs {
+			if path != "" {
+				files = append(files, path)
+			}
+		}
+		slices.Sort(files)
 		decision := "denied"
 		if cb.OnApproval != nil {
 			ans := cb.OnApproval(ctx, ApprovalRequest{
@@ -1230,6 +1252,7 @@ func handleServerRequest(ctx context.Context, conn *rpcConn, id json.RawMessage,
 				Cwd:     p.GrantRoot,
 				Reason:  p.Reason,
 				Summary: "修改本机文件",
+				Files:   files,
 			})
 			if ans.Approved {
 				if ans.Scope == "session" {
@@ -1390,9 +1413,11 @@ func handleItemLifecycle(
 			ID      string `json:"id"`
 			Status  string `json:"status"`
 			Changes []struct {
-				Path string          `json:"path"`
-				Kind json.RawMessage `json:"kind"`
-				Diff string          `json:"diff"`
+				Path     string          `json:"path"`
+				MovePath string          `json:"movePath"`
+				NewPath  string          `json:"newPath"`
+				Kind     json.RawMessage `json:"kind"`
+				Diff     string          `json:"diff"`
 			} `json:"changes"`
 		}
 		if json.Unmarshal(wrap.Item, &item) != nil || cb.OnFileChange == nil {
@@ -1401,18 +1426,32 @@ func handleItemLifecycle(
 		entries := make([]FileChangeEntry, 0, len(item.Changes))
 		for _, ch := range item.Changes {
 			kindStr := "update"
+			movePath := ch.MovePath
+			if movePath == "" {
+				movePath = ch.NewPath
+			}
 			var plain string
 			if json.Unmarshal(ch.Kind, &plain) == nil && plain != "" {
 				kindStr = plain
 			} else {
 				var obj struct {
-					Type string `json:"type"`
+					Type     string `json:"type"`
+					MovePath string `json:"movePath"`
+					NewPath  string `json:"newPath"`
 				}
-				if json.Unmarshal(ch.Kind, &obj) == nil && obj.Type != "" {
-					kindStr = obj.Type
+				if json.Unmarshal(ch.Kind, &obj) == nil {
+					if obj.Type != "" {
+						kindStr = obj.Type
+					}
+					if movePath == "" {
+						movePath = obj.MovePath
+					}
+					if movePath == "" {
+						movePath = obj.NewPath
+					}
 				}
 			}
-			entries = append(entries, FileChangeEntry{Path: ch.Path, Kind: kindStr, Diff: ch.Diff})
+			entries = append(entries, FileChangeEntry{Path: ch.Path, Kind: kindStr, MovePath: movePath, Diff: ch.Diff})
 		}
 		_ = cb.OnFileChange(FileChangeEvent{
 			ID:      item.ID,

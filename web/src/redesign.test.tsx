@@ -352,12 +352,12 @@ it('streams Coding Agent trace, shell output, widgets, and safe markdown tables'
   expect(within(mdTable).getByText('已停止')).toBeVisible()
   expect(mdTable.querySelector('b')).toBeNull()
 
-  // Expand the folded Codex-style duration-only process trace (no noisy step/failure counts).
+  // Expand the folded Codex-style hairline divider trace.
   const foldBtn = await screen.findByRole('button', { name: /用时|查看执行过程/ })
-  expect(foldBtn.textContent).not.toMatch(/查了|运行.*命令|步没成功/)
   fireEvent.click(foldBtn)
   expect(screen.getByText(/Get-Process/)).toBeVisible()
-  expect(screen.getByText(/config\/targets\.yaml/)).toBeVisible()
+  expect(screen.getByTitle('config/targets.yaml')).toBeVisible()
+  expect(screen.getByText(/targets\.yaml/)).toBeVisible()
   expect(screen.getByText(/搜索这台电脑/).closest('[data-state]')).toHaveAttribute('data-state', 'done')
 
   // Token telemetry & safe links
@@ -961,7 +961,7 @@ it('renders inline code in rail commentary, Codex code blocks with copy, accurat
   fireEvent.keyDown(field, { key: 'Enter' })
 
   // Code block renders language header + Copy button.
-  expect(await screen.findByText('powershell')).toBeVisible()
+  expect(await screen.findByText(/powershell/i)).toBeVisible()
   expect(screen.getByRole('button', { name: '复制代码' })).toBeVisible()
 
   // Offline service row shows "离线", NOT green "100.0%".
@@ -1111,14 +1111,13 @@ it('renders syntax-colored terminal output, device-partitioned sidebar history, 
 
   // Pick the local chat that contains a completed command turn (ms = 160_000 -> "用时 2 分 40 秒")
   fireEvent.click(screen.getByRole('button', { name: '查看本机 8080 端口占用' }))
-  const foldBtn = await screen.findByRole('button', { name: '用时 2 分 40 秒' })
+  const foldBtn = await screen.findByRole('button', { name: /用时 2 分 40 秒/ })
   expect(foldBtn.closest('.ai-codex-fold')).not.toHaveAttribute('data-warn')
   fireEvent.click(foldBtn)
 
-  // Completed command stays collapsed until clicked; clicking opens the syntax-colored terminal output.
+  // Failed command (exitCode: 1) auto-opens its syntax-colored terminal output immediately (Codex standard).
   const cmdRow = await screen.findByRole('button', { name: /git status --short --branch/ })
-  expect(cmdRow).toHaveAttribute('aria-expanded', 'false')
-  fireEvent.click(cmdRow)
+  expect(cmdRow).toHaveAttribute('aria-expanded', 'true')
   expect(ws.container.querySelector('.ai-term-bar')).toBeTruthy()
   expect(ws.container.querySelector('.ai-tl.is-branch')?.textContent).toContain('## main...origin/main')
   expect(ws.container.querySelector('.ai-tl.is-mod')?.textContent).toContain('?? docs/plan.md')
@@ -1218,11 +1217,11 @@ it('groups multi-phase live tool traces by narrative steps, coalesces repeated t
   // Phase 1 auto-collapsed into 1-line summary (3 real tools after stripping redundant lgmon_call wrapper!)
   const clusterBtns = view.container.querySelectorAll('.ai-step-cluster-btn')
   expect(clusterBtns.length).toBeGreaterThanOrEqual(2)
-  expect(clusterBtns[0].textContent).toContain('已探索 3 项')
+  expect(clusterBtns[0].textContent).toContain('巡检 3 项数据')
   expect(clusterBtns[0]).toHaveAttribute('aria-expanded', 'false')
 
-  // Phase 2 settled burst auto-collapsed ("已探索 5 项"); expanding coalesces the 5 identical calls into ×5!
-  expect(clusterBtns[1].textContent).toContain('已探索 5 项')
+  // Phase 2 settled burst auto-collapsed ("巡检 5 项数据"); expanding coalesces the 5 identical calls into ×5!
+  expect(clusterBtns[1].textContent).toContain('巡检 5 项数据')
   fireEvent.click(clusterBtns[1])
   expect(screen.getByText('×5')).toBeVisible()
 
@@ -1259,7 +1258,7 @@ it('renders a 1-line live thinking bar that tracks real reasoning and grounded a
   // Initial state: grounded context reading (never random off-topic text)
   const startState = deriveLiveThinkingState(baseTurn, undefined, undefined, undefined, undefined, false, '等待确认')
   expect(startState.kind).toBe('status')
-  expect(startState.text).toBe('正在读取当前页面与监控上下文…')
+  expect(startState.text).toBe('正在连接本机 Codex 并加载实时上下文…')
 
   // Active reasoning item: 1-line live thinking mode with expandable full thought
   const activeReason = { kind: 'reasoning' as const, id: 'r1', text: multiThought, state: 'running' as const }
@@ -1415,11 +1414,11 @@ it('supports right-dock mode, live page awareness updates, 1-line expandable liv
   fireEvent.change(field, { target: { value: '帮我优化当前页面的服务说明' } })
   fireEvent.keyDown(field, { key: 'Enter' })
 
-  // Request includes rich page context; aura immediately enters inspecting phase; grounded initial status renders
+  // Request includes rich page context; aura stays silent until a page-relevant tool actually executes.
   await waitFor(() => expect(bodies.length).toBe(1))
   expect((bodies[0].page as Record<string, string>)?.path).toBe('#/boards/home')
-  expect(view.container.querySelector('.lm-ai-aura-host[data-phase="inspecting"]')).toBeTruthy()
-  expect(await screen.findByText('正在读取当前页面与监控上下文…')).toBeVisible()
+  expect(view.container.querySelector('.lm-ai-aura-host')).toBeNull()
+  expect(await screen.findByText('正在连接本机 Codex 并加载实时上下文…')).toBeVisible()
 
   // Live reasoning streams into the single-line thinking strip and expands cleanly on click
   streamCtrl!.enqueue(
@@ -1441,10 +1440,10 @@ it('supports right-dock mode, live page awareness updates, 1-line expandable liv
   streamCtrl!.enqueue(
     sseChunk('change', { id: 'c-1', label: '更新服务说明', subject: 'Worker 容器', href: '#/monitors/m2' }),
   )
-  // Streaming response shows grounded "正在输出回复…" and NEVER renders a duplicate orphan .ai-caret dot below text
+  // Streaming response renders inline streaming caret without redundant top writing bar or orphan .ai-caret dot
   streamCtrl!.enqueue(sseChunk('text', { delta: '已帮你优化完成。' }))
   expect(await screen.findByText('已帮你优化完成。')).toBeVisible()
-  expect(await screen.findByText('正在输出回复…')).toBeVisible()
+  expect(view.container.querySelector('.ai-stream-caret')).toBeTruthy()
   expect(view.container.querySelector('.ai-caret')).toBeNull()
 
   streamCtrl!.enqueue(sseChunk('done', { ok: true }))
@@ -1514,14 +1513,15 @@ it('renders U46 studio UI: Raycast slash palette, localized effort trigger, cont
   expect(effortTrigger.textContent).toContain('极高')
   expect(effortTrigger.getAttribute('data-tier')).toBe('max')
 
-  // Typing "/" opens Raycast-style slash palette with header legend and all 6 commands including /add
+  // Typing "/" opens Raycast-style slash palette with header legend and all 9 commands including /add, /optimize, /diag, /sql
   fireEvent.change(field, { target: { value: '/' } })
   const slashPop = dock.container.querySelector('.ai-slash-pop')
   expect(slashPop).toBeTruthy()
   expect(slashPop?.querySelector('.ai-slash-head')?.textContent).toContain('快捷命令')
-  expect(slashPop?.querySelectorAll('.ai-slash-menu button')).toHaveLength(6)
+  expect(slashPop?.querySelectorAll('.ai-slash-menu button')).toHaveLength(9)
   expect(slashPop?.textContent).toContain('/add')
-  expect(slashPop?.querySelectorAll('.ai-slash-ic')).toHaveLength(6)
+  expect(slashPop?.textContent).toContain('/optimize')
+  expect(slashPop?.querySelectorAll('.ai-slash-ic')).toHaveLength(9)
 
   // Send a prompt to inspect Plan progress bar & high-utilization Context Window micro-meter
   fireEvent.change(field, { target: { value: '检查本机服务' } })

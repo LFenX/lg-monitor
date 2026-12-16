@@ -246,6 +246,8 @@ func (b *APIBackend) runRemoteAssistant(
 				_ = emit("widget", attachWidgetDeviceID(ev.Data, targetDeviceID))
 			case "navigate":
 				_ = emit("navigate", rewriteRemoteNavigate(ev.Data, targetDeviceID))
+			case "ui_action":
+				_ = emit("ui_action", rewriteRemoteUIAction(ev.Data, targetDeviceID))
 			case "change":
 				_ = emit("change", rewriteRemoteChange(ev.Data, targetDeviceID))
 			case "meta":
@@ -729,6 +731,23 @@ func rewriteRemoteChange(raw json.RawMessage, deviceID string) json.RawMessage {
 		return raw
 	}
 	if href, ok := obj["href"].(string); ok {
+		obj["href"] = rewriteRemoteHash(href, deviceID)
+	}
+	if updated, err := json.Marshal(obj); err == nil {
+		return updated
+	}
+	return raw
+}
+
+func rewriteRemoteUIAction(raw json.RawMessage, deviceID string) json.RawMessage {
+	var obj map[string]any
+	if json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return raw
+	}
+	if route, ok := obj["route"].(string); ok && route != "" {
+		obj["route"] = rewriteRemoteHash(route, deviceID)
+	}
+	if href, ok := obj["href"].(string); ok && href != "" {
 		obj["href"] = rewriteRemoteHash(href, deviceID)
 	}
 	if updated, err := json.Marshal(obj); err == nil {

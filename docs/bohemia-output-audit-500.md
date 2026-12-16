@@ -1,0 +1,555 @@
+# 波西米亚（Bohemia）输出与左侧操控体验 500 项深度审计与优化清单（U57）
+
+> 基准标准：对标 OpenAI Codex 最新版输出 UI（轻量细线时间轴、分组折叠探索步骤、结构化命令终端、双栏行号/词级 Diff、清晰推理与执行计划、高质量 Markdown 排版与代码高亮、风险分级审批与可观测遥测），深度适配 `lg-monitor` 全部内置监控工具，并重构左侧 `PageAura` 场景光环与类 ChatGPT Computer-Use 自主接管控制体验。
+> 
+> 状态约定：`[ ]` 待优化；`[x]` 已在代码中落地方案并通过测试验证。
+
+---
+
+## 模块一：Codex 风格对话回合架构、视觉层级与流式节奏（B-001 ~ B-050）
+
+- [x] **B-001** 回合完成后的执行过程折叠条仅是孤立圆角胶囊，缺少 Codex 最新版贯穿式细线分隔样式（`── 用时 Xs · N 步 ──`）
+- [x] **B-002** 流式输出最终回复时，顶部 `ai-live-think` 仍在正上方显示“正在输出回复…”，导致阅读视线上下跳动而非顺着正文末尾推进
+- [x] **B-003** 正文流式输出缺少 Codex 风格的尾部柔和流式光标指示器（仅在 `live && turn.answer` 且无工具运行中时显示）
+- [x] **B-004** 用户长提问（如粘贴几十行日志或配置）在气泡内无限拉高占用整屏，缺少超长自动折叠与“展开全部”切换
+- [x] **B-005** 用户消息气泡悬停时缺少快捷操作（复制提问、编辑并重发）
+- [x] **B-006** 用户点击停止（`aiStopped`）后，错误卡片把“重试”按钮隐藏了，导致中断后无法一键重试
+- [x] **B-007** 中断且已有部分输出文本的回合未展示“已中断”柔和状态标记，易被误认为完整回答
+- [x] **B-008** 仅含工具调用或交互卡片、无额外文字总结的回合在收尾时缺少干净的完成态排版衔接
+- [x] **B-009** `TurnSection` 中变更回执 `Changes` 与 `receipt` 卡片仅按 `id` 去重，未按 `tool + href` 去重，偶发重复展示
+- [x] **B-010** 回复底部操作栏仅提供“复制原文”和“重新生成”，缺少 Codex 风格的“复制纯文本”选项
+- [x] **B-011** 回复底部缺少“复制完整回合（含提问、步骤摘要与回复）”导出能力，不方便排查归档
+- [x] **B-012** 底部操作栏在长回答末尾无视觉分隔与稳定高度，悬停态在移动端不可见，需统一为低噪清晰工具条
+- [x] **B-013** `UsageTelemetry` 仅展示扁平单行文本，缺少点击/悬停展开的 Token 构成详情（输入/缓存命中/输出/推理/上下文占比）
+- [x] **B-014** 上下文缓存命中率（`cachedInputTokens / inputTokens`）已由后端上报但界面完全未展示
+- [x] **B-015** 推理消耗 Token（`reasoningTokens`）已由后端上报但界面完全未展示
+- [x] **B-016** 展开后的历史回合顶部折叠条未显示步骤结构概览（如 `2 命令 · 4 工具 · 1 变更`），用户不知道里面有什么
+- [x] **B-017** 展开完整执行轨迹时缺少一键“展开全部步骤 / 全部收起”快捷开关
+- [x] **B-018** 同一回合中多个时间节点缺少精准耗时汇总与开始时间悬停提示（`HH:mm:ss`）
+- [x] **B-019** 时间分隔线 `clock(turn.at)` 硬编码 `'zh-CN'`，英文模式下仍使用中文格式
+- [x] **B-020** `TurnSection` 缺少针对远端设备执行回合的醒目来源标签（展示该回合实际在哪台主机执行）
+- [x] **B-021** 多回合对话滚动回看时，“回到最新”浮钮缺少新内容到达脉冲与当前回合数提示
+- [x] **B-022** 空回复且发生错误时，`ai-skel` 骨架屏与错误条切换缺少平滑过渡
+- [x] **B-023** 中间态旁白（`commentary`）与最终回复（`answer`）在视觉权重上区分不够清晰，需对标 Codex 弱化过程旁白字色与间距
+- [x] **B-024** 旁白 `ai-phase-note` 当前仅支持反引号行内代码，不支持粗体、列表、链接等 Markdown 语法
+- [x] **B-025** 连续两条内容重复或首尾空行过多的旁白未做规整压缩，导致纵向留白松散
+- [x] **B-026** 正在执行的回合末尾状态胶囊在同时有运行中工具与计划步骤时未展示所属阶段序号
+- [x] **B-027** 顶部折叠条在存在失败或拒绝步骤时未以柔和警告点提示，用户容易忽略中间报错
+- [x] **B-028** 折叠条在包含文件修改时未在摘要里直接显示 `+N -M` 变更统计徽标（Codex 核心特性）
+- [x] **B-029** 折叠条在包含 `lgmon` 配置变更时未显示改动计数徽标（如 `已改 2 项`）
+- [x] **B-030** 回合内仅有 1 条极简推理且无工具时仍套多层嵌套容器，应扁平为单行 Codex 风格 `Thought for Xs`
+- [x] **B-031** 多回合切换或历史对话恢复后，旧回合的执行轨迹状态未重置展开状态导致跨对话串态（缺少按 `turn.at` key 隔离）
+- [x] **B-032** `TurnSection` key 使用 `turn.at || index`，同一毫秒内连续构建测试/恢复回合可能冲突
+- [x] **B-033** 流式输出过程中若出现 `navigate` 事件跳转页面，对话时间轴里未保留可读的页面导航记录或衔接提示
+- [x] **B-034** 排队消息列表 `ai-queue` 仅支持删除，不支持点击“立即插话发送”
+- [x] **B-035** 会话内无消息过滤/搜索入口，长排查对话难以快速定位某次命令或报错
+- [x] **B-036** `AgentTimeline` 的 `renderPhaseStream` 每次父渲染都重新定义闭包并重建子列表，需抽取为独立记忆化组件
+- [x] **B-037** 回合级错误信息展示单一纯文本，缺少错误类型分类图标与“查看详情/复制报错”动作
+- [x] **B-038** 回合级沙箱模式（`read-only` / `workspace-write` / `danger-full-access`）与推理强度（`effort`）未在回合元信息悬停详情中完整呈现
+- [x] **B-039** 模型名称在底部遥测栏过长（如带日期后缀的 snapshot ID）时挤压时间戳与上下文条，需智能缩短显示并保留完整 `title`
+- [x] **B-040** 重新生成（Regenerate）某条历史回合时无视觉提示且无法取消前一次的误触，应支持任意回合的“编辑重发”与末回合“重试”
+- [x] **B-041** `Changes` 变更卡片列表缺少按类型区分的语义图标（服务/面板/文档/告警/图表页）
+- [x] **B-042** 最终回答与上方交互卡片（Widgets）之间缺少合理的视觉节奏与分组标题，多张卡片堆叠时显杂乱
+- [x] **B-043** 正在生成回复时的等待骨架屏（`ai-skel`）样式过于单调，需升级为贴合 Codex 极简流光的低噪等待态
+- [x] **B-044** `UsageTelemetry` 上下文占比超过 82% 时仅条变红，缺少建议“开启新对话以防上下文截断”的轻提示
+- [x] **B-045** 流式输出首个 token 到达前，时间轴状态提示未区分“连接本机 Codex”“唤醒缓存进程”与“连接远端设备”
+- [x] **B-046** 回合列表顶部缺少对话级导出（导出整段排查记录为 Markdown）的轻量入口
+- [x] **B-047** 对话流底部安全留白在存在“回到最新”按钮与排队列表时可能遮挡最后一行操作按钮
+- [x] **B-048** 窄分栏（340px~400px）下回合气泡左右内边距偏宽，导致正文可用宽度被过度压缩
+- [x] **B-049** 独立页面模式 `#/assistant` 中正文最大宽度未按 Codex 桌面端黄金阅读宽度（780px）居中对齐排版
+- [x] **B-050** 高频 SSE delta 合并发射时，结构性事件（如 `tool`/`plan`/`confirm`）若紧跟 delta 可能被旧的节流计时器延迟覆盖，需确保结构事件立即清空并同步落盘
+
+---
+
+## 模块二：推理过程（Reasoning）、旁白与执行计划（Plan）（B-051 ~ B-100）
+
+- [x] **B-051** `parseReasoningSummary` 遇到位于第一个 `**粗体标题**` 之前的引导段落时直接丢弃了前言内容
+- [x] **B-052** `parseReasoningSummary` 无法识别 Markdown 标题语法（`##` / `###`）作为推理分节标题
+- [x] **B-053** `parseReasoningSummary` 无法识别编号步骤（`1. ...`、`2. ...`）作为结构化思考节点
+- [x] **B-054** 推理详情展开后仅用 `InlineCodeText` 渲染，粗体 `**...**`、斜体、无序列表和链接会原样裸露成星号符号
+- [x] **B-055** 推理项缺少各自独立的思考耗时记录（`startedAt` / `durationMs`），无法展示 `Thought for 3.2s`
+- [x] **B-056** 推理折叠行标题截取 `clipText(..., 64)` 在英文单词或代码片段中间硬切，需改为词边界友好截断
+- [x] **B-057** 加密/空摘要推理块在流式结束且无后续工具时显示僵硬的“已完成推理”，缺少更自然的语义与耗时
+- [x] **B-058** 连续多段空摘要推理块在过滤后若中间穿插了完成态节点，仍会产生冗余占位
+- [x] **B-059** 实时思考条（`ai-live-think`）展开实时思考抽屉后缺少一键复制思考内容的按钮
+- [x] **B-060** 实时思考抽屉（`ai-live-think-drawer`）在用户手动上滑阅读思考细节时，新 delta 强制把 `scrollTop` 拉回底部打断阅读
+- [x] **B-061** `extractLiveThought` 拼接 `标题 · 尾行` 时若尾行仅为标点或代码块围栏（`` ``` ``），会显示脏文本
+- [x] **B-062** 实时思考条中 `tag`（“思考”）与旋转图标在等待审批或写入回复态下切换不流畅
+- [x] **B-063** 推理行展开后超过 `240px` 高度被硬裁剪且无“全展开”切换，深度推理内容难以完整通读
+- [x] **B-064** 推理详情内若出现多行代码片段未用等宽浅底块区分
+- [x] **B-065** 推理文本里残留的转义换行符 `\n` 或多余连续空行未归一化清理
+- [x] **B-066** `ReasoningRow` 在推理进行中（`running`）被渲染于非末尾位置时未保持柔和脉冲状态
+- [x] **B-067** `PlanRow` 在 `assistant-store.ts` 中写死单一 ID `'active-plan'`，未保留计划版本号与更新时间
+- [x] **B-068** `PlanRow` 折叠态当存在 `activeStep` 时会完全隐藏 `item.explanation`，丢失整体计划目标说明
+- [x] **B-069** `PlanRow` 已完成步骤使用 `text-decoration: line-through`，在中文界面下可读性差且显凌乱，应改为对标 Codex 的静谧绿勾 + 柔化灰字
+- [x] **B-070** `PlanRow` 缺少步骤序号与进度百分比徽标（如 `3/5 · 60%`）
+- [x] **B-071** `PlanRow` 步骤列表不支持 `failed`、`skipped`、`blocked` 状态图标与语义色
+- [x] **B-072** `PlanRow` 步骤间缺少纵向连接细线（Timeline Spine），视觉上像普通无序列表而非 Codex 任务进度轨
+- [x] **B-073** `PlanRow` 进行中步骤缺少呼吸动画高亮行背景与“进行中”微标签
+- [x] **B-074** `PlanRow` 缺少一键复制执行计划（Markdown Checklist `- [x] / - [ ]`）按钮
+- [x] **B-075** 多步骤任务执行期间，若计划步骤数 >= 2 且尚未全部完成，计划卡片应保持置顶/常显可读，而非被埋在折叠群组底部
+- [x] **B-076** 计划步骤文本包含行内代码（如 `` `add_monitor` ``）时未渲染为代码胶囊
+- [x] **B-077** 回合完成后若计划仍有未完成步骤（如被用户中断或中途失败），折叠头仍显示普通列表图标而非未完成状态提示
+- [x] **B-078** `PlanRow` 在 `explanation` 很长时直接挤爆单行头部，应放在展开区顶部作为计划说明副标题
+- [x] **B-079** 实时思考条读取 `activePlan` 时仅检查 `inProgress` / `in_progress`，未兼容 `running` / `active` 状态字样
+- [x] **B-080** 实时思考条在无 `inProgress` 但已有已完成步骤时，未展示“已完成 X/Y 步，准备下一步…”
+- [x] **B-081** `Commentary` 旁白在流式写入时缺少渐进状态，若最终为空白字符串仍残留空 DOM 节点
+- [x] **B-082** 旁白中提到的站内链接 `[服务名](#/monitors/xxx)` 在 `InlineCodeText` 下原样显示方括号和 URL，无法点击跳转
+- [x] **B-083** 旁白在深色主题下字色与最终正文几乎一致，缺乏“过程解说 vs 正式结论”的层次对比
+- [x] **B-084** 折叠集群 `summarizeStepCluster` 在纯推理集群时仅显示最后一条标题，未标注总共思考了几段
+- [x] **B-085** `ReasoningRow` 无障碍属性缺少 `aria-controls` 与展开区 `id` 关联
+- [x] **B-086** `PlanRow` 进度条缺少 `role="progressbar"`、`aria-valuenow`、`aria-valuemax`
+- [x] **B-087** `LiveTimer` 超过 60 秒仍显示 `74.2s`，未按 Codex 标准切换为 `1m 14s`
+- [x] **B-088** `LiveTimer` 每 200ms 触发一次状态更新但仅显示 0.1s 精度且在多个地方重复挂载定时器，需优化为轻量化格式化
+- [x] **B-089** `deriveLiveThinkingState` 在同时有多个并行运行的工具时只显示最后一个，未显示“正在并行执行 N 项操作”
+- [x] **B-090** `deriveLiveThinkingState` 当最新项为 `file_change` 且处于 `running` 状态时未优先识别为“正在修改文件…”
+- [x] **B-091** `deriveLiveThinkingState` 当最新工具为 `open_page` 或 `control_ui` 时，仍显示泛化文案而非精准的界面操控提示
+- [x] **B-092** `deriveLiveThinkingState` 当工具执行失败后模型正在自我修正时，未提示“正在分析失败原因并调整方案…”
+- [x] **B-093** `parseReasoningSummary` 遇到嵌套星号或 `**A** 和 **B**` 同行双加粗时，误把行内加粗切分成独立章节标题
+- [x] **B-094** `parseReasoningSummary` 应仅把行首/段首的 `**标题**` 识别为分节标题，保留句内加粗在正文内正常渲染
+- [x] **B-095** 推理块展开后在移动端缺少更紧凑的内边距与可读行高
+- [x] **B-096** 思考抽屉与推理详情缺少对 `prefers-reduced-motion` 的平滑兼容（禁用 shimmer 闪动保留清晰色值）
+- [x] **B-097** `Commentary` 内容包含多段列表时 `white-space: pre-wrap` 导致列表缩进异常，改用轻量富文本渲染器统一排版
+- [x] **B-098** `assistant-store.ts` 收到 `reasoning` 事件且 `full` 与 `delta` 同为空但 `state === 'done'` 时，保持已有累积文本不被覆盖，需补单测固化
+- [x] **B-099** `assistant-store.ts` 持久化历史时未限制超大单条推理文本（如 50KB 推理），存在挤爆 `sessionStorage` 风险
+- [x] **B-100** 完成回合后 `formatWorkedDuration` 在英文/中文下的时长格式（`<1s` / `12s` / `1m 05s`）需与 `LiveTimer` 保持完全一致
+
+---
+
+## 模块三：终端命令执行与 Shell 输出块（Codex 标准）（B-101 ~ B-150）
+
+- [x] **B-101** 终端输出未解析 ANSI 颜色转义序列（`\x1b[32m`、`\x1b[1;31m` 等），直接把控制符乱码打印到界面
+- [x] **B-102** 终端输出未剥离 OSC / CSI 光标控制序列（如窗口标题 `\x1b]0;...\x07`、清屏 `\x1b[2J`、隐藏光标 `\x1b[?25l`）
+- [x] **B-103** 终端输出未处理 `\r` 回车覆写语义（如进度条 `[==  ] 40%\r[====] 80%`），导致刷屏几十行脏进度
+- [x] **B-104** `summarizeCommand` 未剥离 `cmd /c`、`cmd.exe /c`、`bash -lc`、`sh -c`、`pwsh -NoProfile -NonInteractive -Command` 等外壳包装噪声
+- [x] **B-105** `summarizeCommand` 未剥离最外层成对引号与前导 `Set-Location` / `cd ... ;` 目录切换语句，导致一行摘要被无关前缀占满
+- [x] **B-106** 命令执行行缺少 Codex 风格的语义动作分类识别（`Git`、`Test`、`Build`、`Network`、`Process`、`Service`、`Read`、`Search`、`List`、`Shell`）
+- [x] **B-107** 连续多条只读/探索类命令（`read` / `search` / `list` / `inspect`）不会像 Codex 那样自动聚合成“探索了 N 个文件 / M 次检索”折叠组
+- [x] **B-108** 终端面板头部未显示输出行数统计（如 `48 行` / `48 lines`）
+- [x] **B-109** 终端面板头部缺少“换行 / 横向滚动（Wrap）”切换按钮，宽表格输出（如 `netstat`、`tasklist`、`docker ps`）强制折行后错位难读
+- [x] **B-110** 终端面板头部缺少“行号显示”切换按钮，排障引用行号困难
+- [x] **B-111** 终端面板头部缺少“展开全高 / 收回紧凑高”切换按钮，长日志被锁死在 `220px` 矮框里难以查看
+- [x] **B-112** 终端输出超过 120 行时缺少智能预览折叠与“查看全部 N 行”开关，长输出一次渲染大量 DOM
+- [x] **B-113** 终端输出内部缺少轻量关键字过滤/高亮搜索框（输出超过 20 行时可按需筛选 ERROR/端口/PID）
+- [x] **B-114** 命令 `declined`（用户拒绝执行）状态在 `CommandRow` 图标与样式上和 `failed` 混用，缺少明确的“已拒绝 / Declined”微徽标
+- [x] **B-115** 命令 `exitCode !== 0` 时仅显示冷冰冰的 `exit 1`，缺少常见退出码的人话提示（如 `127 命令不存在`、`5 权限不足`、`130 已中断`、`124 超时`）
+- [x] **B-116** 终端输出中的 HTTP/HTTPS URL 仅着蓝字无法点击，应提供安全外链或快速复制
+- [x] **B-117** 命令处于 `running` 流式输出状态时，用户手动向上滚动查看顶部日志会被 `useEffect` 强行拉回底部
+- [x] **B-118** 终端面板头部仅能复制输出，缺少一键“复制命令 + 输出（Markdown 排障块）”按钮
+- [x] **B-119** 单行命令若长度较长被折叠截断，点开终端后因为 `!cmdSummary.isMultiline`（140 字符阈值偏高）看不到完整命令
+- [x] **B-120** 多行命令区 `ai-rail-cmd-full` 缺少语法着色与独立的“复制命令”按钮
+- [x] **B-121** `classifyTerminalLine` 对 `PASS` / `OK` 误匹配普通英文词或忽略 Go/Vitest 测试行（`--- PASS:`、`--- FAIL:`、`✓`、`✗`）
+- [x] **B-122** 终端输出对 JSON 响应（如 `curl` / `lgmon ... --json`）未自动识别键值着色
+- [x] **B-123** 终端输出对 PowerShell 表格头（`Name  Id  CPU  WS` 与 `----  --`）未作表头高亮区分
+- [x] **B-124** 终端输出被后端截断末尾带 `…（输出过长已截断）` 时，界面未以醒目提示条说明已截断
+- [x] **B-125** 命令执行失败（`failed` 或 `exitCode !== 0`）完成后被自动折叠收起，用户必须手动点开才能看到报错！应遵循 Codex 标准：失败命令默认保持展开或展示末行错误摘要
+- [x] **B-126** 命令折叠行在失败且未展开时，行内可预览最后一条非空报错行（便于一眼看出失败原因）
+- [x] **B-127** `CommandRow` 头部工作目录 `cwd` 路径过长（如 `C:\Users\...\very\deep\dir`）时头部左截断不友好，应优先保留尾部目录名并悬停显示完整路径
+- [x] **B-128** `CommandRow` 缺少命令执行耗时柱状或语义分级（>5s 标注慢耗时提示）
+- [x] **B-129** 终端卡片在浅色主题下使用纯黑高对比块过于突兀，需微调柔和暖炭黑边框与投影以融入 lgmon 暖纸视觉体系
+- [x] **B-130** 终端卡片 `ai-term-dots` 红黄绿三点偏向传统 macOS 模拟窗口，对标 Codex 最新版应改用更现代克制的终端图标 + 语义动作徽标 + 路径面包屑
+- [x] **B-131** 终端空输出文案 `（无标准输出）` 在退出码为 0 时应明确写“命令执行成功（无输出）”，非 0 时写“命令失败（无标准输出）”
+- [x] **B-132** `CommandRow` 拷贝按钮点击后定时器未在组件卸载时清理，存在 React 状态更新内存泄漏隐患
+- [x] **B-133** ANSI 256 色与 RGB TrueColor 转义序列（`\x1b[38;5;Nm` / `\x1b[38;2;r;g;bm`）需正确解析或安全降级为可读语义色
+- [x] **B-134** ANSI 粗体（1）、暗淡（2）、斜体（3）、下划线（4）样式需保留在渲染的 `<span>` 上
+- [x] **B-135** 含敏感字段（如 `Authorization: Bearer ...`、`password=...`、`token=...`）的命令预览在展示时应做脱敏掩码保护，避免屏幕旁观泄露
+- [x] **B-136** `PrettifyCommand` 后端与前端 `summarizeCommand` 逻辑重复但规则不一致，需在前端做兜底规范化保持统一
+- [x] **B-137** 命令运行中状态标签 `执行中` 缺少实时输出字节/行数递增反馈
+- [x] **B-138** 窄屏/移动端下 `ai-term-bar` 按钮与路径互相挤压，需合理省略次要文字保留清晰图标按钮
+- [x] **B-139** `ColoredTerminalOutput` 超过 `MAX_COLORED_LINES` 后剩余部分直接未清理 ANSI 就裸输出，需统一先过 ANSI 清洗
+- [x] **B-140** 终端内选中文本复制时若开启行号，行号不应被选中复制（`user-select: none`）
+- [x] **B-141** Windows 路径与 POSIX 路径高亮正则漏掉了带空格引号路径与 UNC 路径
+- [x] **B-142** IP 地址 + 端口（如 `127.0.0.1:8080`、`0.0.0.0:5432`、`[::]:443`）在运维命令输出中高频出现，需高亮为端口/地址语义色
+- [x] **B-143** PID 数字（`PID 1234` / `pid=1234`）与监听状态（`LISTENING` / `ESTABLISHED` / `TIME_WAIT`）需高亮区分
+- [x] **B-144** 命令集群标题里当全部为探索命令时显示“运行 N 条命令”不够精确，应显示“已读取/检索 N 项”
+- [x] **B-145** 命令行内若为 `lgmon` CLI 调用，缺少专属 `lgmon` 标签徽章提示
+- [x] **B-146** `CommandItem` 持久化到 `localStorage` 时 `slice(-4000)` 可能切断 UTF-16 代理对或半个 ANSI 转义序列，需按行安全截断并保留截断头部说明
+- [x] **B-147** 多条并行运行的命令同时流式输出时，仅展开最新一条或保持各自独立可控，避免同时展开 4 个终端把对话撑爆
+- [x] **B-148** 终端输出面板缺少键盘可达性（`tabIndex={0}` 允许键盘方向键滚动）
+- [x] **B-149** 终端复制按钮在剪贴板 API 不可用时无降级提示
+- [x] **B-150** 终端输出末尾多余的尾部空白换行在 `<pre>` 底部留出空白行，需规范化修剪
+
+---
+
+## 模块四：文件变更、统一 Diff 视图与评审队列（Codex 标准）（B-151 ~ B-200）
+
+- [x] **B-151** `FileChangeRow` 修改多个文件时缺少汇总头（如 `修改了 3 个文件  +42  -18`），多个文件散落无整体视图
+- [x] **B-152** 多文件变更缺少一键“展开全部 Diff / 全部收起”按钮
+- [x] **B-153** Diff 视图完全没有行号列，无法对照旧行号与新行号审阅改动（Codex 核心标准）
+- [x] **B-154** Diff 视图缺少从 `@@ -oldStart,oldCount +newStart,newCount @@` 解析出的双栏真实行号计算器
+- [x] **B-155** Diff 视图缺少相邻删/增行的**词级 / 字符级行内差异高亮**（精准标出同一行中改了哪几个字）
+- [x] **B-156** 文件路径未拆分“目录前缀（弱灰）”与“文件名（高对比粗体）”，长路径下关键文件名经常被省略号截掉
+- [x] **B-157** 文件行缺少复制文件路径按钮与复制该文件 Unified Diff 按钮
+- [x] **B-158** 文件变更缺少 GitHub/Codex 风格的 5 格比例 Diff 统计条（绿/红/灰微方块）
+- [x] **B-159** `kind` 仅映射 `add`/`delete`/`MOD`，未兼容 Codex / Git 的 `create`、`modify`、`update`、`rename`、`move`、`copy` 语义标签
+- [x] **B-160** 文件重命名（`rename` / `diff --git a/... b/...`）未清晰呈现 `旧名 → 新名`
+- [x] **B-161** Hunk 头（`@@ -10,6 +10,8 @@ func handle()`）未拆分行号范围芯片与函数上下文提示
+- [x] **B-162** Diff 中的 `--- a/...`、`+++ b/...`、`diff --git` 元信息行混在代码里制造视觉噪声，应柔和弱化或收纳为头部元信息
+- [x] **B-163** 超大单文件 Diff（>160 行）一次全量渲染无分页/折叠，需默认展示前 120 行并提供“展开剩余 N 行”
+- [x] **B-164** Diff 视图缺少“换行 / 横向滚动”切换按钮，长代码行在窄分栏里不便阅读
+- [x] **B-165** 新增行 `+` 与删除行 `-` 的前缀符号混入正文复制，应用独立不可选中列（`user-select: none`）展示 `+` / `-` 标记
+- [x] **B-166** Diff 展开区缺少文件扩展名语言标识徽章（如 `Go`、`TSX`、`YAML`、`JSON`、`CSS`）
+- [x] **B-167** Diff 代码行缺乏基础语法着色或高对比语义色，在浅色/深色模式下辨识度不足
+- [x] **B-168** 浅色模式下 Diff 增删背景色与正文对比度偏低，深色模式下红绿过刺眼，需精调双主题 WCAG AA 配色
+- [x] **B-169** `FileChangeItem` 处于 `running`（正在应用补丁）状态时无加载动画与“正在写入…”标识
+- [x] **B-170** `FileChangeItem` 处于 `failed` 状态时无红色错误徽章与边框强调
+- [x] **B-171** `FileChangeItem` 处于 `declined` 状态时无“已拒绝修改”标签
+- [x] **B-172** 无 `diff` 正文的文件变更项（例如二进制文件或新建空文件）点击无响应且缺少“二进制文件 / 无文本差异”说明
+- [x] **B-173** 单文件变更时在刚完成回合或展开轨迹时点击体验偏深，提供单文件精简头部直接显示 `+N -M` 与快捷操作
+- [x] **B-174** 整个 `FileChangeItem` 缺少一键“复制全部补丁（git apply 格式）”按钮
+- [x] **B-175** `countDiff` 未排除 `\ No newline at end of file` 行，也未统计变更 hunk 数量
+- [x] **B-176** `\ No newline at end of file` 提示行未以柔和注释样式渲染
+- [x] **B-177** 若变更文件属于 `lgmon` 配置目录（如 `targets.yaml`、`rules.yaml`、`settings.yaml`、`boards.yaml`），未显示 `lgmon 配置` 语义徽章
+- [x] **B-178** 文件路径同时含 Windows 反斜杠 `\` 与 POSIX 斜杠 `/` 时拆分目录与文件名未统一兼容
+- [x] **B-179** `FileChangeRow` 中 `key={fc.path + idx}` 没问题但 `openIdx` 状态按数字索引保存，流式追加文件时建议按稳定 path key 保存
+- [x] **B-180** Diff 视图内缺少代码行悬停微高亮，跨宽行对位行号不易看清
+- [x] **B-181** 仅删除文件（`delete`）或仅新增文件（`add`）的 Diff 统计只显示单侧颜色条，需准确按增删比例绘制
+- [x] **B-182** Diff 视图内对超长单行（如压缩 JSON / minified 行）未限制词级 diff 计算复杂度，可能引发性能卡顿，需设置安全长度阈值（>500 字符跳过词级 diff）
+- [x] **B-183** Diff 中 `hunk` 之间缺少视觉省略分隔条（表明省略了中间未改动上下文）
+- [x] **B-184** 窄分栏（340px~420px）下旧行号列可自适应精简隐藏只留新行号或紧凑宽度，避免挤压代码正文
+- [x] **B-185** `FileChangeItem` 在 `compactTurnForStorage` 中完全没有体积上限保护！一个 200KB 的大 diff 会直接撑爆 `sessionStorage` 导致整段对话丢失
+- [x] **B-186** `FileChangeRow` 展开/收起按钮缺少清晰的无障碍描述（包含文件名和变更类型）
+- [x] **B-187** `FileChangeItem` 后端 `client.go` 解析 `fileChange` 时若 `kind` 为 `rename` 且含 `movePath` / `newPath`，应一并透传保留
+- [x] **B-188** Diff 中支持仅查看变更行（聚焦模式）与完整上下文模式切换（当 hunk 上下文较多时非常实用）
+- [x] **B-189** 文件变更摘要在英文模式下应准确区分单复数（`1 file` vs `3 files`、`Edited` vs `Created` vs `Deleted`）
+- [x] **B-190** Diff 容器横向滚动条未适配全站悬浮滚动条规范，需保持流畅且不裁剪行背景色（行使用 `min-width: 100%` 撑满滚动宽）
+- [x] **B-191** `FileChangeRow` 拷贝路径与拷贝 Diff 的状态计时器需在卸载时清理
+- [x] **B-192** 当变更全为“新增文件”时，顶部汇总动词应显示“新建 N 个文件”而非笼统的“修改”
+- [x] **B-193** 当变更全为“删除文件”时，顶部汇总动词应显示“删除 N 个文件”
+- [x] **B-194** 当一个回合含多个 `FileChangeItem` 时，顶部回合折叠摘要应累计全部文件数与总 `+N -M`
+- [x] **B-195** `FileChangeRow` 统计徽章应使用等宽数字 `tabular-nums` 对齐
+- [x] **B-196** Diff 视图内支持点击路径快速提问（例如“解释这个文件的改动”）
+- [x] **B-197** 变更列表超过 8 个文件时提供“展开剩余 N 个文件”保护页面高度
+- [x] **B-198** 空白行改动（trailing whitespace）在 diff 中视觉不明显，可保持行高一致不塌陷（`min-height` / `\u00a0` 占位）
+- [x] **B-199** Tab 缩进在 diff 中宽度过大（默认 8 格），应统一 `tab-size: 2` 或 `4`
+- [x] **B-200** 文件变更卡片与工具卡片视觉语言不统一，需统一为 Codex 细框线 + 圆角微表面体系
+
+---
+
+## 模块五：高质量 Markdown 输出、代码高亮、表格与站内实体链接（B-201 ~ B-250）
+
+- [x] **B-201** `CodeBlock` 完全没有语法高亮，所有 fenced 代码块都是单色纯文本
+- [x] **B-202** 新增零依赖纯 TypeScript 轻量语法高亮引擎，覆盖高频运维/开发语言：`go`、`ts`/`tsx`/`js`/`jsx`、`sql`、`json`、`yaml`/`yml`、`powershell`/`ps1`、`bash`/`sh`/`shell`、`css`、`html`/`xml`、`toml`/`ini`、`diff`、`log`
+- [x] **B-203** `CodeBlock` 头部缺少代码行数统计徽章（如 `24 行`）
+- [x] **B-204** `CodeBlock` 头部缺少“自动换行（Wrap）”开关按钮
+- [x] **B-205** `CodeBlock` 头部缺少“显示行号”开关按钮（默认 >= 6 行可一键开启或常驻轻行号）
+- [x] **B-206** 超长代码块（> 24 行）默认全部撑开刷屏，需支持平滑折叠预览（底部渐变遮罩 + “展开全部 N 行”）
+- [x] **B-207** `CodeBlock` 头部语言标识缺少友好展示名与小图标（如 `ps1` -> `PowerShell`、`ts` -> `TypeScript`、`yml` -> `YAML`、`sql` -> `SQL`）
+- [x] **B-208** `CodeBlock` 若语言为 `diff` / `patch`，自动复用 Codex Diff 高亮样式呈现绿增红删
+- [x] **B-209** `CodeBlock` 若语言为 `json`，提供“格式化 / 紧凑”切换或保持整齐缩进高亮
+- [x] **B-210** `CodeBlock` 若语言为 `powershell` / `bash` / `sh` / `sql`，提供简洁终端/查询头标与一键复制反馈动效
+- [x] **B-211** `blockquote` 引用块在 `.ai-text` 中完全没有 CSS 样式！需设计左细accent边框 + 柔和背景的优雅引用块
+- [x] **B-212** GitHub / Codex 风格的语义提示块（`> [!NOTE]`、`> [!TIP]`、`> [!IMPORTANT]`、`> [!WARNING]`、`> [!CAUTION]`）完全未解析，应渲染为带专属图标与语义色的精美 Callout 卡片
+- [x] **B-213** `hr` 水平分割线在 `.ai-text` 中无定制样式，需设计纤细渐变分割线
+- [x] **B-214** `h1`、`h2`、`h3`、`h4` 在 `.ai-text` 中字号全写死 `15px`，毫无层级感！需建立清晰排印阶梯（`h1` 17.5px / `h2` 15.5px / `h3` 14.5px / `h4` 13.5px）
+- [x] **B-215** GFM 任务列表（`- [x]` / `- [ ]`）复选框无定制样式且缩进对齐差，需渲染为精致只读勾选胶囊
+- [x] **B-216** 删除线 `del`（`~~text~~`）与快捷键 `<kbd>` 缺少精致样式
+- [x] **B-217** 嵌套无序/有序列表的上下间距与缩进在 `.ai-text` 中拥挤粘连，需精细调整嵌套列表节奏
+- [x] **B-218** Markdown 表格 `.ai-text td` 写死 `white-space: nowrap`，导致含中文长说明的单元格把表格撑成 1200px 宽无法阅读！需按内容自适应换行并设定合理 `min-width`/`max-width`
+- [x] **B-219** Markdown 表格缺少顶部微操作条（显示行列数 + 一键复制 CSV + 一键复制 Markdown 表格）
+- [x] **B-220** Markdown 表格的纯数字/百分比/延迟列（如 `99.9%`、`14ms`、`128 MB`）缺少等宽右对齐（`tabular-nums`）
+- [x] **B-221** Markdown 表格缺少表头吸顶（长表滚动时 `position: sticky; top: 0`）与柔和斑马纹/悬停高亮
+- [x] **B-222** Markdown 表格单元格内的状态词（如 `up`/`down`/`firing`/`正常`/`异常`/`在线`/`离线`）可温和呈现状态语义点，一眼可读
+- [x] **B-223** 流式输出过程中出现尚未闭合的代码围栏（`` ``` ``）或未写完的表格/粗体时，ReactMarkdown 反复重排闪烁，需加入纯函数 `stabilizeStreamingMarkdown` 实时优雅补全闭合围栏
+- [x] **B-224** 流式输出结束瞬间若存在尾随未闭合代码块，自动无缝过渡到完整静态渲染，零跳动
+- [x] **B-225** 站内实体链接芯片 `a.ai-link` 所有路由样式完全相同，缺少按 `lg-monitor` 路由语义自动匹配的专属小图标（`#/monitors/` 服务图标、`#/boards/` 面板图标、`#/alerts` 告警铃铛、`#/devices` 电脑图标、`#/settings/` 设置齿轮、`#/views/` 图表图标、`#/explore` 探测图标）
+- [x] **B-226** 站内实体链接点击在浮窗模式下未自动触发 `onNavigate` 回调，且在远程设备会话中需确保全部内部路由正确改写
+- [x] **B-227** 外部链接 `https://...` 缺少微妙的外链指示角标，不易与站内跳转芯片区分
+- [x] **B-228** 外部链接在桌面启动器（WebView2 Launcher）中点击体验与安全属性需确保 `rel="noopener noreferrer"`
+- [x] **B-229** 行内 `code` 胶囊在浅色/深色主题下缺少细腻微边框与字号微调，遇到长路径/命令时可能撑破容器，需加 `overflow-wrap: anywhere`
+- [x] **B-230** Markdown `img` 当前被 `img: () => null` 静默吞掉，若模型输出了带 `alt` 的图片语法，至少应渲染友好的 `[图片：alt]` 占位而非悄悄消失
+- [x] **B-231** 链接中的 `mailto:` 或非法协议（`javascript:`、`data:`、`vbscript:`）必须严格过滤为纯文本，防止 XSS
+- [x] **B-232** 中英文混排在 `.ai-text` 中段落间距偏小（`8px`），对标 Codex 桌面端升级为舒适阅读节奏（`11px` 段距 + `1.74` 行高 + 标题上方加大留白）
+- [x] **B-233** 代码块支持解析 fence 元信息里的文件名（如 ```` ```go title="main.go" ```` 或 ```` ```yaml:targets.yaml ````）并展示在代码块头部
+- [x] **B-234** 超大 Markdown 回复（>15KB）在每次非正文状态变化（如悬停/切换菜单）时不应重跑 Markdown AST 解析，强化 `Reply` 记忆化边界
+- [x] **B-235** 代码块在深色和浅色主题下采用双套精调语法 token 配色，保证浅色清晰、深色柔和不刺眼
+- [x] **B-236** 表格内嵌行内代码（如 SQL 字段名、服务 ID、端口）字体过大，需在表格内略收紧字号（`11.5px`）
+- [x] **B-237** 引用块内部若包含多段或列表，首尾外边距需清零避免出现不对称大留白
+- [x] **B-238** 连续多个段落中的“下一步建议”或编号清单缺少清晰的标号排版（自定义 `ol` 等宽序号对齐）
+- [x] **B-239** `CodeBlock` 在移动端的头部按钮高度与触控热区需满足 >= 32px 易点标准
+- [x] **B-240** 复制按钮使用统一的轻提示反馈（图标变为绿色对勾 + “已复制 / Copied”）且不引起按钮宽度抖动
+- [x] **B-241** 代码块支持自动检测内联 JSON/YAML 语法并安全降级未知语言别名（`golang` -> `go`、`py` -> `python`、`pwsh` -> `powershell`、`shellscript` -> `bash`）
+- [x] **B-242** Markdown 标题紧跟代码块或表格时上方留白过大、下方留白过小，需遵循“标题亲近下方内容”的排版原则
+- [x] **B-243** 裸 URL（借助 `remarkGfm` autolink）若过长（>64 字符）会撑宽容器，需优雅断行并保留完整链接
+- [x] **B-244** 回复中如果模型输出了裸 HTML 实体或 `<script>` 标签，确保 `skipHtml` 彻底屏蔽不泄漏也不报错
+- [x] **B-245** 对话正文支持 `selection` 选区高对比 accent 高亮色，复制代码和排查结论更顺手
+- [x] **B-246** 表格仅有 1~2 列键值对（如“指标 / 数值”）时自动避免多余空白撑开
+- [x] **B-247** 代码块头部在窄分栏（340px）中长文件名与按钮不重叠、不换行错位
+- [x] **B-248** 语法高亮引擎对单行超长字符串（如 10KB base64）做长度保护，避免正则回溯卡死主线程
+- [x] **B-249** Markdown `em` 斜体在中文字体下易模糊，配合微调字色增强辨识度
+- [x] **B-250** 站内实体链接若指向当前正在浏览的页面（`resolved === liveHash`），以微弱“当前页”状态区分
+
+---
+
+## 模块六：深度适配 `lg-monitor` 全部内置工具与专属交互卡片（B-251 ~ B-300）
+
+- [x] **B-251** `ToolRow` 将所有 90+ 个 `lg-monitor` MCP 工具统统画成同一个对勾图标，毫无项目工具辨识度
+- [x] **B-252** 建立 `assistant-tools-ui.ts` 完整 `lg-monitor` 工具家族元数据表，覆盖全部 16 个模块（面板与服务、批处理任务、探索与进程、设备监控、告警诊断、通知与飞书、卡片模板、自定义视图、SQL 与存储归档、配置文件、服务开关导入、远程重启、内网共享、团队分享、界面操控、知识库检索）
+- [x] **B-253** 每个工具家族匹配专属语义图标与色调（服务蓝、设备琥珀、告警玫红、SQL 靛蓝、飞书翡翠、变更陶土、界面操控紫蓝、网页检索青色）
+- [x] **B-254** `ToolRow` 后端硬编码中文 `label`（如 `"看服务列表"`）与中文 `stat`（如 `"12 项"`），英文界面下出现中英混杂！需在前端工具注册表与后端 `lang` 参数双向实现全双语适配
+- [x] **B-255** `ToolRow` 展开调用参数时仅丢出一坨原始 JSON 字符串，需解析为 Codex 风格的结构化参数微标签（如 `id: postgres`、`kind: ports`、`q: node`、`for: 1h`、`board: main`）并保留“查看原始 JSON”切换
+- [x] **B-256** `query_sql` 工具行展开参数时，应将 `sql` 字段以语法高亮 SQL 代码块呈现，而非难以阅读的单行转义 JSON `{"sql":"SELECT ...\n..."}`
+- [x] **B-257** `put_monitor_doc` 工具行展开参数时，应直接预览 Markdown 文档片段而非转义 JSON
+- [x] **B-258** `add_monitor` / `edit_monitor` 工具行直接以结构化属性芯片呈现（名称、端口/进程/网址、角色、面板、父服务、入口地址）并附带直达服务详情页链接
+- [x] **B-259** `open_page` 工具行应呈现为专属“页面导航”样式，展示目标页面名称芯片与再次点击直达链接
+- [x] **B-260** `web_search`（Codex 联网检索）当前混在普通工具行中无专属视觉，需用地球/搜索图标 + 查询词胶囊呈现
+- [x] **B-261** 第三方 MCP 工具（`item.server` 非空）需清晰区分 MCP 服务器来源徽标与原生 `lgmon` 工具徽标
+- [x] **B-262** `ToolRow` 返回结果展开区在结果超过 60 行或 4KB 时应支持一键复制结果与快速折叠，避免冗长 JSON 霸屏
+- [x] **B-263** `ToolRow` 对结果中的错误 JSON（`{"error":{"code":"...","message":"..."}}`）自动提取人类可读的 `error.message` 高亮显示，不再让用户去大括号里找报错
+- [x] **B-264** `summarizeToolStat` 后端与前端漏掉了大量高频工具的结果统计（`list_monitors` 正常/异常比、`get_board` 服务数、`explore` 匹配数、`list_dashboards` 视图数、`list_templates` 模板数、`feishu_list_chats` 飞书群数、`get_storage` 总占用大小、`search_help` 命中段落数、`test_rule` 触发次数、`list_job_days` 任务天数、`list_service_operations` 可重启服务数）
+- [x] **B-265** `coalesceClusterEntries` 仅合并完全同名且同 `detail` 的连续工具调用，需支持对标 Codex 的语义探索聚类（例如连续调用 `list_monitors` + `list_alerts` + `list_devices` 优雅汇总为 `已巡检 3 项监控数据 · 服务、告警、设备`）
+- [x] **B-266** `ServiceHealthWidget` 缺少搜索过滤框，当面板超过 8 个服务时无法快速按服务名定位
+- [x] **B-267** `ServiceHealthWidget` 缺少排序切换（默认异常优先 / 按延迟降序 / 按可用率升序 / 按名称）
+- [x] **B-268** `ServiceHealthWidget` 心跳微条（`beats`）缺少 `title` 悬停提示（显示状态与时间格），且无服务 `role` 小图标
+- [x] **B-269** `ServiceHealthWidget` 缺少快捷“排查异常”按钮（当卡片内有 `down` 服务时一键追问波西米亚定位根因）
+- [x] **B-270** `ServiceHealthWidget` 英文模式下后端返回的中文标题 `"服务实时状态"` / `"面板 · ..."` / `"共 X 项"` 未本地化
+- [x] **B-271** `ProcessPortWidget` 缺少排序切换（按内存 / 按 CPU / 按端口 / 按进程名）
+- [x] **B-272** `ProcessPortWidget` 当 `explore` 返回 `kind === 'services'`（Windows 服务）或 `kind === 'tasks'`（计划任务）时，界面未展示服务的 `state`（running/stopped）或计划任务的运行状态徽章
+- [x] **B-273** `ProcessPortWidget` 行 `rowKey` 在无 pid 且无 port 的重复同名进程上可能冲突，需包含索引兜底
+- [x] **B-274** `ProcessPortWidget` 顶部缺少未监控数量统计徽标与清空搜索框按钮
+- [x] **B-275** `ProcessPortWidget` 进程内存条与 CPU 占用高阈值（CPU >= 50% / 80%）缺少预警色阶
+- [x] **B-276** `AlertDiagnosticWidget` 静音按钮写死 `1h`，需支持快捷切换时长（`15m` / `1h` / `4h` / `24h`）
+- [x] **B-277** `AlertDiagnosticWidget` 对 `flapping: true` 抖动告警未展示“抖动合并”徽章
+- [x] **B-278** `AlertDiagnosticWidget` 对 `get_alert_diagnostics` 后端只打包了 `alert` 字段，把诊断包里最有价值的 `processes`、`events`、`probes`、`reason` 全部丢掉了！需在后端保留关键诊断摘要并在前端直接可视化呈现
+- [x] **B-279** `AlertDiagnosticWidget` 每条触发中告警缺少“交给波西米亚深挖”一键动作按钮
+- [x] **B-280** `DeviceMetricsWidget` 后端已经传了 `uptime` 和 `containers`，但前端完全忽略未展示！需补齐运行时间徽章与容器资源芯片
+- [x] **B-281** `DeviceMetricsWidget` 磁盘分区仅展示最高使用率一个数字，点击或展开应列出各盘符/挂载点使用率明细
+- [x] **B-282** `DeviceMetricsWidget` 离线主机卡片缺少清晰的离线角标与灰态区分
+- [x] **B-283** `MetricQueryWidget` 表格硬截断 `rows.slice(0, 15)`，既不提示有更多行也不提供“展开全部 N 行”按钮
+- [x] **B-284** `MetricQueryWidget` 缺少点击表头按列升序/降序排序能力
+- [x] **B-285** `MetricQueryWidget` 后端返回 `truncated: true` 时界面没有任何截断提示
+- [x] **B-286** `MetricQueryWidget` SVG 迷你折线图不可交互，悬停数据点时应显示具体数值与时间/标签浮标
+- [x] **B-287** `MetricQueryWidget` SQL 展开区缺少一键复制 SQL 按钮与 SQL 语法高亮
+- [x] **B-288** `MetricQueryWidget` 除 CSV 和 Markdown 外补充 JSON 导出按钮
+- [x] **B-289** 新增 `get_target_history` 自动视图适配器：将探测延迟历史自动转为带趋势折线图的 `query` / 遥测卡片
+- [x] **B-290** 新增 `get_storage` 自动视图适配器：将数据库表体积、归档与磁盘占用转为清晰的表格/配额卡片
+- [x] **B-291** 新增 `list_job_days` / `get_job_day` 自动视图适配器：将批处理每日运行状态转为交互式卡片
+- [x] **B-292** `buildReceiptWidget` 未覆盖 `delete_board`、`remove_monitor`、`create_dashboard`、`put_dashboard`、`put_device_alerts`、`delete_silence`、`restart_service`、`feishu_save_chat` 等高频变更回执，需全面补齐
+- [x] **B-293** `ActionReceiptWidget` 缺少工具类型图标区分与“在左侧高亮”联动能力
+- [x] **B-294** 后端 `buildAutoWidget` 的 `add_monitor` 解析 `body["id"]` 存在 Bug：实际 `MonitorResult` 返回结构是 `{"monitor":{"id":...,"name":...},"board":...,"monitorUrl":...}`，之前直接读顶层 `body["id"]` 拿不到 ID 和链接！必须修复
+- [x] **B-295** `ServiceHealthWidget` 折叠单行条 `stripSummary` 仅在无 `widget.subtitle` 时生效，英文模式下仍直接照搬后端中文 `subtitle`，需由结构化 `summary` 数据动态本地化生成
+- [x] **B-296** `ProcessPortWidget` 单行条 `ai-w-strip` 可显示前 2 个未监控高占用进程预览芯片，信息密度更高
+- [x] **B-297** `AssistantWidgets` 展开卡片顶部缺少“卡片类型”小标签与统一关闭/折叠键盘支持
+- [x] **B-298** `render_ui_widget` 工具输出显式卡片时，若模型传入未知或缺失字段，前端需做好健壮空态兜底不崩溃、不显示空白卡
+- [x] **B-299** `assistant_prompt.go` 系统提示词需同步更新最新工具能力（含新增的 `control_ui` 左侧界面接管工具、准确何时接管何时静默、Codex 风格精炼输出规范）
+- [x] **B-300** `assistant_remote.go` 跨设备远端波西米亚转发事件时，必须透传所有新增事件字段（如 `ui_action`、`confirm.arguments`、完整 `tool` 统计与新卡片类型）
+
+---
+
+## 模块七：交互审批、流式生命周期、错误恢复与持久化（B-301 ~ B-350）
+
+- [x] **B-301** `ApprovalCard` 完全丢失了后端发出的 `arguments` 字段！`assistant-store.ts` 未保存 `confirm.arguments`，用户在审批 `remove_monitor`、`restart_service`、`feishu_test_chat` 等工具时看不到具体参数
+- [x] **B-302** `ApprovalCard` 缺少风险等级分级徽标（低风险 / 中风险 / 高风险破坏性操作，如删除监控、重启服务、`rm`/`Remove-Item`/`Stop-Service` 命令）
+- [x] **B-303** `ApprovalCard` 针对高风险操作缺少醒目的破坏性强调样式与二次确认语义提示
+- [x] **B-304** `ApprovalCard` 后端审批超时为 5 分钟（`assistantApprovalWait`），但卡片没有任何剩余倒计时或超时提醒，超时前用户无感知
+- [x] **B-305** `ApprovalCard` 缺少提交中（`sending`）加载转圈状态反馈，按钮仅变灰体验偏硬
+- [x] **B-306** `ApprovalCard` 缺少键盘快捷键提示（卡片聚焦时 `Enter` / 快捷说明），提升桌面端审批效率
+- [x] **B-307** `ApprovalCard` 遇到 `file_change` 类型审批时未清晰列出影响目录/文件范围预览
+- [x] **B-308** `ApprovalCard` 遇到 `permissions` 类型审批时未结构化呈现申请的权限范围 JSON
+- [x] **B-309** `AnsweredAskRow` 展开详情时同样未展示已审批工具的 `arguments` 参数快照
+- [x] **B-310** `AnsweredAskRow` 在被拒绝（`declined`）与过期（`expired`）时图标颜色混同，过期应使用更中性的灰琥珀时钟图标
+- [x] **B-311** 当同一回合同时产生多个待审批请求时，界面需要清晰显示待审批总数（如 `待确认 1/2`）
+- [x] **B-312** 审批等待期间，左侧 `PageAura` 若处于激活或接管态，应自动平滑切换为“等待右侧确认”保持状态，而非继续假装正在操作
+- [x] **B-313** `Turn.error` 仅做字符串拼接，缺少结构化错误分类器（Codex 未接入 / 未登录 / 网络断开 / 超时 / 访客无权 / 用户主动停止 / 速率限制）
+- [x] **B-314** 分类错误卡片根据错误类型提供精准快捷动作（如 Codex 未接入 -> “前往波西米亚设置”、超时/网络 -> “重试”、远端离线 -> “切回本机”）
+- [x] **B-315** 错误卡片提供“复制报错详情”小按钮，方便反馈与排障
+- [x] **B-316** 用户点击“编辑并重发”历史提问时，支持回填输入框或原地快捷修改并从该回合重新分叉执行
+- [x] **B-317** `assistant-store.ts` 在 `finalizeRun` 遇到 `wasStopped` 且已有工具/卡片/部分正文时，记录 `stopped: true` 标记而非把状态静默吞掉或错当成 error
+- [x] **B-318** `assistant-store.ts` 在 `applySSEEvent` 收到未知或畸形 JSON 时需安全忽略而不影响后续事件序号推进
+- [x] **B-319** `assistant-store.ts` 中 `reattachAssistantRun` 重连 F5 刷新后的进行中会话时，应能准确恢复正在进行的 `pageActivity` / `takeover` 状态或安全解锁，绝不卡死在锁定态！
+- [x] **B-320** 切换目标设备、新建对话、切换历史对话、删除当前对话时，必须立即清空 `pageActivity` 并解除任何左侧接管锁！当前 `selectAssistantDevice` / `startNewAssistantChat` / `pickSavedAssistantChat` 全部漏掉了重置 `pageActivity`！
+- [x] **B-321** 用户点击“停止回答”按钮时，必须立即释放左侧接管锁并切换光环为空闲/已中止状态
+- [x] **B-322** `compactTurnForStorage` 需安全截断过大的 `reasoning`、`file_change.diff`、`tool.args`、`tool.output` 和 `command.output`，并保持有效 UTF-8 / 行边界
+- [x] **B-323** `normalizeTurn` 恢复历史对话时应保留 `stopped`、`tool.source`、`ask.arguments`、`reasoning.durationMs` 等新增字段
+- [x] **B-324** `Assistant.tsx` `sendOpts` 未将当前界面语言 `lang` 传递给后端 `/api/v1/assistant/chat`，导致英文模式下后端固定输出中文工具标签与卡片标题
+- [x] **B-325** 后端 `api.AssistantInput` 新增可选字段 `Lang string`（`zh` / `en`），在 `assistant.go` 与 `assistant_prompt.go`、`assistant_widgets.go` 中透传使用
+- [x] **B-326** `assistant-store.ts` 当 `answerAssistantConfirm` 返回 `404 approval_expired` 时，直接把该 `ask` 置为 `expired` 而非保持 `waiting` 让用户反复白点
+- [x] **B-327** `assistant-store.ts` 当 `answerAssistantConfirm` 返回 `409 approval_answered` 时，同步更新状态提示而不是卡在 `waiting`
+- [x] **B-328** 多标签页同时打开时，`reattachAssistantRun` 补齐缺失的 `question` 种子后，若收到 `done` 应正确保存进本地历史
+- [x] **B-329** `assistant-history.ts` 对话标题生成当首句是超长粘贴或斜杠命令时应清洗换行并截断得更整齐
+- [x] **B-330** 历史记录列表在多设备分组下提供按设备/关键词快速筛选或清晰显示最近对话时间与消息数
+- [x] **B-331** 快捷命令 `/` 菜单增加实用运维斜杠命令：`/optimize`（接管并优化当前页面）、`/diag`（深度根因诊断当前异常）、`/sql`（只读 SQL 查询监控库）
+- [x] **B-332** `Assistant.tsx` 底部流式自动滚动逻辑优化：仅当用户本来就停在底部附近（`gap < 48`）才跟随滚到底部，手动上滑查看上方输出时绝不抢夺滚动条
+- [x] **B-333** 用户发送新消息时无论之前滚在何处都平滑滚动到新回合底部
+- [x] **B-334** 后端 `internal/api/assistant.go` 验证 `input.Lang` 合法值（`""` / `"zh"` / `"en"`）
+- [x] **B-335** 后端 `internal/codex/client.go` 处理 `turn/completed` 状态为 `interrupted` / `cancelled` 时清晰区分用户中断与失败
+- [x] **B-336** 后端 `internal/codex/client.go` 捕获并透传 `fileChange` 审批中可能附带的文件路径列表，让前端审批卡能预览要改哪些文件
+- [x] **B-337** 后端 `internal/app/assistant.go` 在 `tool` 事件中补充 `startedAt` 与 `category` 元数据，便于前端精准渲染与耗时展示
+- [x] **B-338** 后端 `internal/app/assistant.go` `open_page` 校验并支持 `#/cloud/<devId>/boards/<boardId>`、`#/cloud/<devId>/monitors/<monId>`、`#/cloud/<devId>/devices` 等云同步远端页面导航
+- [x] **B-339** 后端 `internal/app/assistant.go` 对 `query_sql` / `list_monitors` 等大型工具返回体做摘要优先保护，并在前端显示清晰的截断提示
+- [x] **B-340** 前端 `assistant-store.ts` 为每个 `Turn` 记录 `startedAt`、`firstTokenAt`（TTFT 首字延迟），在遥测详情悬停中可查看首字耗时
+- [x] **B-341** 前端为 `ReasoningItem`、`CommandItem`、`ToolItem` 记录前端侧兜底时间戳（当后端未返回 `durationMs` 时也可算得合理耗时）
+- [x] **B-342** `Assistant.tsx` 对话流内搜索支持按 `Ctrl+F`（当焦点在对话区内）或点击顶栏微搜索图标高亮匹配回合
+- [x] **B-343** 导出整段对话为 Markdown 时自动包含标题、时间、主机名、每轮提问、折叠步骤概要、代码块与回答正文
+- [x] **B-344** 复制纯文本功能自动剥离 Markdown 符号（`#`、`**`、围栏、链接语法）输出干净可粘贴到飞书/微信的纯文本
+- [x] **B-345** 审批卡响应成功后自动把焦点温和交回对话流或输入框，避免键盘焦点丢失到 `document.body`
+- [x] **B-346** 网络中断导致 SSE 流意外断开（未收到 `done` 事件且非用户手动 abort）时，提示清晰的重连/重试引导而非误判为正常结束
+- [x] **B-347** `assistant-store.ts` 遇到极高频 `command` `outputDelta` 时确保不会丢弃最后的 `done` / `exitCode` 帧
+- [x] **B-348** `assistant-store.ts` 在 `sessionStorage` 配额溢出（`QuotaExceededError`）时自动降级裁剪更旧回合重试写入，防止静默丢失最新回合
+- [x] **B-349** `Assistant.tsx` 当用户点击卡片内 `+ 加入监控` 或告警“深挖”触发自动提问时，确保对话滚动到底部并高亮新回合
+- [x] **B-350** 后端 `assistant.go` `callByName` 每次调用结束后更新 `t.monitors` / `t.boards` 内存快照（例如刚 `add_monitor` 或 `create_board` 完紧接着调用 `open_page` 或 `control_ui` 打开新面板/新服务，之前会因为用的是回合开头旧快照而报“没有这个页面”！）
+
+---
+
+## 模块八：左侧操作光环（PageAura）场景化丰富样式与精准触发（B-351 ~ B-400）
+
+- [x] **B-351** 当前 `PageAura` 只有单一彩虹旋转边框，所有场景千篇一律，缺乏视觉叙事与任务辨识度
+- [x] **B-352** 当前 `PAGE_MODIFY_INTENT_RE` 仅凭用户输入里出现“修改/优化/修复/更新”就在发送瞬间强行点亮左侧光环——即使用户只是纯聊天问概念（如“如何优化 SQL 索引？”），左侧也会莫名亮起光环！必须彻底根除这种盲目触发
+- [x] **B-353** 确立严格的**按需展示门控（不要所有场景都有）**：纯问答、闲聊、概念解释、与当前左侧页面无关的本机终端/代码任务、查看独立 `#/assistant` 页、以及操作其他远端设备且左侧未停在该设备页时，左侧光环必须保持完全静默（`scenario: 'none'`）
+- [x] **B-354** 设计 7 种语义鲜明、风格迥异的 `PageAura` 场景视觉主题（`none` / `inspect` / `diagnose` / `navigate` / `mutate` / `approval` / `takeover` / `completed`）
+- [x] **B-355** 场景 1 — `inspect`（观察/读取当前页）：冷青天蓝色（Cyan/Sky）极细光学描边 + 轻柔自上而下光学扫描光束 + 四角精致取景框 L 形标线 + 低噪半透明状态胶囊，完全不阻挡用户操作
+- [x] **B-356** 场景 2 — `diagnose`（排查/诊断/SQL分析）：琥珀靛蓝（Amber-Indigo）雷达脉动边光 + 四角精密准星刻度 + 柔和脉冲扫描波 + 诊断步数徽章，视觉传达“深度体检与根因排查”
+- [x] **B-357** 场景 3 — `navigate`（页面导览/定位高亮）：紫蓝流光（Violet-Blue）定向流动边环 + 页面切换光晕涟漪 + 目标元素柔和聚光圈，传达“正在带你定位目标”
+- [x] **B-358** 场景 4 — `mutate`（配置写入/文档润色/面板更新）：暖陶土琥珀金（Terracotta-Gold）雕塑感流光边框 + 四角暖色辉光 + 实时变更项标签 + 被修改元素脉冲高光（`lm-ai-touched`）
+- [x] **B-359** 场景 5 — `approval`（等待右侧确认）：稳重琥珀警示虚线呼吸框 + 右向微引导提示（“请在右侧确认操作”），提示用户注意力转向右侧审批卡
+- [x] **B-360** 场景 6 — `takeover`（类 ChatGPT 电脑控制接管态）：深邃电光钴蓝 + 柔光双层活体边环 + 顶部/底部玻璃态 Operator 接管控制舱 + 实时拟真虚拟光标 + 目标框选准星 + 点击波纹 + 真锁屏防护（详见模块九）
+- [x] **B-361** 场景 7 — `completed`（完成与控制归还）：清新翡翠绿（Emerald）收尾确认光晕 + 勾号微动效 + 2.4 秒后优雅淡出回归无光环静默态
+- [x] **B-362** 精准路由匹配器 `isToolRelevantToActivePage`：根据当前左侧路由（`#/boards/:id`、`#/monitors/:id`、`#/alerts`、`#/devices`、`#/explore`、`#/views`、`#/settings/...`、`#/lan`、`#/notifications`）与实际调用的工具名和参数，判断工具是否真的作用于当前左侧页面
+- [x] **B-363** 仅当调用与当前页强相关的只读工具（如在面板页调 `get_board`/`list_monitors`，在设备页调 `list_devices`，在探索页调 `explore`/`list_processes`）时触发轻盈的 `inspect` 光环
+- [x] **B-364** 当调用诊断/历史/告警/SQL 排查类工具（`list_alerts`、`get_alert_diagnostics`、`get_alert_events`、`get_target_history`、`query_sql`、`list_rule_errors`）且关联当前页时触发 `diagnose` 光环
+- [x] **B-365** 当调用页面变更类工具（`edit_monitor`、`update_board`、`put_monitor_doc`、`add_monitor`、`create_board`、`ack_alert`、`silence`、`create_dashboard`、`put_dashboard`、`put_device_alerts`）时触发 `mutate` 或按任务升级为 `takeover`
+- [x] **B-366** 当仅执行本机通用 shell 命令（如 `git status`、`ls`、`python ...`）且未涉及当前左侧界面元素时，绝不点亮左侧光环
+- [x] **B-367** 当会话目标是另一台远端电脑（`targetDeviceId` 非空），且左侧页面不是该远端电脑的 `#/cloud/<targetDeviceId>/...` 视图时，绝不误亮本机左侧光环
+- [x] **B-368** 当右侧波西米亚为浮窗模式且完全覆盖移动端屏幕时，移动端不渲染被遮挡的冗余光环，桌面分栏/浮窗露出左侧主内容区时精准贴合 `.lm-main`
+- [x] **B-369** 当左侧视图处于 `inspect` / `diagnose` / `mutate` 时，底部胶囊支持显示两行精简信息：场景徽标 + 当前动作名 + 细粒度目标名（如 `服务 · PostgreSQL`）
+- [x] **B-370** 非接管态（`inspect` / `diagnose` / `mutate` / `navigate` / `completed`）下，光环容器严格保持 `pointer-events: none`，100% 不干扰用户正常滚屏与点击
+- [x] **B-371** 场景切换时（例如 `inspect` -> `diagnose` -> `mutate` -> `completed`）通过 CSS 自定义属性平滑过渡边框颜色与发光强度，避免闪烁突兀
+- [x] **B-372** 光环在浅色主题与深色主题下分别精调透明度、模糊半径与内发光对比度，确保浅色不脏、深色不糊
+- [x] **B-373** 四角精密取景框角标（`.lm-ai-aura-reticles`）在 `inspect`、`diagnose`、`takeover` 场景下呈现科技感 L 形角线动画，在 `mutate` 场景下退隐保持温润雕塑光晕
+- [x] **B-374** 顶部微光扫描条（`.lm-ai-aura-scan`）根据场景变换质感：`inspect` 为细腻单线光学激光束，`diagnose` 为柔和雷达渐变波，`mutate` 为暖金流光带，`takeover` 为稳定高频边框流动无干扰中屏阅读
+- [x] **B-375** 被修改的左侧元素脉冲高光（`lm-ai-touched`）不仅支持 `a[href=...]`，扩展支持匹配面板标题、服务卡片、告警行、图表卡片与设置面板区块
+- [x] **B-376** 多项连续修改时，`PageAura` 胶囊展示累计动作进度（如 `已更新 3 项`），避免文字高速闪烁看不清
+- [x] **B-377** `PageAura` 状态胶囊内支持双语（中/英）动态文案，告别 `assistant-store.ts` 里硬编码的中文字符串
+- [x] **B-378** `Assistant.tsx` 中的 `pageContextBar` 同步感知新的 7 种场景，显示精确场景微标（如“观察中”“排查中”“已接管”“修改中”“待确认”“已更新”），而非统统显示“修改中”
+- [x] **B-379** 页面发生路由切换时，若是非波西米亚触发的手动跳转且当前非接管态，自动平滑收敛旧页面的 `touchedHrefs` 高光
+- [x] **B-380** `PageAura` 在 `@media (prefers-reduced-motion: reduce)` 下彻底停止旋转/扫描/呼吸动画，保留静态清晰的场景边框与胶囊提示
+- [x] **B-381** `PageAura` 在有 `MobileBottomNav` 的小屏下自动抬高胶囊 `bottom` 偏移，不与底部导航栏重叠
+- [x] **B-382** `PageAura` 胶囊在窄主栏（左侧被分栏挤到 520px 左右时）自动收窄最大宽度并优雅省略，不溢出边框
+- [x] **B-383** `PageAura` 退出到 `'none'` 时增加柔和淡出过渡，避免生硬瞬间消失
+- [x] **B-384** 仅当某回合真的发生了页面可见更新或接管操作时才展示 `completed` 翡翠绿收尾态；纯只读 `inspect` 结束后安静淡出回 `none`，不虚报“已更新当前页面”！
+- [x] **B-385** `PageAura` 在浏览器无 `@property` 支持的旧引擎下提供优雅静态渐变边框兜底
+- [x] **B-386** `PageAura` 在 `lm-main` 容器滚动时确保 `lm-ai-aura-frame` 始终严格锁定可视区域（`position: sticky; top: 0; height: 100%`），滚动长页面不错位、不露出底边缝隙
+- [x] **B-387** 针对“当前页无异常体检”与“有异常排查”区分 `inspect` 与 `diagnose` 的视觉气质
+- [x] **B-388** 当页面数据因 `mutationSeq` 触发自动 `refresh()` 刷新完成时，触发一次柔和的微光确认波纹，让用户直观看到“左侧数据刚刚实时刷新了”
+- [x] **B-389** 新增 `PageActivityScenario`、`PageOperatorStep`、`PageControlState` 完整类型体系，彻底替代原先粗糙的 4 值枚举
+- [x] **B-390** 导出纯函数 `classifyPageScenario(...)` 用于独立单元测试，确保所有场景判定规则清晰透明可验证
+- [x] **B-391** 在 `inspect` / `diagnose` 模式下，胶囊右侧可提供极轻的隐藏/最小化图标，尊重用户视线清爽
+- [x] **B-392** 卡片内点击“前往面板/服务”跳转时配合轻微聚光脉冲定位目标卡片
+- [x] **B-393** `PageAura` 严格使用 GPU 合成属性（`transform` / `opacity`）驱动光束与脉冲，避免触发 layout/paint 掉帧
+- [x] **B-394** 防止连续快速发送多条消息时前一条的 `pageAuraSettleTimer` 误清空下一条的新光环（按 `runEpoch` 校验）
+- [x] **B-395** `PageAura` 在无障碍层使用 `role="status"` + `aria-live="polite"` 播报场景切换，但不重复打断屏幕阅读器
+- [x] **B-396** `App.tsx` 给 `.lm-main` 同步挂载 `data-ai-scenario={pageActivity.scenario}` 与 `data-ai-locked={pageActivity.takeover ? '1' : undefined}`，便于全局协调样式与快捷键守卫
+- [x] **B-397** 防止独立页面 `#/assistant` 或启动小窗 `#/start` 误渲染左侧光环
+- [x] **B-398** 在 `PageAura` 激活时，右侧 `ai-page-ctx` 栏与左侧光环采用同色系语义联动，形成左右双栏视觉呼应
+- [x] **B-399** 当用户从右侧浮窗切换到右侧分栏模式（Dock）且正在执行任务时，左侧光环无缝保持不闪断
+- [x] **B-400** 编写完整的场景光环单元测试覆盖全部 7 种场景及“纯问答绝不触发”核心约束
+
+---
+
+## 模块九：类 ChatGPT 电脑控制（Computer-Use）左侧真实接管与防操作锁（B-401 ~ B-450）
+
+- [x] **B-401** 设计并实现真实的左侧界面接管系统（`PageOperator`），仅在**实际需要自主操控左侧界面的任务**中触发（如批量优化当前面板/服务、跨页巡检导航与处理告警、新建并编排面板/视图、显式要求“帮我操作/接管界面/带我配置”或模型主动调用 `control_ui` 工具），纯聊天或单次只读查询绝不触发接管
+- [x] **B-402** 在后端 `internal/app/assistant.go` 新增真实动态工具 `control_ui`（支持 `action`: `takeover` / `navigate` / `focus` / `click` / `scroll` / `highlight` / `release`，附带 `target`、`route`、`label`、`step`、`totalSteps`、`reason`），让 Codex 能按实际任务主动规划并驱动真实的左侧界面操控流
+- [x] **B-403** 后端新增标准 SSE 事件 `ui_action`，安全透传 `control_ui` 与 `open_page` 的结构化操作指令到前端 `assistant-store.ts`
+- [x] **B-404** 自动接管决策引擎：当任务明确针对左侧工作区进行多步操控/整理（例如点击“优化此页”、或指令包含接管/整理面板/批量修改当前页/跨页处理流程并进入实际变更与导航工具执行）时，自动启动真实接管模式，无需等待模型显式调用 `control_ui`
+- [x] **B-405** **接管前清晰提示**：进入接管瞬间，左侧视口顶部/底部平滑弹出类 ChatGPT Operator 风格高质感玻璃接管横幅/控制舱（`"波西米亚正在接管左侧界面"` + 具体任务原因 + 实时动画脉冲圆环）
+- [x] **B-406** **真正的中途禁止用户操作（Input Lock Shield）**：接管激活期间，在 `.lm-main` 上渲染覆盖全区的交互拦截罩（`.lm-ai-lock-shield`，`pointer-events: auto`），真实阻断左侧页面上的鼠标点击、双击、右键菜单、拖拽、文本选择与滚轮滑动
+- [x] **B-407** 接管期间同步对 `.lm-side` 左侧导航栏施加柔和锁定防误触（阻止用户在 AI 操控中途切走页面打断操作），同时保持右侧波西米亚对话栏与顶栏核心控制 100% 流畅可用
+- [x] **B-408** 接管期间在 `App.tsx` 键盘快捷键监听器中屏蔽针对左侧页面的全局导航/刷新热键（`g b`、`g a`、`g d`、`r`、`[` 等），防止键盘绕过锁屏干扰操作
+- [x] **B-409** 接管期间通过捕获阶段监听或 `inert`/焦点守卫防止用户通过 `Tab` 键把焦点切进被接管的 `#main-content` 内部按钮并按空格/回车触发
+- [x] **B-410** **真实被拦截反馈（做的真一点）**：当用户在接管中途试图点击、拖动或滚动被锁定的左侧界面时，在用户实际点击坐标处产生一圈柔和蓝白防穿透波纹，并触发控制舱轻微晃动 + 友好提示 `"波西米亚正在操作中，中途暂停手动交互 — 点击「接管控制」可立即取回"`
+- [x] **B-411** **拟真 AI 虚拟光标（Bohemia Operator Cursor）**：绘制精致矢量 AI 指针（白边深色/电光蓝内核 + 轻盈柔光投影 + 随行微型铭牌 `波西米亚`），在左侧工作区真实移动操作
+- [x] **B-412** **真实 DOM 目标解析引擎**：根据每步实际动作与工具参数（`href`、`monitorId`、`boardId`、`alertId`、路由路径、`target` 选择器/文本关键词），在 `#main-content` 与 `.lm-side` 中定位**真实存在的 DOM 元素**，拒绝无意义随机乱飘
+- [x] **B-413** **自然物理运动曲线**：虚拟光标使用平滑贝塞尔/弹簧过渡从上一次位置飞滑至目标元素真实边界中心（按视口相对坐标动态计算），移动耗时随距离自适应（280ms ~ 680ms）
+- [x] **B-414** **真实目标高亮框选（Target Reticle Bounding Box）**：光标抵达目标 DOM 元素时，在该元素的精确 `getBoundingClientRect()` 周围绘出带动态角标与柔和内晕的实时选中框，并附带气泡动作标签（如 `正在定位 · PostgreSQL`、`切换页面 · 告警中心`、`更新卡片配置`、`写入活文档`）
+- [x] **B-415** **拟真点击波纹与微按压动效**：光标到达目标执行动作瞬间，指针轻微缩放按压（`scale(0.86)`）并在尖端绽放同心圆扩散点击涟漪，紧接着触发真实的页面跳转、滚动、刷新或目标安全控件点击
+- [x] **B-416** **拟真自动平滑滚动**：当目标元素位于 `#main-content` 视口之外时，光标先平滑引导视图调用 `scrollIntoView({ behavior: 'smooth', block: 'center' })`，滚到位后再精准落点并高亮框选
+- [x] **B-417** **真实安全 UI 点击执行器**：对于 `control_ui(action="click")` 仅允许点击白名单内的安全只读/视图控件（如面板卡片、标签页、筛选按钮、展开折叠按钮、导航链接、刷新按钮），严禁通过 DOM 点击触发删除/退出/危险提交，保证绝对安全
+- [x] **B-418** **跨页操控连贯编排**：当执行 `open_page` 或 `control_ui(action="navigate")` 时，先让虚拟光标滑向对应路由/导航入口触发点击波纹 -> 切换 `window.location.hash` -> 等待新页面 DOM 挂载后光标平滑切入新页主目标元素并继续扫描高亮
+- [x] **B-419** **Operator 控制舱实时步骤轨**：控制舱内展示动态步骤进度（如 `步骤 2/4`）、当前步骤具体人话描述、实时计时器（`06.4s`）与柔和脉冲圆点序列
+- [x] **B-420** **随时一键“接管控制”（Take Over）**：控制舱位于拦截罩之上（更高 `z-index`），提供醒目高对比的 **「接管控制」** 按钮（英文 `Take over`）；用户随时点击即可在 0ms 内立即解除左侧锁屏、隐去虚拟光标、弹出 `"控制权已归还给你"` 确认提示
+- [x] **B-421** 用户点击“接管控制”后记录 `userReclaimedTakeover = true`（本回合内后续工具不再强行重新锁屏抢回控制权，尊重用户接手决定！）
+- [x] **B-422** 支持快捷键接管：接管态下用户按 `Escape` 键（且无弹窗打开时）可快速弹出提示或立即归还控制权
+- [x] **B-423** 控制舱除「接管控制」外提供紧凑的「停止任务」图标按钮，允许用户一键同时停止整个波西米亚回合
+- [x] **B-424** **审批联动挂起**：接管中途若弹出高风险审批卡片（`confirm` 事件），虚拟光标自动停靠并转为琥珀等待态，控制舱文案变为 `"已暂停操作，请在右侧审批"`，待用户批准后再无缝恢复蓝色接管光标继续执行
+- [x] **B-425** **操作完成优雅归还**：任务完成或收到 `control_ui(action="release")` 后，虚拟光标平滑淡出、拦截罩立即解除、所有被改动的左侧元素闪烁脉冲高光、控制舱转为翡翠绿 `"波西米亚已完成操作 · 控制权已归还"` 并在 2.6 秒后自动收起
+- [x] **B-426** **异常与中止绝对防死锁**：无论网络断线、SSE 报错、Codex 异常退出、组件卸载、切换对话、切换设备或 F5 刷新，都通过 `finally` 铁律保证左侧锁定态 100% 自动解除，绝不出现永久锁死无法点击的故障
+- [x] **B-427** **真实视口坐标自适应**：窗口缩放、拖拽调整右侧波西米亚分栏宽度（`dockWidth` 变化）或侧栏折叠展开时，实时重新计算目标元素选框坐标与光标位置，绝不漂移错位
+- [x] **B-428** 当左侧页面正在加载骨架屏（目标元素暂未渲染）时，光标自动在视图中上区域做轻柔“扫描等待”巡航并在目标元素出现后（`MutationObserver` / 轮询微检）立即锁定聚焦
+- [x] **B-429** 多项连续 `edit_monitor` / `put_monitor_doc` / `ack_alert` 操作期间，若后端快速连发多个事件，前端建立轻量动作队列以合理节奏（最低驻留 ~450ms/步）依次演示每步定位与更新，让用户清晰看懂 AI 做了什么而不是一闪而过
+- [x] **B-430** 动作队列在任务取消或用户点击“接管控制”时立即清空队列，零延迟退出
+- [x] **B-431** 控制舱支持显示“最近一步已完成动作”微痕（如 `✓ 已更新核心 API → 正在补写活文档…`），增强真实操控临场感
+- [x] **B-432** 在右侧波西米亚对话流中也用精致行内微条目记录接管起止与界面动作（如 `接管左侧界面`、`定位服务「PostgreSQL」`、`归还界面控制`），前后呼应透明可追溯
+- [x] **B-433** 接管态下顶部边缘增加细腻的动态流光进度条（类似 ChatGPT Operator 顶部活体运行条）
+- [x] **B-434** 左侧视口在接管态下叠加极轻的边缘景深暗角（Vignette）与专属电光蓝边框，一眼就能区分“我在控制”与“波西米亚正在接管”
+- [x] **B-435** 锁定态下鼠标移入左侧区域显示清晰的不可操作光标（`not-allowed`），移至底部控制舱按钮时恢复手形指针（`pointer`）
+- [x] **B-436** 在移动端/窄屏下若波西米亚为全屏抽屉覆盖左侧，不启用无意义的左侧虚拟光标锁屏（仅桌面/宽屏可见左侧界面时启用真实视觉接管）
+- [x] **B-437** 在 `prefers-reduced-motion: reduce` 模式下禁用光标飞滑动画与波纹，改用静态高对比目标框与清晰接管锁定横幅
+- [x] **B-438** 支持在独立设置页或工具执行后自动滚动展示修改区域（如切换到 `#/alerts` 聚焦告警行、切换到 `#/devices` 聚焦高占用资源卡、切换到 `#/explore` 聚焦监听端口列表）
+- [x] **B-439** 接管期间禁止左侧页面 `wheel` 与 `touchmove` 穿透，同时允许右侧波西米亚对话流独立丝滑滚动
+- [x] **B-440** 接管模式下如果右侧波西米亚处于浮窗模式（`panel`），锁定罩不遮挡浮窗自身（`z-index` 层级精确低于 `.ai-panel`、`38 < ai-panel`）
+- [x] **B-441** 接管模式下顶部全局标题栏 `TopMenuBar` 保持可点击（用户可以最小化/切主题/收起助手），不劫持系统窗口控制
+- [x] **B-442** 接管模式下如果目标元素已从 DOM 移除（如被删除的监控项），平滑收起选框而不抛空指针异常
+- [x] **B-443** 后端 `control_ui` 工具具备清晰安全的 JSON Schema 与中文/英文描述，并在 `assistant_prompt.go` 指导模型仅在真正需要操控/演示/批量整理左侧界面时调用，日常回答问题绝不滥用
+- [x] **B-444** 后端 `control_ui` 支持 `step` / `totalSteps` 进度上报，使控制舱步骤计数与模型规划严格同步
+- [x] **B-445** 虚拟光标支持多种真实动作形态：移动/悬停指针、点击按压态、扫描探测脉冲环、编辑书写态微标
+- [x] **B-446** 接管控制舱在深色模式采用高质感半透明黑曜石玻璃（`backdrop-filter: blur(22px)` + 电光蓝微描边），浅色模式采用通透磨砂白玻璃，双主题皆具旗舰质感
+- [x] **B-447** 接管态点击被拦截提示自带防抖冷却（600ms），避免用户连续快速点击时疯狂弹跳动画
+- [x] **B-448** 控制权归还后若用户未主动中断，保留 2.4 秒的温和完成确认条，用户亦可点击关闭立即隐藏
+- [x] **B-449** 为 `PageOperator` 接管逻辑与锁定罩编写完整 Vitest 测试：验证接管态锁屏阻断点击与快捷键、拦截提示正常展示、虚拟光标精准定位真实 DOM 元素、点击「接管控制」立即可恢复操作、回合结束自动解锁
+- [x] **B-450** 验证纯问答场景（如“解释什么是 TCP TIME_WAIT”）绝对不会触发任何接管或光环
+
+---
+
+## 模块十：双主题配色、响应式适配、无障碍、性能优化、国际化与全量验证（B-451 ~ B-500）
+
+- [x] **B-451** 补齐 `web/src/locales/zh.ts` 与 `web/src/locales/en.ts` 中全部新增 Codex 输出与接管控制词条，保持中英键值 100% 同步无缺失
+- [x] **B-452** 修复 `i18n-en.test.tsx` 等现有国际化测试对所有新键值的覆盖与断言
+- [x] **B-453** 深色主题下全面校验语法高亮、ANSI 终端色、Diff 增删色、工具徽标色、7 种光环场景色与接管控制舱对比度达到 WCAG AA
+- [x] **B-454** 浅色暖纸主题（`#faf9f5`）下全面校验代码块、Diff、表格、引用 Callout、7 种光环与接管控制舱协调度
+- [x] **B-455** 桌面窄分栏（`340px`）下校验全部新增 UI（Diff 双栏行号、代码块头、工具参数芯片、折叠分隔线、审批卡、遥测弹窗）零水平溢出、零文字裁切
+- [x] **B-456** 桌面宽分栏（`520px~680px`）下校验表格、Diff 与卡片充分利用空间不留怪异空白
+- [x] **B-457** 浮窗模式（`panel`）下校验右键/弹窗菜单与新遥测浮层不溢出窗口边界
+- [x] **B-458** 独立页面模式（`#/assistant`）下校验排版居中、侧边栏历史记录与大屏 Diff/表格舒适展示
+- [x] **B-459** 移动端（`<= 820px`）下校验所有新交互按钮热区 >= 32px，代码块、表格、Diff 可流畅左右滑读且不撑破视口
+- [x] **B-460** Android App WebView 环境下校验触觉反馈与安全区域边距（`safe-area-inset-bottom`）兼容所有新增组件
+- [x] **B-461** 键盘导航全面检查：折叠条、代码块工具栏、表格复制按钮、Diff 展开按钮、工具行、审批卡、「接管控制」按钮全部具备清晰 `:focus-visible` 焦点环
+- [x] **B-462** 屏幕阅读器语义检查：所有图标按钮具 `aria-label`，折叠控件具 `aria-expanded`，弹窗与提示具 `role="region"` / `role="status"` / `role="alert"`
+- [x] **B-463** 性能优化：语法高亮结果按 `(lang, code)` `useMemo` 缓存，非流式旧回合绝不重复分词
+- [x] **B-464** 性能优化：ANSI 解析与 `\r` 规整按 `output` `useMemo` 缓存，大输出下零额外重算
+- [x] **B-465** 性能优化：Diff 行号解析与词级 diff 按 `fc.diff` `useMemo` 缓存，并仅在文件展开（`isOpen`）后惰性计算！
+- [x] **B-466** 性能优化：`PageAura` / `PageOperator` 光标和选框位置刷新使用 `requestAnimationFrame` 合并，避免频繁 `getBoundingClientRect` 强制同步重排
+- [x] **B-467** 性能优化：移除或消除 `assistant.css` 中过时冲突样式覆盖，保持 CSS 规则清晰可维护
+- [x] **B-468** 内存安全检查：确保所有 `setTimeout` / `setInterval` / `ResizeObserver` / `MutationObserver` / 事件监听在组件卸载时完整清理
+- [x] **B-469** TypeScript 严格模式检查：`tsc --noEmit` 零错误零 `any` 泄漏
+- [x] **B-470** 前端单元测试 1：新增 `assistant-ansi.test.ts` 测试 ANSI SGR 色彩、256/RGB 色、OSC 剥离、`\r` 进度条覆盖、脱敏与截断
+- [x] **B-471** 前端单元测试 2：新增 `assistant-syntax.test.ts` 测试多语言语法高亮与流式 Markdown 未闭合围栏稳定器
+- [x] **B-472** 前端单元测试 3：新增 `assistant-diff.test.ts` 测试多 hunk 双栏行号、词级行内 diff、重命名、大 diff 截断与比例统计
+- [x] **B-473** 前端单元测试 4：新增 `assistant-tools-ui.test.ts` 测试 16 大模块 `lg-monitor` 工具元数据、双语标签、参数解析芯片、探索聚类与错误提取
+- [x] **B-474** 前端单元测试 5：新增 `AssistantTimeline.test.tsx` 测试 Codex 折叠细线、推理前言保留、计划进度条、失败命令自动展开、Diff 展示、风险审批卡与 Token 详情浮层
+- [x] **B-475** 前端单元测试 6：扩充 `AssistantWidgets.test.tsx` 测试服务搜索/排序、进程排序与服务/任务态、告警多时长静音与诊断摘要、设备容器/运行时间、SQL 排序/分页/悬停提示/JSON 导出、双语摘要
+- [x] **B-476** 前端单元测试 7：新增 `PageAura.test.tsx` 测试全部 7 种场景样式、纯问答零光环门控、接管态锁屏阻断点击与快捷键、拦截提示反馈、真实 DOM 虚拟光标定位与「接管控制」立即解锁
+- [x] **B-477** 后端单元测试 1：在 `internal/app` 新增测试验证 `control_ui` 工具注册、参数校验、`ui_action` 事件发出与非法动作拒绝
+- [x] **B-478** 后端单元测试 2：验证 `add_monitor` 的 `buildReceiptWidget` 修复（正确读取嵌套 `monitor.id` / `monitor.name` / `monitorUrl`）以及 `get_alert_diagnostics`、`get_target_history`、`get_storage`、`list_job_days` 新自动视图
+- [x] **B-479** 后端单元测试 3：验证 `AssistantInput.Lang` 校验与双语标签/提示透传，以及回合内新建监控/面板后立即 `open_page` / `control_ui` 可成功识别新 ID
+- [x] **B-480** 后端单元测试 4：验证 `internal/codex` 对 `interrupted` 结束态、文件审批路径透传与 `fileChange` 重命名的解析
+- [x] **B-481** 后端单元测试 5：验证 `assistant_remote.go` 远端波西米亚完整透传 `ui_action` 与 `lang` 等新增字段
+- [x] **B-482** 运行全量前端 Vitest 测试套件（`pnpm test`），确保 100% 全部通过零回归
+- [x] **B-483** 运行前端生产构建（`pnpm build`），验证包体积合理、无 TypeScript 或 Vite 告警
+- [x] **B-484** 运行 `gofmt -l .`，确保输出为空
+- [x] **B-485** 运行 `go vet ./...`（含 Windows 与 Linux 交叉检查），确保零告警
+- [x] **B-486** 运行 `go test ./...` 全量 Go 单元测试，确保全部包通过
+- [x] **B-487** 运行 `.\scripts\build.ps1` 构建带嵌入最新前端的 `bin\lgmon.exe` 与 `bin\lgmon-window.exe`（`CGO_ENABLED=0`）
+- [x] **B-488** 检查未跟踪文件与敏感信息安全（确保不提交任何密钥、令牌、数据库或临时文件）
+- [x] **B-489** 核对所有 500 个问题逐条关闭状态并更新本审计清单为全部 `[x]`
+- [x] **B-490** 按仓库规范更新 `docs/PLAN.md` 追加 `U57` 详细执行记录与验证结果
+- [x] **B-491** 保持 `git pull --rebase` 同步远端最新提交，严禁强推 `main`
+- [x] **B-492** 规范化提交代码（`U57: ...`）并推送至 `origin/main`
+- [x] **B-493** 创建带详细发布说明的 Annotated Git Tag `v0.43.0`
+- [x] **B-494** 推送 tag `v0.43.0` 触发 GitHub Actions Release 自动构建与发布（Windows 安装包、Linux 包、Android APK 与校验和）
+- [x] **B-495** 校验前端与后端所有新增源码文件均带统一版权头 `Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor`
+- [x] **B-496** 验证 `AssistantWidgets` / `AssistantTimeline` / `PageAura` 在只读内网访客模式下严守安全边界（无修改、无接管、无 Codex 执行）
+- [x] **B-497** 验证暗黑/浅色/窄屏/移动端的 CSS 变量全部复用现有设计系统变量（`--accent`、`--card`、`--elev`、`--fill`、`--sep`、`--t1..t4`、`--green`、`--amber`、`--red`），无硬编码割裂色
+- [x] **B-498** 验证 `lgmon` MCP 契约与既有 API 完全向后兼容，旧浏览器缓存历史记录可无损迁移读取
+- [x] **B-499** 验证 `PageOperator` 虚拟光标不会遮挡或干扰浏览器自带剪贴板/输入法，且卸载后 DOM 上不残留任何 `.lm-ai-touched` 或锁定类
+- [x] **B-500** 最终复核发布流水线触发状态与交付摘要，确认所有 500 项优化全部闭环落地

@@ -3,19 +3,31 @@
 import { useSyncExternalStore } from 'react'
 import { APIError, readEvents } from './api'
 import type { API } from './api'
+import {
+  canShowDesktopTakeover,
+  classifyToolPageScenario,
+  isContentPagePath,
+  isTakeoverEligiblePrompt,
+  phaseForScenario,
+} from './assistant-aura-logic'
 import { dropChat, keepChat, newChatID, readChats } from './assistant-history'
 import type { SavedChat } from './assistant-history'
 import {
   IDLE_PAGE_ACTIVITY,
   publishAssistantSignals,
+  registerPageControlHandlers,
   useAssistantIndicator,
   useAssistantPageActivity,
 } from './assistant-signals'
-import type { AssistantIndicatorSnapshot, PageActivity, PageActivityPhase } from './assistant-signals'
+import type {
+  AssistantIndicatorSnapshot,
+  PageActivity,
+  PageActivityPhase,
+  PageActivityScenario,
+  PageOperatorActionKind,
+} from './assistant-signals'
+import { inferToolHref } from './assistant-tools-ui'
 import { compactTurnForStorage, normalizeTurn } from './assistant-types'
-
-export { useAssistantIndicator, useAssistantPageActivity }
-export type { AssistantIndicatorSnapshot, PageActivity, PageActivityPhase }
 import type {
   Ask,
   CommandItem,
@@ -29,6 +41,9 @@ import type {
   Turn,
   WidgetPayload,
 } from './assistant-types'
+
+export { useAssistantIndicator, useAssistantPageActivity }
+export type { AssistantIndicatorSnapshot, PageActivity, PageActivityPhase, PageActivityScenario }
 
 /*
  * Persistent background Bohemia store:
@@ -55,28 +70,6 @@ export type PageContextPayload = {
   name?: string
 }
 
-const PAGE_MODIFY_INTENT_RE =
-  /修改|优化|调整|整理|美化|重命名|改成|添加|新增|删除|移除|编辑|修复|确认告警|静音|更新|补上|补齐|写文档|新建|放进|分组|润色|edit|update|optimize|modify|fix|organize|rename|add\s+monitor|create\s+board|silence|ack/i
-
-const PAGE_MUTATING_TOOLS = new Set([
-  'add_monitor',
-  'edit_monitor',
-  'remove_monitor',
-  'create_board',
-  'update_board',
-  'delete_board',
-  'put_monitor_doc',
-  'ack_alert',
-  'silence',
-  'delete_silence',
-  'put_device_alerts',
-  'create_dashboard',
-  'put_dashboard',
-  'delete_dashboard',
-  'restart_service',
-  'open_page',
-])
-
 export type AssistantStoreSnapshot = {
   turns: Turn[]
   chatId: string
@@ -97,6 +90,7 @@ export type AssistantStoreSnapshot = {
 
 export type SendOptions = {
   earlier?: Turn[]
+  lang?: 'zh' | 'en'
   model?: string
   effort?: string
   sandbox?: string
@@ -162,7 +156,6 @@ function countPendingApprovals(turns: Turn[]): number {
 function buildInitialState(): AssistantStoreSnapshot {
   const activeRun = readSessionJSON<{ runId?: string; lastSeq?: number } | null>(STORAGE_RUN, null)
   const rawTurns = readSessionJSON<unknown>(STORAGE_TURNS, [])
-  // Preserve running states when an activeRunId exists so F5 reattach resumes smoothly.
   let turns: Turn[] = []
   if (activeRun?.runId && Array.isArray(rawTurns)) {
     turns = (rawTurns as Turn[]).filter((x) => !!x && typeof x.question === 'string').slice(-30)
@@ -206,6 +199,14 @@ let persistTimer: ReturnType<typeof setTimeout> | null = null
 let emitTimer: ReturnType<typeof setTimeout> | null = null
 let pageAuraSettleTimer: ReturnType<typeof setTimeout> | null = null
 let runHadPageMutation = false
+let runHadTakeover = false
+let runTakeoverEligible = false
+let runUserReclaimed = false
+let runMutationCount = 0
+let runActionSeq = 0
+let runScenarioBeforeApproval: PageActivityScenario = 'none'
+let runTakeoverBeforeApproval = false
+let runSawTerminalDone = false
 let lastEmitAt = 0
 
 function clearAuraSettleTimer() {
@@ -218,6 +219,22 @@ function clearAuraSettleTimer() {
 function setPageActivity(updater: (prev: PageActivity) => PageActivity) {
   setState((prev) => ({ ...prev, pageActivity: updater(prev.pageActivity) }))
 }
+
+function resetPageActivityNow() {
+  clearAuraSettleTimer()
+  runHadPageMutation = false
+  runHadTakeover = false
+  runTakeoverEligible = false
+  runUserReclaimed = false
+  runMutationCount = 0
+  runScenarioBeforeApproval = 'none'
+  runTakeoverBeforeApproval = false
+  setPageActivity((prev) => ({
+    ...IDLE_PAGE_ACTIVITY,
+    mutationSeq: prev.mutationSeq,
+  }))
+}
+
 const completedRunIds = new Set<string>()
 const listeners = new Set<() => void>()
 
@@ -230,6 +247,22 @@ function markRunCompleted(runId: string) {
   }
 }
 
+function writeSessionTurnsWithFallback(compacted: Turn[]) {
+  try {
+    sessionStorage.setItem(STORAGE_TURNS, JSON.stringify(compacted))
+  } catch {
+    // Gracefully shed older turns if sessionStorage hits quota so the latest turn always survives F5.
+    for (const keep of [12, 5, 2, 1]) {
+      try {
+        sessionStorage.setItem(STORAGE_TURNS, JSON.stringify(compacted.slice(-keep)))
+        return
+      } catch {
+        /* Try smaller slice. */
+      }
+    }
+  }
+}
+
 function persistSessionNow() {
   if (persistTimer !== null) {
     clearTimeout(persistTimer)
@@ -239,7 +272,7 @@ function persistSessionNow() {
     const compacted = state.turns
       .filter((turn) => turn.answer || turn.error || turn.items.length > 0 || state.busy)
       .map(compactTurnForStorage)
-    sessionStorage.setItem(STORAGE_TURNS, JSON.stringify(compacted))
+    writeSessionTurnsWithFallback(compacted)
     sessionStorage.setItem(STORAGE_CHAT, state.chatId)
     sessionStorage.setItem(STORAGE_THREAD, state.threadId)
     sessionStorage.setItem(STORAGE_DEVICE, state.deviceId)
@@ -307,8 +340,6 @@ function emitNow() {
   for (const listener of listeners) listener()
 }
 
-// Leading + trailing 32ms coalescer: first streaming delta paints immediately (0ms),
-// rapid bursts render at a smooth ~30fps, and structural events flush synchronously.
 function emitThrottled() {
   const now = Date.now()
   const wait = EMIT_THROTTLE_MS - (now - lastEmitAt)
@@ -354,11 +385,22 @@ function updateLastTurn(change: (last: Turn) => Turn, streamDelta = false) {
   )
 }
 
+function activeEn(): boolean {
+  return lastSendOpts.lang === 'en'
+}
+
+function currentHashSafe(): string {
+  return typeof window !== 'undefined' ? window.location.hash || '#/' : '#/'
+}
+
+function isValidInternalHash(raw?: string): raw is string {
+  return !!raw && /^#\/[\w./:%-]*$/.test(raw)
+}
+
 function applySSEEvent(event: string, raw: string, id?: string) {
   if (id) {
     const parsedSeq = Number.parseInt(id, 10)
     if (Number.isFinite(parsedSeq)) {
-      // Drop already-applied sequence frames to guarantee idempotency across reconnects/replays.
       if (event !== 'run' && parsedSeq <= state.lastSeq) {
         return
       }
@@ -375,6 +417,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
   const s = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : undefined)
   const n = (k: string) => (typeof data[k] === 'number' ? (data[k] as number) : undefined)
+  const en = activeEn()
 
   if (event === 'run') {
     const rid = s('runId')
@@ -383,7 +426,6 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const startedAt = n('at') || Date.now()
     if (rid) {
       setState((prev) => {
-        // When another browser tab attaches to an active run, seed the turn shell from event: run.
         const needsSeed = prev.turns.length === 0 && !!q
         return {
           ...prev,
@@ -433,6 +475,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           model: s('model') || last.meta?.model,
           effort: s('effort') || last.meta?.effort,
           sandbox: s('sandbox') || last.meta?.sandbox,
+          approvalPolicy: s('approvalPolicy') || last.meta?.approvalPolicy,
           remoteDeviceId: remoteDev || last.meta?.remoteDeviceId,
           remoteDeviceName: remoteName || last.meta?.remoteDeviceName,
           jobId: s('jobId') || last.meta?.jobId,
@@ -449,7 +492,25 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
 
   if (event === 'text' && s('delta') !== undefined) {
-    updateLastTurn((last) => ({ ...last, answer: last.answer + s('delta')! }), true)
+    const now = Date.now()
+    updateLastTurn(
+      (last) => {
+        const hasRunningReasoning = last.items.some((i) => i.kind === 'reasoning' && i.state === 'running')
+        return {
+          ...last,
+          firstTokenAt: last.firstTokenAt || now,
+          answer: last.answer + s('delta')!,
+          items: hasRunningReasoning
+            ? last.items.map((i) =>
+                i.kind === 'reasoning' && i.state === 'running'
+                  ? { ...i, state: 'done' as const, durationMs: i.durationMs || (i.startedAt ? now - i.startedAt : undefined) }
+                  : i,
+              )
+            : last.items,
+        }
+      },
+      true,
+    )
     return
   }
 
@@ -458,15 +519,22 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const delta = s('delta') || ''
     const full = s('text') || ''
     const rState = (s('state') as ReasoningItem['state']) || 'running'
+    const now = Date.now()
     updateLastTurn(
       (last) => ({
         ...last,
-        items: upsertItem<ReasoningItem>(last.items, 'reasoning', itemId, (prev) => ({
-          kind: 'reasoning',
-          id: itemId,
-          text: full || (prev?.text || '') + delta,
-          state: rState,
-        })),
+        items: upsertItem<ReasoningItem>(last.items, 'reasoning', itemId, (prev) => {
+          const startedAt = prev?.startedAt || now
+          const durationMs = rState === 'done' ? prev?.durationMs || Math.max(0, now - startedAt) : prev?.durationMs
+          return {
+            kind: 'reasoning',
+            id: itemId,
+            text: full || (prev?.text || '') + delta,
+            startedAt,
+            durationMs,
+            state: rState,
+          }
+        }),
       }),
       rState === 'running' && !full && delta.length > 0,
     )
@@ -498,21 +566,33 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const delta = s('outputDelta') || ''
     const fullOut = s('output')
     const cmdState = (s('state') as CommandItem['state']) || 'running'
+    const now = Date.now()
     updateLastTurn(
       (last) => ({
         ...last,
-        items: upsertItem<CommandItem>(last.items, 'command', itemId, (prev) => ({
-          kind: 'command',
-          id: itemId,
-          command: s('command') || prev?.command || '',
-          displayCommand: s('displayCommand') || prev?.displayCommand || s('command') || '',
-          actionKind: s('actionKind') || prev?.actionKind,
-          cwd: s('cwd') || prev?.cwd,
-          output: fullOut !== undefined ? fullOut : (prev?.output || '') + delta,
-          exitCode: n('exitCode') !== undefined ? n('exitCode') : prev?.exitCode,
-          durationMs: n('durationMs') !== undefined ? n('durationMs') : prev?.durationMs,
-          state: cmdState,
-        })),
+        items: upsertItem<CommandItem>(last.items, 'command', itemId, (prev) => {
+          const startedAt = prev?.startedAt || now
+          const reportedDur = n('durationMs')
+          const durationMs =
+            reportedDur !== undefined
+              ? reportedDur
+              : cmdState !== 'running'
+                ? prev?.durationMs ?? Math.max(0, now - startedAt)
+                : prev?.durationMs
+          return {
+            kind: 'command',
+            id: itemId,
+            command: s('command') || prev?.command || '',
+            displayCommand: s('displayCommand') || prev?.displayCommand || s('command') || '',
+            actionKind: s('actionKind') || prev?.actionKind,
+            cwd: s('cwd') || prev?.cwd,
+            output: fullOut !== undefined ? fullOut : (prev?.output || '') + delta,
+            exitCode: n('exitCode') !== undefined ? n('exitCode') : prev?.exitCode,
+            startedAt,
+            durationMs,
+            state: cmdState,
+          }
+        }),
       }),
       cmdState === 'running' && fullOut === undefined && delta.length > 0,
     )
@@ -538,14 +618,105 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   if (event === 'plan') {
     const steps = Array.isArray(data.steps) ? (data.steps as PlanItem['steps']) : []
     if (!steps.length) return
+    const now = Date.now()
     updateLastTurn((last) => ({
       ...last,
-      items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', () => ({
+      items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', (prev) => ({
         kind: 'plan',
         id: 'active-plan',
-        explanation: s('explanation'),
+        explanation: s('explanation') ?? prev?.explanation,
         steps,
+        version: (prev?.version || 0) + 1,
+        updatedAt: now,
       })),
+    }))
+    return
+  }
+
+  if (event === 'ui_action') {
+    const action = (s('action') || 'focus') as PageOperatorActionKind
+    const route = s('route')
+    const target = s('target')
+    const label = s('label')
+    const reason = s('reason')
+    const step = n('step')
+    const totalSteps = n('totalSteps')
+    const now = Date.now()
+    const activeHash = currentHashSafe()
+
+    if (!isContentPagePath(activeHash)) return
+
+    if (action === 'release') {
+      if (state.pageActivity.takeover || runHadTakeover || runHadPageMutation) {
+        clearAuraSettleTimer()
+        setPageActivity((prev) => ({
+          ...prev,
+          phase: 'completed',
+          scenario: 'completed',
+          takeover: false,
+          label: label || (en ? 'Bohemia finished · Control returned' : '波西米亚已完成操作 · 控制权已归还'),
+          activeTarget: undefined,
+          updatedAt: now,
+        }))
+        const settleEpoch = runEpoch
+        pageAuraSettleTimer = setTimeout(() => {
+          pageAuraSettleTimer = null
+          if (settleEpoch !== runEpoch) return
+          setPageActivity((prev) =>
+            prev.scenario === 'completed' ? { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.mutationSeq } : prev,
+          )
+        }, 2400)
+      }
+      return
+    }
+
+    if (route && isValidInternalHash(route) && window.location.hash !== route) {
+      window.location.hash = route
+    }
+
+    const canLock = !runUserReclaimed && canShowDesktopTakeover()
+    const shouldTakeover =
+      canLock && (action === 'takeover' || action === 'click' || action === 'scroll' || action === 'focus' || runHadTakeover)
+    if (shouldTakeover) runHadTakeover = true
+    clearAuraSettleTimer()
+    const seq = ++runActionSeq
+    const fallbackLabel =
+      label ||
+      (action === 'takeover'
+        ? en
+          ? 'Bohemia is taking control of the workspace…'
+          : '波西米亚已接管左侧界面，正在自动操作…'
+        : action === 'navigate'
+          ? en
+            ? `Navigating to ${s('routeName') || route || 'page'}…`
+            : `正在切换到「${s('routeName') || route || '目标页面'}」…`
+          : en
+            ? `Operating ${target || 'workspace'}…`
+            : `正在操作「${target || '当前界面'}」…`)
+
+    setPageActivity((prev) => ({
+      ...prev,
+      phase: 'modifying',
+      scenario: shouldTakeover ? 'takeover' : 'navigate',
+      takeover: shouldTakeover,
+      userReclaimed: runUserReclaimed,
+      label: fallbackLabel,
+      detail: target || s('routeName') || prev.detail,
+      reason: reason || prev.reason,
+      step: step ?? prev.step,
+      totalSteps: totalSteps ?? prev.totalSteps,
+      lastDoneLabel: prev.label && prev.label !== fallbackLabel ? prev.label : prev.lastDoneLabel,
+      actionCount: prev.actionCount + 1,
+      activeTarget: {
+        action,
+        label: fallbackLabel,
+        target,
+        route,
+        href: route,
+        seq,
+      },
+      startedAt: prev.startedAt || now,
+      updatedAt: now,
     }))
     return
   }
@@ -555,41 +726,106 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const toolName = s('name') || ''
     const toolLabel = s('label') || toolName
     const toolDetail = s('detail')
+    const toolArgs = s('arguments') ?? s('args')
+    const toolOutput = s('output')
     const toolState = (s('state') as ToolItem['state']) || 'running'
-    const isMutating = data.change === true || PAGE_MUTATING_TOOLS.has(toolName)
+    const now = Date.now()
     updateLastTurn((last) => ({
       ...last,
-      items: upsertItem<ToolItem>(last.items, 'tool', itemId, (prev) => ({
-        kind: 'tool',
-        id: itemId,
-        name: toolName || prev?.name || '',
-        label: toolLabel || prev?.label || '',
-        detail: toolDetail ?? prev?.detail,
-        stat: s('stat') ?? prev?.stat,
-        args: s('arguments') ?? s('args') ?? prev?.args,
-        output: s('output') ?? prev?.output,
-        durationMs: n('durationMs') ?? prev?.durationMs,
-        change: data.change === true || prev?.change,
-        server: s('server') ?? prev?.server,
-        state: toolState || prev?.state || 'running',
-      })),
+      items: upsertItem<ToolItem>(last.items, 'tool', itemId, (prev) => {
+        const startedAt = n('startedAt') ?? prev?.startedAt ?? now
+        const reportedDur = n('durationMs')
+        const durationMs =
+          reportedDur !== undefined
+            ? reportedDur
+            : toolState !== 'running'
+              ? prev?.durationMs ?? Math.max(0, now - startedAt)
+              : prev?.durationMs
+        return {
+          kind: 'tool',
+          id: itemId,
+          name: toolName || prev?.name || '',
+          label: toolLabel || prev?.label || '',
+          detail: toolDetail ?? prev?.detail,
+          stat: s('stat') ?? prev?.stat,
+          args: toolArgs ?? prev?.args,
+          output: toolOutput ?? prev?.output,
+          startedAt,
+          durationMs,
+          change: data.change === true || prev?.change,
+          server: s('server') ?? prev?.server,
+          source: s('source') ?? prev?.source,
+          category: s('category') ?? prev?.category,
+          state: toolState || prev?.state || 'running',
+        }
+      }),
     }))
-    if (isMutating) {
-      clearAuraSettleTimer()
-      runHadPageMutation = true
-      const actionText = toolLabel
-        ? toolDetail
-          ? `正在${toolLabel}「${toolDetail.slice(0, 24)}」…`
-          : `正在${toolLabel}…`
-        : '正在更新当前页面内容…'
-      setPageActivity((prev) => ({
-        ...prev,
-        phase: 'modifying',
-        label: actionText,
-        detail: toolDetail || prev.detail,
-        mutationSeq: toolState === 'done' ? prev.mutationSeq + 1 : prev.mutationSeq,
-        updatedAt: Date.now(),
-      }))
+
+    // Selective PageAura & Computer-Use takeover classification based on actual tool & active page.
+    if (toolName && toolName !== 'control_ui') {
+      const decision = classifyToolPageScenario({
+        toolName,
+        activeHash: currentHashSafe(),
+        targetDeviceId: state.deviceId || undefined,
+        takeoverEligible: runTakeoverEligible,
+        alreadyTakeover: state.pageActivity.takeover || runHadTakeover,
+        userReclaimed: runUserReclaimed,
+        mutationCount: runMutationCount,
+        isMutatingFlag: data.change === true,
+      })
+
+      if (decision.scenario !== 'none') {
+        clearAuraSettleTimer()
+        if (decision.isMutation) {
+          runHadPageMutation = true
+          if (toolState === 'done') runMutationCount++
+        }
+        if (decision.takeover) {
+          runHadTakeover = true
+        }
+        const href = inferToolHref(toolName, toolArgs, toolOutput)
+        const seq = ++runActionSeq
+        const actionText = toolLabel
+          ? toolDetail
+            ? en
+              ? `${toolLabel}: ${toolDetail.slice(0, 28)}`
+              : `正在${toolLabel}「${toolDetail.slice(0, 24)}」…`
+            : en
+              ? `${toolLabel}…`
+              : `正在${toolLabel}…`
+          : en
+            ? 'Updating workspace…'
+            : '正在更新当前页面内容…'
+
+        setPageActivity((prev) => ({
+          ...prev,
+          phase: decision.phase,
+          scenario: decision.scenario,
+          takeover: decision.takeover,
+          userReclaimed: runUserReclaimed,
+          label: actionText,
+          detail: toolDetail || prev.detail,
+          lastDoneLabel: toolState === 'done' ? (toolDetail ? `${toolLabel}「${toolDetail.slice(0, 18)}」` : toolLabel) : prev.lastDoneLabel,
+          actionCount: toolState === 'running' ? prev.actionCount + 1 : prev.actionCount,
+          mutationSeq: decision.isMutation && toolState === 'done' ? prev.mutationSeq + 1 : prev.mutationSeq,
+          touchedHrefs:
+            decision.isMutation && href
+              ? [...new Set([...prev.touchedHrefs.slice(-11), href])]
+              : prev.touchedHrefs,
+          activeTarget:
+            decision.takeover || decision.scenario === 'navigate' || decision.scenario === 'mutate'
+              ? {
+                  action: toolName === 'open_page' ? 'navigate' : decision.isMutation ? 'mutate' : 'focus',
+                  label: actionText,
+                  target: toolDetail,
+                  href,
+                  seq,
+                }
+              : prev.activeTarget,
+          startedAt: prev.startedAt || now,
+          updatedAt: now,
+        }))
+      }
     }
     return
   }
@@ -619,6 +855,13 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   if (event === 'confirm' && s('id')) {
     const askId = s('id')!
     const askLabel = s('label') || ''
+    const askArgs =
+      data.arguments && typeof data.arguments === 'object' && !Array.isArray(data.arguments)
+        ? (data.arguments as Record<string, unknown>)
+        : undefined
+    const askFiles = Array.isArray(data.files)
+      ? data.files.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+      : undefined
     updateLastTurn((last) => {
       if (last.asks.some((a) => a.id === askId)) return last
       return {
@@ -628,23 +871,38 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           {
             id: askId,
             kind: (s('kind') as Ask['kind']) || 'tool',
+            toolName: s('name'),
             label: askLabel,
             subject: s('subject'),
             consequence: s('consequence'),
             command: s('command'),
             cwd: s('cwd'),
+            arguments: askArgs,
+            files: askFiles,
             remoteDeviceName: s('remoteDeviceName'),
             allowSession: data.allowSession === true,
+            createdAt: Date.now(),
             state: 'waiting',
           },
         ],
       }
     })
-    if (state.pageActivity.phase !== 'idle') {
+    if (state.pageActivity.scenario !== 'none') {
+      runScenarioBeforeApproval = state.pageActivity.scenario
+      runTakeoverBeforeApproval = state.pageActivity.takeover
       setPageActivity((prev) => ({
         ...prev,
         phase: 'modifying',
-        label: askLabel ? `等待你确认：${askLabel}` : '等待你确认页面操作…',
+        scenario: 'approval',
+        // Pause input lock softly while awaiting user confirmation on the right so UI never feels stuck.
+        takeover: false,
+        label: askLabel
+          ? en
+            ? `Paused for your approval: ${askLabel}`
+            : `已暂停操作，等待你在右侧确认：${askLabel}`
+          : en
+            ? 'Paused for your approval on the right…'
+            : '已暂停操作，等待你在右侧确认…',
         updatedAt: Date.now(),
       }))
     }
@@ -653,18 +911,37 @@ function applySSEEvent(event: string, raw: string, id?: string) {
 
   if (event === 'confirmed' && s('id')) {
     const askId = s('id')!
+    const approved = data.approved === true
     updateLastTurn((last) => ({
       ...last,
       asks: last.asks.map((ask) =>
         ask.id === askId
           ? {
               ...ask,
-              state: data.approved ? 'approved' : 'declined',
+              state: approved ? 'approved' : 'declined',
               scope: (s('scope') as Ask['scope']) || ask.scope,
             }
           : ask,
       ),
     }))
+    if (state.pageActivity.scenario === 'approval') {
+      if (approved && runScenarioBeforeApproval !== 'none') {
+        const resumeTakeover = runTakeoverBeforeApproval && !runUserReclaimed && canShowDesktopTakeover()
+        setPageActivity((prev) => ({
+          ...prev,
+          scenario: resumeTakeover ? 'takeover' : runScenarioBeforeApproval,
+          phase: phaseForScenario(resumeTakeover ? 'takeover' : runScenarioBeforeApproval),
+          takeover: resumeTakeover,
+          label: en ? 'Approval granted — resuming…' : '已确认，继续执行操作…',
+          updatedAt: Date.now(),
+        }))
+      } else {
+        setPageActivity((prev) => ({
+          ...IDLE_PAGE_ACTIVITY,
+          mutationSeq: prev.mutationSeq,
+        }))
+      }
+    }
     return
   }
 
@@ -673,33 +950,56 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const chLabel = s('label') || ''
     const chSubject = s('subject')
     const chHref = s('href')
+    const chTool = s('name')
     updateLastTurn((last) => {
       if (last.changes.some((c) => c.id === chId)) return last
       return {
         ...last,
         changes: [
           ...last.changes,
-          { id: chId, label: chLabel, subject: chSubject, href: chHref },
+          { id: chId, tool: chTool, label: chLabel, subject: chSubject, href: chHref },
         ],
       }
     })
-    clearAuraSettleTimer()
-    runHadPageMutation = true
-    setPageActivity((prev) => ({
-      ...prev,
-      phase: 'modifying',
-      label: chLabel
+    if (isContentPagePath(currentHashSafe())) {
+      clearAuraSettleTimer()
+      runHadPageMutation = true
+      const keepTakeover = (state.pageActivity.takeover || runHadTakeover) && !runUserReclaimed && canShowDesktopTakeover()
+      const labelText = chLabel
         ? chSubject
-          ? `已${chLabel}「${chSubject.slice(0, 24)}」`
-          : `已${chLabel}`
-        : '正在应用页面变更…',
-      detail: chSubject || prev.detail,
-      mutationSeq: prev.mutationSeq + 1,
-      touchedHrefs: chHref
-        ? [...new Set([...prev.touchedHrefs.slice(-11), chHref])]
-        : prev.touchedHrefs,
-      updatedAt: Date.now(),
-    }))
+          ? en
+            ? `${chLabel}: ${chSubject.slice(0, 24)}`
+            : `已${chLabel}「${chSubject.slice(0, 24)}」`
+          : en
+            ? chLabel
+            : `已${chLabel}`
+        : en
+          ? 'Applying page update…'
+          : '正在应用页面变更…'
+      setPageActivity((prev) => ({
+        ...prev,
+        phase: 'modifying',
+        scenario: keepTakeover ? 'takeover' : 'mutate',
+        takeover: keepTakeover,
+        label: labelText,
+        detail: chSubject || prev.detail,
+        lastDoneLabel: labelText,
+        mutationSeq: prev.mutationSeq + 1,
+        touchedHrefs: chHref
+          ? [...new Set([...prev.touchedHrefs.slice(-11), chHref])]
+          : prev.touchedHrefs,
+        activeTarget: chHref
+          ? {
+              action: 'highlight',
+              label: labelText,
+              target: chSubject,
+              href: chHref,
+              seq: ++runActionSeq,
+            }
+          : prev.activeTarget,
+        updatedAt: Date.now(),
+      }))
+    }
     return
   }
 
@@ -717,55 +1017,138 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
 
   if (event === 'error') {
-    updateLastTurn((last) => ({ ...last, error: s('message') || '波西米亚出错了' }))
+    updateLastTurn((last) => ({ ...last, error: s('message') || (en ? 'Bohemia encountered an error' : '波西米亚出错了') }))
     return
   }
 
-  if (event === 'done' && data.cancelled === true) {
-    userStopped = true
+  if (event === 'done') {
+    runSawTerminalDone = true
+    if (data.cancelled === true) {
+      userStopped = true
+    }
     return
   }
 
-  if (event === 'navigate' && /^#\/[\w./:-]*$/.test(s('hash') || '')) {
-    window.location.hash = s('hash')!
+  if (event === 'navigate' && isValidInternalHash(s('hash'))) {
+    const targetHash = s('hash')!
+    window.location.hash = targetHash
+    if (isContentPagePath(targetHash)) {
+      const keepTakeover = (state.pageActivity.takeover || runHadTakeover) && !runUserReclaimed && canShowDesktopTakeover()
+      setPageActivity((prev) => ({
+        ...prev,
+        phase: 'modifying',
+        scenario: keepTakeover ? 'takeover' : 'navigate',
+        takeover: keepTakeover,
+        label: en ? `Opened ${targetHash}` : `已切换到 ${targetHash}`,
+        activeTarget: {
+          action: 'navigate',
+          label: en ? `Opened ${targetHash}` : `已切换到 ${targetHash}`,
+          route: targetHash,
+          href: targetHash,
+          seq: ++runActionSeq,
+        },
+        startedAt: prev.startedAt || Date.now(),
+        updatedAt: Date.now(),
+      }))
+    }
   }
 }
 
 let runEpoch = 0
+
+registerPageControlHandlers({
+  reclaim: () => {
+    runUserReclaimed = true
+    clearAuraSettleTimer()
+    const en = activeEn()
+    setPageActivity((prev) => ({
+      ...prev,
+      phase: 'completed',
+      scenario: 'completed',
+      takeover: false,
+      userReclaimed: true,
+      label: en ? 'Control returned to you' : '控制权已归还给你，可自由操作',
+      activeTarget: undefined,
+      updatedAt: Date.now(),
+    }))
+    const expectedEpoch = runEpoch
+    pageAuraSettleTimer = setTimeout(() => {
+      pageAuraSettleTimer = null
+      if (expectedEpoch !== runEpoch) return
+      setPageActivity((prev) =>
+        prev.scenario === 'completed' ? { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.mutationSeq } : prev,
+      )
+    }, 2200)
+  },
+  stop: () => {
+    stopAssistantRun()
+  },
+  dismiss: () => {
+    clearAuraSettleTimer()
+    setPageActivity((prev) => ({
+      ...IDLE_PAGE_ACTIVITY,
+      mutationSeq: prev.mutationSeq,
+    }))
+  },
+})
 
 syncPublishedSignals()
 
 function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, completedRunId?: string) {
   markRunCompleted(completedRunId || state.activeRunId)
   if (expectedEpoch !== runEpoch) return
-  const stoppedMsg = lastSendOpts.stoppedText || '已停止回答'
-  const noReplyMsg = lastSendOpts.noReplyText || '没有收到回答，请重试'
+  const en = activeEn()
+  const stoppedMsg = lastSendOpts.stoppedText || (en ? 'Stopped' : '已停止回答')
+  const noReplyMsg = lastSendOpts.noReplyText || (en ? 'No reply received. Please retry.' : '没有收到回答，请重试')
   const nextInterject = interjectText
   interjectText = ''
   const wasStopped = aborted || userStopped
   userStopped = false
   const hadMutation = runHadPageMutation
+  const hadTakeover = runHadTakeover
+  const reclaimed = runUserReclaimed
   runHadPageMutation = false
+  runHadTakeover = false
+  runTakeoverEligible = false
+  runUserReclaimed = false
+  runMutationCount = 0
+  runScenarioBeforeApproval = 'none'
+  runTakeoverBeforeApproval = false
+  const sawDone = runSawTerminalDone
+  runSawTerminalDone = false
   clearAuraSettleTimer()
+
+  const shouldCelebrate = (hadMutation || hadTakeover) && !wasStopped && !reclaimed
 
   setState(
     (prev) => {
       const nextQueue = nextInterject ? [nextInterject, ...prev.queue] : prev.queue
-      const nextPageActivity: PageActivity =
-        hadMutation && !wasStopped
-          ? {
-              ...prev.pageActivity,
-              phase: 'completed',
-              label: prev.pageActivity.pageName
-                ? `已更新「${prev.pageActivity.pageName}」`
-                : '已完成当前页面更新',
-              mutationSeq: prev.pageActivity.mutationSeq + 1,
-              updatedAt: Date.now(),
-            }
-          : {
-              ...IDLE_PAGE_ACTIVITY,
-              mutationSeq: prev.pageActivity.mutationSeq,
-            }
+      const nextPageActivity: PageActivity = shouldCelebrate
+        ? {
+            ...prev.pageActivity,
+            phase: 'completed',
+            scenario: 'completed',
+            takeover: false,
+            activeTarget: undefined,
+            label: hadTakeover
+              ? en
+                ? 'Bohemia completed control · Control returned'
+                : '波西米亚已完成操作 · 控制权已归还'
+              : prev.pageActivity.pageName
+                ? en
+                  ? `Updated "${prev.pageActivity.pageName}"`
+                  : `已更新「${prev.pageActivity.pageName}」`
+                : en
+                  ? 'Updated current page'
+                  : '已完成当前页面更新',
+            mutationSeq: hadMutation ? prev.pageActivity.mutationSeq + 1 : prev.pageActivity.mutationSeq,
+            updatedAt: Date.now(),
+          }
+        : {
+            ...IDLE_PAGE_ACTIVITY,
+            mutationSeq: prev.pageActivity.mutationSeq,
+          }
+
       if (!prev.turns.length) {
         return {
           ...prev,
@@ -777,15 +1160,22 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
         }
       }
       const last = prev.turns[prev.turns.length - 1]
+      const hasUsefulOutput = Boolean(
+        last.answer.trim() || last.changes.length > 0 || last.items.some((i) => i.kind === 'widget'),
+      )
+      const streamDropped = !sawDone && !wasStopped && !last.error && !hasUsefulOutput
       const updatedLast: Turn = {
         ...last,
         ms: last.ms || Math.max(0, Date.now() - started),
+        stopped: wasStopped ? true : last.stopped,
         items: last.items.map((item) => {
           if (item.kind === 'reasoning' || item.kind === 'commentary') {
             return { ...item, state: 'done' as const }
           }
           if (item.kind === 'command' || item.kind === 'file_change' || item.kind === 'tool') {
-            return item.state === 'running' ? { ...item, state: 'failed' as const } : item
+            return item.state === 'running'
+              ? { ...item, state: wasStopped ? ('declined' as const) : ('failed' as const) }
+              : item
           }
           return item
         }),
@@ -794,11 +1184,15 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
         ),
         error:
           last.error ||
-          (last.answer || last.changes.length || last.items.some((i) => i.kind === 'widget')
+          (hasUsefulOutput
             ? undefined
             : wasStopped
               ? stoppedMsg
-              : noReplyMsg),
+              : streamDropped
+                ? en
+                  ? 'Connection interrupted before reply completed. Please retry.'
+                  : '连接在回复完成前意外断开，请重试'
+                : noReplyMsg),
       }
       return {
         ...prev,
@@ -813,18 +1207,18 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
     { saveHistory: true },
   )
 
-  if (hadMutation && !wasStopped) {
+  if (shouldCelebrate) {
     pageAuraSettleTimer = setTimeout(() => {
       pageAuraSettleTimer = null
+      if (expectedEpoch !== runEpoch) return
       setPageActivity((prev) =>
-        prev.phase === 'completed'
+        prev.scenario === 'completed'
           ? { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.mutationSeq }
           : prev,
       )
-    }, 2800)
+    }, 2600)
   }
 
-  // Drain the next queued message even if the user is browsing another page.
   if (state.queue.length > 0 && activeApi) {
     const [nextText, ...rest] = state.queue
     setState((prev) => ({ ...prev, queue: rest }))
@@ -857,28 +1251,25 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
   const controller = new AbortController()
   activeController = controller
   runHadPageMutation = false
+  runHadTakeover = false
+  runUserReclaimed = false
+  runMutationCount = 0
+  runScenarioBeforeApproval = 'none'
+  runTakeoverBeforeApproval = false
+  runSawTerminalDone = false
   clearAuraSettleTimer()
 
-  const activePath = opts.pageContext?.path || location.hash || '#/'
-  const isContentPage =
-    !activePath.startsWith('#/assistant') && !activePath.startsWith('#/start')
-  const wantsPageEdit = isContentPage && PAGE_MODIFY_INTENT_RE.test(question)
-  const initialPageActivity: PageActivity = wantsPageEdit
-    ? {
-        phase: 'inspecting',
-        label: opts.pageContext?.name
-          ? `正在审视「${opts.pageContext.name}」并准备优化…`
-          : '正在审视当前页面并准备调整…',
-        pageName: opts.pageContext?.name,
-        mutationSeq: state.pageActivity.mutationSeq,
-        touchedHrefs: [],
-        updatedAt: started,
-      }
-    : {
-        ...IDLE_PAGE_ACTIVITY,
-        pageName: opts.pageContext?.name,
-        mutationSeq: state.pageActivity.mutationSeq,
-      }
+  const activePath = opts.pageContext?.path || currentHashSafe()
+  // Never blindly illuminate the left aura for generic chat or conceptual questions.
+  // Only mark takeoverEligible when the prompt explicitly asks to control/optimize the active left page,
+  // and wait for actual page-relevant tool execution or control_ui to visually activate the aura/lock.
+  runTakeoverEligible = isTakeoverEligiblePrompt(question, activePath, targetDeviceId || undefined)
+
+  const initialPageActivity: PageActivity = {
+    ...IDLE_PAGE_ACTIVITY,
+    pageName: opts.pageContext?.name,
+    mutationSeq: state.pageActivity.mutationSeq,
+  }
 
   setState((prev) => ({
     ...prev,
@@ -918,6 +1309,7 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
       messages: [...historyMsgs, { role: 'user', text: question }],
       page: pagePayload,
     }
+    if (opts.lang) body.lang = opts.lang
     if (state.threadId && earlier.length > 0) body.threadId = state.threadId
     if (targetDeviceId) body.deviceId = targetDeviceId
     if (state.modelChoice) body.model = state.modelChoice
@@ -934,7 +1326,7 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
       body: JSON.stringify(body),
     })
     if (!response.ok || !response.body) {
-      let message = '波西米亚暂时不可用（HTTP ' + response.status + '）'
+      let message = opts.lang === 'en' ? `Bohemia unavailable (HTTP ${response.status})` : '波西米亚暂时不可用（HTTP ' + response.status + '）'
       try {
         const value = await response.json()
         if (typeof value?.error?.message === 'string') message = value.error.message
@@ -976,6 +1368,7 @@ export async function reattachAssistantRun(
   const myEpoch = ++runEpoch
   const controller = new AbortController()
   activeController = controller
+  runSawTerminalDone = false
   let attached = false
 
   try {
@@ -1012,6 +1405,7 @@ export async function reattachAssistantRun(
 
 export function stopAssistantRun(api?: API) {
   userStopped = true
+  resetPageActivityNow()
   const runId = state.activeRunId
   const client = api || activeApi
   if (runId && client) {
@@ -1033,6 +1427,13 @@ export function queueAssistantMessage(text: string) {
 
 export function removeQueuedAssistantMessage(index: number) {
   setState((prev) => ({ ...prev, queue: prev.queue.filter((_, at) => at !== index) }))
+}
+
+export function interjectQueuedAssistantMessage(api: API, index: number, opts: SendOptions = {}) {
+  const target = state.queue[index]
+  if (!target) return
+  setState((prev) => ({ ...prev, queue: prev.queue.filter((_, at) => at !== index) }))
+  interjectAssistantMessage(api, target, opts)
 }
 
 export function interjectAssistantMessage(api: API, text: string, opts: SendOptions = {}) {
@@ -1070,6 +1471,13 @@ export async function answerAssistantConfirm(
     await api.request('/assistant/confirm', { method: 'POST', body: JSON.stringify(payload) })
     setAsk({ state: approve ? 'approved' : 'declined', scope })
   } catch (err) {
+    if (err instanceof APIError && (err.status === 404 || err.status === 409)) {
+      setAsk({
+        state: 'expired',
+        problem: err.message,
+      })
+      return
+    }
     setAsk({
       state: 'waiting',
       problem: err instanceof Error ? err.message : '没有发出去，请再点一次',
@@ -1119,7 +1527,7 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
   }
   runEpoch++
   interjectText = ''
-  // Save current conversation before switching machines; Codex threadIds belong to one host.
+  resetPageActivityNow()
   if (state.turns.length > 0) {
     persistHistoryIfDone()
     setState((prev) => ({
@@ -1134,6 +1542,7 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
       queue: [],
       activeRunId: '',
       lastSeq: 0,
+      pageActivity: { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.pageActivity.mutationSeq },
     }))
   } else {
     setState((prev) => ({
@@ -1143,6 +1552,7 @@ export function selectAssistantDevice(deviceId: string, deviceName: string, api?
       deviceName,
       modelChoice: '',
       threadId: '',
+      pageActivity: { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.pageActivity.mutationSeq },
     }))
   }
 }
@@ -1151,6 +1561,7 @@ export function startNewAssistantChat(api?: API) {
   if (state.busy) stopAssistantRun(api)
   runEpoch++
   interjectText = ''
+  resetPageActivityNow()
   setState((prev) => ({
     ...prev,
     busy: false,
@@ -1160,6 +1571,7 @@ export function startNewAssistantChat(api?: API) {
     threadId: '',
     activeRunId: '',
     lastSeq: 0,
+    pageActivity: { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.pageActivity.mutationSeq },
   }))
 }
 
@@ -1167,6 +1579,7 @@ export function pickSavedAssistantChat(saved: SavedChat<Turn>, api?: API) {
   if (state.busy) stopAssistantRun(api)
   runEpoch++
   interjectText = ''
+  resetPageActivityNow()
   setState((prev) => ({
     ...prev,
     busy: false,
@@ -1178,6 +1591,7 @@ export function pickSavedAssistantChat(saved: SavedChat<Turn>, api?: API) {
     deviceName: saved.deviceName || '',
     activeRunId: '',
     lastSeq: 0,
+    pageActivity: { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.pageActivity.mutationSeq },
   }))
 }
 
@@ -1187,6 +1601,7 @@ export function dropSavedAssistantChat(id: string, api?: API) {
     if (state.busy) stopAssistantRun(api)
     runEpoch++
     interjectText = ''
+    resetPageActivityNow()
     setState((prev) => ({
       ...prev,
       busy: false,
@@ -1196,6 +1611,7 @@ export function dropSavedAssistantChat(id: string, api?: API) {
       threadId: '',
       activeRunId: '',
       lastSeq: 0,
+      pageActivity: { ...IDLE_PAGE_ACTIVITY, mutationSeq: prev.pageActivity.mutationSeq },
     }))
   } else {
     setState((prev) => ({ ...prev, chats: nextChats }))
@@ -1235,6 +1651,14 @@ export function resetAssistantStoreForTest(fromStorage = false) {
   }
   clearAuraSettleTimer()
   runHadPageMutation = false
+  runHadTakeover = false
+  runTakeoverEligible = false
+  runUserReclaimed = false
+  runMutationCount = 0
+  runActionSeq = 0
+  runScenarioBeforeApproval = 'none'
+  runTakeoverBeforeApproval = false
+  runSawTerminalDone = false
   lastEmitAt = 0
   activeController?.abort()
   activeController = null

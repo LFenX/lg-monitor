@@ -4,13 +4,52 @@ import { useSyncExternalStore } from 'react'
 
 export type PageActivityPhase = 'idle' | 'inspecting' | 'modifying' | 'completed'
 
+export type PageActivityScenario =
+  | 'none'
+  | 'inspect'
+  | 'diagnose'
+  | 'navigate'
+  | 'mutate'
+  | 'approval'
+  | 'takeover'
+  | 'completed'
+
+export type PageOperatorActionKind =
+  | 'takeover'
+  | 'navigate'
+  | 'focus'
+  | 'click'
+  | 'scroll'
+  | 'highlight'
+  | 'mutate'
+  | 'release'
+
+export type PageOperatorTarget = {
+  action: PageOperatorActionKind
+  label: string
+  target?: string
+  href?: string
+  route?: string
+  seq: number
+}
+
 export type PageActivity = {
   phase: PageActivityPhase
+  scenario: PageActivityScenario
+  takeover: boolean
+  userReclaimed: boolean
   label: string
   detail?: string
+  reason?: string
   pageName?: string
+  step?: number
+  totalSteps?: number
+  lastDoneLabel?: string
+  actionCount: number
   mutationSeq: number
   touchedHrefs: string[]
+  activeTarget?: PageOperatorTarget
+  startedAt: number
   updatedAt: number
 }
 
@@ -22,9 +61,14 @@ export type AssistantIndicatorSnapshot = {
 
 export const IDLE_PAGE_ACTIVITY: PageActivity = {
   phase: 'idle',
+  scenario: 'none',
+  takeover: false,
+  userReclaimed: false,
   label: '',
+  actionCount: 0,
   mutationSeq: 0,
   touchedHrefs: [],
+  startedAt: 0,
   updatedAt: 0,
 }
 
@@ -34,6 +78,13 @@ let indicator: AssistantIndicatorSnapshot = {
   deviceName: '',
 }
 let pageActivity: PageActivity = IDLE_PAGE_ACTIVITY
+
+type ControlHandlers = {
+  reclaim?: () => void
+  stop?: () => void
+  dismiss?: () => void
+}
+let controlHandlers: ControlHandlers = {}
 
 const listeners = new Set<() => void>()
 
@@ -50,6 +101,23 @@ function getIndicatorSnapshot(): AssistantIndicatorSnapshot {
 
 function getPageActivitySnapshot(): PageActivity {
   return pageActivity
+}
+
+/* Registered by assistant-store once hydrated so PageAura's Take-Over / Stop controls work without heavy eager imports. */
+export function registerPageControlHandlers(handlers: ControlHandlers) {
+  controlHandlers = handlers
+}
+
+export function reclaimPageControl() {
+  controlHandlers.reclaim?.()
+}
+
+export function stopPageControlRun() {
+  controlHandlers.stop?.()
+}
+
+export function dismissPageAura() {
+  controlHandlers.dismiss?.()
 }
 
 /* Called by the lazily-loaded assistant store whenever run indicator or page activity changes. */

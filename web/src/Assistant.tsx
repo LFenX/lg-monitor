@@ -25,10 +25,21 @@ import { Icon } from './ui'
 import { AgentTimeline, ApprovalCard, UsageTelemetry } from './AssistantTimeline'
 import { resolveWidgetHref } from './AssistantWidgets'
 import {
+  displayCodeLang,
+  formatConversationAsMarkdown,
+  formatTurnAsMarkdown,
+  highlightCode,
+  parseFenceMeta,
+  stabilizeStreamingMarkdown,
+  stripMarkdownToPlainText,
+} from './assistant-syntax'
+import { classifyTurnError, getToolMeta, resolveInternalLinkMeta } from './assistant-tools-ui'
+import {
   answerAssistantConfirm,
   dropSavedAssistantChat,
   flushAssistantSession,
   interjectAssistantMessage,
+  interjectQueuedAssistantMessage,
   pickSavedAssistantChat,
   queueAssistantMessage,
   reattachAssistantRun,
@@ -109,6 +120,33 @@ const SLASH_COMMANDS: SlashCommand[] = [
     labelEn: 'Discover local service and add monitor',
     promptZh: '请先探索这台电脑上正在监听的端口和进程，列出尚未监控的服务，等我确认或帮你挑选后直接调用 add_monitor 添加监控。',
     promptEn: 'Explore listening ports and processes on this computer, list unmonitored services, and help add them via add_monitor.',
+  },
+  {
+    cmd: '/optimize',
+    glyph: 'sparkle',
+    tone: 'accent',
+    labelZh: '接管并整理优化当前面板布局与分组',
+    labelEn: 'Take over and optimize current board layout',
+    promptZh: '请接管并直接优化我当前正在看的监控面板：检查服务归类、分组结构与布局，自动整理到位并说明改动。',
+    promptEn: 'Take over and directly optimize the board I am currently viewing: inspect groupings and layout, reorganize it, and summarize changes.',
+  },
+  {
+    cmd: '/diag',
+    glyph: 'search',
+    tone: 'rose',
+    labelZh: '端到端根因诊断（服务 + 告警 + 日志）',
+    labelEn: 'End-to-end root cause diagnosis',
+    promptZh: '请对当前异常的服务与告警做端到端根因诊断：关联探测历史、本机进程/端口和系统日志，输出带证据的结论与修复步骤。',
+    promptEn: 'Run an end-to-end root cause diagnosis across firing alerts and down services, correlating probe history, processes/ports, and logs.',
+  },
+  {
+    cmd: '/sql',
+    glyph: 'database',
+    tone: 'sky',
+    labelZh: '只读 SQL 查询历史监控指标',
+    labelEn: 'Query historical metrics with read-only SQL',
+    promptZh: '请使用只读 SQL（query_metrics）查询最近 24 小时各服务的可用率、平均延迟和故障次数，并输出对比表格。',
+    promptEn: 'Use read-only SQL (query_metrics) to query 24h uptime, average latency, and outage counts across monitors and display a table.',
   },
 ]
 
@@ -824,13 +862,27 @@ function extractNodeText(node: ReactNode): string {
   return ''
 }
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+const CODE_COLLAPSE_THRESHOLD = 24
+
+function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; code: string }) {
   const { lang: uiLang } = useI18n()
   const en = uiLang === 'en'
+  const clean = code.replace(/\n$/, '')
+  const lines = useMemo(() => clean.split('\n'), [clean])
+  const isTall = lines.length > CODE_COLLAPSE_THRESHOLD
+  const [collapsed, setCollapsed] = useState(false)
+  const [wrap, setWrap] = useState(false)
+  const [showLineNums, setShowLineNums] = useState(lines.length >= 6)
   const [copied, setCopied] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timerRef.current), [])
-  const clean = code.replace(/\n$/, '')
+
+  const visibleCode = useMemo(
+    () => (collapsed ? lines.slice(0, CODE_COLLAPSE_THRESHOLD).join('\n') : clean),
+    [collapsed, lines, clean],
+  )
+  const highlightedLines = useMemo(() => highlightCode(visibleCode, lang), [visibleCode, lang])
+
   const onCopy = () => {
     void copyText(clean).then((ok) => {
       if (!ok) return
@@ -839,98 +891,298 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       timerRef.current = setTimeout(() => setCopied(false), 1400)
     })
   }
+
   return (
     <div className="ai-code-block">
       <div className="ai-code-head">
-        <span className="ai-code-lang">{lang || (en ? 'text' : '代码')}</span>
-        <button
-          type="button"
-          className="ai-code-copy"
-          aria-label={en ? 'Copy code' : '复制代码'}
-          onClick={onCopy}
-        >
-          <Glyph name={copied ? 'check' : 'copy'} size={11} />
-          <span>{copied ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}</span>
-        </button>
+        <div className="ai-code-head-l">
+          <span className="ai-code-lang">{displayCodeLang(lang, en)}</span>
+          {filename && (
+            <span className="ai-code-file" title={filename}>
+              {filename}
+            </span>
+          )}
+          {lines.length > 1 && (
+            <span className="ai-code-lines">{en ? `${lines.length}L` : `${lines.length} 行`}</span>
+          )}
+        </div>
+        <div className="ai-code-head-r">
+          {lines.length > 1 && (
+            <button
+              type="button"
+              className={`ai-code-ctl${showLineNums ? ' is-on' : ''}`}
+              aria-pressed={showLineNums}
+              title={en ? 'Toggle line numbers' : '切换行号'}
+              onClick={() => setShowLineNums((v) => !v)}
+            >
+              #
+            </button>
+          )}
+          <button
+            type="button"
+            className={`ai-code-ctl${wrap ? ' is-on' : ''}`}
+            aria-pressed={wrap}
+            title={en ? 'Toggle word wrap' : '切换自动换行'}
+            onClick={() => setWrap((v) => !v)}
+          >
+            {en ? 'Wrap' : '换行'}
+          </button>
+          {isTall && (
+            <button
+              type="button"
+              className="ai-code-ctl"
+              onClick={() => setCollapsed((v) => !v)}
+            >
+              {collapsed ? (en ? 'Expand' : '展开') : en ? 'Collapse' : '折叠'}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`ai-code-copy${copied ? ' is-copied' : ''}`}
+            aria-label={en ? 'Copy code' : '复制代码'}
+            onClick={onCopy}
+          >
+            <Glyph name={copied ? 'check' : 'copy'} size={11} />
+            <span>{copied ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}</span>
+          </button>
+        </div>
       </div>
-      <pre className="ai-code-pre">
-        <code>{clean}</code>
+      <pre className={`ai-code-pre${wrap ? ' is-wrap' : ''}${showLineNums ? ' has-ln' : ''}`}>
+        <code>
+          {highlightedLines.map((rowTokens, rowIdx) => (
+            <span key={rowIdx} className="ai-code-row">
+              {showLineNums && (
+                <span className="ai-code-ln" aria-hidden="true">
+                  {rowIdx + 1}
+                </span>
+              )}
+              <span className="ai-code-line">
+                {rowTokens.length > 0
+                  ? rowTokens.map((t, ti) =>
+                      !t.type ? (
+                        <span key={ti}>{t.text}</span>
+                      ) : (
+                        <span key={ti} className={`ai-syn-${t.type}`}>
+                          {t.text}
+                        </span>
+                      ),
+                    )
+                  : '\u200b'}
+              </span>
+              {'\n'}
+            </span>
+          ))}
+        </code>
       </pre>
+      {collapsed && (
+        <button type="button" className="ai-code-more" onClick={() => setCollapsed(false)}>
+          {en ? `Show all ${lines.length} lines` : `展开全部 ${lines.length} 行`}
+        </button>
+      )}
     </div>
   )
 }
 
-function makeMarkdownComponents(deviceId?: string): Components {
+function MarkdownTable({ children }: { children?: ReactNode }) {
+  const { lang } = useI18n()
+  const en = lang === 'en'
+  const tableRef = useRef<HTMLTableElement>(null)
+  const [copied, setCopied] = useState<'' | 'csv' | 'md'>('')
+  const [meta, setMeta] = useState({ rows: 0, cols: 0 })
+
+  useEffect(() => {
+    const tbl = tableRef.current
+    if (!tbl) return
+    const headCols = tbl.querySelectorAll('thead th').length
+    const bodyRows = tbl.querySelectorAll('tbody tr').length
+    setMeta({ rows: bodyRows, cols: headCols })
+  }, [children])
+
+  const exportTable = (kind: 'csv' | 'md') => {
+    const tbl = tableRef.current
+    if (!tbl) return
+    const readRow = (tr: Element) =>
+      Array.from(tr.querySelectorAll('th, td')).map((cell) => (cell.textContent || '').trim())
+    const headers = Array.from(tbl.querySelectorAll('thead tr')).flatMap(readRow)
+    const body = Array.from(tbl.querySelectorAll('tbody tr')).map(readRow)
+    let out = ''
+    if (kind === 'csv') {
+      const esc = (s: string) => (/[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s)
+      out = [headers.map(esc).join(','), ...body.map((r) => r.map(esc).join(','))].filter(Boolean).join('\n')
+    } else {
+      const esc = (s: string) => s.replace(/\|/g, '\\|')
+      const colCount = Math.max(headers.length, body[0]?.length || 0)
+      const head = headers.length ? headers : Array.from({ length: colCount }, (_, i) => `Col ${i + 1}`)
+      out = [
+        `| ${head.map(esc).join(' | ')} |`,
+        `| ${head.map(() => '---').join(' | ')} |`,
+        ...body.map((r) => `| ${r.map(esc).join(' | ')} |`),
+      ].join('\n')
+    }
+    void copyText(out).then((ok) => {
+      if (!ok) return
+      setCopied(kind)
+      setTimeout(() => setCopied(''), 1400)
+    })
+  }
+
+  return (
+    <div className="ai-md-table-box">
+      <div className="ai-md-table-bar">
+        <span className="ai-md-table-meta">
+          {meta.rows > 0
+            ? en
+              ? `${meta.rows} rows · ${meta.cols || 1} cols`
+              : `${meta.rows} 行 · ${meta.cols || 1} 列`
+            : en
+              ? 'Table'
+              : '数据表'}
+        </span>
+        <div className="ai-md-table-acts">
+          <button type="button" onClick={() => exportTable('csv')}>
+            {copied === 'csv' ? (en ? 'Copied' : '已复制') : 'CSV'}
+          </button>
+          <button type="button" onClick={() => exportTable('md')}>
+            {copied === 'md' ? (en ? 'Copied' : '已复制') : 'Markdown'}
+          </button>
+        </div>
+      </div>
+      <div className="table-wrap">
+        <table ref={tableRef}>{children}</table>
+      </div>
+    </div>
+  )
+}
+
+const CALLOUT_LABELS: Record<string, { zh: string; en: string; glyph: GlyphName }> = {
+  note: { zh: '说明', en: 'Note', glyph: 'doc' },
+  tip: { zh: '提示', en: 'Tip', glyph: 'sparkle' },
+  important: { zh: '重要', en: 'Important', glyph: 'bolt' },
+  warning: { zh: '注意', en: 'Warning', glyph: 'bell' },
+  caution: { zh: '高危警告', en: 'Caution', glyph: 'lock' },
+}
+
+function CalloutBlockquote({ children }: { children?: ReactNode }) {
+  const { lang } = useI18n()
+  const en = lang === 'en'
+  const raw = extractNodeText(children).trim()
+  const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(raw)
+  if (!match) {
+    return <blockquote>{children}</blockquote>
+  }
+  const kind = match[1].toLowerCase()
+  const meta = CALLOUT_LABELS[kind] || CALLOUT_LABELS.note
+  const stripped = raw.slice(match[0].length).trim()
+  return (
+    <div className={`ai-callout is-${kind}`} role="note">
+      <div className="ai-callout-h">
+        <Glyph name={meta.glyph} size={13} />
+        <b>{en ? meta.en : meta.zh}</b>
+      </div>
+      {stripped && <p className="ai-callout-b">{stripped}</p>}
+    </div>
+  )
+}
+
+function makeMarkdownComponents(deviceId?: string, liveHash?: string, en = false): Components {
   return {
     a: ({ href, children }) => {
       const inside = typeof href === 'string' && href.startsWith('#/')
       const safe = inside || (typeof href === 'string' && /^https?:\/\//.test(href))
       const resolved = inside ? resolveWidgetHref(href, deviceId) || href : href
-      return safe ? (
-        <a
-          href={resolved}
-          className={inside ? 'ai-link' : undefined}
-          target={inside ? undefined : '_blank'}
-          rel="noreferrer"
-        >
-          {children}
+      if (!safe) return <span>{children}</span>
+      if (inside && resolved) {
+        const linkMeta = resolveInternalLinkMeta(resolved, en)
+        const isCurrent = !!liveHash && resolved === liveHash
+        return (
+          <a
+            href={resolved}
+            className={`ai-link${isCurrent ? ' is-current' : ''}`}
+            aria-current={isCurrent ? 'page' : undefined}
+          >
+            {linkMeta && <Glyph name={linkMeta.glyph} size={11} className="ai-link-ic" />}
+            <span>{children}</span>
+          </a>
+        )
+      }
+      return (
+        <a href={resolved} className="ai-ext-link" target="_blank" rel="noreferrer">
+          <span>{children}</span>
+          <span className="ai-ext-arrow" aria-hidden="true">
+            ↗
+          </span>
         </a>
-      ) : (
-        <span>{children}</span>
       )
     },
     pre: ({ children }) => {
       let lang = ''
+      let filename: string | undefined
       let code = ''
       const child = Array.isArray(children) ? children[0] : children
-      if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
-        const match = /language-([\w#+.-]+)/i.exec(child.props.className || '')
-        if (match) lang = match[1].toLowerCase()
+      if (isValidElement<{ className?: string; node?: { data?: { meta?: string } }; children?: ReactNode }>(child)) {
+        const parsed = parseFenceMeta(child.props.className, child.props.node?.data?.meta)
+        lang = parsed.lang
+        filename = parsed.filename
         code = extractNodeText(child.props.children)
       } else {
         code = extractNodeText(children)
       }
-      return <CodeBlock lang={lang} code={code} />
+      return <CodeBlock lang={lang} filename={filename} code={code} />
     },
-    table: ({ children }) => (
-      <div className="table-wrap">
-        <table>{children}</table>
-      </div>
+    blockquote: ({ children }) => <CalloutBlockquote>{children}</CalloutBlockquote>,
+    table: ({ children }) => <MarkdownTable>{children}</MarkdownTable>,
+    img: ({ alt }) => (
+      <span className="ai-img-fallback">[{alt ? alt : 'image'}]</span>
     ),
-    img: () => null,
   }
 }
-const defaultMarkdown = makeMarkdownComponents()
 const plugins = [remarkGfm]
 
-const Reply = memo(function Reply({ text, deviceId }: { text: string; deviceId?: string }) {
+const Reply = memo(function Reply({
+  text,
+  deviceId,
+  live,
+  liveHash,
+}: {
+  text: string
+  deviceId?: string
+  live?: boolean
+  liveHash?: string
+}) {
+  const { lang } = useI18n()
+  const en = lang === 'en'
   const components = useMemo(
-    () => (deviceId ? makeMarkdownComponents(deviceId) : defaultMarkdown),
-    [deviceId],
+    () => makeMarkdownComponents(deviceId, liveHash, en),
+    [deviceId, liveHash, en],
   )
+  const content = useMemo(() => (live ? stabilizeStreamingMarkdown(text) : text), [text, live])
   return (
     <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>
-      {text}
+      {content}
     </ReactMarkdown>
   )
 })
 
-function clock(at: number) {
-  return at
-    ? new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })
-    : ''
+function clock(at: number, lang: 'zh' | 'en') {
+  if (!at) return ''
+  return new Date(at).toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
 }
 
-function Changes({ changes, deviceId }: { changes: Change[]; deviceId?: string }) {
+function Changes({ changes, deviceId, onNavigate }: { changes: Change[]; deviceId?: string; onNavigate?: () => void }) {
   if (!changes.length) return null
   return (
     <div className="ai-changes">
       {changes.map((change) => {
         const href = resolveWidgetHref(change.href, deviceId)
+        const meta = change.tool ? getToolMeta(change.tool) : null
         const body = (
           <>
-            <span className="ai-ch-ic">
-              <Icon name="check" size={13} />
+            <span className={`ai-ch-ic${meta ? ` is-tone-${meta.tone}` : ''}`}>
+              {meta ? <Glyph name={meta.glyph} size={13} /> : <Icon name="check" size={13} />}
             </span>
             <span className="ai-ch-t">
               {change.label}
@@ -940,7 +1192,7 @@ function Changes({ changes, deviceId }: { changes: Change[]; deviceId?: string }
           </>
         )
         return href ? (
-          <a key={change.id} className="ai-change" href={href}>
+          <a key={change.id} className="ai-change" href={href} onClick={onNavigate}>
             {body}
           </a>
         ) : (
@@ -962,8 +1214,10 @@ const TurnSection = memo(function TurnSection({
   pause,
   busy,
   copied,
+  liveHash,
   supersededKinds,
   onActionPrompt,
+  onEditPrompt,
   onNavigate,
   onAnswerConfirm,
   onRetry,
@@ -976,39 +1230,155 @@ const TurnSection = memo(function TurnSection({
   pause: boolean
   busy: boolean
   copied: boolean
+  liveHash?: string
   supersededKinds?: Set<string>
   onActionPrompt: (prompt: string) => void
+  onEditPrompt: (prompt: string) => void
   onNavigate?: () => void
   onAnswerConfirm: (askId: string, approve: boolean, scope?: 'once' | 'session') => void
   onRetry: (index: number, question: string) => void
   onCopy: (index: number, text: string) => void
 }) {
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
+  const en = lang === 'en'
   const turnDeviceId = turn.deviceId || turn.meta?.remoteDeviceId
+  const remoteHostName = turn.meta?.remoteDeviceName || (turn.deviceId ? turn.deviceName : '')
 
-  // Avoid double-stacking a green Change row when an equivalent receipt widget ("r-<id>") is already rendered.
+  const isLongPrompt = turn.question.length > 320 || turn.question.split('\n').length > 5
+  const [promptExpanded, setPromptExpanded] = useState(false)
+  const [copiedPrompt, setCopiedPrompt] = useState(false)
+  const [copiedMode, setCopiedMode] = useState<'' | 'plain' | 'full' | 'err'>('')
+  const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  const flashMode = (mode: 'plain' | 'full' | 'err') => {
+    setCopiedMode(mode)
+    clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => setCopiedMode(''), 1400)
+  }
+
+  // Avoid double-stacking a Change row when an equivalent receipt widget ("r-<id>" or same tool+href) is already rendered.
   const visibleChanges = useMemo(() => {
     if (!turn.changes.length) return turn.changes
     const receiptIds = new Set<string>()
+    const receiptSigs = new Set<string>()
     for (const item of turn.items) {
       if (item.kind === 'widget' && item.widget.kind === 'receipt') {
         receiptIds.add(item.widget.id)
         if (item.widget.id.startsWith('r-')) receiptIds.add(item.widget.id.slice(2))
+        const rTool = typeof item.widget.data.tool === 'string' ? item.widget.data.tool : ''
+        const rHref = typeof item.widget.data.href === 'string' ? item.widget.data.href : ''
+        if (rTool || rHref) receiptSigs.add(`${rTool}|${rHref}`)
       }
     }
-    if (receiptIds.size === 0) return turn.changes
-    return turn.changes.filter((c) => !receiptIds.has(c.id))
+    if (receiptIds.size === 0 && receiptSigs.size === 0) return turn.changes
+    return turn.changes.filter((c) => {
+      if (receiptIds.has(c.id)) return false
+      const sig = `${c.tool || ''}|${c.href || ''}`
+      if ((c.tool || c.href) && receiptSigs.has(sig)) return false
+      return true
+    })
   }, [turn.changes, turn.items])
+
+  const pendingAsks = useMemo(
+    () => turn.asks.filter((a) => a.state === 'waiting' || a.state === 'sending'),
+    [turn.asks],
+  )
+  const classifiedErr = useMemo(() => {
+    if (!turn.error) return null
+    const kind = classifyTurnError(turn.error, t('aiStopped'))
+    const map: Record<string, { title: string; hint?: string; showSettings?: boolean }> = {
+      stopped: { title: en ? 'Run stopped' : '已停止运行' },
+      codex_login: {
+        title: en ? 'Codex login required' : '需要先登录 Codex CLI',
+        hint: en ? 'Run `codex login` in your terminal or reconnect in Bohemia Settings.' : '请在本机终端执行 codex login，或在波西米亚设置中重新检测。',
+        showSettings: true,
+      },
+      codex_setup: {
+        title: en ? 'Codex CLI not connected' : '本机 Codex CLI 未接入',
+        hint: en ? 'Check binary path & status in Bohemia Settings.' : '请前往「设置 → 波西米亚」检查 Codex CLI 路径与接入状态。',
+        showSettings: true,
+      },
+      guest: {
+        title: en ? 'Owner-only permission' : '需要本机负责人权限',
+      },
+      remote_offline: {
+        title: en ? 'Remote device offline' : '远端设备离线或不可达',
+        hint: en ? 'Verify Cloud Sync on the target machine or switch back to this PC.' : '请检查目标电脑的云同步连接状态，或切回本机继续对话。',
+      },
+      timeout: {
+        title: en ? 'Request timed out' : '执行超时',
+        hint: en ? 'You can retry or narrow down the query.' : '可直接重试，或缩小单次排查范围。',
+      },
+      rate_limit: {
+        title: en ? 'Model rate limited' : '模型触发限流或配额不足',
+        hint: en ? 'Wait a moment or switch to another Codex model.' : '请稍后重试，或在输入框下方切换其他 Codex 模型。',
+      },
+      network: {
+        title: en ? 'Connection interrupted' : '连接中断',
+        hint: en ? 'Check local network or proxy settings, then retry.' : '请检查本地网络/代理状态后重试。',
+      },
+      generic: {
+        title: en ? 'Bohemia encountered an error' : '波西米亚执行出错',
+      },
+    }
+    return { kind, ...(map[kind] || map.generic) }
+  }, [turn.error, en, t])
+  const ttftMs = turn.firstTokenAt && turn.at && turn.firstTokenAt > turn.at ? turn.firstTokenAt - turn.at : undefined
 
   return (
     <section className="ai-turn" aria-busy={live}>
-      {pause && clock(turn.at) && (
+      {pause && clock(turn.at, lang) && (
         <div className="ai-when">
-          <span>{clock(turn.at)}</span>
+          <span>{clock(turn.at, lang)}</span>
         </div>
       )}
-      <div className="ai-q">
-        <span>{turn.question}</span>
+      <div className={`ai-q${isLongPrompt && !promptExpanded ? ' is-clamped' : ''}`}>
+        <div className="ai-q-bubble">
+          {remoteHostName && (
+            <span className="ai-q-host">
+              <Glyph name="computer" size={10} />
+              {remoteHostName}
+            </span>
+          )}
+          <span className="ai-q-body">{turn.question}</span>
+          {isLongPrompt && (
+            <button
+              type="button"
+              className="ai-q-more"
+              aria-expanded={promptExpanded}
+              onClick={() => setPromptExpanded((v) => !v)}
+            >
+              {promptExpanded ? (en ? 'Show less' : '收起') : en ? 'Show full prompt' : '展开全部'}
+            </button>
+          )}
+        </div>
+        <div className="ai-q-acts" aria-label={en ? 'Prompt actions' : '提问操作'}>
+          <button
+            type="button"
+            className="ai-q-act"
+            title={copiedPrompt ? (en ? 'Copied' : '已复制') : en ? 'Copy prompt' : '复制提问'}
+            aria-label={en ? 'Copy prompt' : '复制提问'}
+            onClick={() => {
+              void copyText(turn.question).then((ok) => {
+                if (!ok) return
+                setCopiedPrompt(true)
+                setTimeout(() => setCopiedPrompt(false), 1200)
+              })
+            }}
+          >
+            <Glyph name={copiedPrompt ? 'check' : 'copy'} size={12} />
+          </button>
+          <button
+            type="button"
+            className="ai-q-act"
+            title={en ? 'Edit & resend' : '编辑并重发'}
+            aria-label={en ? 'Edit & resend' : '编辑并重发'}
+            onClick={() => onEditPrompt(turn.question)}
+          >
+            <Glyph name="edit" size={12} />
+          </button>
+        </div>
       </div>
       <div className="ai-a">
         <AgentTimeline
@@ -1018,40 +1388,106 @@ const TurnSection = memo(function TurnSection({
           onActionPrompt={onActionPrompt}
           onNavigate={onNavigate}
         />
-        {turn.asks.map((ask) => (
+        {pendingAsks.map((ask, askIdx) => (
           <ApprovalCard
             key={ask.id}
             ask={ask}
+            index={askIdx}
+            totalPending={pendingAsks.length}
             answer={(approve, scope) => onAnswerConfirm(ask.id, approve, scope)}
           />
         ))}
         {turn.answer && (
-          <div className="ai-text">
-            <Reply text={turn.answer} deviceId={turnDeviceId} />
+          <div className={`ai-text${live ? ' is-streaming' : ''}`}>
+            <Reply text={turn.answer} deviceId={turnDeviceId} live={live} liveHash={liveHash} />
+            {live && <span className="ai-stream-caret" aria-hidden="true" />}
           </div>
         )}
-        <Changes changes={visibleChanges} deviceId={turnDeviceId} />
-        {turn.error && (
-          <div className="ai-error" role="alert">
-            <Icon name="alert" size={16} />
-            <span>{turn.error}</span>
-            {last && !busy && turn.error !== t('aiStopped') && (
-              <button onClick={() => onRetry(index, turn.question)}>{t('aiRetry')}</button>
+        {!live && turn.stopped && turn.answer && !turn.error && (
+          <div className="ai-stopped-note">
+            <Glyph name="lock" size={11} />
+            <span>{en ? 'Stopped early — partial reply preserved' : '已手动停止 — 已保留当前输出'}</span>
+            {last && !busy && (
+              <button type="button" onClick={() => onRetry(index, turn.question)}>
+                {t('aiRetry')}
+              </button>
             )}
+          </div>
+        )}
+        <Changes changes={visibleChanges} deviceId={turnDeviceId} onNavigate={onNavigate} />
+        {turn.error && classifiedErr && (
+          <div className={`ai-error is-kind-${classifiedErr.kind}`} role="alert">
+            <div className="ai-error-main">
+              <Icon name="alert" size={16} />
+              <div className="ai-error-copy">
+                <b>{classifiedErr.title}</b>
+                <span>{turn.error}</span>
+                {classifiedErr.hint && <small>{classifiedErr.hint}</small>}
+              </div>
+            </div>
+            <div className="ai-error-acts">
+              {classifiedErr.showSettings && (
+                <a className="ai-error-link" href="#/settings/assistant" onClick={onNavigate}>
+                  {en ? 'Settings' : '前往设置'}
+                </a>
+              )}
+              <button
+                type="button"
+                className="is-subtle"
+                onClick={() => {
+                  void copyText(turn.error || '').then((ok) => {
+                    if (ok) flashMode('err')
+                  })
+                }}
+              >
+                {copiedMode === 'err' ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}
+              </button>
+              {last && !busy && (
+                <button type="button" onClick={() => onRetry(index, turn.question)}>
+                  {t('aiRetry')}
+                </button>
+              )}
+            </div>
           </div>
         )}
         {!live && (turn.answer || turn.usage) && !turn.error && (
           <div className="ai-acts">
             {turn.answer && (
-              <button
-                type="button"
-                className="icon-button"
-                title={copied ? t('copied') : t('copy')}
-                aria-label={t('aiCopyAnswer')}
-                onClick={() => onCopy(index, turn.answer)}
-              >
-                <Icon name={copied ? 'check' : 'copy'} size={15} />
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="icon-button"
+                  title={copied ? t('copied') : en ? 'Copy Markdown' : '复制 Markdown'}
+                  aria-label={t('aiCopyAnswer')}
+                  onClick={() => onCopy(index, turn.answer)}
+                >
+                  <Icon name={copied ? 'check' : 'copy'} size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="ai-act-pill"
+                  title={en ? 'Copy as plain text' : '复制纯文本'}
+                  onClick={() => {
+                    void copyText(stripMarkdownToPlainText(turn.answer)).then((ok) => {
+                      if (ok) flashMode('plain')
+                    })
+                  }}
+                >
+                  {copiedMode === 'plain' ? (en ? 'Copied' : '已复制') : en ? 'Text' : '纯文本'}
+                </button>
+                <button
+                  type="button"
+                  className="ai-act-pill"
+                  title={en ? 'Copy full turn (Q&A + steps)' : '复制完整回合（问答与步骤）'}
+                  onClick={() => {
+                    void copyText(formatTurnAsMarkdown(turn, en)).then((ok) => {
+                      if (ok) flashMode('full')
+                    })
+                  }}
+                >
+                  {copiedMode === 'full' ? (en ? 'Copied' : '已复制') : en ? 'Turn MD' : '完整记录'}
+                </button>
+              </>
             )}
             {last && !busy && (
               <button
@@ -1064,7 +1500,7 @@ const TurnSection = memo(function TurnSection({
                 <Icon name="refresh" size={15} />
               </button>
             )}
-            <UsageTelemetry usage={turn.usage} meta={turn.meta} ms={turn.ms} />
+            <UsageTelemetry usage={turn.usage} meta={turn.meta} ms={turn.ms} ttftMs={ttftMs} />
           </div>
         )}
       </div>
@@ -1153,6 +1589,9 @@ export function Assistant({
   const [scrolled, setScrolled] = useState(false)
   const [showJumpBottom, setShowJumpBottom] = useState(false)
   const [copied, setCopied] = useState(-1)
+  const [threadSearchOpen, setThreadSearchOpen] = useState(false)
+  const [threadQuery, setThreadQuery] = useState('')
+  const [exportedChat, setExportedChat] = useState(false)
   const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'effort' | 'sandbox' | 'mobile_opts'>('')
   const [modelQuery, setModelQuery] = useState('')
   const [slashIdx, setSlashIdx] = useState(0)
@@ -1441,6 +1880,7 @@ export function Assistant({
 
   const sendOpts = useMemo(
     () => ({
+      lang,
       model: activeModel || undefined,
       effort: activeEffort || undefined,
       sandbox: activeSandbox,
@@ -1456,7 +1896,7 @@ export function Assistant({
       noReplyText: t('aiNoReply'),
       connectFailedText: t('aiConnectFailed'),
     }),
-    [activeModel, activeEffort, activeSandbox, activeTarget, deviceName, pageCtx, t],
+    [lang, activeModel, activeEffort, activeSandbox, activeTarget, deviceName, pageCtx, t],
   )
 
   const send = useCallback(
@@ -1518,6 +1958,39 @@ export function Assistant({
       copyTimerRef.current = setTimeout(() => setCopied(-1), 1400)
     })
   }, [])
+
+  const handleEditPrompt = useCallback((prompt: string) => {
+    setInput(prompt)
+    if (!isCoarsePointer()) field.current?.focus({ preventScroll: true })
+  }, [])
+
+  const exportConversation = useCallback(() => {
+    if (!turns.length) return
+    const title = turns[0]?.question?.slice(0, 60) || t('bohemia')
+    const md = formatConversationAsMarkdown(turns, title, en)
+    void copyText(md).then((ok) => {
+      if (!ok) return
+      setExportedChat(true)
+      setTimeout(() => setExportedChat(false), 1600)
+    })
+  }, [turns, t, en])
+
+  const filteredTurns = useMemo(() => {
+    const q = threadQuery.trim().toLowerCase()
+    if (!q) return turns.map((turn, index) => ({ turn, index }))
+    return turns
+      .map((turn, index) => ({ turn, index }))
+      .filter(({ turn }) => {
+        if (turn.question.toLowerCase().includes(q)) return true
+        if (turn.answer.toLowerCase().includes(q)) return true
+        return turn.items.some((item) => {
+          if (item.kind === 'tool') return `${item.name} ${item.label} ${item.detail || ''}`.toLowerCase().includes(q)
+          if (item.kind === 'command') return `${item.command} ${item.output || ''}`.toLowerCase().includes(q)
+          if (item.kind === 'reasoning' || item.kind === 'commentary') return item.text.toLowerCase().includes(q)
+          return false
+        })
+      })
+  }, [turns, threadQuery])
 
   const remoteStarters = useMemo(() => {
     if (!isRemoteTarget || !activeTarget) return null
@@ -1693,6 +2166,34 @@ export function Assistant({
 
   const streamContent = (
     <>
+      {threadSearchOpen && turns.length > 0 && (
+        <div className="ai-thread-search" role="search" aria-label={en ? 'Search conversation' : '搜索当前对话'}>
+          <Glyph name="search" size={12} />
+          <input
+            type="search"
+            value={threadQuery}
+            onChange={(e) => setThreadQuery(e.target.value)}
+            placeholder={en ? 'Search turns, commands, tools…' : '搜索问答、命令输出或工具…'}
+            autoFocus={!isCoarsePointer()}
+          />
+          {threadQuery.trim() && (
+            <span className="ai-thread-search-cnt">
+              {filteredTurns.length}/{turns.length}
+            </span>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={en ? 'Close search' : '关闭搜索'}
+            onClick={() => {
+              setThreadQuery('')
+              setThreadSearchOpen(false)
+            }}
+          >
+            <Icon name="close" size={13} />
+          </button>
+        </div>
+      )}
       <div
         className="ai-scroll"
         ref={list}
@@ -1875,15 +2376,23 @@ export function Assistant({
                 </p>
               )}
             </div>
+          ) : filteredTurns.length === 0 ? (
+            <div className="ai-thread-empty">
+              <Glyph name="search" size={16} />
+              <span>{en ? 'No matching turns in this conversation' : '当前对话中没有匹配的记录'}</span>
+              <button type="button" onClick={() => setThreadQuery('')}>
+                {en ? 'Clear search' : '清除筛选'}
+              </button>
+            </div>
           ) : (
-            turns.map((turn, index) => {
+            filteredTurns.map(({ turn, index }) => {
               const last = index === turns.length - 1
               const live = busy && last
               const before = turns[index - 1]
               const pause = !before || turn.at - before.at > 30 * 60 * 1000
               return (
                 <TurnSection
-                  key={turn.at || index}
+                  key={`turn-${turn.at || 0}-${index}`}
                   turn={turn}
                   index={index}
                   last={last}
@@ -1891,8 +2400,10 @@ export function Assistant({
                   pause={pause}
                   busy={busy}
                   copied={copied === index}
+                  liveHash={liveHash}
                   supersededKinds={supersededByTurn[index]}
                   onActionPrompt={triggerPrompt}
+                  onEditPrompt={handleEditPrompt}
                   onNavigate={isPage || isDock ? undefined : close}
                   onAnswerConfirm={handleAnswerConfirm}
                   onRetry={handleRetryTurn}
@@ -1926,6 +2437,15 @@ export function Assistant({
                 <em className="ai-queue-tag">{en ? 'Queued' : '排队'}</em>
                 <span>{item}</span>
                 <button
+                  type="button"
+                  className="ai-queue-now"
+                  title={en ? 'Interrupt current run and send now' : '立即插话发送'}
+                  onClick={() => interjectQueuedAssistantMessage(api, index, sendOpts)}
+                >
+                  {en ? 'Send now' : '插话'}
+                </button>
+                <button
+                  type="button"
                   aria-label={t('aiRemoveQueue')}
                   onClick={() => removeQueuedAssistantMessage(index)}
                 >
@@ -2826,6 +3346,34 @@ export function Assistant({
               </div>
             )}
             <div className="ai-head-r">
+              {!!turns.length && !isMobile && (
+                <>
+                  <button
+                    type="button"
+                    className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
+                    title={en ? 'Search conversation' : '搜索当前对话'}
+                    aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                    aria-pressed={threadSearchOpen}
+                    onClick={() => {
+                      setThreadSearchOpen((v) => {
+                        if (v) setThreadQuery('')
+                        return !v
+                      })
+                    }}
+                  >
+                    <Glyph name="search" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
+                    aria-label={en ? 'Export conversation' : '导出对话'}
+                    onClick={exportConversation}
+                  >
+                    <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
+                  </button>
+                </>
+              )}
               {!!turns.length && (
                 <button
                   type="button"
@@ -2891,14 +3439,36 @@ export function Assistant({
       ? targets.find((item) => item.id === pageCtx.cloudDeviceId && item.codexReady)
       : undefined
 
+  const scenarioBadgeText = (() => {
+    switch (pageActivity.scenario) {
+      case 'takeover':
+        return en ? 'AI Control' : 'AI 接管中'
+      case 'inspect':
+        return en ? 'Inspecting' : '巡检中'
+      case 'diagnose':
+        return en ? 'Diagnosing' : '排查中'
+      case 'navigate':
+        return en ? 'Navigating' : '切换中'
+      case 'mutate':
+        return en ? 'Updating' : '更新中'
+      case 'approval':
+        return en ? 'Approval' : '待确认'
+      case 'completed':
+        return en ? 'Updated' : '已完成'
+      default:
+        return ''
+    }
+  })()
+
   const pageContextBar = !isPage && !isMobile && pageCtx.kind !== 'assistant' && (
     <div
-      className={`ai-page-ctx${pageCtx.issueCount > 0 ? ' has-issue' : ''}${pageActivity.phase !== 'idle' ? ' is-editing' : ''}`}
+      className={`ai-page-ctx${pageCtx.issueCount > 0 ? ' has-issue' : ''}${pageActivity.scenario !== 'none' ? ' is-editing' : ''}`}
       data-phase={pageActivity.phase}
+      data-scenario={pageActivity.scenario}
       aria-label={en ? 'Current page context' : '当前页面感知'}
     >
       <span className="ai-page-ctx-ic" aria-hidden="true">
-        <Glyph name="compass" size={13} />
+        <Glyph name={pageActivity.takeover ? 'lock' : 'compass'} size={13} />
       </span>
       <span className="ai-page-ctx-tag">{pageCtx.tag}</span>
       <span className="ai-page-ctx-name" title={pageCtx.summary || pageCtx.title}>
@@ -2910,16 +3480,10 @@ export function Assistant({
         </span>
       )}
       <div className="ai-page-ctx-act">
-        {pageActivity.phase !== 'idle' ? (
-          <span className={`ai-page-ctx-live is-${pageActivity.phase}`}>
+        {pageActivity.scenario !== 'none' ? (
+          <span className={`ai-page-ctx-live is-${pageActivity.scenario}`}>
             <i aria-hidden="true" />
-            {pageActivity.phase === 'completed'
-              ? en
-                ? 'Updated'
-                : '已更新'
-              : en
-                ? 'Editing'
-                : '修改中'}
+            {scenarioBadgeText}
           </span>
         ) : matchingCloudTarget ? (
           <button
@@ -3042,6 +3606,34 @@ export function Assistant({
                   <span className="ai-head-sub">{guest ? t('bohemiaReadOnly') : subtitle}</span>
                 </div>
                 <div className="ai-head-r">
+                  {!!turns.length && (
+                    <>
+                      <button
+                        type="button"
+                        className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
+                        title={en ? 'Search conversation' : '搜索当前对话'}
+                        aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                        aria-pressed={threadSearchOpen}
+                        onClick={() => {
+                          setThreadSearchOpen((v) => {
+                            if (v) setThreadQuery('')
+                            return !v
+                          })
+                        }}
+                      >
+                        <Glyph name="search" size={15} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
+                        aria-label={en ? 'Export conversation' : '导出对话'}
+                        onClick={exportConversation}
+                      >
+                        <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     className="icon-button"
@@ -3218,6 +3810,34 @@ export function Assistant({
                 <span className="ai-head-sub">{guest ? t('bohemiaReadOnly') : subtitle}</span>
               </div>
               <div className="ai-head-r">
+                {!!turns.length && (
+                  <>
+                    <button
+                      type="button"
+                      className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
+                      title={en ? 'Search conversation' : '搜索当前对话'}
+                      aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                      aria-pressed={threadSearchOpen}
+                      onClick={() => {
+                        setThreadSearchOpen((v) => {
+                          if (v) setThreadQuery('')
+                          return !v
+                        })
+                      }}
+                    >
+                      <Glyph name="search" size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-button"
+                      title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
+                      aria-label={en ? 'Export conversation' : '导出对话'}
+                      onClick={exportConversation}
+                    >
+                      <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
+                    </button>
+                  </>
+                )}
                 <button
                   className="icon-button"
                   title={t('aiHistoryTitle')}

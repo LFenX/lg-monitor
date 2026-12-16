@@ -46,6 +46,12 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request, request Reque
 		writeError(w, 400, "invalid_request", "model 格式无效")
 		return
 	}
+	switch input.Lang {
+	case "", "zh", "en":
+	default:
+		writeError(w, 400, "invalid_request", "lang 无效，仅支持 zh 或 en")
+		return
+	}
 	switch input.ReasoningEffort {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent":
 	default:

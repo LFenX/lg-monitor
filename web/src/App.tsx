@@ -591,6 +591,10 @@ function Shell({
       }
       if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
       if (document.querySelector('[role="dialog"]')) return
+      // Suspend left-pane keyboard navigation/refresh while Bohemia has active Computer-Use control.
+      if (pageActivity.takeover && pageActivity.scenario === 'takeover' && !hash.startsWith('#/assistant')) {
+        return
+      }
       const low = event.key.toLowerCase()
       const chord = chordRef.current
       if (chord && Date.now() - chord.at < 900 && chord.key === 'g') {
@@ -627,7 +631,7 @@ function Shell({
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [toggleAssistant, toggleRail, refresh, drawer, guest])
+  }, [toggleAssistant, toggleRail, refresh, drawer, guest, pageActivity.takeover, pageActivity.scenario, hash])
   const gate = useGate()
   usePrefetchRemote(remoteBoards)
   const departments = useDepartments(remoteBoards.length > 0)
@@ -731,6 +735,16 @@ function Shell({
             : '正在守护你的服务'
     syncAndroidHealth(totalOwnAndCloudDown, totalOwnAndCloudServices, summary)
   }, [totalOwnAndCloudDown, totalOwnAndCloudServices, lang])
+
+  const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
+  const aiScenario = parts[0] !== 'assistant' && pageActivity.scenario !== 'none' ? pageActivity.scenario : undefined
+  const aiLocked = parts[0] !== 'assistant' && pageActivity.takeover && pageActivity.scenario === 'takeover'
+  const mainContentRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const el = mainContentRef.current as (HTMLElement & { inert?: boolean }) | null
+    if (!el) return
+    el.inert = aiLocked
+  }, [aiLocked])
 
   // The compact overview window can still be opened anytime (#/start), standalone without the sidebar.
   if (isStart)
@@ -997,8 +1011,6 @@ function Shell({
     />
   )
 
-  const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
-
   return (
     <div
       className="lm-app"
@@ -1007,6 +1019,8 @@ function Shell({
       data-side={folded ? 'rail' : undefined}
       data-bohemia={bohemiaDocked ? 'dock' : undefined}
       data-assistant-open={assistant || parts[0] === 'assistant' ? '1' : undefined}
+      data-ai-locked={aiLocked ? '1' : undefined}
+      data-ai-scenario={aiScenario}
       data-route={parts[0] || 'boards'}
       style={bohemiaDocked ? ({ '--bohemia-dock-w': `${dockWidth}px` } as CSSProperties) : undefined}
     >
@@ -1435,9 +1449,11 @@ function Shell({
         className="lm-main"
         data-full={parts[0] === 'assistant' ? 'assistant' : undefined}
         data-ai-phase={parts[0] !== 'assistant' && pageActivity.phase !== 'idle' ? pageActivity.phase : undefined}
+        data-ai-scenario={aiScenario}
+        data-ai-locked={aiLocked ? '1' : undefined}
       >
         <PageAura activity={pageActivity} hidden={parts[0] === 'assistant'} />
-        <main id="main-content">
+        <main id="main-content" ref={mainContentRef}>
           {parts[0] !== 'assistant' && (
             <div className="lm-banners">
               {launcher && (

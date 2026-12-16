@@ -1,16 +1,195 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
-import type { PageActivity } from './assistant-signals'
+import {
+  dismissPageAura,
+  reclaimPageControl,
+  stopPageControlRun,
+} from './assistant-signals'
+import type { PageActivity, PageOperatorTarget } from './assistant-signals'
 
 /*
- * Viewport-locked AI manipulation aura rendered over `.lm-main` whenever Bohemia is
- * inspecting, modifying, or finishing updates to the currently viewed page.
- * Strictly pointer-events: none so scrolling and clicking the page stay 100% unobstructed.
+ * Scenario-adaptive AI manipulation aura & ChatGPT Computer-Use style Operator takeover for `.lm-main`.
+ *
+ * Design principles:
+ *   1. Strictly silent (renders null) when `activity.scenario === 'none'` — pure Q&A / unrelated chat
+ *      never illuminates or distracts the left pane.
+ *   2. Seven distinct scenario visual languages (`inspect`, `diagnose`, `navigate`, `mutate`, `approval`,
+ *      `takeover`, `completed`) matched to the real action Bohemia is executing.
+ *   3. In `takeover` mode (real interactive workspace tasks), mounts a true input-lock shield over `.lm-main`,
+ *      blocks click/scroll/contextmenu with realistic tactile feedback, drives a live virtual AI cursor &
+ *      bounding reticle onto real DOM elements inside `#main-content`, and surfaces a ChatGPT Operator-style
+ *      control capsule with instant "Take over" / Esc escape and "Stop".
  */
+
+type TargetRect = {
+  x: number
+  y: number
+  w: number
+  h: number
+  cx: number
+  cy: number
+  found: boolean
+}
+
+type ClickRipple = {
+  id: number
+  x: number
+  y: number
+  kind: 'ai' | 'blocked'
+}
+
+const DESTRUCTIVE_TEXT_RE = /\b(delete|remove|drop|destroy|reset|uninstall|wipe|revoke|logout)\b|删除|移除|清空|卸载|重置|退出登录/i
+
+function safeCssEscape(raw: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(raw)
+  }
+  return raw.replace(/["\\]/g, '\\$&')
+}
+
+function isElementVisible(el: Element | null): el is HTMLElement {
+  if (!el || !(el instanceof HTMLElement)) return false
+  if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false
+  const rect = el.getBoundingClientRect()
+  return rect.width > 4 && rect.height > 4
+}
+
+function normalizeNeedle(raw?: string): string {
+  return (raw || '').trim().toLowerCase()
+}
+
+/* Locate the best real DOM element inside `#main-content` matching Bohemia's current operator target. */
+export function resolveOperatorElement(
+  main: HTMLElement | null,
+  target?: PageOperatorTarget,
+): HTMLElement | null {
+  if (!main) return null
+
+  const hrefCandidates = [target?.href, target?.route].filter(
+    (v): v is string => typeof v === 'string' && v.startsWith('#/'),
+  )
+  for (const href of hrefCandidates) {
+    const exact = main.querySelector<HTMLElement>(`a[href="${safeCssEscape(href)}"]`)
+    if (exact) {
+      const host =
+        (exact.closest('.lm-srv-card, .lm-srv-row, .lm-card, tr, li') as HTMLElement | null) || exact
+      if (isElementVisible(host)) return host
+    }
+    // Partial monitor/board ID match inside href
+    const tail = href.split('/').filter(Boolean).pop()
+    if (tail && tail.length >= 2) {
+      const links = Array.from(main.querySelectorAll<HTMLAnchorElement>('a[href]'))
+      const found = links.find((a) => a.getAttribute('href')?.includes(tail))
+      if (found) {
+        const host =
+          (found.closest('.lm-srv-card, .lm-srv-row, .lm-card, tr, li') as HTMLElement | null) || found
+        if (isElementVisible(host)) return host
+      }
+    }
+  }
+
+  const needle = normalizeNeedle(target?.target)
+  if (needle) {
+    // 1. Direct data-id / id / aria-label match
+    const byAttr = main.querySelector<HTMLElement>(
+      `[data-id="${safeCssEscape(target!.target!)}"], [data-monitor-id="${safeCssEscape(target!.target!)}"], [data-board-id="${safeCssEscape(target!.target!)}"]`,
+    )
+    if (isElementVisible(byAttr)) return byAttr
+
+    // 2. Match visible cards, rows, headings, tabs, buttons by text content
+    const candidates = Array.from(
+      main.querySelectorAll<HTMLElement>(
+        '.lm-srv-card, .lm-srv-row, .lm-card, [role="tab"], button, a[href], h1, h2, h3, tr',
+      ),
+    )
+    const exactText = candidates.find(
+      (el) => isElementVisible(el) && (el.textContent || '').trim().toLowerCase() === needle,
+    )
+    if (exactText) return exactText
+
+    const partialText = candidates.find(
+      (el) => isElementVisible(el) && (el.textContent || '').toLowerCase().includes(needle),
+    )
+    if (partialText) return partialText
+  }
+
+  // Fallback to a real visible landmark on the current page (first card, header, or main content).
+  const fallback =
+    main.querySelector<HTMLElement>('.lm-srv-card, .lm-srv-row, .lm-card, .lm-head, h1, h2') ||
+    main
+  return isElementVisible(fallback) ? fallback : null
+}
+
+function isSafeAutoClickElement(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase()
+  const text = `${el.textContent || ''} ${el.getAttribute('aria-label') || ''}`.trim()
+  if (DESTRUCTIVE_TEXT_RE.test(text)) return false
+  if (el.classList.contains('danger') || el.classList.contains('is-danger')) return false
+  if (tag === 'a') {
+    const href = el.getAttribute('href') || ''
+    return href.startsWith('#/')
+  }
+  if (el.getAttribute('role') === 'tab') return true
+  if (tag === 'button') {
+    const type = (el.getAttribute('type') || 'button').toLowerCase()
+    return type === 'button'
+  }
+  return false
+}
+
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${m}:${String(r).padStart(2, '0')}`
+}
+
+function scenarioFallbackLabel(activity: PageActivity, en: boolean): string {
+  switch (activity.scenario) {
+    case 'takeover':
+      return en ? 'Bohemia is operating this workspace…' : '波西米亚正在接管并操作左侧界面…'
+    case 'inspect':
+      return en ? 'Bohemia is inspecting this page…' : '波西米亚正在巡检当前页面数据…'
+    case 'diagnose':
+      return en ? 'Bohemia is diagnosing issues…' : '波西米亚正在分析当前页面异常…'
+    case 'navigate':
+      return en ? 'Bohemia switched to this view' : '波西米亚已为你定位到此视图'
+    case 'mutate':
+      return en ? 'Bohemia is updating this page…' : '波西米亚正在应用界面更新…'
+    case 'approval':
+      return en ? 'Paused — waiting for your approval on the right' : '已暂停操作 — 等待你在右侧确认'
+    case 'completed':
+      return en ? 'Bohemia finished updating this page' : '波西米亚已完成当前页面操作'
+    default:
+      return ''
+  }
+}
+
+function scenarioBadge(scenario: PageActivity['scenario'], en: boolean): { text: string; glyph: 'eye' | 'search' | 'compass' | 'sparkle' | 'lock' | 'check' | 'bolt' } {
+  switch (scenario) {
+    case 'inspect':
+      return { text: en ? 'Inspecting' : '巡检扫描', glyph: 'eye' }
+    case 'diagnose':
+      return { text: en ? 'Diagnosing' : '故障排查', glyph: 'search' }
+    case 'navigate':
+      return { text: en ? 'Focused' : '视图定位', glyph: 'compass' }
+    case 'mutate':
+      return { text: en ? 'Updating' : '正在写入', glyph: 'sparkle' }
+    case 'approval':
+      return { text: en ? 'Awaiting approval' : '等待确认', glyph: 'lock' }
+    case 'takeover':
+      return { text: en ? 'AI in control' : 'AI 接管中', glyph: 'bolt' }
+    case 'completed':
+      return { text: en ? 'Done' : '已完成', glyph: 'check' }
+    default:
+      return { text: '', glyph: 'sparkle' }
+  }
+}
+
 export function PageAura({
   activity,
   hidden,
@@ -20,9 +199,66 @@ export function PageAura({
 }) {
   const { lang } = useI18n()
   const en = lang === 'en'
-  const active = !hidden && activity.phase !== 'idle'
+  const active = !hidden && activity.scenario !== 'none'
+  const isTakeover = active && activity.takeover && activity.scenario === 'takeover'
 
-  // Briefly pulse-highlight any service/board item inside #main-content that Bohemia just modified.
+  const frameRef = useRef<HTMLDivElement>(null)
+  const [targetRect, setTargetRect] = useState<TargetRect | null>(null)
+  const [cursorPressing, setCursorPressing] = useState(false)
+  const [ripples, setRipples] = useState<ClickRipple[]>([])
+  const [blockedHint, setBlockedHint] = useState(false)
+  const [nudgeSeq, setNudgeSeq] = useState(0)
+  const [elapsedSec, setElapsedSec] = useState(0)
+
+  const lastBlockedAtRef = useRef(0)
+  const lastClickedSeqRef = useRef(0)
+  const rippleIdRef = useRef(1)
+  const blockedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const pressTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(
+    () => () => {
+      clearTimeout(blockedTimerRef.current)
+      clearTimeout(pressTimerRef.current)
+    },
+    [],
+  )
+
+  const spawnRipple = useCallback((x: number, y: number, kind: 'ai' | 'blocked') => {
+    const id = rippleIdRef.current++
+    setRipples((prev) => [...prev.slice(-4), { id, x, y, kind }])
+    window.setTimeout(() => {
+      setRipples((prev) => prev.filter((r) => r.id !== id))
+    }, 680)
+  }, [])
+
+  // Live elapsed timer during takeover / active work
+  useEffect(() => {
+    if (!isTakeover) {
+      setElapsedSec(0)
+      return
+    }
+    const base = activity.startedAt || Date.now()
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - base) / 1000)))
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [isTakeover, activity.startedAt])
+
+  // Escape key immediately reclaims manual control during takeover (when no modal dialog is open).
+  useEffect(() => {
+    if (!isTakeover) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
+      event.preventDefault()
+      reclaimPageControl()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [isTakeover])
+
+  // Pulse-highlight any service/board item inside #main-content that Bohemia just modified.
   useEffect(() => {
     if (hidden || !activity.touchedHrefs.length) return
     const main = document.getElementById('main-content')
@@ -30,7 +266,7 @@ export function PageAura({
     const matched: HTMLElement[] = []
     for (const href of activity.touchedHrefs) {
       if (!href) continue
-      const links = main.querySelectorAll<HTMLAnchorElement>(`a[href="${CSS.escape ? CSS.escape(href) : href}"]`)
+      const links = main.querySelectorAll<HTMLAnchorElement>(`a[href="${safeCssEscape(href)}"]`)
       links.forEach((link) => {
         const host =
           (link.closest('.lm-srv-row, .lm-srv-card, .lm-card, tr, li') as HTMLElement | null) || link
@@ -48,45 +284,315 @@ export function PageAura({
     }
   }, [activity.mutationSeq, activity.touchedHrefs, hidden])
 
+  // Real DOM targeting & virtual AI cursor positioning during takeover mode.
+  useEffect(() => {
+    if (!isTakeover) {
+      setTargetRect(null)
+      return
+    }
+
+    let rafId = 0
+    const measure = (allowEffects: boolean) => {
+      const frame = frameRef.current
+      if (!frame) return
+      const frameRect = frame.getBoundingClientRect()
+      if (frameRect.width <= 0 || frameRect.height <= 0) return
+
+      const main = document.getElementById('main-content')
+      const el = resolveOperatorElement(main, activity.activeTarget)
+
+      if (el && allowEffects && typeof el.scrollIntoView === 'function') {
+        try {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+        } catch {
+          /* jsdom or unsupported option */
+        }
+      }
+
+      if (el) {
+        const r = el.getBoundingClientRect()
+        const relX = r.left - frameRect.left
+        const relY = r.top - frameRect.top
+        const clampedW = Math.min(Math.max(r.width, 32), Math.max(48, frameRect.width - 24))
+        const clampedH = Math.min(Math.max(r.height, 26), Math.max(40, frameRect.height - 110))
+        const x = Math.max(10, Math.min(frameRect.width - clampedW - 10, relX))
+        const y = Math.max(12, Math.min(frameRect.height - clampedH - 86, relY))
+        const cx = Math.max(24, Math.min(frameRect.width - 36, x + Math.min(clampedW * 0.58, 160)))
+        const cy = Math.max(24, Math.min(frameRect.height - 96, y + Math.min(clampedH * 0.52, 64)))
+        setTargetRect({ x, y, w: clampedW, h: clampedH, cx, cy, found: true })
+
+        const seq = activity.activeTarget?.seq || 0
+        if (allowEffects && seq > 0 && seq !== lastClickedSeqRef.current) {
+          lastClickedSeqRef.current = seq
+          setCursorPressing(true)
+          spawnRipple(cx, cy, 'ai')
+          clearTimeout(pressTimerRef.current)
+          pressTimerRef.current = setTimeout(() => setCursorPressing(false), 320)
+
+          // Safely execute real click only when Bohemia explicitly sent `control_ui` action='click' on a safe target.
+          if (activity.activeTarget?.action === 'click' && isSafeAutoClickElement(el)) {
+            window.setTimeout(() => {
+              try {
+                el.click()
+              } catch {
+                /* ignore */
+              }
+            }, 220)
+          }
+        }
+      } else {
+        // Fallback resting coordinate inside upper-center workspace while route mounts
+        const cx = Math.round(frameRect.width * 0.44)
+        const cy = Math.round(Math.min(180, frameRect.height * 0.34))
+        setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false })
+      }
+    }
+
+    const scheduleMeasure = (allowEffects = false) => {
+      cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => measure(allowEffects))
+    }
+
+    scheduleMeasure(true)
+    const retryTimer = window.setTimeout(() => scheduleMeasure(false), 260)
+
+    const onResize = () => scheduleMeasure(false)
+    window.addEventListener('resize', onResize)
+    const mainWrap = frameRef.current?.closest('.lm-main')
+    mainWrap?.addEventListener('scroll', onResize, { passive: true })
+
+    return () => {
+      cancelAnimationFrame(rafId)
+      window.clearTimeout(retryTimer)
+      window.removeEventListener('resize', onResize)
+      mainWrap?.removeEventListener('scroll', onResize)
+    }
+  }, [isTakeover, activity.activeTarget, activity.mutationSeq, spawnRipple])
+
+  const handleBlockedInteraction = useCallback(
+    (event: React.SyntheticEvent, clientX?: number, clientY?: number) => {
+      event.preventDefault()
+      event.stopPropagation()
+      const now = Date.now()
+      if (frameRef.current && clientX !== undefined && clientY !== undefined) {
+        const rect = frameRef.current.getBoundingClientRect()
+        spawnRipple(clientX - rect.left, clientY - rect.top, 'blocked')
+      }
+      if (now - lastBlockedAtRef.current >= 550) {
+        lastBlockedAtRef.current = now
+        setBlockedHint(true)
+        setNudgeSeq((n) => n + 1)
+        clearTimeout(blockedTimerRef.current)
+        blockedTimerRef.current = setTimeout(() => setBlockedHint(false), 2600)
+      }
+    },
+    [spawnRipple],
+  )
+
+  const badge = useMemo(() => scenarioBadge(activity.scenario, en), [activity.scenario, en])
+
   if (!active) return null
 
-  const label =
-    activity.label ||
-    (activity.phase === 'completed'
-      ? en
-        ? 'Bohemia updated this page'
-        : '波西米亚已完成当前页面更新'
-      : activity.phase === 'modifying'
+  const label = activity.label || scenarioFallbackLabel(activity, en)
+  const stepText =
+    activity.step && activity.totalSteps
+      ? `${activity.step}/${activity.totalSteps}`
+      : activity.actionCount > 0
         ? en
-          ? 'Bohemia is updating this page…'
-          : '波西米亚正在优化当前页面…'
-        : en
-          ? 'Bohemia is inspecting this page…'
-          : '波西米亚正在审视当前页面…')
+          ? `${activity.actionCount} ops`
+          : `${activity.actionCount} 步`
+        : ''
 
   return (
     <div
-      className="lm-ai-aura-host"
+      className={`lm-ai-aura-host is-sc-${activity.scenario}${isTakeover ? ' is-takeover' : ''}`}
       data-phase={activity.phase}
+      data-scenario={activity.scenario}
+      data-takeover={isTakeover ? '1' : undefined}
       aria-live="polite"
       aria-label={label}
     >
-      <div className="lm-ai-aura-frame">
+      <div className="lm-ai-aura-frame" ref={frameRef}>
         <div className="lm-ai-aura-bloom" aria-hidden="true" />
         <div className="lm-ai-aura-ring" aria-hidden="true" />
         <div className="lm-ai-aura-corners" aria-hidden="true" />
-        {activity.phase === 'modifying' && <div className="lm-ai-aura-scan" aria-hidden="true" />}
-        <div className="lm-ai-aura-pill" role="status">
-          <span className="lm-ai-aura-pill-ic" aria-hidden="true">
-            {activity.phase === 'completed' ? (
-              <Glyph name="check" size={14} />
-            ) : (
-              <BohemiaMark size={16} think />
+
+        {/* Scenario-specific ambient motion layers */}
+        {(activity.scenario === 'inspect' || activity.scenario === 'diagnose' || activity.scenario === 'mutate') && (
+          <div className="lm-ai-aura-scan" aria-hidden="true" />
+        )}
+        {activity.scenario === 'takeover' && <div className="lm-ai-op-rail" aria-hidden="true" />}
+
+        {/* Real Input Lock Shield during ChatGPT Computer-Use Takeover */}
+        {isTakeover && (
+          <div
+            className="lm-ai-lock-shield"
+            role="presentation"
+            aria-label={
+              en
+                ? 'Workspace locked while Bohemia is controlling it'
+                : '波西米亚正在接管左侧操作，当前已暂停手动交互'
+            }
+            onClick={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
+            onMouseDown={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
+            onPointerDown={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
+            onContextMenu={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
+            onWheel={(e) => handleBlockedInteraction(e)}
+            onTouchStart={(e) => {
+              const t = e.touches[0]
+              handleBlockedInteraction(e, t?.clientX, t?.clientY)
+            }}
+            onTouchMove={(e) => handleBlockedInteraction(e)}
+          />
+        )}
+
+        {/* Live DOM Target Focus Reticle & Virtual AI Cursor (Takeover only) */}
+        {isTakeover && targetRect && (
+          <>
+            {targetRect.found && (
+              <div
+                className="lm-ai-op-reticle"
+                aria-hidden="true"
+                style={{
+                  transform: `translate3d(${Math.round(targetRect.x)}px, ${Math.round(targetRect.y)}px, 0)`,
+                  width: `${Math.round(targetRect.w)}px`,
+                  height: `${Math.round(targetRect.h)}px`,
+                }}
+              >
+                {activity.activeTarget?.target && (
+                  <span className="lm-ai-op-reticle-tag">{activity.activeTarget.target}</span>
+                )}
+              </div>
             )}
-          </span>
-          <span className="lm-ai-aura-pill-text">{label}</span>
-          {activity.phase !== 'completed' && <i className="lm-ai-aura-pill-dot" aria-hidden="true" />}
-        </div>
+            <div
+              className={`lm-ai-op-cursor${cursorPressing ? ' is-clicking' : ''}`}
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${Math.round(targetRect.cx)}px, ${Math.round(targetRect.cy)}px, 0)`,
+              }}
+            >
+              <svg className="lm-ai-op-ptr" width="22" height="22" viewBox="0 0 24 24" fill="none">
+                <path
+                  d="M4.5 3.2L19.2 10.6L12.6 12.9L9.8 19.6L4.5 3.2Z"
+                  fill="currentColor"
+                  stroke="#ffffff"
+                  strokeWidth="1.75"
+                  strokeLinejoin="round"
+                />
+              </svg>
+              <span className="lm-ai-op-cursor-tag">
+                <BohemiaMark size={11} think />
+                <span>{en ? 'Bohemia' : '波西米亚'}</span>
+              </span>
+            </div>
+          </>
+        )}
+
+        {/* Click ripples (blue for AI clicks, amber lock-ring for blocked user interactions) */}
+        {ripples.map((r) => (
+          <span
+            key={r.id}
+            className={`lm-ai-op-ripple is-${r.kind}`}
+            aria-hidden="true"
+            style={{ left: `${Math.round(r.x)}px`, top: `${Math.round(r.y)}px` }}
+          />
+        ))}
+
+        {/* Bottom HUD: Full Operator Control Capsule in Takeover mode, or compact scenario pill otherwise */}
+        {isTakeover ? (
+          <div
+            className={`lm-ai-op-capsule${blockedHint ? ' is-nudged' : ''}`}
+            data-nudge={nudgeSeq}
+            role="region"
+            aria-label={en ? 'Bohemia computer control bar' : '波西米亚界面接管控制栏'}
+          >
+            {blockedHint && (
+              <div className="lm-ai-op-blocked-toast" role="alert">
+                <Glyph name="lock" size={12} />
+                <span>
+                  {en
+                    ? 'Bohemia is operating this pane — click "Take over" to regain manual control.'
+                    : '波西米亚正在接管操作中，中途不允许手动交互 — 点击「接管控制」可立即取回'}
+                </span>
+              </div>
+            )}
+            <div className="lm-ai-op-main">
+              <div className="lm-ai-op-left">
+                <span className="lm-ai-op-orb" aria-hidden="true">
+                  <BohemiaMark size={18} think />
+                </span>
+                <div className="lm-ai-op-copy">
+                  <div className="lm-ai-op-top">
+                    <span className="lm-ai-op-badge">
+                      <i aria-hidden="true" />
+                      {badge.text}
+                    </span>
+                    {stepText && <span className="lm-ai-op-step">{stepText}</span>}
+                    <span className="lm-ai-op-clock">{formatClock(elapsedSec)}</span>
+                  </div>
+                  <div className="lm-ai-op-label" title={label}>
+                    {label}
+                  </div>
+                  {(activity.reason || activity.lastDoneLabel) && (
+                    <div className="lm-ai-op-sub">
+                      {activity.reason ||
+                        (en
+                          ? `Previous: ${activity.lastDoneLabel}`
+                          : `刚完成：${activity.lastDoneLabel}`)}
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="lm-ai-op-acts">
+                <button
+                  type="button"
+                  className="lm-ai-op-takeover-btn"
+                  title={en ? 'Reclaim manual control immediately (Esc)' : '立即取回手动控制权（Esc）'}
+                  onClick={() => reclaimPageControl()}
+                >
+                  <Glyph name="user" size={13} />
+                  <span>{en ? 'Take over' : '接管控制'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="lm-ai-op-stop-btn"
+                  title={en ? 'Stop Bohemia run' : '停止波西米亚任务'}
+                  onClick={() => stopPageControlRun()}
+                >
+                  <Glyph name="close" size={12} />
+                  <span>{en ? 'Stop' : '停止'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className={`lm-ai-aura-pill is-sc-${activity.scenario}`} role="status">
+            <span className="lm-ai-aura-pill-ic" aria-hidden="true">
+              {activity.scenario === 'completed' ? (
+                <Glyph name="check" size={14} />
+              ) : activity.scenario === 'approval' ? (
+                <Glyph name="lock" size={13} />
+              ) : (
+                <BohemiaMark size={16} think />
+              )}
+            </span>
+            <span className="lm-ai-aura-pill-tag">{badge.text}</span>
+            <span className="lm-ai-aura-pill-text">{label}</span>
+            {activity.scenario !== 'completed' && activity.scenario !== 'approval' && (
+              <i className="lm-ai-aura-pill-dot" aria-hidden="true" />
+            )}
+            {(activity.scenario === 'completed' || activity.scenario === 'inspect' || activity.scenario === 'navigate') && (
+              <button
+                type="button"
+                className="lm-ai-aura-dismiss"
+                aria-label={en ? 'Dismiss indicator' : '关闭提示'}
+                onClick={() => dismissPageAura()}
+              >
+                <Glyph name="close" size={10} />
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   )

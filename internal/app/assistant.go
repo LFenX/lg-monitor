@@ -484,6 +484,7 @@ func (b *APIBackend) assistantTools(toolbox api.AssistantToolbox, turn *assistan
 			},
 		},
 		turn.openPage(),
+		turn.controlUITool(),
 		turn.renderWidgetTool(),
 	}
 
@@ -556,6 +557,7 @@ type assistantTurn struct {
 	tools           []assistantTool
 	toolbox         api.AssistantToolbox
 	emit            func(string, any) error
+	lang            string
 	monitors        map[string]string
 	boards          map[string]string
 	sessionApproved map[string]bool
@@ -603,6 +605,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		backend:         b,
 		toolbox:         toolbox,
 		emit:            emit,
+		lang:            strings.TrimSpace(input.Lang),
 		monitors:        map[string]string{},
 		boards:          map[string]string{},
 		sessionApproved: map[string]bool{},
@@ -755,12 +758,14 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 				detail = ev.Tool
 			}
 			payload := map[string]any{
-				"id":     ev.ID,
-				"name":   ev.Tool,
-				"label":  assistantLabel(ev.Tool),
-				"detail": detail,
-				"state":  ev.State,
-				"source": "mcp",
+				"id":       ev.ID,
+				"name":     ev.Tool,
+				"label":    assistantLabelForLang(ev.Tool, turn.lang),
+				"detail":   detail,
+				"state":    ev.State,
+				"source":   "mcp",
+				"server":   ev.Server,
+				"category": assistantToolCategory(ev.Tool),
 			}
 			if ev.Arguments != "" && ev.Arguments != "{}" {
 				payload["arguments"] = ev.Arguments
@@ -775,12 +780,13 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		},
 		OnWebSearch: func(id, query, state string) error {
 			return emit("tool", map[string]any{
-				"id":     id,
-				"name":   "web_search",
-				"label":  "网页检索",
-				"detail": query,
-				"state":  state,
-				"source": "web",
+				"id":       id,
+				"name":     "web_search",
+				"label":    assistantLabelForLang("web_search", turn.lang),
+				"detail":   query,
+				"state":    state,
+				"source":   "web",
+				"category": "search",
 			})
 		},
 		OnTokenUsage: func(usage codex.TokenUsage) error {
@@ -810,7 +816,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 			if req.Kind != "command" && subject == "" {
 				subject = firstLinePreview(req.Command, 96)
 			}
-			_ = emit("confirm", map[string]any{
+			confirmPayload := map[string]any{
 				"id":           id,
 				"call":         req.CallID,
 				"kind":         req.Kind,
@@ -821,7 +827,11 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 				"cwd":          req.Cwd,
 				"consequence":  consequence,
 				"allowSession": true,
-			})
+			}
+			if len(req.Files) > 0 {
+				confirmPayload["files"] = req.Files
+			}
+			_ = emit("confirm", confirmPayload)
 			ans := wait(appCtx)
 			_ = emit("confirmed", map[string]any{"id": id, "approved": ans.Approved, "scope": ans.Scope})
 			return codex.ApprovalResponse{Approved: ans.Approved, Scope: ans.Scope}
@@ -881,7 +891,9 @@ func (t *assistantTurn) openPage() assistantTool {
 		properties:  map[string]any{"page": map[string]any{"type": "string", "description": "站内地址"}},
 		required:    []string{"page"},
 		run: func(_ context.Context, _ *config.Config, input map[string]any) (any, error) {
+			t.mu.Lock()
 			hash, name, ok := sitePage(text(input, "page"), t.monitors, t.boards)
+			t.mu.Unlock()
 			if !ok {
 				return nil, invalidAPI("没有这个页面：" + text(input, "page") + "。只能使用合法的站内地址。")
 			}
@@ -889,6 +901,84 @@ func (t *assistantTurn) openPage() assistantTool {
 				return nil, err
 			}
 			return map[string]string{"opened": name, "page": hash}, nil
+		},
+	}
+}
+
+func (t *assistantTurn) controlUITool() assistantTool {
+	return assistantTool{
+		name: "control_ui", label: assistantLabel("control_ui"), readOnly: true, direct: true,
+		description: "像电脑控制一样接管并驱动用户左侧的 lgmon 界面（仅在批量整理页面、跨页操作或用户明确要求操控界面时调用，纯问答/简单查询绝不要调用）。支持 action：takeover（声明接管并锁定左侧交互）、navigate（跳转站内页面）、focus（滚动定位并框选高亮元素）、highlight（脉冲标记目标）、click（点击安全只读标签/筛选/视图控件）、scroll（滚动浏览区域）、release（完成并归还左侧控制权）。",
+		properties: map[string]any{
+			"action": map[string]any{
+				"type":        "string",
+				"enum":        []string{"takeover", "navigate", "focus", "highlight", "click", "scroll", "release"},
+				"description": "界面操作类型",
+			},
+			"route":      map[string]any{"type": "string", "description": "可选站内地址（如 #/alerts、#/boards/main、#/monitors/api），navigate 时必填"},
+			"target":     map[string]any{"type": "string", "description": "可选目标标识：服务 ID、面板 ID、告警 ID、链接 href 或页面元素文字关键词"},
+			"label":      map[string]any{"type": "string", "description": "给用户看的当前操作步骤简短人话说明，如“切换到告警中心排查触发告警”"},
+			"reason":     map[string]any{"type": "string", "description": "takeover 时简要说明为何接管左侧界面"},
+			"step":       map[string]any{"type": "integer", "description": "可选当前步骤序号（从 1 开始）"},
+			"totalSteps": map[string]any{"type": "integer", "description": "可选总步骤数"},
+		},
+		required: []string{"action"},
+		run: func(_ context.Context, _ *config.Config, input map[string]any) (any, error) {
+			action := text(input, "action")
+			switch action {
+			case "takeover", "navigate", "focus", "highlight", "click", "scroll", "release":
+			default:
+				return nil, invalidAPI("不支持的界面操作类型：" + action)
+			}
+			routeRaw := text(input, "route")
+			routeHash := ""
+			routeName := ""
+			if routeRaw != "" {
+				t.mu.Lock()
+				h, n, ok := sitePage(routeRaw, t.monitors, t.boards)
+				t.mu.Unlock()
+				if !ok {
+					return nil, invalidAPI("没有这个页面：" + routeRaw + "。只能使用合法的站内地址。")
+				}
+				routeHash, routeName = h, n
+			} else if action == "navigate" {
+				return nil, invalidAPI("navigate 操作必须提供合法的 route 站内地址")
+			}
+			target := text(input, "target")
+			label := text(input, "label")
+			reason := text(input, "reason")
+			payload := map[string]any{
+				"action": action,
+			}
+			if routeHash != "" {
+				payload["route"] = routeHash
+				payload["routeName"] = routeName
+			}
+			if target != "" {
+				payload["target"] = target
+			}
+			if label != "" {
+				payload["label"] = label
+			}
+			if reason != "" {
+				payload["reason"] = reason
+			}
+			if step, ok := input["step"].(float64); ok && step > 0 {
+				payload["step"] = int(step)
+			}
+			if total, ok := input["totalSteps"].(float64); ok && total > 0 {
+				payload["totalSteps"] = int(total)
+			}
+			if err := t.emit("ui_action", payload); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"ok":        true,
+				"action":    action,
+				"route":     routeHash,
+				"routeName": routeName,
+				"target":    target,
+			}, nil
 		},
 	}
 }
@@ -965,23 +1055,29 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 		}
 		return t.callByName(ctx, callID, innerName, innerArgs)
 	}
+	t.mu.Lock()
 	subject, href := assistantSubject(chosen.name, input, t.monitors, t.boards)
+	t.mu.Unlock()
+	displayLabel := assistantLabelForLang(chosen.name, t.lang)
+	category := assistantToolCategory(chosen.name)
 	started := t.backend.options.Now()
 	report := func(state string, out string) {
 		payload := map[string]any{
-			"id":     callID,
-			"name":   chosen.name,
-			"label":  chosen.label,
-			"detail": subject,
-			"state":  state,
-			"change": !chosen.readOnly,
-			"source": "lgmon",
+			"id":        callID,
+			"name":      chosen.name,
+			"label":     displayLabel,
+			"detail":    subject,
+			"state":     state,
+			"change":    !chosen.readOnly,
+			"source":    "lgmon",
+			"category":  category,
+			"startedAt": started.UnixMilli(),
 		}
 		if raw != "{}" {
 			payload["arguments"] = truncateUTF8(raw, 1024, "…")
 		}
 		if out != "" {
-			if stat := summarizeToolStat(chosen.name, out); stat != "" {
+			if stat := summarizeToolStat(chosen.name, out, t.lang); stat != "" {
 				payload["stat"] = stat
 			}
 			payload["output"] = truncateUTF8(out, 4096, "…")
@@ -1053,10 +1149,11 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 		return output, true
 	}
 	report("done", output)
+	t.refreshKnownEntities(ctx, chosen.name)
 	if !chosen.readOnly && chosen.name != "lgmon_call" {
-		_ = t.emit("change", map[string]any{"id": callID, "name": chosen.name, "label": chosen.label, "subject": subject, "href": href})
+		_ = t.emit("change", map[string]any{"id": callID, "name": chosen.name, "label": displayLabel, "subject": subject, "href": href})
 	}
-	if widget := buildAutoWidget(callID, chosen.name, input, output); widget != nil {
+	if widget := buildAutoWidget(callID, chosen.name, input, output, t.lang); widget != nil {
 		_ = t.emit("widget", widget)
 	}
 	if len(output) > assistantResultLimit {
@@ -1065,13 +1162,41 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 	return output, false
 }
 
+// refreshKnownEntities updates the turn's monitor/board ID maps right after mutating calls
+// so an immediate open_page or control_ui targeting a newly created monitor/board succeeds.
+func (t *assistantTurn) refreshKnownEntities(ctx context.Context, toolName string) {
+	switch toolName {
+	case "add_monitor", "edit_monitor", "remove_monitor", "create_board", "update_board", "delete_board":
+		cfg := t.backend.options.Config.Snapshot()
+		monitors, errM := t.backend.monitors(ctx, cfg)
+		boards, errB := t.backend.boardList(ctx, cfg)
+		t.mu.Lock()
+		if errM == nil {
+			nextM := make(map[string]string, len(monitors))
+			for _, m := range monitors {
+				nextM[m.ID] = m.Name
+			}
+			t.monitors = nextM
+		}
+		if errB == nil {
+			nextB := make(map[string]string, len(boards))
+			for _, board := range boards {
+				nextB[board.ID] = board.Name
+			}
+			t.boards = nextB
+		}
+		t.mu.Unlock()
+	}
+}
+
 // summarizeToolStat extracts a compact item/row count from full untruncated JSON tool output
 // so large payloads (such as list_monitors with heartbeat history) still show crisp counts in the rail.
-func summarizeToolStat(name, raw string) string {
+func summarizeToolStat(name, raw string, lang ...string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || (trimmed[0] != '[' && trimmed[0] != '{') {
 		return ""
 	}
+	en := len(lang) > 0 && lang[0] == "en"
 	var parsed any
 	if json.Unmarshal([]byte(trimmed), &parsed) != nil {
 		return ""
@@ -1080,43 +1205,159 @@ func summarizeToolStat(name, raw string) string {
 	case []any:
 		switch name {
 		case "list_boards":
+			if en {
+				return fmt.Sprintf("%d boards", len(v))
+			}
 			return fmt.Sprintf("%d 个面板", len(v))
+		case "list_monitors":
+			down := 0
+			for _, rawItem := range v {
+				if obj, ok := rawItem.(map[string]any); ok {
+					st, _ := obj["overall"].(string)
+					if st == "" {
+						st, _ = obj["state"].(string)
+					}
+					if st == "down" {
+						down++
+					}
+				}
+			}
+			if en {
+				if down > 0 {
+					return fmt.Sprintf("%d svcs · %d down", len(v), down)
+				}
+				return fmt.Sprintf("%d svcs", len(v))
+			}
+			if down > 0 {
+				return fmt.Sprintf("%d 项 · %d 异常", len(v), down)
+			}
+			return fmt.Sprintf("%d 项正常", len(v))
 		case "list_alerts":
+			if en {
+				return fmt.Sprintf("%d alerts", len(v))
+			}
 			return fmt.Sprintf("%d 条告警", len(v))
 		case "list_devices":
+			if en {
+				return fmt.Sprintf("%d hosts", len(v))
+			}
 			return fmt.Sprintf("%d 台设备", len(v))
+		case "list_dashboards":
+			if en {
+				return fmt.Sprintf("%d views", len(v))
+			}
+			return fmt.Sprintf("%d 个视图", len(v))
+		case "list_templates":
+			if en {
+				return fmt.Sprintf("%d templates", len(v))
+			}
+			return fmt.Sprintf("%d 个模板", len(v))
+		case "list_job_days":
+			if en {
+				return fmt.Sprintf("%d days", len(v))
+			}
+			return fmt.Sprintf("%d 天记录", len(v))
+		case "list_service_operations":
+			if en {
+				return fmt.Sprintf("%d ops", len(v))
+			}
+			return fmt.Sprintf("%d 项操作", len(v))
+		case "list_rule_errors":
+			if en {
+				return fmt.Sprintf("%d errors", len(v))
+			}
+			return fmt.Sprintf("%d 条异常", len(v))
 		default:
+			if en {
+				return fmt.Sprintf("%d items", len(v))
+			}
 			return fmt.Sprintf("%d 项", len(v))
 		}
 	case map[string]any:
 		if name == "get_target_history" {
 			if probes, ok := v["probes"].([]any); ok && len(probes) > 0 {
+				if en {
+					return fmt.Sprintf("%d probes", len(probes))
+				}
 				return fmt.Sprintf("%d 条探测", len(probes))
 			}
 			if status, ok := v["status"].([]any); ok && len(status) > 0 {
+				if en {
+					return fmt.Sprintf("%d states", len(status))
+				}
 				return fmt.Sprintf("%d 条状态", len(status))
 			}
 			if procs, ok := v["processes"].([]any); ok {
+				if en {
+					return fmt.Sprintf("%d samples", len(procs))
+				}
 				return fmt.Sprintf("%d 条采样", len(procs))
 			}
 			return ""
 		}
+		if name == "get_storage" {
+			if total, ok := v["totalBytes"].(float64); ok && total > 0 {
+				return fmt.Sprintf("%.1f MB", total/(1024*1024))
+			}
+		}
+		if name == "search_help" {
+			if passages, ok := v["passages"].([]any); ok {
+				if en {
+					return fmt.Sprintf("%d hits", len(passages))
+				}
+				return fmt.Sprintf("%d 条命中", len(passages))
+			}
+		}
+		if name == "feishu_list_chats" {
+			if chats, ok := v["chats"].([]any); ok {
+				if en {
+					return fmt.Sprintf("%d chats", len(chats))
+				}
+				return fmt.Sprintf("%d 个群", len(chats))
+			}
+		}
+		if name == "test_rule" {
+			if trig, ok := v["triggers"].([]any); ok {
+				if en {
+					return fmt.Sprintf("%d triggers", len(trig))
+				}
+				return fmt.Sprintf("触发 %d 次", len(trig))
+			}
+		}
 		if rows, ok := v["rows"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d rows", len(rows))
+			}
 			return fmt.Sprintf("%d 行", len(rows))
 		}
 		if items, ok := v["items"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d items", len(items))
+			}
 			return fmt.Sprintf("%d 项", len(items))
 		}
 		if archives, ok := v["archives"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d archives", len(archives))
+			}
 			return fmt.Sprintf("%d 个归档", len(archives))
 		}
 		if tools, ok := v["tools"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d tools", len(tools))
+			}
 			return fmt.Sprintf("%d 个工具", len(tools))
 		}
 		if procs, ok := v["processes"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d procs", len(procs))
+			}
 			return fmt.Sprintf("%d 个进程", len(procs))
 		}
 		if cols, ok := v["collectors"].([]any); ok {
+			if en {
+				return fmt.Sprintf("%d hosts", len(cols))
+			}
 			return fmt.Sprintf("%d 台采集器", len(cols))
 		}
 	}

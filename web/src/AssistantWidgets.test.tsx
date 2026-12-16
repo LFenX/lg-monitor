@@ -64,7 +64,7 @@ it('renders ProcessPortWidget with live filter and 1-click + 加入监控 callba
     },
   }
   wrap(<AssistantWidget widget={widget} onActionPrompt={onPrompt} />)
-  fireEvent.click(screen.getByRole('button', { name: '只看未监控' }))
+  fireEvent.click(screen.getByRole('button', { name: /未监控 \(4\)/ }))
   expect(screen.queryByText('postgres.exe')).not.toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('筛选进程或端口'), { target: { value: '3000' } })
   expect(screen.getByText('node.exe')).toBeVisible()
