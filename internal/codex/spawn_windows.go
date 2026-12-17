@@ -295,6 +295,14 @@ func buildEnvSlice(base []string, executable string, cfg LaunchConfig) []string 
 			set("USERPROFILE", parent)
 			set("HOME", parent)
 		}
+		if strings.Contains(strings.ToLower(get("LOCALAPPDATA")), "systemprofile") || get("LOCALAPPDATA") == "" {
+			set("LOCALAPPDATA", filepath.Join(parent, "AppData", "Local"))
+		}
+	}
+	if curCLI := strings.TrimSpace(get("CODEX_CLI_PATH")); curCLI != "" {
+		if !isRegularFile(curCLI) || (IsManagedVersionedPath(curCLI) && codeModeHostExecutable(curCLI) == "") {
+			set("CODEX_CLI_PATH", executable)
+		}
 	}
 	if proxy := strings.TrimSpace(cfg.Proxy); proxy != "" {
 		set("HTTPS_PROXY", proxy)

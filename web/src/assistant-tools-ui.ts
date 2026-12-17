@@ -365,6 +365,7 @@ export function classifyApprovalRisk(ask: Ask): RiskLevel {
 
 export type TurnErrorCategory =
   | 'stopped'
+  | 'codex_host_missing'
   | 'codex_setup'
   | 'codex_login'
   | 'guest'
@@ -379,6 +380,7 @@ export function classifyTurnError(message: string, stoppedText?: string): TurnEr
   if (stoppedText && message === stoppedText) return 'stopped'
   const low = message.toLowerCase()
   if (/已停止|cancelled|canceled|interrupted|aborted/i.test(message)) return 'stopped'
+  if (/code-mode host|codex-code-mode-host/i.test(low)) return 'codex_host_missing'
   if (/codex login|尚未登录|not logged in|unauthorized|401/i.test(low)) return 'codex_login'
   if (/未.*检测到.*codex|未.*接入.*codex|not configured|not found.*codex/i.test(low)) return 'codex_setup'
   if (/访客|guest|403/i.test(low)) return 'guest'

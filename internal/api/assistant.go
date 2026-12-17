@@ -158,6 +158,39 @@ func (s *Server) assistantRunCancel(w http.ResponseWriter, r *http.Request, requ
 	writeJSON(w, 200, Confirmation{OK: true, Message: "已请求停止"})
 }
 
+func (s *Server) assistantRunSteer(w http.ResponseWriter, r *http.Request, request Request) {
+	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
+		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法引导波西米亚会话")
+		return
+	}
+	var input AssistantSteerInput
+	if err := DecodeBody(request.Body, &input); err != nil {
+		s.failure(w, AssistantRunSteer, err)
+		return
+	}
+	text := strings.TrimSpace(input.Text)
+	if text == "" || utf8.RuneCountInString(text) > 32000 {
+		writeError(w, 400, "invalid_request", "引导内容需为 1～32000 个字符")
+		return
+	}
+	runID := strings.TrimSpace(request.Params["id"])
+	var run *assistantRun
+	if runID == "active" {
+		run = s.runs.Active()
+	} else {
+		run = s.runs.Get(runID)
+	}
+	if run == nil {
+		writeError(w, 404, "run_not_found", "该会话已结束或不存在")
+		return
+	}
+	if err := run.Steer(r.Context(), text); err != nil {
+		s.failure(w, AssistantRunSteer, err)
+		return
+	}
+	writeJSON(w, 200, Confirmation{OK: true, Message: "已实时接续当前对话"})
+}
+
 // streamAssistantRun tails a detached run's ordered event log over SSE.
 // Closing the HTTP connection unsubscribes quietly without cancelling the underlying Codex execution.
 func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run *assistantRun, afterSeq int64) {

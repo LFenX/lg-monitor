@@ -1552,3 +1552,144 @@ it('renders U46 studio UI: Raycast slash palette, localized effort trigger, cont
   expect(ws.container.querySelector('.ai-ws-place-row.is-mob-only')).toBeTruthy()
   ws.unmount()
 })
+
+it('steers an active turn live via /steer without error and falls back cleanly without false termination banners', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  resetAssistantStoreForTest(false)
+
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  const steeredTexts: string[] = []
+  let cancelCount = 0
+  let chatCount = 0
+
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url)
+      if (u.endsWith('/assistant')) return Response.json(readyStatus)
+      if (u.includes('/steer')) {
+        const payload = JSON.parse(String(init?.body || '{}')) as { text?: string }
+        steeredTexts.push(payload.text || '')
+        if (chatCount === 1) {
+          streamCtrl?.enqueue(sseChunk('steered', { id: 'steer-1', text: payload.text, at: Date.now() }, '3'))
+          streamCtrl?.enqueue(sseChunk('text', { delta: '已按你的实时引导调整并完成检查。' }, '4'))
+          streamCtrl?.enqueue(sseChunk('done', { ok: true }, '5'))
+          streamCtrl?.close()
+          return Response.json({ ok: true, message: '已实时接续当前对话' })
+        }
+        // Second turn simulates 409 (not steerable yet) -> clean fallback to interrupt-and-continue.
+        return Response.json({ error: { code: 'run_not_steerable', message: '暂不支持实时引导' } }, { status: 409 })
+      }
+      if (u.includes('/cancel')) {
+        cancelCount++
+        streamCtrl?.enqueue(sseChunk('done', { ok: false, cancelled: true }, '9'))
+        streamCtrl?.close()
+        return Response.json({ ok: true })
+      }
+      chatCount++
+      if (chatCount <= 2) {
+        return new Response(
+          new ReadableStream({
+            start(c) {
+              streamCtrl = c
+              c.enqueue(sseChunk('run', { runId: `run_steer_${chatCount}`, at: Date.now() }, '1'))
+              c.enqueue(sseChunk('tool', { id: `t-${chatCount}`, name: 'list_monitors', label: '查看服务列表', state: 'running' }, '2'))
+            },
+          }),
+          { headers: { 'Content-Type': 'text/event-stream' } },
+        )
+      }
+      return stream([
+        ['run', { runId: 'run_follow_3', at: Date.now() }],
+        ['text', { delta: '已接续执行新指令。' }],
+        ['done', { ok: true }],
+      ])
+    }) as unknown as typeof fetch,
+  )
+
+  const view = render(<Assistant mode="dock" dockWidth={420} close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+
+  // 1. Start turn 1 -> while busy & typing, both Stop and Steer buttons appear -> Enter steers live with zero error.
+  fireEvent.change(field, { target: { value: '先全面巡检一下' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await screen.findAllByText(/查看服务列表/)
+
+  fireEvent.change(field, { target: { value: '优先看 echoloop-web' } })
+  expect(view.container.querySelector('.ai-send.stop.is-secondary')).toBeTruthy()
+  expect(view.container.querySelector('.ai-send.is-steer')).toBeTruthy()
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  expect(await screen.findByText('已按你的实时引导调整并完成检查。')).toBeVisible()
+  expect(steeredTexts).toEqual(['优先看 echoloop-web'])
+  expect(cancelCount).toBe(0)
+  expect(view.container.querySelector('.ai-steer-card')?.textContent).toContain('优先看 echoloop-web')
+  expect(view.container.querySelector('.ai-error')).toBeNull()
+
+  // 2. Start turn 2 -> /steer returns 409 -> clean interrupt-and-continue with NO scary ai-error banner!
+  fireEvent.change(field, { target: { value: '查一下磁盘空间' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await screen.findByText('查一下磁盘空间')
+
+  fireEvent.change(field, { target: { value: '改查内存占用' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+
+  expect(await screen.findByText('已接续执行新指令。')).toBeVisible()
+  expect(cancelCount).toBe(1)
+  expect(view.container.querySelector('.ai-error')).toBeNull()
+  expect(view.container.querySelector('.ai-continued-note')?.textContent).toContain('已由下方新指令接续')
+  view.unmount()
+})
+
+it('renders calm monochrome stopped state instead of an error alert when the user clicks Stop', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  resetAssistantStoreForTest(false)
+
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown) => {
+      const u = String(url)
+      if (u.endsWith('/assistant')) return Response.json(readyStatus)
+      if (u.includes('/cancel')) {
+        streamCtrl?.enqueue(sseChunk('done', { ok: false, cancelled: true }, '3'))
+        streamCtrl?.close()
+        return Response.json({ ok: true })
+      }
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            streamCtrl = c
+            c.enqueue(sseChunk('run', { runId: 'run_stop_1', at: Date.now() }, '1'))
+            c.enqueue(sseChunk('tool', { id: 'tool-stop-1', name: 'explore', label: '探测本机资源', state: 'running' }, '2'))
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  const view = render(<Assistant mode="dock" dockWidth={420} close={() => {}} />)
+  const field = await screen.findByLabelText('问波西米亚')
+  await waitFor(() => expect(field).toBeEnabled())
+
+  fireEvent.change(field, { target: { value: '扫描全部端口' } })
+  fireEvent.keyDown(field, { key: 'Enter' })
+  await screen.findAllByText(/探测本机资源/)
+
+  fireEvent.click(screen.getByRole('button', { name: '停止' }))
+
+  await waitFor(() => {
+    expect(view.container.querySelector('.ai-stopped-bar')).toBeTruthy()
+  })
+  expect(view.container.querySelector('.ai-error')).toBeNull()
+  expect(view.container.querySelector('[role="alert"]')).toBeNull()
+  expect(screen.getByRole('button', { name: '继续' })).toBeVisible()
+  expect(screen.getByRole('button', { name: '重试' })).toBeVisible()
+  // Stopped tool must NOT turn the fold divider amber/warning.
+  expect(view.container.querySelector('.ai-codex-fold.has-issue')).toBeNull()
+  view.unmount()
+})

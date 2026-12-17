@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ResolvedInvocation is the concrete executable + prefix arguments to invoke Codex directly without shell shims.
@@ -22,20 +23,36 @@ type ResolvedInvocation struct {
 
 // DiscoverBinary locates the best available local Codex CLI binary.
 // Preference order: explicit config -> CODEX_CLI_PATH in config.toml -> newest WindowsApps Codex Desktop ->
-// npm native vendored binary -> PATH -> common user install locations.
+// newest staged AppData\Local\OpenAI\Codex\bin\<hash> -> npm native vendored binary -> PATH -> common user install locations.
+// Managed versioned paths (WindowsApps or OpenAI\Codex\bin\<hash>) that are missing their companion
+// codex-code-mode-host executable are automatically bypassed in favor of a complete installation.
 func DiscoverBinary(explicit, codexHome string) (ResolvedInvocation, bool) {
+	var degradedFallback ResolvedInvocation
+	hasDegraded := false
+
 	if explicit = strings.TrimSpace(explicit); explicit != "" {
 		if inv, ok := resolveBinaryCandidate(explicit); ok {
-			return inv, true
+			if HasCodeModeHost(inv) || !IsManagedVersionedPath(inv.Executable) {
+				return inv, true
+			}
+			degradedFallback, hasDegraded = inv, true
 		}
 	}
 	home := DiscoverCodexHome(codexHome)
-	var candidates []string
 	if fromTOML := readTOMLString(filepath.Join(home, "config.toml"), "CODEX_CLI_PATH"); fromTOML != "" {
-		candidates = append(candidates, fromTOML)
+		if inv, ok := resolveBinaryCandidate(fromTOML); ok {
+			if HasCodeModeHost(inv) || !IsManagedVersionedPath(inv.Executable) {
+				return inv, true
+			}
+			if !hasDegraded {
+				degradedFallback, hasDegraded = inv, true
+			}
+		}
 	}
+	var candidates []string
 	if runtime.GOOS == "windows" {
 		candidates = append(candidates, windowsAppsCodexCandidates()...)
+		candidates = append(candidates, windowsCodexStagingCandidates(home)...)
 		candidates = append(candidates, windowsUserCodexCandidates(home)...)
 	} else {
 		candidates = append(candidates, unixCodexCandidates()...)
@@ -44,6 +61,8 @@ func DiscoverBinary(explicit, codexHome string) (ResolvedInvocation, bool) {
 		candidates = append(candidates, found)
 	}
 	seen := map[string]bool{}
+	var firstFallback ResolvedInvocation
+	hasFallback := false
 	for _, candidate := range candidates {
 		clean := filepath.Clean(strings.TrimSpace(candidate))
 		if clean == "" || clean == "." {
@@ -57,11 +76,63 @@ func DiscoverBinary(explicit, codexHome string) (ResolvedInvocation, bool) {
 			continue
 		}
 		seen[key] = true
-		if inv, ok := resolveBinaryCandidate(clean); ok {
+		inv, ok := resolveBinaryCandidate(clean)
+		if !ok {
+			continue
+		}
+		if HasCodeModeHost(inv) {
 			return inv, true
 		}
+		if !hasFallback {
+			firstFallback, hasFallback = inv, true
+		}
+	}
+	if hasDegraded {
+		return degradedFallback, true
+	}
+	if hasFallback {
+		return firstFallback, true
 	}
 	return ResolvedInvocation{}, false
+}
+
+// HasCodeModeHost reports whether the resolved Codex executable has a companion codex-code-mode-host binary.
+func HasCodeModeHost(inv ResolvedInvocation) bool {
+	return codeModeHostExecutable(inv.Executable) != ""
+}
+
+// IsManagedVersionedPath reports whether path points inside a Codex auto-updated or content-hashed staging folder
+// whose contents may be pruned or replaced across Codex updates.
+func IsManagedVersionedPath(path string) bool {
+	cleaned := strings.TrimSpace(path)
+	if cleaned == "" {
+		return false
+	}
+	norm := strings.ToLower(filepath.ToSlash(filepath.Clean(cleaned)))
+	return strings.Contains(norm, "/windowsapps/openai.codex_") ||
+		strings.Contains(norm, "/appdata/local/openai/codex/bin/")
+}
+
+func codeModeHostExecutable(codexExe string) string {
+	codexExe = strings.TrimSpace(codexExe)
+	if codexExe == "" {
+		return ""
+	}
+	name := "codex-code-mode-host"
+	if runtime.GOOS == "windows" {
+		name = "codex-code-mode-host.exe"
+	}
+	dir := filepath.Dir(codexExe)
+	for _, candidate := range []string{
+		filepath.Join(dir, name),
+		filepath.Join(dir, "bin", name),
+		filepath.Join(dir, "codex-resources", name),
+	} {
+		if isRegularFile(candidate) {
+			return candidate
+		}
+	}
+	return ""
 }
 
 // DiscoverCodexHome locates the user's .codex directory.
@@ -295,6 +366,93 @@ func windowsAppsCodexCandidates() []string {
 	var out []string
 	for _, name := range dirs {
 		out = append(out, filepath.Join(appsDir, name, "app", "resources", "codex.exe"))
+	}
+	return out
+}
+
+// windowsCodexStagingCandidates discovers Codex Desktop's staged `%LOCALAPPDATA%\OpenAI\Codex\bin\<hash>\codex.exe`
+// installations, preferring newest directories that contain a companion codex-code-mode-host.exe.
+func windowsCodexStagingCandidates(codexHome string) []string {
+	var roots []string
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+		roots = append(roots, filepath.Join(localAppData, "OpenAI", "Codex", "bin"))
+	}
+	var profiles []string
+	if codexHome != "" {
+		profiles = append(profiles, filepath.Dir(filepath.Clean(codexHome)))
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		profiles = append(profiles, home)
+	}
+	if appData := os.Getenv("APPDATA"); appData != "" {
+		profiles = append(profiles, filepath.Dir(filepath.Dir(appData)))
+	}
+	for _, profile := range profiles {
+		if profile != "" {
+			roots = append(roots, filepath.Join(profile, "AppData", "Local", "OpenAI", "Codex", "bin"))
+		}
+	}
+
+	type staged struct {
+		path    string
+		hasHost bool
+		modTime time.Time
+	}
+	seenRoot := map[string]bool{}
+	var found []staged
+	for _, root := range roots {
+		cleanRoot := filepath.Clean(root)
+		key := strings.ToLower(cleanRoot)
+		if seenRoot[key] {
+			continue
+		}
+		seenRoot[key] = true
+		entries, err := os.ReadDir(cleanRoot)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			exe := filepath.Join(cleanRoot, entry.Name(), "codex.exe")
+			info, err := os.Stat(exe)
+			if err != nil || info.IsDir() {
+				continue
+			}
+			found = append(found, staged{
+				path:    exe,
+				hasHost: codeModeHostExecutable(exe) != "",
+				modTime: info.ModTime(),
+			})
+		}
+		topExe := filepath.Join(cleanRoot, "codex.exe")
+		if info, err := os.Stat(topExe); err == nil && !info.IsDir() {
+			found = append(found, staged{
+				path:    topExe,
+				hasHost: codeModeHostExecutable(topExe) != "",
+				modTime: info.ModTime(),
+			})
+		}
+	}
+	slices.SortFunc(found, func(a, b staged) int {
+		if a.hasHost != b.hasHost {
+			if a.hasHost {
+				return -1
+			}
+			return 1
+		}
+		if !a.modTime.Equal(b.modTime) {
+			if a.modTime.After(b.modTime) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(b.path, a.path)
+	})
+	out := make([]string, 0, len(found))
+	for _, item := range found {
+		out = append(out, item.path)
 	}
 	return out
 }

@@ -205,6 +205,11 @@ type AssistantDecision struct {
 	Scope   string `json:"scope,omitempty" jsonschema:"enum=,enum=once,enum=session" jsonschema_description:"可选范围：once（仅本次，默认）或 session（本次对话同类操作直接放行）。"`
 }
 
+// AssistantSteerInput steers an active Codex turn mid-flight without aborting it.
+type AssistantSteerInput struct {
+	Text string `json:"text" jsonschema:"minLength=1,maxLength=32000" jsonschema_description:"实时发给当前运行中回合的引导或补充指令。"`
+}
+
 func (s *Server) assistantDecide(w http.ResponseWriter, r *http.Request, request Request) {
 	if principal, ok := CurrentPrincipal(r.Context()); ok && principal.Guest {
 		writeError(w, 403, "guest_codex_forbidden", "内网只读访客模式下无法审批波西米亚操作")

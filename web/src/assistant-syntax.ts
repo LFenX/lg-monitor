@@ -345,6 +345,8 @@ export function formatTurnAsMarkdown(turn: Turn, en: boolean): string {
       for (const ch of item.changes) {
         traceSummary.push(`- ${ch.kind.toUpperCase()} \`${ch.path}\``)
       }
+    } else if (item.kind === 'steer') {
+      traceSummary.push(`- ${en ? 'Follow-up' : '接续引导'}: ${item.text}`)
     }
   }
   if (traceSummary.length > 0) {

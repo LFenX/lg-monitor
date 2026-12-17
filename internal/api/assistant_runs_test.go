@@ -70,3 +70,68 @@ func TestWriteJSONForRequestCompressesLargePostResponses(t *testing.T) {
 		t.Fatalf("decompressed mismatch: err=%v len=%d", err, len(raw))
 	}
 }
+
+func TestAssistantRunSteerEmitsSteeredEvent(t *testing.T) {
+	mgr := newAssistantRunManager(time.Now, nil)
+	defer mgr.Close()
+
+	steererReady := make(chan struct{})
+	releaseRun := make(chan struct{})
+	gotText := make(chan string, 1)
+
+	run, err := mgr.Start(Principal{Name: "owner", Scope: ScopeAdmin, Local: true}, true, "", "initial prompt", func(ctx context.Context, emit func(string, any) error) error {
+		RegisterRunSteerer(ctx, func(_ context.Context, text string) error {
+			gotText <- text
+			return nil
+		})
+		close(steererReady)
+		<-releaseRun
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	<-steererReady
+
+	if err := run.Steer(context.Background(), "顺便看下 5432 端口"); err != nil {
+		t.Fatalf("Steer failed: %v", err)
+	}
+	select {
+	case text := <-gotText:
+		if text != "顺便看下 5432 端口" {
+			t.Fatalf("unexpected steer text %q", text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for steerer callback")
+	}
+
+	events, done := run.readAfter(0)
+	if done {
+		t.Fatal("run should still be active after steer")
+	}
+	sawSteered := false
+	for _, ev := range events {
+		if ev.Event == "steered" && strings.Contains(string(ev.Data), "顺便看下 5432 端口") {
+			sawSteered = true
+		}
+	}
+	if !sawSteered {
+		t.Fatalf("expected steered SSE event in run log, got %d events", len(events))
+	}
+
+	close(releaseRun)
+	deadline := time.After(2 * time.Second)
+	for {
+		if _, isDone := run.readAfter(0); isDone {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("timed out waiting for run to complete")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := run.Steer(context.Background(), "too late"); err == nil {
+		t.Fatal("expected error steering a finished run")
+	}
+}

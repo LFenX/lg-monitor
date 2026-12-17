@@ -151,6 +151,8 @@ type DynamicToolResult struct {
 // Callbacks receives real-time coding-agent events during a Codex turn.
 type Callbacks struct {
 	OnThreadReady     func(threadID, version, model string) error
+	OnTurnStarted     func(steer func(ctx context.Context, text string) error)
+	OnRecovery        func(reason string) error
 	OnReasoning       func(id, delta, text, state string) error
 	OnCommentary      func(id, delta, text, state string) error
 	OnTextDelta       func(id, delta string) error

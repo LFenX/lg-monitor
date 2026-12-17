@@ -972,7 +972,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
   const en = lang === 'en'
   const running = item.state === 'running'
   const declined = item.state === 'declined'
-  const failed = !declined && (item.state === 'failed' || (item.exitCode !== undefined && item.exitCode !== 0))
+  const stopped = item.state === 'stopped'
+  const failed = !declined && !stopped && (item.state === 'failed' || (item.exitCode !== undefined && item.exitCode !== 0))
 
   // Codex standard: keep actively running AND failed commands open so errors are immediately visible!
   const [open, setOpen] = useState(running || failed)
@@ -1088,7 +1089,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
           }}
         >
           <span
-            className={`ai-rail-ic${failed ? ' is-err' : declined ? ' is-warn' : running ? '' : ' is-ok'}`}
+            className={`ai-rail-ic${failed ? ' is-err' : declined ? ' is-warn' : stopped ? ' is-stopped' : running ? '' : ' is-ok'}`}
             aria-hidden="true"
           >
             {running ? (
@@ -1110,8 +1111,9 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
             {item.durationMs ? (
               <span className={slowCmd ? 'is-slow' : undefined}>{formatMs(item.durationMs)}</span>
             ) : null}
+            {stopped && <span className="ai-rail-stopped-tag">{en ? 'Stopped' : '已中止'}</span>}
             {declined && <span className="ai-rail-exit is-warn">{en ? 'Declined' : '已拒绝'}</span>}
-            {!declined && item.exitCode !== undefined && item.exitCode !== 0 && (
+            {!declined && !stopped && item.exitCode !== undefined && item.exitCode !== 0 && (
               <span className="ai-rail-exit is-err" title={exitHint || undefined}>
                 exit {item.exitCode}
               </span>
@@ -1559,7 +1561,7 @@ function FileChangeRow({
       {(item.changes.length > 1 || item.state !== 'done') && (
         <div className="ai-files-head">
           <span
-            className={`ai-rail-ic${item.state === 'failed' ? ' is-err' : item.state === 'declined' ? ' is-warn' : item.state === 'running' ? '' : ' is-ok'}`}
+            className={`ai-rail-ic${item.state === 'failed' ? ' is-err' : item.state === 'declined' ? ' is-warn' : item.state === 'stopped' ? ' is-stopped' : item.state === 'running' ? '' : ' is-ok'}`}
             aria-hidden="true"
           >
             {item.state === 'running' ? <i className="ai-spin" /> : <Glyph name="edit" size={12} />}
@@ -1573,6 +1575,9 @@ function FileChangeRow({
           )}
           {item.state === 'running' && (
             <span className="ai-rail-live-tag">{en ? 'Writing…' : '正在写入…'}</span>
+          )}
+          {item.state === 'stopped' && (
+            <span className="ai-rail-stopped-tag">{en ? 'Stopped' : '已中止'}</span>
           )}
           {item.state === 'declined' && (
             <span className="ai-rail-exit is-warn">{en ? 'Declined' : '已拒绝'}</span>
@@ -1703,6 +1708,7 @@ function ToolRow({
   const running = item.state === 'running'
   const failed = item.state === 'failed'
   const declined = item.state === 'declined'
+  const stopped = item.state === 'stopped'
   const stat = useMemo(
     () => (running ? '' : item.stat || extractToolStat(item.output, item.name, en)),
     [item.stat, item.output, item.name, en, running],
@@ -1748,7 +1754,7 @@ function ToolRow({
           onClick={() => hasPayload && setOpen((v) => !v)}
         >
           <span
-            className={`ai-rail-ic ai-tool-tone-${meta.tone}${item.state === 'done' ? ' is-done' : failed ? ' is-err' : declined ? ' is-warn' : ''}`}
+            className={`ai-rail-ic ai-tool-tone-${meta.tone}${item.state === 'done' ? ' is-done' : failed ? ' is-err' : declined ? ' is-warn' : stopped ? ' is-stopped' : ''}`}
             aria-hidden="true"
           >
             {running ? (
@@ -1986,6 +1992,7 @@ type ClusterEntry =
 type TimelineBlock =
   | { kind: 'narrative'; id: string; text: string }
   | { kind: 'plan'; id: string; item: PlanItem }
+  | { kind: 'steer'; id: string; text: string; at: number }
   | { kind: 'cluster'; id: string; entries: ClusterEntry[] }
 
 type CoalescedEntry =
@@ -2036,6 +2043,11 @@ export function buildTimelineBlocks(traceItems: TimelineItem[], answeredAsks: As
     if (item.kind === 'plan') {
       flushCluster()
       blocks.push({ kind: 'plan', id: item.id, item })
+      continue
+    }
+    if (item.kind === 'steer') {
+      flushCluster()
+      blocks.push({ kind: 'steer', id: item.id, text: item.text, at: item.at })
       continue
     }
     if (item.kind === 'widget') continue
@@ -2544,6 +2556,15 @@ const PhaseStream = memo(function PhaseStream({
             />
           )
         }
+        if (block.kind === 'steer') {
+          return (
+            <div key={block.id} className="ai-steer-row">
+              <div className="ai-steer-card">
+                <div className="ai-steer-body">{block.text}</div>
+              </div>
+            </div>
+          )
+        }
         const defaultCollapsed = isLiveStream ? true : block.entries.length >= 4
         return (
           <StepClusterBlock
@@ -2585,8 +2606,9 @@ export function AgentTimeline({
   const thinkStickRef = useRef(true)
   const turnDeviceId = turn.deviceId || turn.meta?.remoteDeviceId
 
-  const { rawTraceItems, traceItems, widgetItems, foldMeta } = useMemo(() => {
+  const { rawTraceItems, traceItems, steerItems, widgetItems, foldMeta } = useMemo(() => {
     const raw: TimelineItem[] = []
+    const steers: Extract<TimelineItem, { kind: 'steer' }>[] = []
     const widgets: Extract<TimelineItem, { kind: 'widget' }>[] = []
     let hasConcrete = false
     let toolCount = 0
@@ -2603,6 +2625,10 @@ export function AgentTimeline({
         widgets.push(item)
       } else {
         raw.push(item)
+        if (item.kind === 'steer') {
+          steers.push(item)
+          continue
+        }
         if (item.kind !== 'reasoning') hasConcrete = true
         if (item.kind === 'tool') {
           toolCount++
@@ -2610,7 +2636,7 @@ export function AgentTimeline({
           if (item.state === 'failed' || item.state === 'declined') hasIssue = true
         } else if (item.kind === 'command') {
           cmdCount++
-          if (item.state === 'failed' || item.state === 'declined' || (item.exitCode !== undefined && item.exitCode !== 0)) {
+          if (item.state === 'failed' || item.state === 'declined' || (item.state !== 'stopped' && item.exitCode !== undefined && item.exitCode !== 0)) {
             hasIssue = true
           }
         } else if (item.kind === 'file_change') {
@@ -2655,6 +2681,7 @@ export function AgentTimeline({
     return {
       rawTraceItems: raw,
       traceItems: filteredTrace,
+      steerItems: steers,
       widgetItems: dedupedWidgets,
       foldMeta: { toolCount, cmdCount, fileCount, fileAdd, fileDel, changeCount, hasIssue, onlySingleReason },
     }
@@ -2688,7 +2715,10 @@ export function AgentTimeline({
   }, [rawTraceItems])
 
   const displayItems = useMemo(
-    () => (live ? traceItems.filter((it) => !(it.kind === 'reasoning' && it.state === 'running')) : traceItems),
+    () =>
+      live
+        ? traceItems.filter((it) => !(it.kind === 'reasoning' && it.state === 'running'))
+        : traceItems.filter((it) => it.kind !== 'steer'),
     [live, traceItems],
   )
   const blocks = useMemo(() => buildTimelineBlocks(displayItems, answeredAsks), [displayItems, answeredAsks])
@@ -2904,6 +2934,18 @@ export function AgentTimeline({
           )}
         </div>
       ) : null}
+
+      {!live && steerItems.length > 0 && (
+        <div className="ai-steer-stack">
+          {steerItems.map((st) => (
+            <div key={st.id} className="ai-steer-row">
+              <div className="ai-steer-card">
+                <div className="ai-steer-body">{st.text}</div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {widgetItems.length > 0 && (
         <div className="ai-w-stack">

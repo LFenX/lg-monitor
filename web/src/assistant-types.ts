@@ -45,7 +45,7 @@ export type CommandItem = {
   exitCode?: number
   startedAt?: number
   durationMs?: number
-  state: 'running' | 'done' | 'failed' | 'declined'
+  state: 'running' | 'done' | 'failed' | 'declined' | 'stopped'
 }
 
 export type FileChangeEntry = {
@@ -59,7 +59,7 @@ export type FileChangeItem = {
   kind: 'file_change'
   id: string
   changes: FileChangeEntry[]
-  state: 'running' | 'done' | 'failed' | 'declined'
+  state: 'running' | 'done' | 'failed' | 'declined' | 'stopped'
 }
 
 export type PlanStep = {
@@ -91,7 +91,14 @@ export type ToolItem = {
   server?: string
   source?: string
   category?: string
-  state: 'running' | 'done' | 'failed' | 'declined'
+  state: 'running' | 'done' | 'failed' | 'declined' | 'stopped'
+}
+
+export type SteerItem = {
+  kind: 'steer'
+  id: string
+  text: string
+  at: number
 }
 
 export type WidgetItem = {
@@ -107,6 +114,7 @@ export type TimelineItem =
   | FileChangeItem
   | PlanItem
   | ToolItem
+  | SteerItem
   | WidgetItem
 
 export type Change = {
@@ -169,6 +177,8 @@ export type Turn = {
   deviceName?: string
   error?: string
   stopped?: boolean
+  continuedByFollowUp?: boolean
+  recovered?: boolean
   firstTokenAt?: number
   at: number
   ms?: number
@@ -186,7 +196,7 @@ export function normalizeTurn(raw: unknown): Turn | null {
         return { ...item, state: 'done' as const }
       }
       if (item.kind === 'command' || item.kind === 'file_change' || item.kind === 'tool') {
-        return { ...item, state: item.state === 'running' ? ('failed' as const) : item.state }
+        return { ...item, state: item.state === 'running' ? ('stopped' as const) : item.state }
       }
       return item
     })
@@ -219,6 +229,8 @@ export function normalizeTurn(raw: unknown): Turn | null {
     deviceName: typeof value.deviceName === 'string' ? value.deviceName : undefined,
     error: typeof value.error === 'string' ? value.error : undefined,
     stopped: value.stopped === true ? true : undefined,
+    continuedByFollowUp: value.continuedByFollowUp === true ? true : undefined,
+    recovered: value.recovered === true ? true : undefined,
     firstTokenAt: typeof value.firstTokenAt === 'number' ? value.firstTokenAt : undefined,
     at: typeof value.at === 'number' ? value.at : 0,
     ms: typeof value.ms === 'number' ? value.ms : undefined,

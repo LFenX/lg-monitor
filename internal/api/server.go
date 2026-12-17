@@ -136,7 +136,7 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 			return nil, fmt.Errorf("HTTP 路由 %s 必须有唯一编号、有效方法和最低权限", route.ID)
 		}
 		ids[route.ID] = true
-		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != AssistantRunEvents && route.ID != AssistantRunCancel && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
+		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != AssistantRunEvents && route.ID != AssistantRunCancel && route.ID != AssistantRunSteer && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
 			return nil, fmt.Errorf("HTTP 路由 %s 缺少处理器", route.ID)
 		}
 		protected, err := opts.Auth.Protect(route.Scope, s.handle(route))
@@ -411,6 +411,10 @@ func (s *Server) handle(route Route) http.Handler {
 		}
 		if route.ID == AssistantRunCancel {
 			s.assistantRunCancel(w, r, request)
+			return
+		}
+		if route.ID == AssistantRunSteer {
+			s.assistantRunSteer(w, r, request)
 			return
 		}
 		if route.ID == AssistantConfirmStep {

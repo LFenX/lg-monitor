@@ -28,6 +28,7 @@ const (
 	AssistantConfirmStep   Operation = "assistant_confirm"
 	AssistantRunEvents     Operation = "assistant_run_events"
 	AssistantRunCancel     Operation = "assistant_run_cancel"
+	AssistantRunSteer      Operation = "assistant_run_steer"
 	ListAgents             Operation = "list_agents"
 	AgentPresence          Operation = "agent_presence"
 )
@@ -427,6 +428,7 @@ func agentRoutes() []Route {
 		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机或远端 Codex CLI 与波西米亚对话；SSE 返回 run、meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、usage、navigate、ui_action、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
 		{AssistantRunEvents, "GET", "/api/v1/assistant/runs/{id}/events", "重连并继续订阅后台运行的波西米亚会话事件流（支持 after 断点续传）", ScopeRead, nil, "", []Parameter{{"after", "已收到的最后一条事件序号，只返回之后的事件"}}},
 		{AssistantRunCancel, "POST", "/api/v1/assistant/runs/{id}/cancel", "主动停止一个正在后台运行的波西米亚会话", ScopeRead, nil, Confirmation{}, nil},
+		{AssistantRunSteer, "POST", "/api/v1/assistant/runs/{id}/steer", "向正在运行中的波西米亚回合实时发送引导消息，直接接续当前上下文而不中断会话", ScopeRead, AssistantSteerInput{}, Confirmation{}, nil},
 		{ListAgents, "GET", "/api/v1/agents", "接入过的 Agent（Claude Code、Codex、Cursor 等）：现在连着的在前，最近 24 小时断开的在后", ScopeRead, nil, []AgentSession{}, nil},
 		{AgentPresence, "POST", "/api/v1/agents/presence", "lgmon mcp 为它服务的 Agent 报到：连上、仍连着或断开；身份来自请求头，不由 Agent 调用", ScopeRead, AgentPresenceInput{}, Confirmation{}, nil},
 		{AssistantConfirmStep, "POST", "/api/v1/assistant/confirm", "回答波西米亚在对话里提出、需要本人确认的一步（confirm 事件）；同意后它才执行", ScopeRead, AssistantDecision{}, Confirmation{}, nil},

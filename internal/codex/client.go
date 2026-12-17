@@ -91,34 +91,83 @@ func (r *NativeRuntime) Close() {
 	}
 }
 
-type turnSink struct {
-	ctx              context.Context
-	conn             *rpcConn
-	cb               Callbacks
-	turnDone         chan error
-	stateMu          sync.Mutex
-	activeThreadID   string
-	activeTurnID     string
-	itemPhases       map[string]string
-	itemStreamedText map[string]bool
-	cmdCommands      map[string]string
-	cmdCwds          map[string]string
-	cmdActions       map[string]string
-	lastErrorMsg     string
-	wg               sync.WaitGroup
+type codeModeHostError struct {
+	detail string
 }
 
-func newTurnSink(ctx context.Context, conn *rpcConn, cb Callbacks) *turnSink {
+func (e *codeModeHostError) Error() string {
+	return e.detail
+}
+
+// IsCodeModeHostMissing reports whether a Codex error or tool output indicates a missing
+// codex-code-mode-host executable (for example after Codex updates and prunes an older bin/<hash> folder).
+func IsCodeModeHostMissing(text string) bool {
+	low := strings.ToLower(text)
+	if !strings.Contains(low, "code-mode host") && !strings.Contains(low, "codex-code-mode-host") {
+		return false
+	}
+	return strings.Contains(low, "failed to spawn") ||
+		strings.Contains(low, "host executable was not found") ||
+		strings.Contains(low, "executable was not found") ||
+		strings.Contains(low, "no such file") ||
+		strings.Contains(low, "cannot find the file") ||
+		strings.Contains(low, "os error 2")
+}
+
+type turnSink struct {
+	ctx                context.Context
+	conn               *rpcConn
+	cb                 Callbacks
+	allowCodeModeAbort bool
+	turnDone           chan error
+	stateMu            sync.Mutex
+	activeThreadID     string
+	activeTurnID       string
+	itemPhases         map[string]string
+	itemStreamedText   map[string]bool
+	cmdCommands        map[string]string
+	cmdCwds            map[string]string
+	cmdActions         map[string]string
+	lastErrorMsg       string
+	hasFinalAnswer     bool
+	codeModeHostErr    string
+	wg                 sync.WaitGroup
+}
+
+func newTurnSink(ctx context.Context, conn *rpcConn, cb Callbacks, allowCodeModeAbort bool) *turnSink {
 	return &turnSink{
-		ctx:              ctx,
-		conn:             conn,
-		cb:               cb,
-		turnDone:         make(chan error, 1),
-		itemPhases:       map[string]string{},
-		itemStreamedText: map[string]bool{},
-		cmdCommands:      map[string]string{},
-		cmdCwds:          map[string]string{},
-		cmdActions:       map[string]string{},
+		ctx:                ctx,
+		conn:               conn,
+		cb:                 cb,
+		allowCodeModeAbort: allowCodeModeAbort,
+		turnDone:           make(chan error, 1),
+		itemPhases:         map[string]string{},
+		itemStreamedText:   map[string]bool{},
+		cmdCommands:        map[string]string{},
+		cmdCwds:            map[string]string{},
+		cmdActions:         map[string]string{},
+	}
+}
+
+func (s *turnSink) noteCodeModeHostErr(detail string) {
+	compact := compactErr(detail)
+	if compact == "" {
+		compact = "failed to spawn code-mode host: host executable was not found"
+	}
+	s.stateMu.Lock()
+	if s.codeModeHostErr == "" {
+		s.codeModeHostErr = compact
+	}
+	abortNow := s.allowCodeModeAbort && !s.hasFinalAnswer
+	tid, turnID := s.activeThreadID, s.activeTurnID
+	s.stateMu.Unlock()
+	if abortNow {
+		if tid != "" && turnID != "" {
+			go func() {
+				_ = s.conn.notify("turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID})
+			}()
+		}
+		s.finish(&codeModeHostError{detail: compact})
 	}
 }
 
@@ -166,9 +215,21 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 	}
 	switch msg.Method {
 	case "item/started":
-		handleItemLifecycle(msg.Params, true, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb)
+		handleItemLifecycle(msg.Params, true, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb, s.noteCodeModeHostErr)
 	case "item/completed":
-		handleItemLifecycle(msg.Params, false, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb)
+		handleItemLifecycle(msg.Params, false, &s.stateMu, s.itemPhases, s.itemStreamedText, s.cmdCommands, s.cmdCwds, s.cmdActions, s.cb, s.noteCodeModeHostErr)
+	case "rawResponseItem/completed":
+		var p struct {
+			Item struct {
+				Type   string          `json:"type"`
+				Output json.RawMessage `json:"output"`
+			} `json:"item"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && (p.Item.Type == "custom_tool_call_output" || p.Item.Type == "function_call_output") {
+			if outText := extractJSONOutputText(p.Item.Output); IsCodeModeHostMissing(outText) {
+				s.noteCodeModeHostErr(outText)
+			}
+		}
 	case "item/agentMessage/delta":
 		var p struct {
 			ItemID string `json:"itemId"`
@@ -178,6 +239,9 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 			s.stateMu.Lock()
 			phase := s.itemPhases[p.ItemID]
 			s.itemStreamedText[p.ItemID] = true
+			if phase != "commentary" {
+				s.hasFinalAnswer = true
+			}
 			s.stateMu.Unlock()
 			if phase == "commentary" {
 				if s.cb.OnCommentary != nil {
@@ -272,6 +336,9 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 				s.stateMu.Lock()
 				s.lastErrorMsg = msgText
 				s.stateMu.Unlock()
+				if IsCodeModeHostMissing(msgText) {
+					s.noteCodeModeHostErr(msgText)
+				}
 			}
 		}
 	case "turn/completed":
@@ -284,6 +351,15 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 			} `json:"turn"`
 		}
 		_ = json.Unmarshal(msg.Params, &p)
+		s.stateMu.Lock()
+		hostErrMsg := s.codeModeHostErr
+		hasAnswer := s.hasFinalAnswer
+		lastErr := s.lastErrorMsg
+		s.stateMu.Unlock()
+		if hostErrMsg != "" && !hasAnswer {
+			s.finish(&codeModeHostError{detail: hostErrMsg})
+			return
+		}
 		if p.Turn.Status == "interrupted" || p.Turn.Status == "cancelled" {
 			s.finish(context.Canceled)
 		} else if p.Turn.Status == "failed" {
@@ -292,12 +368,14 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 				errText = p.Turn.Error.Message
 			}
 			if errText == "" {
-				s.stateMu.Lock()
-				errText = s.lastErrorMsg
-				s.stateMu.Unlock()
+				errText = lastErr
 			}
 			if errText == "" {
 				errText = "Codex 本轮执行失败"
+			}
+			if IsCodeModeHostMissing(errText) {
+				s.finish(&codeModeHostError{detail: compactErr(errText)})
+				return
 			}
 			s.finish(errors.New(errText))
 		} else {
@@ -307,12 +385,15 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 }
 
 type warmSession struct {
-	key       string
-	conn      *rpcConn
-	version   string
-	lastUsed  time.Time
-	idleTimer *time.Timer
-	dead      atomic.Bool
+	key             string
+	inv             ResolvedInvocation
+	hadCodeModeHost bool
+	customDiscover  bool
+	conn            *rpcConn
+	version         string
+	lastUsed        time.Time
+	idleTimer       *time.Timer
+	dead            atomic.Bool
 
 	sinkMu sync.RWMutex
 	sink   *turnSink
@@ -320,6 +401,24 @@ type warmSession struct {
 
 func (s *warmSession) isAlive() bool {
 	return s != nil && !s.dead.Load()
+}
+
+// isBinaryHealthy verifies the underlying executable and its companion code-mode host still exist on disk
+// so a warm app-server spawned before a Codex auto-update is never reused after its bin/<hash> folder is pruned.
+func (s *warmSession) isBinaryHealthy() bool {
+	if !s.isAlive() {
+		return false
+	}
+	if s.customDiscover {
+		return true
+	}
+	if !isRegularFile(s.inv.Executable) {
+		return false
+	}
+	if s.hadCodeModeHost || IsManagedVersionedPath(s.inv.Executable) {
+		return HasCodeModeHost(s.inv)
+	}
+	return true
 }
 
 func (s *warmSession) setSink(sink *turnSink) {
@@ -400,7 +499,7 @@ func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, al
 		}
 		r.poolMu.Unlock()
 		if candidate != nil {
-			if candidate.isAlive() && r.nowTime().Sub(candidate.lastUsed) < warmSessionIdleTTL {
+			if candidate.isBinaryHealthy() && r.nowTime().Sub(candidate.lastUsed) < warmSessionIdleTTL {
 				return candidate, true, nil
 			}
 			candidate.close()
@@ -413,9 +512,12 @@ func (r *NativeRuntime) acquireSession(ctx context.Context, cfg LaunchConfig, al
 		return nil, false, err
 	}
 	sess := &warmSession{
-		key:      key,
-		conn:     conn,
-		lastUsed: r.nowTime(),
+		key:             key,
+		inv:             inv,
+		hadCodeModeHost: HasCodeModeHost(inv),
+		customDiscover:  r != nil && r.discover != nil,
+		conn:            conn,
+		lastUsed:        r.nowTime(),
 	}
 	sess.startReader(r.evictDeadSession)
 
@@ -917,13 +1019,14 @@ func (r *NativeRuntime) Probe(ctx context.Context, cfg LaunchConfig) (ProbeResul
 }
 
 // RunTurn runs one full streaming Bohemia turn against local `codex app-server --stdio`,
-// reusing a warm app-server process when available and falling back cleanly to a fresh spawn if stale.
+// reusing a warm app-server process when available, falling back cleanly to a fresh spawn if stale,
+// and self-healing automatically if a resumed thread or stale installation hits a missing code-mode host.
 func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbacks) error {
 	sess, reused, err := r.acquireSession(ctx, req.Launch, true)
 	if err != nil {
 		return err
 	}
-	started, runErr := r.runTurnOnSession(ctx, sess, req, cb)
+	started, cleanInterrupt, runErr := r.runTurnOnSession(ctx, sess, req, cb, true)
 	if runErr != nil && reused && !started && ctx.Err() == nil {
 		// Pooled process died before turn/start succeeded: transparently retry once on a fresh process.
 		sess.close()
@@ -931,15 +1034,43 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 		if ferr != nil {
 			return ferr
 		}
-		_, runErr = r.runTurnOnSession(ctx, fresh, req, cb)
-		if runErr == nil && fresh.isAlive() {
-			r.releaseSession(fresh)
-		} else {
-			fresh.close()
-		}
-		return runErr
+		sess = fresh
+		_, cleanInterrupt, runErr = r.runTurnOnSession(ctx, sess, req, cb, true)
 	}
-	if runErr == nil && sess.isAlive() {
+	var hostErr *codeModeHostError
+	if runErr != nil && errors.As(runErr, &hostErr) && ctx.Err() == nil {
+		// Stale code-mode host executable (typically after Codex updated and removed an older bin/<hash> folder
+		// or a historical thread cached a deleted host path): reset warm pool, rediscover Codex fresh, and retry
+		// once on a clean thread carrying prior conversation context.
+		sess.close()
+		r.ResetPool()
+		if cb.OnRecovery != nil {
+			_ = cb.OnRecovery("检测到旧版 Codex 执行环境已失效，正在自动重新定位 Codex 并重建健康会话…")
+		}
+		retryReq := req
+		retryReq.ThreadID = ""
+		if retryReq.FallbackPrompt != "" {
+			retryReq.Prompt = retryReq.FallbackPrompt
+		}
+		if retryReq.Launch.BinaryPath != "" {
+			if IsManagedVersionedPath(retryReq.Launch.BinaryPath) || !isRegularFile(retryReq.Launch.BinaryPath) {
+				retryReq.Launch.BinaryPath = ""
+			} else if inv, ok := r.resolve(retryReq.Launch.BinaryPath, retryReq.Launch.CodexHome); !ok || !HasCodeModeHost(inv) {
+				retryReq.Launch.BinaryPath = ""
+			}
+		}
+		fresh, _, ferr := r.acquireSession(ctx, retryReq.Launch, false)
+		if ferr != nil {
+			return ferr
+		}
+		sess = fresh
+		_, cleanInterrupt, runErr = r.runTurnOnSession(ctx, sess, retryReq, cb, false)
+		if runErr != nil && errors.As(runErr, &hostErr) {
+			sess.close()
+			return fmt.Errorf("本机 Codex 缺少执行组件 codex-code-mode-host（%s），请更新或重新安装 Codex 后重试", hostErr.detail)
+		}
+	}
+	if (runErr == nil || (errors.Is(runErr, context.Canceled) && cleanInterrupt)) && sess.isBinaryHealthy() {
 		r.releaseSession(sess)
 	} else {
 		sess.close()
@@ -947,11 +1078,11 @@ func (r *NativeRuntime) RunTurn(ctx context.Context, req TurnRequest, cb Callbac
 	return runErr
 }
 
-func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession, req TurnRequest, cb Callbacks) (turnStarted bool, err error) {
+func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession, req TurnRequest, cb Callbacks, allowCodeModeAbort bool) (turnStarted bool, cleanInterrupt bool, err error) {
 	conn := sess.conn
 	turnCtx, turnCancel := context.WithCancel(ctx)
 	defer turnCancel()
-	sink := newTurnSink(turnCtx, conn, cb)
+	sink := newTurnSink(turnCtx, conn, cb, allowCodeModeAbort)
 	sess.setSink(sink)
 	defer sess.setSink(nil)
 
@@ -1014,7 +1145,7 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 				resumed = true
 			}
 		} else if !sess.isAlive() {
-			return false, rerr
+			return false, false, rerr
 		}
 	}
 
@@ -1037,7 +1168,7 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 		}
 		resRaw, err := conn.call(initCtx, "thread/start", startParams)
 		if err != nil {
-			return false, fmt.Errorf("创建 Codex 对话线程失败：%w", err)
+			return false, false, fmt.Errorf("创建 Codex 对话线程失败：%w", err)
 		}
 		var res struct {
 			Thread struct {
@@ -1046,7 +1177,7 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 			Model string `json:"model"`
 		}
 		if err := json.Unmarshal(resRaw, &res); err != nil || res.Thread.ID == "" {
-			return false, fmt.Errorf("Codex 未返回有效的线程 ID")
+			return false, false, fmt.Errorf("Codex 未返回有效的线程 ID")
 		}
 		threadID = res.Thread.ID
 		resolvedModel = res.Model
@@ -1063,7 +1194,7 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 
 	if cb.OnThreadReady != nil {
 		if err := cb.OnThreadReady(threadID, sess.version, resolvedModel); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 
@@ -1083,7 +1214,7 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 
 	turnRaw, err := conn.call(initCtx, "turn/start", turnParams)
 	if err != nil {
-		return false, fmt.Errorf("启动 Codex 回答失败：%w", err)
+		return false, false, fmt.Errorf("启动 Codex 回答失败：%w", err)
 	}
 	turnStarted = true
 	var turnRes struct {
@@ -1091,10 +1222,43 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	if json.Unmarshal(turnRaw, &turnRes) == nil {
+	if json.Unmarshal(turnRaw, &turnRes) == nil && turnRes.Turn.ID != "" {
 		sink.stateMu.Lock()
 		sink.activeTurnID = turnRes.Turn.ID
 		sink.stateMu.Unlock()
+		if cb.OnTurnStarted != nil {
+			cb.OnTurnStarted(func(steerCtx context.Context, text string) error {
+				trimmed := strings.TrimSpace(text)
+				if trimmed == "" {
+					return fmt.Errorf("引导消息不能为空")
+				}
+				sink.stateMu.Lock()
+				tid, curTurnID := sink.activeThreadID, sink.activeTurnID
+				sink.stateMu.Unlock()
+				if tid == "" || curTurnID == "" {
+					return fmt.Errorf("当前回合尚未就绪")
+				}
+				resRaw, serr := conn.call(steerCtx, "turn/steer", map[string]any{
+					"threadId":       tid,
+					"expectedTurnId": curTurnID,
+					"input": []map[string]any{
+						{"type": "text", "text": trimmed},
+					},
+				})
+				if serr != nil {
+					return serr
+				}
+				var steerRes struct {
+					TurnID string `json:"turnId"`
+				}
+				if json.Unmarshal(resRaw, &steerRes) == nil && steerRes.TurnID != "" {
+					sink.stateMu.Lock()
+					sink.activeTurnID = steerRes.TurnID
+					sink.stateMu.Unlock()
+				}
+				return nil
+			})
+		}
 	}
 
 	select {
@@ -1102,18 +1266,31 @@ func (r *NativeRuntime) runTurnOnSession(ctx context.Context, sess *warmSession,
 		// Cancel turnCtx before waiting so any in-flight OnApproval goroutine exits immediately on Codex EOF.
 		turnCancel()
 		sink.wg.Wait()
-		return turnStarted, err
+		return turnStarted, false, err
 	case <-ctx.Done():
 		turnCancel()
 		sink.stateMu.Lock()
 		tid, turnID := sink.activeThreadID, sink.activeTurnID
 		sink.stateMu.Unlock()
 		if tid != "" && turnID != "" {
-			_ = conn.notify("turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID})
+			intCtx, intCancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
+			go func() {
+				defer intCancel()
+				_, _ = conn.call(intCtx, "turn/interrupt", map[string]any{"threadId": tid, "turnId": turnID})
+			}()
+			timer := time.NewTimer(650 * time.Millisecond)
+			select {
+			case <-sink.turnDone:
+				cleanInterrupt = true
+			case <-timer.C:
+			}
+			timer.Stop()
 		}
-		sess.close()
+		if !cleanInterrupt {
+			sess.close()
+		}
 		sink.wg.Wait()
-		return turnStarted, ctx.Err()
+		return turnStarted, cleanInterrupt, ctx.Err()
 	}
 }
 
@@ -1304,6 +1481,7 @@ func handleItemLifecycle(
 	cmdCwds map[string]string,
 	cmdActions map[string]string,
 	cb Callbacks,
+	onHostMissing func(string),
 ) {
 	var wrap struct {
 		Item json.RawMessage `json:"item"`
@@ -1377,7 +1555,13 @@ func handleItemLifecycle(
 				Type string `json:"type"`
 			} `json:"commandActions"`
 		}
-		if json.Unmarshal(wrap.Item, &item) != nil || cb.OnCommand == nil {
+		if json.Unmarshal(wrap.Item, &item) != nil {
+			return
+		}
+		if !started && onHostMissing != nil && IsCodeModeHostMissing(item.AggregatedOutput) {
+			onHostMissing(item.AggregatedOutput)
+		}
+		if cb.OnCommand == nil {
 			return
 		}
 		actionKind := "shell"
@@ -1471,7 +1655,7 @@ func handleItemLifecycle(
 				Message string `json:"message"`
 			} `json:"error"`
 		}
-		if json.Unmarshal(wrap.Item, &item) != nil || cb.OnMCPTool == nil {
+		if json.Unmarshal(wrap.Item, &item) != nil {
 			return
 		}
 		output := ""
@@ -1479,6 +1663,12 @@ func handleItemLifecycle(
 			output = item.Error.Message
 		} else if len(item.Result) > 0 && string(item.Result) != "null" {
 			output = string(item.Result)
+		}
+		if !started && onHostMissing != nil && IsCodeModeHostMissing(output) {
+			onHostMissing(output)
+		}
+		if cb.OnMCPTool == nil {
+			return
 		}
 		_ = cb.OnMCPTool(MCPToolEvent{
 			ID:         item.ID,
@@ -1489,6 +1679,28 @@ func handleItemLifecycle(
 			DurationMs: item.DurationMs,
 			State:      mapCodexStatus(item.Status, started),
 		})
+	case "functionCallOutput":
+		if !started && onHostMissing != nil {
+			var item struct {
+				Output json.RawMessage `json:"output"`
+			}
+			if json.Unmarshal(wrap.Item, &item) == nil {
+				if outText := extractJSONOutputText(item.Output); IsCodeModeHostMissing(outText) {
+					onHostMissing(outText)
+				}
+			}
+		}
+	case "dynamicToolCall":
+		if !started && onHostMissing != nil {
+			var item struct {
+				ContentItems json.RawMessage `json:"contentItems"`
+			}
+			if json.Unmarshal(wrap.Item, &item) == nil {
+				if outText := extractJSONOutputText(item.ContentItems); IsCodeModeHostMissing(outText) {
+					onHostMissing(outText)
+				}
+			}
+		}
 	case "webSearch":
 		var item struct {
 			ID    string `json:"id"`
@@ -1503,6 +1715,48 @@ func handleItemLifecycle(
 		}
 		_ = cb.OnWebSearch(item.ID, item.Query, state)
 	}
+}
+
+func extractJSONOutputText(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var plain string
+	if json.Unmarshal(raw, &plain) == nil {
+		return plain
+	}
+	var items []struct {
+		Text string `json:"text"`
+	}
+	if json.Unmarshal(raw, &items) == nil && len(items) > 0 {
+		var parts []string
+		for _, it := range items {
+			if it.Text != "" {
+				parts = append(parts, it.Text)
+			}
+		}
+		if len(parts) > 0 {
+			return strings.Join(parts, "\n")
+		}
+	}
+	var obj struct {
+		Output  string `json:"output"`
+		Text    string `json:"text"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		if obj.Output != "" {
+			return obj.Output
+		}
+		if obj.Text != "" {
+			return obj.Text
+		}
+		if obj.Message != "" {
+			return obj.Message
+		}
+	}
+	return trimmed
 }
 
 func mapCodexStatus(status string, started bool) string {

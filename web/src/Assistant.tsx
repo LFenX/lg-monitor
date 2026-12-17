@@ -1214,6 +1214,7 @@ const TurnSection = memo(function TurnSection({
   onEditPrompt,
   onNavigate,
   onAnswerConfirm,
+  onContinue,
   onRetry,
   onCopy,
 }: {
@@ -1230,6 +1231,7 @@ const TurnSection = memo(function TurnSection({
   onEditPrompt: (prompt: string) => void
   onNavigate?: () => void
   onAnswerConfirm: (askId: string, approve: boolean, scope?: 'once' | 'session') => void
+  onContinue: () => void
   onRetry: (index: number, question: string) => void
   onCopy: (index: number, text: string) => void
 }) {
@@ -1283,6 +1285,13 @@ const TurnSection = memo(function TurnSection({
     const kind = classifyTurnError(turn.error, t('aiStopped'))
     const map: Record<string, { title: string; hint?: string; showSettings?: boolean }> = {
       stopped: { title: en ? 'Run stopped' : '已停止运行' },
+      codex_host_missing: {
+        title: en ? 'Codex execution host missing' : 'Codex 执行环境组件缺失',
+        hint: en
+          ? 'Codex updated and pruned an older code-mode host. Re-detect Codex in Bohemia Settings or update Codex CLI.'
+          : 'Codex 更新后旧版执行组件已被清理。请前往「设置 → 波西米亚」重新自动检测 Codex，或重新安装/更新本机 Codex。',
+        showSettings: true,
+      },
       codex_login: {
         title: en ? 'Codex login required' : '需要先登录 Codex CLI',
         hint: en ? 'Run `codex login` in your terminal or reconnect in Bohemia Settings.' : '请在本机终端执行 codex login，或在波西米亚设置中重新检测。',
@@ -1397,16 +1406,39 @@ const TurnSection = memo(function TurnSection({
             {live && <span className="ai-stream-caret" aria-hidden="true" />}
           </div>
         )}
-        {!live && turn.stopped && turn.answer && !turn.error && (
-          <div className="ai-stopped-note">
-            <Glyph name="lock" size={11} />
-            <span>{en ? 'Stopped early — partial reply preserved' : '已手动停止 — 已保留当前输出'}</span>
-            {last && !busy && (
-              <button type="button" onClick={() => onRetry(index, turn.question)}>
-                {t('aiRetry')}
-              </button>
-            )}
-          </div>
+        {!live && turn.stopped && !turn.error && (
+          turn.continuedByFollowUp ? (
+            !turn.answer ? (
+              <div className="ai-continued-note">
+                <span className="ai-continued-rule" aria-hidden="true" />
+                <span>{en ? 'Continued with follow-up below' : '已由下方新指令接续'}</span>
+                <span className="ai-continued-rule" aria-hidden="true" />
+              </div>
+            ) : null
+          ) : (
+            <div className="ai-stopped-bar">
+              <span className="ai-stopped-dot" aria-hidden="true" />
+              <span>
+                {turn.answer
+                  ? en
+                    ? 'Stopped early'
+                    : '已停止生成'
+                  : en
+                    ? 'Stopped'
+                    : '已停止'}
+              </span>
+              {last && !busy && (
+                <div className="ai-stopped-acts">
+                  <button type="button" onClick={onContinue}>
+                    {en ? 'Continue' : '继续'}
+                  </button>
+                  <button type="button" onClick={() => onRetry(index, turn.question)}>
+                    {t('aiRetry')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )
         )}
         <Changes changes={visibleChanges} deviceId={turnDeviceId} onNavigate={onNavigate} />
         {turn.error && classifiedErr && (
@@ -1937,6 +1969,10 @@ export function Assistant({
     [api],
   )
 
+  const handleContinueTurn = useCallback(() => {
+    send(en ? 'Continue' : '继续')
+  }, [send, en])
+
   const handleRetryTurn = useCallback(
     (idx: number, question: string) => {
       send(question, latestTurnsRef.current.slice(0, idx))
@@ -2400,6 +2436,7 @@ export function Assistant({
                   onEditPrompt={handleEditPrompt}
                   onNavigate={isPage || isDock ? undefined : close}
                   onAnswerConfirm={handleAnswerConfirm}
+                  onContinue={handleContinueTurn}
                   onRetry={handleRetryTurn}
                   onCopy={copy}
                 />
@@ -2433,10 +2470,10 @@ export function Assistant({
                 <button
                   type="button"
                   className="ai-queue-now"
-                  title={en ? 'Interrupt current run and send now' : '立即插话发送'}
+                  title={en ? 'Steer the active run immediately' : '立即发送并实时引导当前对话'}
                   onClick={() => interjectQueuedAssistantMessage(api, index, sendOpts)}
                 >
-                  {en ? 'Send now' : '插话'}
+                  {en ? 'Steer' : '立即引导'}
                 </button>
                 <button
                   type="button"
@@ -2503,8 +2540,8 @@ export function Assistant({
                     ? busy
                       ? isAndroidApp() || isCoarsePointer()
                         ? en
-                          ? 'Type to interrupt or queue a follow-up…'
-                          : '输入内容可随时插话或排队追问…'
+                          ? 'Type to steer live or queue a follow-up…'
+                          : '输入内容可实时引导当前对话或排队追问…'
                         : t('aiPlaceholderBusy')
                       : turns.length
                         ? t('aiPlaceholderFollow')
@@ -3139,18 +3176,31 @@ export function Assistant({
                     <Icon name="stop" size={13} />
                   </button>
                 ) : (
-                  <button
-                    className="ai-send"
-                    aria-label={t('aiSend')}
-                    title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
-                    disabled={!canChat || !input.trim()}
-                    onPointerDown={(event) => {
-                      // Prevent tapping Send on mobile from blurring the textarea and shifting layout mid-tap.
-                      if (canChat && input.trim()) event.preventDefault()
-                    }}
-                  >
-                    <Icon name="send" size={15} />
-                  </button>
+                  <>
+                    {busy && (
+                      <button
+                        type="button"
+                        className="ai-send stop is-secondary"
+                        aria-label={t('aiStop')}
+                        title={t('aiStop')}
+                        onClick={() => stopAssistantRun(api)}
+                      >
+                        <Icon name="stop" size={11} />
+                      </button>
+                    )}
+                    <button
+                      className={`ai-send${busy ? ' is-steer' : ''}`}
+                      aria-label={busy ? (en ? 'Steer conversation' : '实时引导') : t('aiSend')}
+                      title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
+                      disabled={!canChat || !input.trim()}
+                      onPointerDown={(event) => {
+                        // Prevent tapping Send on mobile from blurring the textarea and shifting layout mid-tap.
+                        if (canChat && input.trim()) event.preventDefault()
+                      }}
+                    >
+                      <Icon name="send" size={15} />
+                    </button>
+                  </>
                 )}
               </div>
             </div>

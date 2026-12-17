@@ -486,3 +486,371 @@ func TestNativeRuntimeWarmPoolReuseAndStaleRetry(t *testing.T) {
 		t.Fatalf("expected 1 fresh spawn after stale process death, got %d", afterCrash)
 	}
 }
+
+func TestDiscoverBinaryBypassesManagedBinaryMissingCodeModeHost(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows staged Codex layout test")
+	}
+	profile := t.TempDir()
+	codexHome := filepath.Join(profile, ".codex")
+	if err := os.MkdirAll(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleDir := filepath.Join(profile, "AppData", "Local", "OpenAI", "Codex", "bin", "0c5c13f43ecf19fd")
+	healthyDir := filepath.Join(profile, "AppData", "Local", "OpenAI", "Codex", "bin", "9e1da79431da526b")
+	if err := os.MkdirAll(staleDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(healthyDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleExe := filepath.Join(staleDir, "codex.exe")
+	healthyExe := filepath.Join(healthyDir, "codex.exe")
+	healthyHost := filepath.Join(healthyDir, "codex-code-mode-host.exe")
+	if err := os.WriteFile(staleExe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(healthyExe, []byte("new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(healthyHost, []byte("host"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !IsManagedVersionedPath(staleExe) {
+		t.Fatalf("expected %q to be classified as managed versioned path", staleExe)
+	}
+	if HasCodeModeHost(ResolvedInvocation{Executable: staleExe}) {
+		t.Fatalf("stale binary must not report HasCodeModeHost")
+	}
+	if !HasCodeModeHost(ResolvedInvocation{Executable: healthyExe}) {
+		t.Fatalf("healthy binary must report HasCodeModeHost")
+	}
+	// Passing stale explicit managed path missing codex-code-mode-host.exe must skip it in favor of a complete installation.
+	inv, ok := DiscoverBinary(staleExe, codexHome)
+	if !ok {
+		t.Fatal("DiscoverBinary returned false")
+	}
+	if strings.EqualFold(inv.Executable, staleExe) {
+		t.Fatalf("DiscoverBinary returned degraded stale binary %q instead of a healthy installation", inv.Executable)
+	}
+	if !HasCodeModeHost(inv) {
+		t.Fatalf("expected DiscoverBinary to pick an installation with codex-code-mode-host.exe, got %+v", inv)
+	}
+}
+
+func TestNativeRuntimeAutoRecoversFromMissingCodeModeHost(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		discoverInputs  []string
+		spawns          int
+		seenPrompts     []string
+		seenThreadStart int
+	)
+	rt := &NativeRuntime{
+		discover: func(binaryPath, codexHome string) (ResolvedInvocation, bool) {
+			mu.Lock()
+			discoverInputs = append(discoverInputs, binaryPath)
+			mu.Unlock()
+			if binaryPath != "" {
+				return ResolvedInvocation{Executable: binaryPath, Display: binaryPath}, true
+			}
+			return ResolvedInvocation{Executable: "/healthy/codex", Display: "/healthy/codex"}, true
+		},
+		spawner: func(ctx context.Context, inv ResolvedInvocation, args []string, cfg LaunchConfig) (codexProcess, error) {
+			mu.Lock()
+			spawns++
+			spawnNum := spawns
+			mu.Unlock()
+			stdinR, stdinW := io.Pipe()
+			stdoutR, stdoutW := io.Pipe()
+			stderrR, stderrW := io.Pipe()
+			var writeMu sync.Mutex
+			send := func(v any) {
+				data, err := json.Marshal(v)
+				if err != nil {
+					return
+				}
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_, _ = stdoutW.Write(append(data, '\n'))
+			}
+			go func() {
+				defer stdoutW.Close()
+				defer stderrW.Close()
+				sc := bufio.NewScanner(stdinR)
+				sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+				for sc.Scan() {
+					var msg rpcMessage
+					if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Method == "" {
+						continue
+					}
+					switch msg.Method {
+					case "initialize":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex/0.172.0"}})
+					case "thread/resume":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-broken-stale"}}})
+					case "thread/start":
+						mu.Lock()
+						seenThreadStart++
+						mu.Unlock()
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-healed-fresh"}}})
+					case "turn/start":
+						var p struct {
+							Input []struct {
+								Text string `json:"text"`
+							} `json:"input"`
+						}
+						_ = json.Unmarshal(msg.Params, &p)
+						if len(p.Input) > 0 {
+							mu.Lock()
+							seenPrompts = append(seenPrompts, p.Input[0].Text)
+							mu.Unlock()
+						}
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-1"}}})
+						go func(attempt int) {
+							if attempt == 1 {
+								send(map[string]any{
+									"jsonrpc": "2.0",
+									"method":  "item/completed",
+									"params": map[string]any{
+										"item": map[string]any{
+											"id":        "fc-exec-1",
+											"type":      "functionCallOutput",
+											"name":      "exec",
+											"namespace": "functions",
+											"output":    `failed to spawn code-mode host C:\Users\Administrator\AppData\Local\OpenAI\Codex\bin\0c5c13f43ecf19fd\codex-code-mode-host.exe: host executable was not found`,
+										},
+									},
+								})
+								send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+								return
+							}
+							send(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"itemId": "ans-ok", "delta": "已自动重建执行环境并恢复正常。"}})
+							send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+						}(spawnNum)
+					}
+				}
+			}()
+			return &fakePipeProcess{
+				stdinW:  stdinW,
+				stdoutR: stdoutR,
+				stderrR: stderrR,
+				closeFn: func() {
+					_ = stdinR.Close()
+					_ = stdoutW.Close()
+					_ = stderrW.Close()
+				},
+			}, nil
+		},
+	}
+	t.Cleanup(rt.Close)
+
+	var (
+		threadIDs []string
+		recovered string
+		answer    strings.Builder
+	)
+	err := rt.RunTurn(context.Background(), TurnRequest{
+		Launch:         LaunchConfig{BinaryPath: `C:\Users\Administrator\AppData\Local\OpenAI\Codex\bin\0c5c13f43ecf19fd\codex.exe`},
+		ThreadID:       "thr-broken-stale",
+		Prompt:         "帮我恢复 echoloop-web",
+		FallbackPrompt: "历史上下文 + 帮我恢复 echoloop-web",
+	}, Callbacks{
+		OnThreadReady: func(id, version, model string) error {
+			threadIDs = append(threadIDs, id)
+			return nil
+		},
+		OnRecovery: func(reason string) error {
+			recovered = reason
+			return nil
+		},
+		OnTextDelta: func(id, delta string) error {
+			answer.WriteString(delta)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("expected auto-recovery to succeed, got err=%v", err)
+	}
+	if recovered == "" {
+		t.Fatal("expected OnRecovery to be invoked")
+	}
+	if answer.String() != "已自动重建执行环境并恢复正常。" {
+		t.Fatalf("unexpected answer=%q", answer.String())
+	}
+	if len(threadIDs) != 2 || threadIDs[0] != "thr-broken-stale" || threadIDs[1] != "thr-healed-fresh" {
+		t.Fatalf("expected thread switch to fresh healed thread, got %v", threadIDs)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if seenThreadStart != 1 {
+		t.Fatalf("expected exactly 1 fresh thread/start on recovery, got %d", seenThreadStart)
+	}
+	if len(seenPrompts) != 2 || seenPrompts[1] != "历史上下文 + 帮我恢复 echoloop-web" {
+		t.Fatalf("expected FallbackPrompt on recovery retry, got %v", seenPrompts)
+	}
+	if len(discoverInputs) < 2 || discoverInputs[len(discoverInputs)-1] != "" {
+		t.Fatalf("expected recovery to clear stale BinaryPath when rediscovering, got %v", discoverInputs)
+	}
+}
+
+func TestNativeRuntimeTurnSteerAndGracefulInterrupt(t *testing.T) {
+	var (
+		mu             sync.Mutex
+		steeredThread  string
+		steeredTurn    string
+		steeredText    string
+		interruptCount int
+		spawns         int
+	)
+	rt := &NativeRuntime{
+		discover: func(binaryPath, codexHome string) (ResolvedInvocation, bool) {
+			return ResolvedInvocation{Executable: "/fake/codex", Display: "/fake/codex"}, true
+		},
+		spawner: func(ctx context.Context, inv ResolvedInvocation, args []string, cfg LaunchConfig) (codexProcess, error) {
+			mu.Lock()
+			spawns++
+			mu.Unlock()
+			stdinR, stdinW := io.Pipe()
+			stdoutR, stdoutW := io.Pipe()
+			stderrR, stderrW := io.Pipe()
+			var writeMu sync.Mutex
+			send := func(v any) {
+				data, err := json.Marshal(v)
+				if err != nil {
+					return
+				}
+				writeMu.Lock()
+				defer writeMu.Unlock()
+				_, _ = stdoutW.Write(append(data, '\n'))
+			}
+			go func() {
+				defer stdoutW.Close()
+				defer stderrW.Close()
+				sc := bufio.NewScanner(stdinR)
+				sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+				for sc.Scan() {
+					var msg rpcMessage
+					if json.Unmarshal(sc.Bytes(), &msg) != nil || msg.Method == "" {
+						continue
+					}
+					switch msg.Method {
+					case "initialize":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex/0.172.0"}})
+					case "thread/start", "thread/resume":
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-steer"}}})
+					case "turn/start":
+						var p struct {
+							Input []struct {
+								Text string `json:"text"`
+							} `json:"input"`
+						}
+						_ = json.Unmarshal(msg.Params, &p)
+						turnID := "turn-live-1"
+						if len(p.Input) > 0 && p.Input[0].Text == "quick-follow" {
+							turnID = "turn-quick-2"
+						}
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": turnID}}})
+						if turnID == "turn-quick-2" {
+							go func() {
+								send(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"itemId": "q2", "delta": "ok"}})
+								send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+							}()
+						}
+					case "turn/steer":
+						var p struct {
+							ThreadID       string `json:"threadId"`
+							ExpectedTurnID string `json:"expectedTurnId"`
+							Input          []struct {
+								Text string `json:"text"`
+							} `json:"input"`
+						}
+						_ = json.Unmarshal(msg.Params, &p)
+						mu.Lock()
+						steeredThread = p.ThreadID
+						steeredTurn = p.ExpectedTurnID
+						if len(p.Input) > 0 {
+							steeredText = p.Input[0].Text
+						}
+						mu.Unlock()
+						send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turnId": p.ExpectedTurnID}})
+						go func() {
+							send(map[string]any{"jsonrpc": "2.0", "method": "item/agentMessage/delta", "params": map[string]any{"itemId": "s1", "delta": "已按你的补充调整方案。"}})
+							send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "completed"}}})
+						}()
+					case "turn/interrupt":
+						mu.Lock()
+						interruptCount++
+						mu.Unlock()
+						if len(msg.ID) > 0 {
+							send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{}})
+						}
+						go func() {
+							send(map[string]any{"jsonrpc": "2.0", "method": "turn/completed", "params": map[string]any{"turn": map[string]any{"status": "interrupted"}}})
+						}()
+					}
+				}
+			}()
+			return &fakePipeProcess{
+				stdinW:  stdinW,
+				stdoutR: stdoutR,
+				stderrR: stderrR,
+				closeFn: func() {
+					_ = stdinR.Close()
+					_ = stdoutW.Close()
+					_ = stderrW.Close()
+				},
+			}, nil
+		},
+	}
+	t.Cleanup(rt.Close)
+
+	// 1. Live turn/steer succeeds without aborting the turn.
+	var gotSteered strings.Builder
+	err := rt.RunTurn(context.Background(), TurnRequest{Prompt: "开始排查"}, Callbacks{
+		OnTurnStarted: func(steer func(context.Context, string) error) {
+			go func() {
+				if serr := steer(context.Background(), "先看端口 8080"); serr != nil {
+					t.Errorf("steer failed: %v", serr)
+				}
+			}()
+		},
+		OnTextDelta: func(id, delta string) error {
+			gotSteered.WriteString(delta)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("steered turn failed: %v", err)
+	}
+	mu.Lock()
+	if steeredThread != "thr-steer" || steeredTurn != "turn-live-1" || steeredText != "先看端口 8080" {
+		t.Fatalf("steer payload mismatch: thread=%q turn=%q text=%q", steeredThread, steeredTurn, steeredText)
+	}
+	mu.Unlock()
+	if gotSteered.String() != "已按你的补充调整方案。" {
+		t.Fatalf("unexpected steered answer=%q", gotSteered.String())
+	}
+
+	// 2. Graceful turn/interrupt preserves the warm session so the next turn reuses the same process.
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	err = rt.RunTurn(cancelCtx, TurnRequest{ThreadID: "thr-steer", Prompt: "长耗时任务"}, Callbacks{
+		OnTurnStarted: func(func(context.Context, string) error) {
+			cancel()
+		},
+	})
+	if err != context.Canceled {
+		t.Fatalf("expected context.Canceled on interrupt, got %v", err)
+	}
+	var quickOut string
+	if err := rt.RunTurn(context.Background(), TurnRequest{ThreadID: "thr-steer", Prompt: "quick-follow"}, Callbacks{
+		OnTextDelta: func(id, delta string) error { quickOut += delta; return nil },
+	}); err != nil || quickOut != "ok" {
+		t.Fatalf("follow-up after graceful interrupt failed: err=%v out=%q", err, quickOut)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if interruptCount != 1 || spawns != 1 {
+		t.Fatalf("expected 1 graceful interrupt reusing 1 warm process, got interrupts=%d spawns=%d", interruptCount, spawns)
+	}
+}

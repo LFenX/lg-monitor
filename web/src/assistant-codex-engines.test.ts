@@ -173,6 +173,7 @@ describe('assistant-tools-ui & aura-logic', () => {
     expect(classifyApprovalRisk({ id: 'a2', kind: 'tool', toolName: 'add_monitor', label: 'Add', state: 'waiting' })).toBe('medium')
 
     expect(classifyTurnError('Codex login required (401)')).toBe('codex_login')
+    expect(classifyTurnError('failed to spawn code-mode host codex-code-mode-host.exe: host executable was not found')).toBe('codex_host_missing')
     expect(classifyTurnError('Request timed out after 60s')).toBe('timeout')
     expect(resolveInternalLinkMeta('#/monitors/pg', true).glyph).toBe('service')
   })

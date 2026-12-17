@@ -238,7 +238,7 @@ func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) ap
 		AuthMode:        probe.AuthMode,
 		Account:         probe.Account,
 		Version:         probe.Version,
-		Path:            firstOf(settings.CodexPath, probe.BinaryPath),
+		Path:            firstOf(probe.BinaryPath, settings.CodexPath),
 		CodexHome:       firstOf(settings.CodexHome, probe.CodexHome),
 		WorkDir:         firstOf(settings.WorkDir, codex.DiscoverWorkDir(settings.WorkDir, firstOf(settings.CodexHome, probe.CodexHome))),
 		Sandbox:         settings.EffectiveSandbox(),
@@ -369,8 +369,11 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 		if !probe.LoggedIn {
 			return nil, &api.Fault{Status: 400, Code: "codex_not_logged_in", Message: "没有保存：" + firstOf(probe.Problem, "本机 Codex CLI 尚未登录，请先运行 codex login")}
 		}
-		if settings.CodexPath == "" && probe.BinaryPath != "" {
+		if settings.CodexPath == "" && probe.BinaryPath != "" && !codex.IsManagedVersionedPath(probe.BinaryPath) {
 			settings.CodexPath = probe.BinaryPath
+		} else if settings.CodexPath != "" && codex.IsManagedVersionedPath(settings.CodexPath) && input.CodexPath == nil {
+			// Stop pinning auto-updated WindowsApps / OpenAI\Codex\bin\<hash> folders so future Codex updates resolve cleanly.
+			settings.CodexPath = ""
 		}
 		if settings.CodexHome == "" && probe.CodexHome != "" {
 			settings.CodexHome = probe.CodexHome
@@ -682,6 +685,7 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		DynamicTools:          dynamicTools,
 	}
 
+	defer api.RegisterRunSteerer(ctx, nil)
 	callbacks := codex.Callbacks{
 		OnThreadReady: func(threadID, version, resolvedModel string) error {
 			return emit("meta", map[string]any{
@@ -691,6 +695,16 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 				"effort":         effort,
 				"sandbox":        sandbox,
 				"approvalPolicy": approval,
+			})
+		},
+		OnTurnStarted: func(steer func(context.Context, string) error) {
+			api.RegisterRunSteerer(ctx, steer)
+		},
+		OnRecovery: func(reason string) error {
+			api.RegisterRunSteerer(ctx, nil)
+			b.invalidateCodexProbe()
+			return emit("recovery", map[string]any{
+				"reason": reason,
 			})
 		},
 		OnReasoning: func(id, delta, fullText, state string) error {

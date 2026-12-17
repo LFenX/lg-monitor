@@ -35,6 +35,7 @@ import type {
   FileChangeItem,
   PlanItem,
   ReasoningItem,
+  SteerItem,
   TimelineItem,
   TokenUsage,
   ToolItem,
@@ -1016,6 +1017,46 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     return
   }
 
+  if (event === 'steered') {
+    const text = (s('text') || '').trim()
+    if (!text) return
+    const steerId = s('id') || 'steer-' + Date.now()
+    const at = n('at') || Date.now()
+    updateLastTurn((last) => {
+      if (last.items.some((i) => i.kind === 'steer' && i.id === steerId)) return last
+      const settled = last.items.map((i) =>
+        i.kind === 'reasoning' && i.state === 'running'
+          ? { ...i, state: 'done' as const, durationMs: i.durationMs || (i.startedAt ? at - i.startedAt : undefined) }
+          : i,
+      )
+      const item: SteerItem = { kind: 'steer', id: steerId, text, at }
+      return {
+        ...last,
+        items: [...settled, item],
+      }
+    })
+    return
+  }
+
+  if (event === 'recovery') {
+    const reason = (s('reason') || '').trim()
+    updateLastTurn((last) => {
+      const cleaned = last.items.filter(
+        (i) => !((i.kind === 'command' || i.kind === 'tool' || i.kind === 'file_change') && i.state === 'failed'),
+      )
+      const note: CommentaryItem | null = reason
+        ? { kind: 'commentary', id: 'recovery-' + Date.now(), text: reason, state: 'done' }
+        : null
+      return {
+        ...last,
+        error: undefined,
+        recovered: true,
+        items: note ? [...cleaned, note] : cleaned,
+      }
+    })
+    return
+  }
+
   if (event === 'error') {
     updateLastTurn((last) => ({ ...last, error: s('message') || (en ? 'Bohemia encountered an error' : '波西米亚出错了') }))
     return
@@ -1098,11 +1139,11 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
   markRunCompleted(completedRunId || state.activeRunId)
   if (expectedEpoch !== runEpoch) return
   const en = activeEn()
-  const stoppedMsg = lastSendOpts.stoppedText || (en ? 'Stopped' : '已停止回答')
   const noReplyMsg = lastSendOpts.noReplyText || (en ? 'No reply received. Please retry.' : '没有收到回答，请重试')
   const nextInterject = interjectText
   interjectText = ''
-  const wasStopped = aborted || userStopped
+  const wasInterjected = Boolean(nextInterject)
+  const wasStopped = aborted || userStopped || wasInterjected
   userStopped = false
   const hadMutation = runHadPageMutation
   const hadTakeover = runHadTakeover
@@ -1168,13 +1209,14 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
         ...last,
         ms: last.ms || Math.max(0, Date.now() - started),
         stopped: wasStopped ? true : last.stopped,
+        continuedByFollowUp: wasInterjected ? true : last.continuedByFollowUp,
         items: last.items.map((item) => {
           if (item.kind === 'reasoning' || item.kind === 'commentary') {
             return { ...item, state: 'done' as const }
           }
           if (item.kind === 'command' || item.kind === 'file_change' || item.kind === 'tool') {
             return item.state === 'running'
-              ? { ...item, state: wasStopped ? ('declined' as const) : ('failed' as const) }
+              ? { ...item, state: wasStopped ? ('stopped' as const) : ('failed' as const) }
               : item
           }
           return item
@@ -1183,16 +1225,16 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
           ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' } : ask,
         ),
         error:
-          last.error ||
-          (hasUsefulOutput
+          wasStopped
             ? undefined
-            : wasStopped
-              ? stoppedMsg
-              : streamDropped
-                ? en
-                  ? 'Connection interrupted before reply completed. Please retry.'
-                  : '连接在回复完成前意外断开，请重试'
-                : noReplyMsg),
+            : last.error ||
+              (hasUsefulOutput
+                ? undefined
+                : streamDropped
+                  ? en
+                    ? 'Connection interrupted before reply completed. Please retry.'
+                    : '连接在回复完成前意外断开，请重试'
+                  : noReplyMsg),
       }
       return {
         ...prev,
@@ -1239,12 +1281,19 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
   const targetDeviceName = opts.deviceName !== undefined ? opts.deviceName : state.deviceName
 
   const historyMsgs = earlier
-    .filter((turn) => turn.answer && !turn.error)
+    .filter((turn) => !turn.error && (turn.answer.trim() || turn.stopped || turn.items.some((i) => i.kind === 'steer')))
     .slice(-8)
-    .flatMap((turn) => [
-      { role: 'user', text: turn.question },
-      { role: 'assistant', text: turn.answer },
-    ])
+    .flatMap((turn) => {
+      const steers = turn.items.filter((i): i is SteerItem => i.kind === 'steer').map((i) => i.text)
+      const userText = steers.length ? [turn.question, ...steers].join('\n\n') : turn.question
+      const assistantText =
+        turn.answer.trim() ||
+        (turn.continuedByFollowUp ? '（上一轮执行已由用户新指令接续）' : '（该轮由用户手动停止）')
+      return [
+        { role: 'user', text: userText },
+        { role: 'assistant', text: assistantText },
+      ]
+    })
 
   const started = Date.now()
   const myEpoch = ++runEpoch
@@ -1340,7 +1389,7 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
       if (myEpoch === runEpoch) applySSEEvent(ev, raw, id)
     })
   } catch (err) {
-    if (!controller.signal.aborted && myEpoch === runEpoch) {
+    if (!controller.signal.aborted && !userStopped && myEpoch === runEpoch) {
       updateLastTurn((last) => ({
         ...last,
         error: err instanceof Error ? err.message : opts.connectFailedText || '连接波西米亚失败',
@@ -1443,6 +1492,27 @@ export function interjectAssistantMessage(api: API, text: string, opts: SendOpti
   lastSendOpts = opts
   if (!state.busy) {
     void sendAssistantMessage(api, trimmed, opts)
+    return
+  }
+  const runId = state.activeRunId
+  const isLocal = !state.deviceId
+  if (runId && isLocal) {
+    // Prefer native Codex turn/steer so the active turn pivots seamlessly without stopping or showing an error.
+    void api
+      .request(`/assistant/runs/${encodeURIComponent(runId)}/steer`, {
+        method: 'POST',
+        body: JSON.stringify({ text: trimmed }),
+      })
+      .catch(() => {
+        if (state.busy && state.activeRunId === runId) {
+          interjectText = trimmed
+          stopAssistantRun(api)
+        } else if (!state.busy) {
+          void sendAssistantMessage(api, trimmed, opts)
+        } else {
+          queueAssistantMessage(trimmed)
+        }
+      })
     return
   }
   interjectText = trimmed

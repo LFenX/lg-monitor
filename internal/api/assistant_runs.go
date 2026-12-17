@@ -30,6 +30,18 @@ type assistantRunEvent struct {
 	Data  json.RawMessage
 }
 
+type assistantRunCtxKey struct{}
+
+// RegisterRunSteerer binds or clears a live Codex turn/steer handler for the currently executing detached run.
+func RegisterRunSteerer(ctx context.Context, steer func(context.Context, string) error) {
+	if ctx == nil {
+		return
+	}
+	if run, ok := ctx.Value(assistantRunCtxKey{}).(*assistantRun); ok && run != nil {
+		run.setSteerer(steer)
+	}
+}
+
 type assistantRun struct {
 	id        string
 	deviceID  string
@@ -37,11 +49,14 @@ type assistantRun struct {
 	startedAt int64
 	cancel    context.CancelFunc
 	cancelled atomic.Bool
+	now       func() time.Time
 	logger    *slog.Logger
 
 	mu         sync.Mutex
 	events     []assistantRunEvent
 	cmdBytes   map[string]int
+	steerFn    func(context.Context, string) error
+	steerSeq   int64
 	done       bool
 	finishedAt time.Time
 	subs       map[chan struct{}]struct{}
@@ -129,6 +144,44 @@ func (r *assistantRun) Cancel() {
 	if r.cancel != nil {
 		r.cancel()
 	}
+}
+
+func (r *assistantRun) setSteerer(fn func(context.Context, string) error) {
+	r.mu.Lock()
+	r.steerFn = fn
+	r.mu.Unlock()
+}
+
+func (r *assistantRun) Steer(ctx context.Context, text string) error {
+	r.mu.Lock()
+	if r.done || r.cancelled.Load() {
+		r.mu.Unlock()
+		return &Fault{Status: 409, Code: "run_finished", Message: "当前对话回合已经结束"}
+	}
+	fn := r.steerFn
+	r.mu.Unlock()
+	if fn == nil {
+		return &Fault{Status: 409, Code: "run_not_steerable", Message: "当前回合暂不支持实时引导"}
+	}
+	steerCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := fn(steerCtx, text); err != nil {
+		return &Fault{Status: 409, Code: "steer_rejected", Message: "无法实时接续当前回合", Cause: err}
+	}
+	r.mu.Lock()
+	r.steerSeq++
+	steerID := fmt.Sprintf("steer-%d", r.steerSeq)
+	nowFn := r.now
+	r.mu.Unlock()
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	_ = r.emit("steered", map[string]any{
+		"id":   steerID,
+		"text": text,
+		"at":   nowFn().UnixMilli(),
+	})
+	return nil
 }
 
 func (r *assistantRun) wakeLocked() {
@@ -228,9 +281,11 @@ func (m *assistantRunManager) Start(
 		question:  question,
 		startedAt: startedAt,
 		cancel:    cancel,
+		now:       m.now,
 		logger:    m.logger,
 		subs:      map[chan struct{}]struct{}{},
 	}
+	runCtx = context.WithValue(runCtx, assistantRunCtxKey{}, run)
 	_ = run.emit("run", map[string]any{
 		"runId":    runID,
 		"deviceId": deviceID,
