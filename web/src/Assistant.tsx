@@ -1028,24 +1028,18 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
 
   return (
     <div className="ai-md-table-box">
-      <div className="ai-md-table-bar">
-        <span className="ai-md-table-meta">
-          {meta.rows > 0
-            ? en
-              ? `${meta.rows} rows · ${meta.cols || 1} cols`
-              : `${meta.rows} 行 · ${meta.cols || 1} 列`
-            : en
-              ? 'Table'
-              : '数据表'}
-        </span>
-        <div className="ai-md-table-acts">
-          <button type="button" onClick={() => exportTable('csv')}>
-            {copied === 'csv' ? (en ? 'Copied' : '已复制') : 'CSV'}
-          </button>
-          <button type="button" onClick={() => exportTable('md')}>
-            {copied === 'md' ? (en ? 'Copied' : '已复制') : 'Markdown'}
-          </button>
-        </div>
+      <div className="ai-md-table-acts" aria-label={en ? 'Table export' : '导出表格'}>
+        {meta.rows > 0 && (
+          <span className="ai-md-table-meta">
+            {meta.rows}×{meta.cols || 1}
+          </span>
+        )}
+        <button type="button" onClick={() => exportTable('csv')}>
+          {copied === 'csv' ? (en ? 'Copied' : '已复制') : 'CSV'}
+        </button>
+        <button type="button" onClick={() => exportTable('md')}>
+          {copied === 'md' ? (en ? 'Copied' : '已复制') : 'MD'}
+        </button>
       </div>
       <div className="table-wrap">
         <table ref={tableRef}>{children}</table>
@@ -1334,14 +1328,14 @@ const TurnSection = memo(function TurnSection({
         </div>
       )}
       <div className={`ai-q${isLongPrompt && !promptExpanded ? ' is-clamped' : ''}`}>
-        <div className="ai-q-bubble">
+        <div className="ai-q-card">
           {remoteHostName && (
-            <span className="ai-q-host">
+            <div className="ai-q-host">
               <Glyph name="computer" size={10} />
-              {remoteHostName}
-            </span>
+              <em>{remoteHostName}</em>
+            </div>
           )}
-          <span className="ai-q-body">{turn.question}</span>
+          <div className="ai-q-body">{turn.question}</div>
           {isLongPrompt && (
             <button
               type="button"
@@ -1352,32 +1346,32 @@ const TurnSection = memo(function TurnSection({
               {promptExpanded ? (en ? 'Show less' : '收起') : en ? 'Show full prompt' : '展开全部'}
             </button>
           )}
-        </div>
-        <div className="ai-q-acts" aria-label={en ? 'Prompt actions' : '提问操作'}>
-          <button
-            type="button"
-            className="ai-q-act"
-            title={copiedPrompt ? (en ? 'Copied' : '已复制') : en ? 'Copy prompt' : '复制提问'}
-            aria-label={en ? 'Copy prompt' : '复制提问'}
-            onClick={() => {
-              void copyText(turn.question).then((ok) => {
-                if (!ok) return
-                setCopiedPrompt(true)
-                setTimeout(() => setCopiedPrompt(false), 1200)
-              })
-            }}
-          >
-            <Glyph name={copiedPrompt ? 'check' : 'copy'} size={12} />
-          </button>
-          <button
-            type="button"
-            className="ai-q-act"
-            title={en ? 'Edit & resend' : '编辑并重发'}
-            aria-label={en ? 'Edit & resend' : '编辑并重发'}
-            onClick={() => onEditPrompt(turn.question)}
-          >
-            <Glyph name="edit" size={12} />
-          </button>
+          <div className="ai-q-acts" aria-label={en ? 'Prompt actions' : '提问操作'}>
+            <button
+              type="button"
+              className="ai-q-act"
+              title={copiedPrompt ? (en ? 'Copied' : '已复制') : en ? 'Copy prompt' : '复制提问'}
+              aria-label={en ? 'Copy prompt' : '复制提问'}
+              onClick={() => {
+                void copyText(turn.question).then((ok) => {
+                  if (!ok) return
+                  setCopiedPrompt(true)
+                  setTimeout(() => setCopiedPrompt(false), 1200)
+                })
+              }}
+            >
+              <Glyph name={copiedPrompt ? 'check' : 'copy'} size={12} />
+            </button>
+            <button
+              type="button"
+              className="ai-q-act"
+              title={en ? 'Edit & resend' : '编辑并重发'}
+              aria-label={en ? 'Edit & resend' : '编辑并重发'}
+              onClick={() => onEditPrompt(turn.question)}
+            >
+              <Glyph name="edit" size={12} />
+            </button>
+          </div>
         </div>
       </div>
       <div className="ai-a">

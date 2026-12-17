@@ -33,6 +33,7 @@ type TargetRect = {
   cx: number
   cy: number
   found: boolean
+  tagInside: boolean
 }
 
 type ClickRipple = {
@@ -117,10 +118,20 @@ export function resolveOperatorElement(
     if (partialText) return partialText
   }
 
-  // Fallback to a real visible landmark on the current page (first card, header, or main content).
-  const fallback =
-    main.querySelector<HTMLElement>('.lm-srv-card, .lm-srv-row, .lm-card, .lm-head, h1, h2') ||
-    main
+  // Fallback to a real visible landmark currently inside the viewport of #main-content.
+  const frameBox = main.parentElement?.getBoundingClientRect()
+  const isInFrame = (el: HTMLElement) => {
+    if (!isElementVisible(el)) return false
+    if (!frameBox) return true
+    const r = el.getBoundingClientRect()
+    return r.bottom > frameBox.top + 32 && r.top < frameBox.bottom - 96
+  }
+  const landmarks = Array.from(
+    main.querySelectorAll<HTMLElement>('.lm-srv-card, .lm-srv-row, .lm-card, .lm-set-card, .lm-head, h2, h1, section'),
+  )
+  const visibleLandmark = landmarks.find(isInFrame)
+  if (visibleLandmark) return visibleLandmark
+  const fallback = landmarks.find(isElementVisible) || main
   return isElementVisible(fallback) ? fallback : null
 }
 
@@ -311,21 +322,30 @@ export function PageAura({
 
       if (el) {
         const r = el.getBoundingClientRect()
-        const relX = r.left - frameRect.left
-        const relY = r.top - frameRect.top
-        const clampedW = Math.min(Math.max(r.width, 32), Math.max(48, frameRect.width - 24))
-        const clampedH = Math.min(Math.max(r.height, 26), Math.max(40, frameRect.height - 110))
-        const x = Math.max(10, Math.min(frameRect.width - clampedW - 10, relX))
-        const y = Math.max(12, Math.min(frameRect.height - clampedH - 86, relY))
-        const cx = Math.max(24, Math.min(frameRect.width - 36, x + Math.min(clampedW * 0.58, 160)))
-        const cy = Math.max(24, Math.min(frameRect.height - 96, y + Math.min(clampedH * 0.52, 64)))
-        setTargetRect({ x, y, w: clampedW, h: clampedH, cx, cy, found: true })
+        const scrolledOut = r.bottom < frameRect.top + 28 || r.top > frameRect.bottom - 92
+        if (scrolledOut) {
+          const cx = Math.round(frameRect.width * 0.46)
+          const cy = Math.round(Math.min(180, frameRect.height * 0.34))
+          setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
+        } else {
+          const relX = r.left - frameRect.left
+          const relY = r.top - frameRect.top
+          const clampedW = Math.min(Math.max(r.width, 32), Math.max(48, frameRect.width - 24))
+          const clampedH = Math.min(Math.max(r.height, 26), Math.max(40, frameRect.height - 110))
+          const x = Math.max(10, Math.min(frameRect.width - clampedW - 10, relX))
+          const y = Math.max(10, Math.min(frameRect.height - clampedH - 86, relY))
+          const cx = Math.max(24, Math.min(frameRect.width - 36, x + Math.min(clampedW * 0.58, 160)))
+          const cy = Math.max(24, Math.min(frameRect.height - 96, y + Math.min(clampedH * 0.52, 64)))
+          setTargetRect({ x, y, w: clampedW, h: clampedH, cx, cy, found: true, tagInside: y < 32 })
+        }
 
         const seq = activity.activeTarget?.seq || 0
         if (allowEffects && seq > 0 && seq !== lastClickedSeqRef.current) {
           lastClickedSeqRef.current = seq
           setCursorPressing(true)
-          spawnRipple(cx, cy, 'ai')
+          const clickX = Math.max(24, Math.min(frameRect.width - 36, r.left - frameRect.left + Math.min(r.width * 0.58, 160)))
+          const clickY = Math.max(24, Math.min(frameRect.height - 96, r.top - frameRect.top + Math.min(r.height * 0.52, 64)))
+          spawnRipple(clickX, clickY, 'ai')
           clearTimeout(pressTimerRef.current)
           pressTimerRef.current = setTimeout(() => setCursorPressing(false), 320)
 
@@ -344,7 +364,7 @@ export function PageAura({
         // Fallback resting coordinate inside upper-center workspace while route mounts
         const cx = Math.round(frameRect.width * 0.44)
         const cy = Math.round(Math.min(180, frameRect.height * 0.34))
-        setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false })
+        setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
       }
     }
 
@@ -358,7 +378,7 @@ export function PageAura({
 
     const onResize = () => scheduleMeasure(false)
     window.addEventListener('resize', onResize)
-    const mainWrap = frameRef.current?.closest('.lm-main')
+    const mainWrap = document.querySelector('.lm-main')
     mainWrap?.addEventListener('scroll', onResize, { passive: true })
 
     return () => {
@@ -451,7 +471,7 @@ export function PageAura({
           <>
             {targetRect.found && (
               <div
-                className="lm-ai-op-reticle"
+                className={`lm-ai-op-reticle${targetRect.tagInside ? ' is-tag-inside' : ''}`}
                 aria-hidden="true"
                 style={{
                   transform: `translate3d(${Math.round(targetRect.x)}px, ${Math.round(targetRect.y)}px, 0)`,

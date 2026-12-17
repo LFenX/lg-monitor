@@ -1452,7 +1452,6 @@ function Shell({
         data-ai-scenario={aiScenario}
         data-ai-locked={aiLocked ? '1' : undefined}
       >
-        <PageAura activity={pageActivity} hidden={parts[0] === 'assistant'} />
         <main id="main-content" ref={mainContentRef}>
           {parts[0] !== 'assistant' && (
             <div className="lm-banners">
@@ -1525,6 +1524,7 @@ function Shell({
           )}
         </main>
       </div>
+      <PageAura activity={pageActivity} hidden={parts[0] === 'assistant'} />
       {assistant && parts[0] !== 'assistant' && (
         <Suspense fallback={null}>
           <Assistant

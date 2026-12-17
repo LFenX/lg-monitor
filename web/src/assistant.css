@@ -9510,3 +9510,1410 @@ a.ai-change:hover {
   right: 0;
   min-width: 210px;
 }
+
+/* ==========================================================================
+ * U58: Authentic OpenAI Codex Desktop Visual Design System
+ *      Whisper-quiet monochrome chrome, hairline process dividers, clean
+ *      prompt blocks, bare inline execution trees, restrained ghost controls,
+ *      and Codex-harmonized lg-monitor operational widgets.
+ * ========================================================================== */
+
+/* ---------- 1. Slim Precision Header & Quiet Context Strip ---------- */
+.ai-head {
+  height: 48px;
+  padding: 0 10px 0 14px;
+  gap: 8px;
+  background: var(--elev);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-bottom: 1px solid var(--sep);
+}
+.ai-dock .ai-head {
+  height: 46px;
+  padding: 0 8px 0 14px;
+  gap: 8px;
+}
+.ai-box[data-scrolled] .ai-head,
+:root[data-theme='dark'] .ai-box[data-scrolled] .ai-head {
+  box-shadow: none;
+  border-bottom-color: var(--sep);
+}
+.ai-head-t {
+  gap: 1px;
+}
+.ai-head b,
+.ai-head-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.ai-head-sub {
+  font-size: 11.5px;
+  color: var(--t3);
+}
+.ai-head-r .icon-button,
+.ai-back {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--t3);
+}
+.ai-head-sep {
+  height: 14px;
+  margin: 0 2px;
+  background: var(--sep);
+}
+.ai-head-line {
+  height: 1.5px;
+  background: linear-gradient(90deg, transparent, var(--t2) 45%, var(--t1) 50%, var(--t2) 55%, transparent) 0 0 / 200% 100%;
+}
+
+.ai-page-ctx {
+  min-height: 30px;
+  padding: 3px 12px 3px 14px;
+  gap: 6px;
+  background: color-mix(in srgb, var(--fill) 36%, var(--elev));
+  box-shadow: none;
+  border-bottom: 1px solid var(--sep);
+  font-size: 11.5px;
+}
+:root[data-theme='dark'] .ai-page-ctx {
+  background: rgb(255 255 255 / 2%);
+  box-shadow: none;
+}
+.ai-page-ctx-ic {
+  color: var(--t3);
+}
+.ai-page-ctx.is-editing .ai-page-ctx-ic {
+  color: var(--accent);
+}
+.ai-page-ctx-tag {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t3);
+  font-size: 11px;
+  font-weight: 500;
+}
+.ai-page-ctx-tag::after {
+  content: '/';
+  margin-left: 5px;
+  color: var(--t4);
+}
+.ai-page-ctx-name {
+  font-weight: 550;
+  font-size: 11.5px;
+}
+.ai-page-ctx-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--sep);
+  background: transparent;
+  box-shadow: none;
+  color: var(--t2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.ai-page-ctx-btn:hover {
+  border-color: var(--sep-2);
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-page-ctx-live {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+/* ---------- 2. Thread Rhythm & Authentic Codex User Prompt Card ---------- */
+.ai-scroll {
+  padding: 12px 18px 36px;
+}
+.ai-dock .ai-scroll {
+  padding: 10px 14px 36px;
+}
+.ai-turn {
+  gap: 10px;
+  padding: 6px 0 18px;
+}
+.ai-a {
+  gap: 9px;
+}
+.ai-when {
+  margin-bottom: 2px;
+}
+.ai-when span {
+  font-size: 11px;
+  color: var(--t4);
+}
+
+/* Complete reset of legacy right-aligned WeChat speech bubble (.ai-q / .ai-q span) */
+.ai-q {
+  display: block;
+  width: 100%;
+  padding-left: 0;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.ai-q span,
+:root[data-theme='dark'] .ai-q span {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: inherit;
+  line-height: inherit;
+}
+.ai-q-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 13px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--sep) 88%, transparent);
+  background: color-mix(in srgb, var(--fill) 72%, var(--card));
+  color: var(--t1);
+  transition: border-color 0.14s ease;
+}
+:root[data-theme='dark'] .ai-q-card {
+  border-color: rgb(255 255 255 / 8%);
+  background: rgb(255 255 255 / 4.5%);
+}
+.ai-q-card:hover {
+  border-color: color-mix(in srgb, var(--sep-2) 85%, transparent);
+}
+.ai-q-body {
+  color: var(--t1);
+  font: 420 14px/1.55 var(--sans);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding-right: 4px;
+}
+.ai-dock .ai-q-body {
+  font-size: 13.5px;
+  line-height: 1.54;
+}
+.ai-q .ai-q-host {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fill-2) 72%, transparent);
+  border: 1px solid var(--sep);
+  color: var(--t2);
+  font: 550 10.5px/1.35 var(--mono);
+}
+.ai-q-more {
+  margin-top: 2px;
+  color: var(--t3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ai-q-more:hover {
+  color: var(--t1);
+  text-decoration: underline;
+}
+.ai-q-acts {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--sep);
+  background: color-mix(in srgb, var(--elev) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.ai-q-card:hover .ai-q-acts,
+.ai-q-card:focus-within .ai-q-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ai-q-act {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+}
+.ai-q-act:hover {
+  background: var(--fill);
+  color: var(--t1);
+}
+
+/* ---------- 3. Symmetrical Codex Hairline Divider ("Worked for Xs") ---------- */
+.ai-codex-fold {
+  width: 100%;
+  margin: 1px 0 2px;
+}
+.ai-codex-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 24px;
+}
+.ai-codex-rule {
+  flex: 1 1 16px;
+  height: 1px;
+  background: var(--sep);
+  opacity: 0.9;
+}
+.ai-codex-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--t3);
+  font: 500 12px/1.3 var(--sans);
+  cursor: pointer;
+  max-width: min(88%, 540px);
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.ai-codex-fold-btn:hover {
+  border: 0;
+  background: var(--fill);
+  box-shadow: none;
+  color: var(--t1);
+}
+.ai-codex-fold.is-open > .ai-codex-divider .ai-codex-fold-btn,
+.ai-codex-fold.is-open > .ai-codex-fold-btn {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--t2);
+}
+.ai-codex-fold.is-open > .ai-codex-divider .ai-codex-fold-btn:hover {
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-codex-fold-ic {
+  width: 13px;
+  height: 13px;
+  color: var(--t3);
+}
+.ai-codex-fold-ic.is-warn {
+  color: var(--amber);
+}
+.ai-codex-fold-summary {
+  font-weight: 500;
+  color: inherit;
+}
+.ai-codex-fold-stats {
+  color: var(--t4);
+  font: 450 11.5px/1.3 var(--sans);
+}
+.ai-codex-fold-chg {
+  color: var(--t3);
+  font-size: 11px;
+  font-weight: 500;
+}
+.ai-codex-expand-all {
+  height: 22px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--t3);
+  font: 500 11px/1 var(--sans);
+}
+.ai-codex-expand-all:hover {
+  border: 0;
+  background: var(--fill);
+  color: var(--t1);
+}
+
+/* ---------- 4. Quiet Monochrome Codex Execution Tree & Live Status ---------- */
+.ai-phase-stream {
+  gap: 5px;
+}
+.ai-phase-stream.is-folded {
+  margin-top: 6px;
+  margin-left: 4px;
+  padding-left: 12px;
+  border-left: 1px solid var(--sep);
+}
+.ai-phase-note {
+  font: 400 13px/1.6 var(--sans);
+  color: var(--t2);
+  padding: 1px 0;
+}
+
+/* Bare inline tree toggle (zero boxed capsule card clutter) */
+.ai-step-cluster-btn,
+:root[data-theme='dark'] .ai-step-cluster-btn {
+  min-height: 25px;
+  padding: 2px 6px 2px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
+  gap: 6px;
+  font: 450 12.5px/1.4 var(--sans);
+  color: var(--t3);
+}
+.ai-step-cluster-btn:hover,
+:root[data-theme='dark'] .ai-step-cluster-btn:hover {
+  border: 0;
+  background: var(--fill);
+  box-shadow: none;
+  color: var(--t1);
+}
+.ai-step-cluster.is-open > .ai-step-cluster-btn,
+:root[data-theme='dark'] .ai-step-cluster.is-open > .ai-step-cluster-btn {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--t2);
+}
+.ai-step-cluster.is-open > .ai-step-cluster-btn:hover,
+:root[data-theme='dark'] .ai-step-cluster.is-open > .ai-step-cluster-btn:hover {
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-step-cluster-ic,
+.ai-step-cluster-ic.is-ok {
+  width: 14px;
+  height: 14px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t3);
+}
+.ai-step-cluster-ic.is-warn {
+  background: transparent;
+  color: var(--amber);
+}
+.ai-step-cluster-title {
+  font-weight: 500;
+  color: var(--t2);
+}
+.ai-step-cluster-detail {
+  color: var(--t3);
+  font-size: 12px;
+}
+.ai-step-cluster-ms {
+  padding: 0;
+  background: transparent;
+  color: var(--t4);
+  font-size: 11px;
+}
+.ai-step-rail,
+.ai-rail {
+  margin: 2px 0 3px 6px;
+  padding: 1px 0 1px 11px;
+  border-left: 1px solid var(--sep);
+  gap: 1px;
+}
+
+/* Tight monochrome execution rows */
+.ai-rail-row {
+  min-height: 25px;
+  padding: 2px 6px;
+  gap: 6px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.ai-rail-row:not(:disabled):hover {
+  background: var(--fill);
+}
+.ai-rail-ic {
+  width: 14px;
+  height: 14px;
+  color: var(--t3);
+}
+.ai-rail-ic.is-reason,
+.ai-rail-ic.is-plan,
+.ai-rail-ic.is-ok {
+  color: var(--t3);
+}
+.ai-rail-ic.is-warn {
+  color: var(--amber);
+}
+.ai-rail-ic.is-err {
+  color: var(--red);
+}
+
+/* Strip rainbow background badges — Codex uses clean monochrome verb typography */
+.ai-rail-tag,
+.ai-rail-tag.is-cmd-read,
+.ai-rail-tag.is-cmd-search,
+.ai-rail-tag.is-cmd-test,
+.ai-rail-tag.is-cmd-build,
+.ai-rail-tag.is-cmd-git,
+.ai-rail-tag.is-cmd-system,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-read,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-search,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-test,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-build,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-git,
+:root[data-theme='dark'] .ai-rail-tag.is-cmd-system {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t3);
+  font: 500 12px/1.35 var(--sans);
+  letter-spacing: 0;
+}
+.ai-rail-code {
+  font: 450 12px/1.4 var(--mono);
+  color: var(--t1);
+}
+.ai-rail-meta {
+  font: 450 11px/1 var(--mono);
+  color: var(--t4);
+}
+.ai-rail-count {
+  height: 16px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--fill);
+  color: var(--t3);
+  font-size: 10.5px;
+}
+
+/* Hover-only row copy icons so timeline stays visually serene */
+.ai-rail-row-wrap .ai-ca-mini-btn {
+  opacity: 0;
+  width: 22px;
+  height: 22px;
+  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
+}
+.ai-rail-row-wrap:hover .ai-ca-mini-btn,
+.ai-rail-row-wrap:focus-within .ai-ca-mini-btn {
+  opacity: 1;
+}
+
+/* Whisper-quiet Codex Live Thinking Row (no terracotta gradient card) */
+.ai-ca-working.is-bottom.ai-live-think,
+:root[data-theme='dark'] .ai-ca-working.is-bottom.ai-live-think {
+  padding: 3px 2px;
+  min-height: 26px;
+  gap: 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  box-shadow: none;
+}
+.ai-ca-working.is-bottom.ai-live-think.is-waiting,
+:root[data-theme='dark'] .ai-ca-working.is-bottom.ai-live-think.is-waiting {
+  padding: 5px 9px;
+  border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--sep));
+  background: color-mix(in srgb, var(--warn-soft) 50%, transparent);
+}
+.ai-live-think .ai-ca-pulse {
+  width: 6px;
+  height: 6px;
+  background: var(--t2);
+  box-shadow: none;
+}
+.ai-live-think-tag {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t3);
+  font: 500 12px/1.35 var(--sans);
+}
+.ai-live-think-tag::after {
+  content: '·';
+  margin-left: 6px;
+  color: var(--t4);
+}
+.ai-ca-meta-chip {
+  padding: 0 5px;
+  border-radius: 5px;
+  border: 1px solid var(--sep);
+  background: transparent;
+  color: var(--t4);
+  font-size: 10.5px;
+}
+.ai-live-think-drawer,
+:root[data-theme='dark'] .ai-live-think-drawer {
+  margin: 3px 0 2px 3px;
+  padding: 8px 11px;
+  border: 0;
+  border-left: 1.5px solid var(--sep-2);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.ai-live-think-drawer-h,
+.ai-rail-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--sep);
+  font-size: 11px;
+  color: var(--t3);
+}
+.ai-live-think-drawer-h button,
+.ai-rail-detail-acts button {
+  padding: 1px 6px;
+  border: 1px solid var(--sep);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t3);
+  font: 500 10.5px/1.4 var(--sans);
+  cursor: pointer;
+}
+.ai-live-think-drawer-h button:hover,
+.ai-rail-detail-acts button:hover {
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-rail-detail-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Whisper-quiet indented Codex reasoning prose (zero boxed inner card) */
+.ai-rail-detail.ai-rail-reason-detail {
+  margin: 1px 0 6px 12px;
+  padding: 2px 6px 4px 12px;
+  border: 0;
+  border-left: 1px solid var(--sep);
+  border-radius: 0;
+  background: transparent;
+  gap: 5px;
+  max-height: 220px;
+}
+.ai-rail-detail.ai-rail-reason-detail.is-tall {
+  max-height: none;
+}
+.ai-rail-reason-sec p {
+  font-size: 12.5px;
+  line-height: 1.62;
+  color: var(--t2);
+}
+
+/* Clean Codex Plan Block — borderless when completed & collapsed */
+.ai-rail-plan {
+  border: 1px solid var(--sep);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fill) 32%, var(--card));
+  padding: 2px 3px;
+}
+.ai-rail-plan.is-complete:not(.is-open) {
+  border-color: transparent;
+  background: transparent;
+  padding: 0;
+}
+.ai-plan-prog {
+  width: 30px;
+  height: 3px;
+}
+.ai-plan-prog > i {
+  background: var(--t2);
+}
+.ai-rail-plan.is-complete .ai-plan-prog > i {
+  background: var(--t3);
+}
+.ai-rail-plan-body {
+  padding: 2px 8px 6px;
+}
+.ai-rail-plan-exp {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--t3);
+  line-height: 1.5;
+}
+.ai-rail-plan-steps {
+  margin: 2px 0 2px 18px;
+  gap: 3px;
+}
+
+/* ---------- 5. Sleek Graphite Terminal Console & Diff Cards ---------- */
+.ai-rail-console-wrap {
+  margin: 4px 0 6px 6px;
+  border: 1px solid rgb(0 0 0 / 12%);
+  border-radius: 10px;
+  background: #18181b;
+  box-shadow: none;
+}
+:root[data-theme='dark'] .ai-rail-console-wrap {
+  border-color: rgb(255 255 255 / 9%);
+  background: #141416;
+}
+.ai-term-bar {
+  min-height: 28px;
+  padding: 3px 8px 3px 10px;
+  background: #202024;
+  border-bottom: 1px solid rgb(255 255 255 / 7%);
+}
+:root[data-theme='dark'] .ai-term-bar {
+  background: #1b1b1e;
+}
+.ai-term-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #a1a1aa;
+  font: 500 11px/1 var(--sans);
+  flex: none;
+}
+.ai-term-cwd {
+  color: #71717a;
+  font-size: 11px;
+}
+.ai-term-ctl {
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #a1a1aa;
+  opacity: 0.55;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.ai-rail-console-wrap:hover .ai-term-ctl,
+.ai-term-ctl.is-on,
+.ai-term-ctl:focus-visible {
+  opacity: 1;
+}
+.ai-term-ctl:hover {
+  background: rgb(255 255 255 / 11%);
+  border-color: transparent;
+  color: #f4f4f5;
+}
+.ai-term-ctl.is-on {
+  background: rgb(255 255 255 / 8%);
+  border-color: transparent;
+  color: #d4d4d8;
+  opacity: 0.82;
+}
+.ai-term-copy {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #a1a1aa;
+  font-size: 11px;
+}
+.ai-term-copy:hover {
+  background: rgb(255 255 255 / 11%);
+  color: #ffffff;
+}
+.ai-rail-cmd-full {
+  padding: 7px 11px;
+  background: #141417;
+  color: #e4e4e7;
+  font: 11.5px/1.5 var(--mono);
+}
+.ai-term-prompt {
+  color: #71717a;
+}
+.ai-ca-console,
+.ai-ca-console-empty {
+  background: #18181b;
+  padding: 8px 11px 10px;
+  font: 11.5px/1.55 var(--mono);
+}
+:root[data-theme='dark'] .ai-ca-console,
+:root[data-theme='dark'] .ai-ca-console-empty {
+  background: #141416;
+}
+.ai-term-filter,
+.ai-term-foot {
+  background: #141417;
+}
+
+/* Diff viewer & narrow dock path priority */
+.ai-file-path {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+.ai-file-dir {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-file-base {
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-dock .ai-diff-blocks,
+.ai-panel .ai-diff-blocks,
+.ai-dock .ai-file-cfg-tag,
+.ai-panel .ai-file-cfg-tag {
+  display: none;
+}
+.ai-ca-file {
+  border-radius: 10px;
+  border-color: var(--sep);
+}
+.ai-ca-file-head {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+.ai-diff-wrap {
+  border-radius: 10px;
+  border-color: var(--sep);
+}
+.ai-diff-bar {
+  padding: 4px 9px;
+  background: color-mix(in srgb, var(--fill) 55%, var(--card));
+}
+.ai-diff-bar-r button {
+  height: 20px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t3);
+}
+.ai-diff-bar-r button:hover,
+.ai-diff-bar-r button.is-on {
+  border: 0;
+  background: var(--fill-2);
+  color: var(--t1);
+}
+
+/* ---------- 6. Authentic Codex Engineering Prose, Minimalist Code & Hover Table Export ---------- */
+.ai-text {
+  font-size: 14px;
+  line-height: 1.66;
+  letter-spacing: 0;
+  color: var(--t1);
+}
+.ai-dock .ai-text,
+.ai-panel .ai-text {
+  font-size: 13.5px;
+  line-height: 1.62;
+}
+.ai-text > * + * {
+  margin-top: 8px;
+}
+.ai-text h1 {
+  margin: 14px 0 6px;
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
+}
+.ai-text h2 {
+  margin: 13px 0 6px;
+  font-size: 15px;
+  font-weight: 620;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--sep);
+}
+.ai-text h3 {
+  margin: 11px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.42;
+}
+.ai-text ul,
+.ai-text ol {
+  padding-left: 18px;
+}
+.ai-text li + li {
+  margin-top: 3px;
+}
+.ai-text li::marker {
+  color: var(--t3);
+}
+.ai-text code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--sep) 72%, transparent);
+  background: color-mix(in srgb, var(--fill) 78%, transparent);
+  font-family: var(--mono);
+  font-size: 12.5px;
+}
+.ai-inline-code {
+  padding: 0.5px 4.5px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--sep) 75%, transparent);
+  background: color-mix(in srgb, var(--fill) 78%, transparent);
+  box-shadow: none;
+  font: 480 11.5px/1.4 var(--mono);
+}
+.ai-text a.ai-link {
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--sep);
+  background: color-mix(in srgb, var(--fill) 62%, var(--card));
+  font-size: 12.5px;
+  line-height: 1.62;
+}
+.ai-text a.ai-link:hover {
+  border-color: var(--sep-2);
+  background: var(--fill-2);
+  color: var(--t1);
+}
+.ai-text a.ai-link:hover::after {
+  color: var(--t1);
+}
+
+/* Minimalist Codex Code Blocks */
+.ai-code-block {
+  margin: 8px 0;
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  background: #f6f6f4;
+}
+:root[data-theme='dark'] .ai-code-block {
+  background: #1a1a1c;
+  border-color: rgb(255 255 255 / 9%);
+}
+.ai-code-head {
+  height: 29px;
+  padding: 0 8px 0 11px;
+  border-bottom: 1px solid var(--sep);
+  background: color-mix(in srgb, var(--fill) 52%, transparent);
+}
+:root[data-theme='dark'] .ai-code-head {
+  border-bottom-color: rgb(255 255 255 / 7%);
+  background: rgb(255 255 255 / 2.5%);
+}
+.ai-code-lang {
+  font: 550 11px/1 var(--mono);
+  letter-spacing: 0.01em;
+  text-transform: lowercase;
+  color: var(--t3);
+}
+.ai-code-ctl {
+  opacity: 0.45;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.ai-code-block:hover .ai-code-ctl,
+.ai-code-ctl.is-on,
+.ai-code-ctl:focus-visible {
+  opacity: 1;
+}
+.ai-code-ctl:hover,
+.ai-code-ctl.is-on {
+  border-color: transparent;
+  background: var(--fill-2);
+  color: var(--t1);
+}
+.ai-code-pre {
+  padding: 9px 12px !important;
+  font: 12px/1.55 var(--mono);
+}
+
+/* Borderless-feel Markdown tables with floating hover-revealed export buttons */
+.ai-md-table-box {
+  position: relative;
+  margin: 8px 0;
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--card);
+}
+.ai-md-table-acts {
+  position: absolute;
+  top: 5px;
+  right: 6px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--sep);
+  background: color-mix(in srgb, var(--elev) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+.ai-md-table-box:hover .ai-md-table-acts,
+.ai-md-table-box:focus-within .ai-md-table-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ai-md-table-meta {
+  padding: 0 4px;
+  font: 500 10px/1 var(--mono);
+  color: var(--t4);
+}
+.ai-md-table-acts button {
+  height: 19px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--t2);
+  font: 500 10.5px/1 var(--sans);
+}
+.ai-md-table-acts button:hover {
+  border: 0;
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-text .table-wrap {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.ai-text .table-wrap th {
+  padding: 7px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t2);
+  background: color-mix(in srgb, var(--fill) 45%, var(--card));
+}
+.ai-text .table-wrap td {
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.ai-text blockquote {
+  margin: 8px 0;
+  padding: 3px 11px;
+  border-left: 2px solid var(--sep-2);
+  border-radius: 0;
+  background: transparent;
+  color: var(--t2);
+}
+.ai-callout {
+  margin: 8px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+}
+
+/* ---------- 7. Codex-Harmonized lgmon Widgets, Approvals & Turn Footer ---------- */
+.ai-w-stack {
+  gap: 7px;
+}
+.ai-w {
+  border: 1px solid var(--sep);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: none;
+}
+.ai-w-head {
+  padding: 8px 11px;
+  gap: 8px;
+  background: color-mix(in srgb, var(--fill) 40%, var(--card));
+}
+.ai-w-ic {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+}
+.ai-w-strip {
+  min-height: 33px;
+  padding: 5px 10px;
+  border: 1px solid var(--sep);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--fill) 32%, var(--card));
+  box-shadow: none;
+  font-size: 12px;
+}
+.ai-w-strip:hover {
+  transform: none;
+  border-color: var(--sep-2);
+  background: var(--card);
+  box-shadow: none;
+}
+.ai-w-strip-ic {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+}
+.ai-change {
+  padding: 7px 10px;
+  border-radius: 9px;
+  box-shadow: none;
+  font-size: 12.5px;
+}
+a.ai-change:hover {
+  transform: none;
+  box-shadow: none;
+}
+.ai-ask,
+:root[data-theme='dark'] .ai-ask {
+  padding: 11px 12px 10px;
+  border-radius: 11px;
+  background: var(--card);
+  box-shadow: none;
+}
+.ai-ask-b button {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+/* Quiet Codex Turn Footer — zero right-edge clipping in 420px dock */
+.ai-acts {
+  margin: -2px 0 0 -4px;
+  gap: 2px;
+  padding-top: 2px;
+  overflow: visible;
+}
+.ai-acts .icon-button {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  color: var(--t4);
+}
+.ai-act-pill {
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 5px;
+  color: var(--t4);
+  font-size: 11px;
+  opacity: 0.72;
+  flex: none;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+.ai-turn:hover .ai-act-pill,
+.ai-act-pill:focus-visible {
+  opacity: 1;
+}
+.ai-act-pill:hover {
+  border-color: transparent;
+  background: var(--fill);
+  color: var(--t1);
+}
+.ai-ca-telemetry-wrap {
+  flex: 1 1 0;
+  min-width: 0;
+  justify-content: flex-end;
+  overflow: visible;
+}
+.ai-ca-telemetry {
+  max-width: 100%;
+  overflow: hidden;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--t4);
+}
+.ai-ca-telemetry:hover {
+  color: var(--t2);
+}
+.ai-dock .ai-ca-tel-lead,
+.ai-dock .ai-ca-tel-sep,
+.ai-panel .ai-ca-tel-lead,
+.ai-panel .ai-ca-tel-sep {
+  display: none;
+}
+
+/* Sleeker Jump-to-Latest pill that stays close to the composer edge */
+.ai-jump-bottom {
+  top: -31px;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11px;
+  box-shadow: 0 4px 12px -6px rgb(0 0 0 / 22%);
+}
+
+/* ---------- 8. Authentic OpenAI Codex Desktop Composer & Ghost Selectors ---------- */
+.ai-bottom::before {
+  height: 14px;
+  top: -14px;
+}
+.ai-compose-shell,
+:root[data-theme='dark'] .ai-compose-shell {
+  border-radius: 15px;
+  border: 1px solid var(--sep-2);
+  background: var(--card);
+  box-shadow: 0 2px 10px -6px rgb(0 0 0 / 10%);
+}
+:root[data-theme='dark'] .ai-compose-shell {
+  background: color-mix(in srgb, var(--card) 94%, #ffffff 3%);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow: 0 4px 16px -8px rgb(0 0 0 / 42%);
+}
+.ai-compose-shell:focus-within,
+.ai-compose-shell:has(.ai-compose-body textarea:focus),
+:root[data-theme='dark'] .ai-compose-shell:has(.ai-compose-body textarea:focus) {
+  border-color: var(--t3);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--t1) 6%, transparent);
+}
+.ai-compose-body {
+  padding: 11px 13px 4px;
+}
+.ai-compose-body textarea {
+  font-size: 14px;
+  line-height: 1.55;
+}
+.ai-compose-foot,
+:root[data-theme='dark'] .ai-compose-foot,
+.ai-dock .ai-compose-foot {
+  border-top: 0;
+  background: transparent;
+  border-radius: 0;
+  padding: 4px 8px 8px 8px;
+  gap: 5px;
+}
+
+/* Flatten U49 glossy glass capsules into clean OpenAI Codex ghost selectors */
+.ai-dock-btn,
+:root[data-theme='dark'] .ai-dock-btn {
+  height: 27px;
+  padding: 0 7px;
+  gap: 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--t2);
+  font: 500 12px/1 var(--sans);
+}
+/* Fit all 5 Codex composer triggers cleanly on one zero-overflow line in 420px Right Dock */
+.ai-dock .ai-dock-tools {
+  gap: 2px;
+  padding: 1px 0;
+}
+.ai-dock .ai-dock-btn,
+:root[data-theme='dark'] .ai-dock .ai-dock-btn {
+  height: 26px;
+  padding: 0 5px;
+  gap: 3px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--t2);
+  font: 500 11.5px/1 var(--sans);
+}
+.ai-dock .ai-dock-btn .ai-dock-chev {
+  display: none;
+}
+.ai-dock .ai-dock-model {
+  max-width: 124px;
+}
+.ai-dock .ai-dock-slash {
+  width: 24px;
+  height: 24px;
+  margin-left: 0;
+}
+.ai-dock-btn:hover,
+.ai-dock .ai-dock-btn:hover,
+:root[data-theme='dark'] .ai-dock-btn:hover {
+  transform: none;
+  border-color: transparent;
+  background: var(--fill);
+  box-shadow: none;
+  color: var(--t1);
+}
+.ai-dock-btn[aria-expanded='true'],
+:root[data-theme='dark'] .ai-dock-btn[aria-expanded='true'] {
+  transform: none;
+  border-color: var(--sep);
+  background: var(--fill);
+  box-shadow: none;
+  color: var(--t1);
+}
+.ai-dock-model,
+:root[data-theme='dark'] .ai-dock-model {
+  border-color: transparent;
+  background: transparent;
+  color: var(--t1);
+}
+.ai-dock-model:hover {
+  border-color: transparent;
+  background: var(--fill);
+}
+.ai-model-spark {
+  color: var(--t3);
+  filter: none;
+}
+.ai-dock-effort[data-tier='low'].is-tuned,
+.ai-dock-effort[data-tier='mid'].is-tuned,
+.ai-dock-effort[data-tier='high'].is-tuned,
+.ai-dock-effort[data-tier='max'].is-tuned,
+:root[data-theme='dark'] .ai-dock-effort[data-tier='low'].is-tuned,
+:root[data-theme='dark'] .ai-dock-effort[data-tier='mid'].is-tuned,
+:root[data-theme='dark'] .ai-dock-effort[data-tier='high'].is-tuned,
+:root[data-theme='dark'] .ai-dock-effort[data-tier='max'].is-tuned {
+  border-color: transparent;
+  background: transparent;
+  color: var(--t1);
+}
+.ai-dock-effort:hover {
+  background: var(--fill) !important;
+}
+.ai-effort-meter.is-tier-max {
+  filter: none;
+}
+.ai-dock-device.is-remote {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--fill-2) 70%, transparent);
+  color: var(--t1);
+}
+.ai-dock-sandbox.is-amber,
+:root[data-theme='dark'] .ai-dock-sandbox.is-amber {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--warn) 11%, transparent);
+  box-shadow: none;
+}
+.ai-dock-slash,
+:root[data-theme='dark'] .ai-dock-slash {
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  box-shadow: none;
+}
+
+/* Crisp Codex High-Contrast Circular Send / Stop Orb */
+.ai-compose-foot .ai-send {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--t1);
+  color: var(--bg);
+  box-shadow: none;
+}
+.ai-compose-foot .ai-send:not(:disabled):hover {
+  transform: none;
+  opacity: 0.86;
+  box-shadow: none;
+}
+.ai-compose-foot .ai-send:disabled {
+  border: 0;
+  background: var(--fill-2);
+  color: var(--t4);
+  opacity: 1;
+}
+.ai-compose-foot .ai-send.stop {
+  background: var(--t1);
+  color: var(--bg);
+  box-shadow: none;
+}
+
+/* Clean Codex Popover Menus */
+.ai-pop-menu,
+:root[data-theme='dark'] .ai-pop-menu {
+  padding: 5px;
+  border-radius: 13px;
+  border: 1px solid var(--sep-2);
+  background: var(--elev);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: 0 12px 32px -10px rgb(0 0 0 / 20%);
+}
+:root[data-theme='dark'] .ai-pop-menu {
+  background: var(--raised);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow: 0 16px 40px -10px rgb(0 0 0 / 64%);
+}
+.ai-pop-opt {
+  padding: 7px 9px;
+  border-radius: 9px;
+}
+.ai-pop-opt[aria-pressed='true'],
+:root[data-theme='dark'] .ai-pop-opt[aria-pressed='true'] {
+  background: var(--fill);
+  border-color: transparent;
+  box-shadow: none;
+}
+.ai-pop-check-pill {
+  width: 17px;
+  height: 17px;
+  background: var(--t1);
+  color: var(--bg);
+  box-shadow: none;
+}
+
+/* ---------- 9. Refined Codex Empty State & Starter Cards ---------- */
+.ai-hello-mark,
+:root[data-theme='dark'] .ai-hello-mark {
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  background: var(--fill);
+  border: 1px solid var(--sep);
+  box-shadow: none;
+  margin-bottom: 14px;
+}
+.ai-hello h2 {
+  font: 600 18px/1.35 var(--sans);
+  letter-spacing: -0.015em;
+}
+.ai-hello p {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--t3);
+}
+.ai-starters {
+  gap: 8px;
+  margin-top: 18px;
+}
+.ai-starters button,
+:root[data-theme='dark'] .ai-starters button {
+  min-height: 76px;
+  padding: 11px 12px;
+  gap: 7px;
+  border-radius: 11px;
+  border: 1px solid var(--sep);
+  background: var(--card);
+  box-shadow: none;
+}
+.ai-starters button:not(:disabled):hover {
+  transform: none;
+  border-color: var(--sep-2);
+  background: var(--fill);
+  box-shadow: none;
+}
+.ai-starters .ai-st-k {
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--t3);
+  font-size: 11px;
+  font-weight: 550;
+  letter-spacing: 0.01em;
+}
+.ai-starters .ai-st-t {
+  font-size: 13px;
+  font-weight: 480;
+  line-height: 1.45;
+  color: var(--t1);
+}
+.ai-st-go {
+  background: transparent;
+  width: 18px;
+  height: 18px;
+}
+.ai-starters button:not(:disabled):hover .ai-st-go {
+  background: transparent;
+  color: var(--t1);
+}

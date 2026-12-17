@@ -768,52 +768,62 @@ function ReasoningRow({
 
   return (
     <div className={`ai-rail-item ai-rail-reason${open ? ' is-open' : ''}`} data-state={item.state}>
-      <button
-        type="button"
-        className="ai-rail-row"
-        disabled={!expandable}
-        aria-expanded={expandable ? open : undefined}
-        aria-controls={expandable ? detailId : undefined}
-        onClick={() => expandable && setOpen((v) => !v)}
-      >
-        <span className={`ai-rail-ic is-reason${running ? ' is-spin' : ''}`} aria-hidden="true">
-          <Glyph name="sparkle" size={12} />
-        </span>
-        <span className="ai-rail-tag">{running ? (en ? 'Thinking' : '思考中') : en ? 'Thought' : '思考'}</span>
-        <span className={`ai-rail-text${running ? ' ai-shimmer' : ''}`}>{label}</span>
-        <span className="ai-rail-meta">
-          {parsed.sections.length > 1 && (
-            <span>{en ? `${parsed.sections.length} notes` : `${parsed.sections.length} 段`}</span>
-          )}
-          {dur && <span>{dur}</span>}
-        </span>
-        {expandable && <Glyph name="chevron" size={11} className={`ai-ca-chev${open ? ' is-open' : ''}`} />}
-      </button>
+      <div className="ai-rail-row-wrap">
+        <button
+          type="button"
+          className="ai-rail-row"
+          disabled={!expandable}
+          aria-expanded={expandable ? open : undefined}
+          aria-controls={expandable ? detailId : undefined}
+          onClick={() => expandable && setOpen((v) => !v)}
+        >
+          <span className={`ai-rail-ic is-reason${running ? ' is-spin' : ''}`} aria-hidden="true">
+            <Glyph name="sparkle" size={12} />
+          </span>
+          <span className="ai-rail-tag">{running ? (en ? 'Thinking' : '思考中') : en ? 'Thought' : '思考'}</span>
+          <span className={`ai-rail-text${running ? ' ai-shimmer' : ''}`}>{label}</span>
+          <span className="ai-rail-meta">
+            {parsed.sections.length > 1 && (
+              <span>{en ? `${parsed.sections.length} notes` : `${parsed.sections.length} 段`}</span>
+            )}
+            {dur && <span>{dur}</span>}
+          </span>
+          {expandable && <Glyph name="chevron" size={11} className={`ai-ca-chev${open ? ' is-open' : ''}`} />}
+        </button>
+        {expandable && (
+          <button
+            type="button"
+            className="ai-ca-mini-btn"
+            title={copied ? (en ? 'Copied' : '已复制') : en ? 'Copy reasoning' : '复制思考过程'}
+            aria-label={en ? 'Copy reasoning' : '复制思考过程'}
+            onClick={copyReasoning}
+          >
+            <Glyph name={copied ? 'check' : 'copy'} size={11} />
+          </button>
+        )}
+      </div>
       {open && expandable && (
         <div id={detailId} className={`ai-rail-detail ai-rail-reason-detail${tall ? ' is-tall' : ''}`}>
-          <div className="ai-rail-detail-bar">
-            <span>{en ? 'Reasoning notes' : '推理过程'}</span>
+          {parsed.sections.map((sec, idx) => {
+            const hideDupTitle = idx === 0 && parsed.sections.length === 1 && sec.title === parsed.headline
+            return (
+              <div key={idx} className="ai-rail-reason-sec">
+                {sec.title && !hideDupTitle && <b>{sec.title}</b>}
+                {sec.body && (
+                  <p>
+                    <RichInlineText text={sec.body} deviceId={deviceId} onNavigate={onNavigate} />
+                  </p>
+                )}
+              </div>
+            )
+          })}
+          {item.text.length > 480 && (
             <div className="ai-rail-detail-acts">
-              {item.text.length > 480 && (
-                <button type="button" onClick={() => setTall((v) => !v)}>
-                  {tall ? (en ? 'Compact' : '收窄高度') : en ? 'Full height' : '全高查看'}
-                </button>
-              )}
-              <button type="button" onClick={copyReasoning}>
-                {copied ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}
+              <button type="button" onClick={() => setTall((v) => !v)}>
+                {tall ? (en ? 'Compact' : '收窄高度') : en ? 'Full height' : '展开全高'}
               </button>
             </div>
-          </div>
-          {parsed.sections.map((sec, idx) => (
-            <div key={idx} className="ai-rail-reason-sec">
-              {sec.title && <b>{sec.title}</b>}
-              {sec.body && (
-                <p>
-                  <RichInlineText text={sec.body} deviceId={deviceId} onNavigate={onNavigate} />
-                </p>
-              )}
-            </div>
-          ))}
+          )}
         </div>
       )}
     </div>
@@ -2844,23 +2854,20 @@ export function AgentTimeline({
       ) : hasTrace ? (
         <div className={`ai-codex-fold${expanded ? ' is-open' : ''}${foldMeta.hasIssue ? ' has-issue' : ''}`}>
           <div className="ai-codex-divider">
+            <span className="ai-codex-rule is-left" aria-hidden="true" />
             <button
               type="button"
               className="ai-codex-fold-btn"
               aria-expanded={expanded}
               onClick={() => setExpanded((v) => !v)}
             >
-              <span className={`ai-codex-fold-ic${foldMeta.hasIssue ? ' is-warn' : ''}`} aria-hidden="true">
-                {foldMeta.onlySingleReason ? (
-                  <Glyph name="sparkle" size={11} />
-                ) : foldMeta.hasIssue ? (
+              {foldMeta.hasIssue && (
+                <span className="ai-codex-fold-ic is-warn" aria-hidden="true">
                   <Icon name="alert" size={11} />
-                ) : (
-                  <Icon name="clock" size={11} />
-                )}
-              </span>
+                </span>
+              )}
               <span className="ai-codex-fold-summary">{foldLabel}</span>
-              {foldStats && <span className="ai-codex-fold-stats">{foldStats}</span>}
+              {foldStats && <span className="ai-codex-fold-stats">· {foldStats}</span>}
               {(foldMeta.fileAdd > 0 || foldMeta.fileDel > 0) && (
                 <span className="ai-ca-fstats">
                   {foldMeta.fileAdd > 0 && <em className="is-add">+{foldMeta.fileAdd}</em>}
@@ -2872,16 +2879,16 @@ export function AgentTimeline({
                   {en ? `${foldMeta.changeCount} changed` : `改动 ${foldMeta.changeCount}`}
                 </span>
               )}
-              <Glyph name="chevron" size={11} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
+              <Glyph name="chevron" size={10} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
             </button>
-            <span className="ai-codex-rule" aria-hidden="true" />
+            <span className="ai-codex-rule is-right" aria-hidden="true" />
             {expanded && blocks.length > 1 && (
               <button
                 type="button"
                 className="ai-codex-expand-all"
                 onClick={() => setForceOpen((prev) => (prev === true ? false : true))}
               >
-                {forceOpen === true ? (en ? 'Collapse all' : '全部收起') : en ? 'Expand all' : '展开全部'}
+                {forceOpen === true ? (en ? 'Collapse all' : '收起全部') : en ? 'Expand all' : '展开全部'}
               </button>
             )}
           </div>
