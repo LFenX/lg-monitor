@@ -145,6 +145,30 @@ function orderBoards(items: BoardSummary[]) {
   return [...items].sort((a, b) => rank(a.id) - rank(b.id))
 }
 
+function sameOrderedBoards(a: BoardSummary[], b: BoardSummary[]) {
+  return a.length === b.length && a.every((item, i) => item === b[i])
+}
+
+function sameSummaries(a: Summary[], b: Summary[]) {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i],
+      y = b[i]
+    if (
+      x.collector_id !== y.collector_id ||
+      x.ts !== y.ts ||
+      x.cpu !== y.cpu ||
+      x.memory_percent !== y.memory_percent ||
+      x.memory_used !== y.memory_used ||
+      x.memory_total !== y.memory_total ||
+      x.uptime !== y.uptime
+    )
+      return false
+  }
+  return true
+}
+
 export function useApp() {
   const value = useContext(Context)
   if (!value) throw new Error('缺少页面上下文')
@@ -174,6 +198,7 @@ export function State({
   const [data, setData] = useState<Snapshot | undefined>(saved?.data),
     [error, setError] = useState(''),
     [updated, setUpdated] = useState(saved?.at || 0)
+  const lastDataRef = useRef<Snapshot | undefined>(saved?.data)
   const [staleSince, setStaleSince] = useState(saved?.at || 0)
   const [version, setVersion] = useState(0)
   const [manualRefresh, setManualRefresh] = useState(0)
@@ -192,16 +217,43 @@ export function State({
         },
   )
   const fresh = useRef({ data: false, extra: false }),
-    savedAt = useRef(0)
+    savedAt = useRef(0),
+    savedRefs = useRef<{ data?: Snapshot; extra?: Extra }>({}),
+    latestSnapshot = useRef<{ data?: Snapshot; extra: Extra }>({ data, extra })
+  latestSnapshot.current = { data, extra }
   useEffect(() => {
-    // Save only what was read in this visit, and at most every 15 seconds.
-    if (!keep || !data || !fresh.current.data || !fresh.current.extra || now() - savedAt.current < 15000)
-      return
+    // Save only what was read in this visit, when changed, and at most once per minute to limit LevelDB churn.
+    if (!keep || !data || !fresh.current.data || !fresh.current.extra) return
+    if (savedRefs.current.data === data && savedRefs.current.extra === extra) return
+    if (savedAt.current > 0 && now() - savedAt.current < 60000) return
     savedAt.current = now()
+    savedRefs.current = { data, extra }
     const { pulse: _pulse, ...rest } = extra
     void _pulse
     writeSnapshot({ at: now(), data, extra: rest })
   }, [keep, data, extra, now])
+  useEffect(() => {
+    if (!keep) return
+    const flush = () => {
+      const current = latestSnapshot.current
+      if (!current.data || !fresh.current.data || !fresh.current.extra) return
+      if (savedRefs.current.data === current.data && savedRefs.current.extra === current.extra) return
+      savedAt.current = now()
+      savedRefs.current = { data: current.data, extra: current.extra }
+      const { pulse: _pulse, ...rest } = current.extra
+      void _pulse
+      writeSnapshot({ at: now(), data: current.data, extra: rest })
+    }
+    const onVisibility = () => {
+      if (document.hidden) flush()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', flush)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [keep, now])
   const [dashboardChanges, setDashboardChanges] = useState<Record<string, number>>({})
   const [status, setStatus] = useState<StreamStatus>('connecting')
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -287,25 +339,29 @@ export function State({
           ]).then(([boardList, monitors, guide, boards, lan, remoteBoards, cloudStatus, cloudDevices]) => {
             if (active && monitors.status === 'fulfilled') fresh.current.extra = true
             if (active)
-              setExtra((previous) => ({
-                guide: guide.status === 'fulfilled' && guide.value?.steps ? guide.value : previous.guide,
-                monitors:
+              setExtra((previous) => {
+                const nextGuide =
+                  guide.status === 'fulfilled' && guide.value?.steps ? guide.value : previous.guide
+                const nextMonitors =
                   monitors.status === 'fulfilled' && Array.isArray(monitors.value)
                     ? monitors.value
-                    : previous.monitors,
-                boards:
+                    : previous.monitors
+                const orderedBoards =
                   boards.status === 'fulfilled' && Array.isArray(boards.value)
                     ? orderBoards(boards.value)
-                    : previous.boards,
-                boardList:
+                    : previous.boards
+                const nextBoards = sameOrderedBoards(previous.boards, orderedBoards)
+                  ? previous.boards
+                  : orderedBoards
+                const nextBoardList =
                   boardList.status === 'fulfilled' && Array.isArray(boardList.value)
                     ? boardList.value
-                    : previous.boardList,
-                boardsLoaded: previous.boardsLoaded || boardList.status === 'fulfilled',
-                monitorsLoaded:
+                    : previous.boardList
+                const nextBoardsLoaded = previous.boardsLoaded || boardList.status === 'fulfilled'
+                const nextMonitorsLoaded =
                   previous.monitorsLoaded ||
-                  (monitors.status === 'fulfilled' && Array.isArray(monitors.value)),
-                lan:
+                  (monitors.status === 'fulfilled' && Array.isArray(monitors.value))
+                const nextLan =
                   lan.status === 'fulfilled' && typeof lan.value?.visible === 'boolean'
                     ? profile.current.saved !== saves && profile.current.value
                       ? {
@@ -314,23 +370,47 @@ export function State({
                           avatar: profile.current.value.avatar,
                         }
                       : lan.value
-                    : previous.lan,
-                remoteBoards:
+                    : previous.lan
+                const nextRemoteBoards =
                   remoteBoards.status === 'fulfilled' && Array.isArray(remoteBoards.value)
                     ? remoteBoards.value
-                    : previous.remoteBoards,
-                cloudStatus:
+                    : previous.remoteBoards
+                const nextCloudStatus =
                   cloudStatus.status === 'fulfilled' &&
                   cloudStatus.value &&
                   typeof cloudStatus.value.loggedIn === 'boolean'
                     ? cloudStatus.value
-                    : previous.cloudStatus,
-                cloudDevices:
+                    : previous.cloudStatus
+                const nextCloudDevices =
                   cloudDevices.status === 'fulfilled' && Array.isArray(cloudDevices.value)
                     ? cloudDevices.value
-                    : previous.cloudDevices,
-                pulse: previous.pulse + 1,
-              }))
+                    : previous.cloudDevices
+                const unchanged =
+                  nextGuide === previous.guide &&
+                  nextMonitors === previous.monitors &&
+                  nextBoards === previous.boards &&
+                  nextBoardList === previous.boardList &&
+                  nextBoardsLoaded === previous.boardsLoaded &&
+                  nextMonitorsLoaded === previous.monitorsLoaded &&
+                  nextLan === previous.lan &&
+                  nextRemoteBoards === previous.remoteBoards &&
+                  nextCloudStatus === previous.cloudStatus &&
+                  nextCloudDevices === previous.cloudDevices
+                if (unchanged && live) return previous
+                return {
+                  guide: nextGuide,
+                  monitors: nextMonitors,
+                  boards: nextBoards,
+                  boardList: nextBoardList,
+                  boardsLoaded: nextBoardsLoaded,
+                  monitorsLoaded: nextMonitorsLoaded,
+                  lan: nextLan,
+                  remoteBoards: nextRemoteBoards,
+                  cloudStatus: nextCloudStatus,
+                  cloudDevices: nextCloudDevices,
+                  pulse: previous.pulse + 1,
+                }
+              })
           })
         }
         const corePromise = Promise.all([
@@ -352,18 +432,36 @@ export function State({
         ])
           .then(([collectors, targets, definitions, alerts, notifiers, summaries, pause, ruleErrors]) => {
             if (active) {
-              setData({
-                collectors,
-                targets,
-                definitions: definitions.targets || [],
-                alerts,
-                notifiers,
-                summaries,
-                pause,
-                ruleErrors,
-              })
-              setUpdated(now())
-              setVersion((value) => value + 1)
+              const nextDefs = definitions.targets || []
+              const previous = lastDataRef.current
+              const unchanged =
+                !!previous &&
+                previous.collectors === collectors &&
+                previous.targets === targets &&
+                previous.definitions === nextDefs &&
+                previous.alerts === alerts &&
+                previous.notifiers === notifiers &&
+                sameSummaries(previous.summaries, summaries) &&
+                previous.pause === pause &&
+                previous.ruleErrors === ruleErrors
+              if (!unchanged) {
+                const next: Snapshot = {
+                  collectors,
+                  targets,
+                  definitions: nextDefs,
+                  alerts,
+                  notifiers,
+                  summaries,
+                  pause,
+                  ruleErrors,
+                }
+                lastDataRef.current = next
+                setData(next)
+              }
+              if (!unchanged || !live) {
+                setUpdated(now())
+                setVersion((value) => value + 1)
+              }
               setError('')
               setStaleSince(0)
               fresh.current.data = true
@@ -414,8 +512,9 @@ export function State({
             hiddenDirty = true
             return
           }
-          reload.current(true)
-        }, 1000)
+          // State-change events (target/alert/pause/dashboard) refresh boards and monitors right away.
+          reload.current(false)
+        }, 400)
     }
     const invalidate = () => {
       // Initial SSE connect runs right alongside the mount load(); skip the duplicate reload 1s later.
@@ -446,7 +545,13 @@ export function State({
       },
       invalidate,
       (id) => setDashboardChanges((values) => ({ ...values, [id]: (values[id] || 0) + 1 })),
-      (ruleErrors) => setData((value) => (value ? { ...value, ruleErrors } : value)),
+      (ruleErrors) =>
+        setData((value) => {
+          if (!value) return value
+          const next = { ...value, ruleErrors }
+          lastDataRef.current = next
+          return next
+        }),
       (event, raw) => {
         skipInitialConnect = false
         if (event === 'cloudSync') {
@@ -491,11 +596,13 @@ export function State({
       reload.current()
     }, 15000)
     const onVisibility = () => {
+      document.documentElement.dataset.hidden = document.hidden ? '1' : ''
       if (!document.hidden && stale) {
         stale = false
         reload.current()
       }
     }
+    document.documentElement.dataset.hidden = document.hidden ? '1' : ''
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
       clearInterval(timer)

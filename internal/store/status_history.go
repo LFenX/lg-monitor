@@ -130,6 +130,20 @@ func sampledCollectors(ctx context.Context, tx *sql.Tx, source string) ([]string
 
 // VisitMonitorSamples reads a history source once in per-(collector, target) time order via covering indexes,
 // iterating sorted collectors and targets directly so SQLite never allocates a temporary B-tree for ORDER BY.
+// internState avoids per-row string allocations when streaming hundreds of thousands of status samples.
+func internState(raw sql.RawBytes) string {
+	switch string(raw) {
+	case "up":
+		return "up"
+	case "down":
+		return "down"
+	case "unknown":
+		return "unknown"
+	default:
+		return string(raw)
+	}
+}
+
 func (v *View) VisitMonitorSamples(ctx context.Context, source string, ids []string, from, until int64, visit func(string, string, int64, string)) error {
 	if len(ids) == 0 {
 		return nil
@@ -168,14 +182,14 @@ func (v *View) VisitMonitorSamples(ctx context.Context, source string, ids []str
 				if err != nil {
 					return fmt.Errorf("查询监控历史采样失败：%w", err)
 				}
+				var at int64
+				var raw sql.RawBytes
 				for rows.Next() {
-					var at int64
-					var state string
-					if err := rows.Scan(&at, &state); err != nil {
+					if err := rows.Scan(&at, &raw); err != nil {
 						rows.Close()
 						return fmt.Errorf("读取监控历史采样失败：%w", err)
 					}
-					visit(target, collector, at, state)
+					visit(target, collector, at, internState(raw))
 				}
 				iterErr := rows.Err()
 				rows.Close()
@@ -273,14 +287,14 @@ func (v *View) VisitTargetSamples(ctx context.Context, source, targetID string, 
 			if err != nil {
 				return fmt.Errorf("查询目标历史采样失败：%w", err)
 			}
+			var at int64
+			var raw sql.RawBytes
 			for rows.Next() {
-				var at int64
-				var state string
-				if err := rows.Scan(&at, &state); err != nil {
+				if err := rows.Scan(&at, &raw); err != nil {
 					rows.Close()
 					return fmt.Errorf("读取目标历史采样失败：%w", err)
 				}
-				visit(collector, at, state)
+				visit(collector, at, internState(raw))
 			}
 			iterErr := rows.Err()
 			rows.Close()
@@ -411,12 +425,56 @@ func evaluateTask(entry *taskEntry, name string, scope taskScope, found bool, no
 	return "down", detail
 }
 
+type healthWriteEntry struct {
+	seq   uint64
+	minTS int64
+}
+
+// recordHealthWrite tracks the earliest sample timestamp committed in each health write batch so
+// incremental history caches know the exact lower bound to re-read (including late backfills).
+func (s *Store) recordHealthWrite(minTS int64) {
+	s.healthWritesMu.Lock()
+	s.healthWriteSeq++
+	seq := s.healthWriteSeq
+	s.healthWriteRing[seq%uint64(len(s.healthWriteRing))] = healthWriteEntry{seq: seq, minTS: minTS}
+	s.healthWritesMu.Unlock()
+}
+
+// HealthWriteWatermark reports the current health write sequence and the minimum timestamp among
+// batches committed after sinceSeq. ok is false if more batches occurred than the ring retains.
+func (s *Store) HealthWriteWatermark(sinceSeq uint64) (minTS int64, curSeq uint64, ok bool) {
+	s.healthWritesMu.Lock()
+	defer s.healthWritesMu.Unlock()
+	curSeq = s.healthWriteSeq
+	if sinceSeq > curSeq {
+		return 0, curSeq, false
+	}
+	if sinceSeq == curSeq {
+		return 0, curSeq, true
+	}
+	ringLen := uint64(len(s.healthWriteRing))
+	if curSeq-sinceSeq > ringLen {
+		return 0, curSeq, false
+	}
+	for seq := sinceSeq + 1; seq <= curSeq; seq++ {
+		entry := s.healthWriteRing[seq%ringLen]
+		if entry.seq != seq {
+			return 0, curSeq, false
+		}
+		if entry.minTS > 0 && (minTS == 0 || entry.minTS < minTS) {
+			minTS = entry.minTS
+		}
+	}
+	return minTS, curSeq, true
+}
+
 func (s *Store) recordTasks(ctx context.Context, now int64) error {
 	watches := s.taskWatches()
 	if len(watches) == 0 {
 		return nil
 	}
-	return s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	wrote := false
+	err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scopes := map[string]taskScope{}
 		rows, err := tx.QueryContext(ctx, `SELECT collector_id,last_success,initialized,error_code FROM inventory_scopes WHERE kind='tasks'`)
 		if err != nil {
@@ -470,10 +528,15 @@ func (s *Store) recordTasks(ctx context.Context, now int64) error {
 				if _, err := insert.ExecContext(ctx, collector, watch.Target, now, state, string(data)); err != nil {
 					return fmt.Errorf("保存计划任务状态失败：%w", err)
 				}
+				wrote = true
 			}
 		}
 		return nil
 	})
+	if err == nil && wrote {
+		s.recordHealthWrite(now)
+	}
+	return err
 }
 
 // rollupStatus rebuilds the hourly health of recent hours from raw states, so 30-day bars

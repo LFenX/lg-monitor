@@ -41,6 +41,7 @@ type agentState struct {
 	historyAt         time.Time
 	historyOf         *config.Config
 	historyHadFailure bool
+	historyData       *historyTimeline
 	snapshots         map[string]processSnapshot
 	// One page refresh asks for the board list, the board and the guide at once; they share this.
 	listed   []api.Monitor
@@ -345,20 +346,45 @@ func (b *APIBackend) history(ctx context.Context, cfg *config.Config, hasFailure
 	result := monitorHistory{beats: map[string][]int{}, slots: map[string][]api.StatusSlot{}, up: map[string]int64{}, all: map[string]int64{}, latency: map[string]float64{}}
 	from := now.Add(-beatCount * beatSpan).UnixMilli()
 	span := beatSpan.Milliseconds()
-	if err := b.readMonitorHistory(ctx, cfg.Targets, from, now.UnixMilli(), span, &result); err != nil {
+	if err := b.readMonitorHistory(ctx, cfg, from, now.UnixMilli(), span, &result); err != nil {
 		return result, err
 	}
-	rows, err := b.options.SQL.Query(ctx, `SELECT target_id, AVG(latency_ms) FROM probe_results WHERE ok = 1 AND ts >= `+strconv.FormatInt(now.Add(-5*time.Minute).UnixMilli(), 10)+` GROUP BY 1`)
-	if err != nil {
-		return result, err
+	var probeTargets []string
+	for _, target := range cfg.Targets {
+		if len(target.Probes) > 0 {
+			probeTargets = append(probeTargets, "('"+strings.ReplaceAll(target.ID, "'", "''")+"')")
+		}
 	}
-	for _, row := range rows.Rows {
-		target, _ := row[0].(string)
-		switch value := row[1].(type) {
-		case float64:
-			result.latency[target] = value
-		case int64:
-			result.latency[target] = float64(value)
+	if len(probeTargets) > 0 {
+		// Walk distinct collectors via loose index scan so probe_results_history_cover covers latency_ms without table lookups.
+		rows, err := b.options.SQL.Query(ctx, `WITH RECURSIVE
+cols(collector_id) AS (
+  SELECT MIN(collector_id) FROM probe_results
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM probe_results WHERE collector_id > cols.collector_id)
+  FROM cols WHERE collector_id IS NOT NULL
+),
+wanted(target_id) AS (VALUES `+strings.Join(probeTargets, ",")+`)
+SELECT r.target_id, AVG(r.latency_ms)
+FROM cols c
+CROSS JOIN wanted w
+JOIN probe_results r
+  ON r.collector_id = c.collector_id
+ AND r.target_id = w.target_id
+ AND r.ts >= `+strconv.FormatInt(now.Add(-5*time.Minute).UnixMilli(), 10)+`
+WHERE c.collector_id IS NOT NULL AND r.ok = 1
+GROUP BY r.target_id`)
+		if err != nil {
+			return result, err
+		}
+		for _, row := range rows.Rows {
+			target, _ := row[0].(string)
+			switch value := row[1].(type) {
+			case float64:
+				result.latency[target] = value
+			case int64:
+				result.latency[target] = float64(value)
+			}
 		}
 	}
 	b.agent.mu.Lock()
@@ -426,7 +452,8 @@ func (s *monitorSeries) finish(collector string, run *monitorSampleRun, until in
 	}
 }
 
-func (b *APIBackend) readMonitorHistory(ctx context.Context, targets []config.Target, from, until, span int64, result *monitorHistory) error {
+func (b *APIBackend) readMonitorHistory(ctx context.Context, cfg *config.Config, from, until, span int64, result *monitorHistory) error {
+	targets := cfg.Targets
 	bySource := map[string]map[string]*monitorSeries{}
 	add := func(source string, target config.Target) *monitorSeries {
 		items := bySource[source]
@@ -457,6 +484,76 @@ func (b *APIBackend) readMonitorHistory(ctx context.Context, targets []config.Ta
 		}
 		add(source, target).count = true
 	}
+
+	// Determine whether we can update the rolling timeline incrementally or must seed a fresh 24h window.
+	tracker, hasTracker := b.options.Write.(healthWriteTracker)
+	timeline := b.agent.historyData
+	incremental := timeline != nil && timeline.cfg.SameRevision(cfg) && until >= timeline.lastUntil
+	var curSeq uint64
+	var deltaMinTS int64
+	if hasTracker {
+		var prevSeq uint64
+		if timeline != nil {
+			prevSeq = timeline.healthSeq
+		}
+		minTS, seq, ok := tracker.HealthWriteWatermark(prevSeq)
+		curSeq = seq
+		if incremental {
+			if !ok || (minTS > 0 && until-minTS > historyMaxDeltaMS) {
+				incremental = false
+			} else {
+				deltaMinTS = minTS
+			}
+		}
+	}
+	if incremental {
+		for source, items := range bySource {
+			lookback := from
+			for _, series := range items {
+				if series.count {
+					lookback = min(lookback, from-config.FailureConfirmation.Milliseconds()-series.gap)
+				}
+			}
+			seeded, ok := timeline.seededFrom[source]
+			if !ok || lookback < seeded {
+				incremental = false
+				break
+			}
+		}
+	}
+	if !incremental {
+		timeline = newHistoryTimeline(cfg, curSeq, until)
+	}
+	feedSample := func(series *monitorSeries, collector string, at int64, state string) {
+		if at < from-config.FailureConfirmation.Milliseconds()-series.gap {
+			return
+		}
+		run := series.collectors[collector]
+		if run == nil {
+			run = &monitorSampleRun{state: state, first: at}
+			series.collectors[collector] = run
+		} else if state != run.state || at-run.last > series.gap {
+			series.finish(collector, run, at)
+			*run = monitorSampleRun{state: state, first: at}
+		}
+		run.last = at
+		if at < from {
+			return
+		}
+		if !run.shown {
+			run.firstShown, run.shown = at, true
+		}
+		if series.count {
+			bucket := min((at-from)/span, beatCount-1)
+			if state == "down" {
+				run.down[bucket]++
+			} else {
+				series.beats[bucket].add(state, 1)
+			}
+		}
+	}
+
+	cacheOK := true
 	for source, items := range bySource {
 		ids := make([]string, 0, len(items))
 		lookback := from
@@ -466,37 +563,47 @@ func (b *APIBackend) readMonitorHistory(ctx context.Context, targets []config.Ta
 				lookback = min(lookback, from-config.FailureConfirmation.Milliseconds()-series.gap)
 			}
 		}
-		err := b.options.SQL.VisitMonitorSamples(ctx, source, ids, lookback, until, func(id, collector string, at int64, state string) {
-			series := items[id]
-			if at < from-config.FailureConfirmation.Milliseconds()-series.gap {
-				return
+		queryFrom := lookback
+		if incremental && cacheOK {
+			queryFrom = max(lookback, timeline.lastUntil-historyOverlapMS)
+			if deltaMinTS > 0 && deltaMinTS < queryFrom {
+				queryFrom = max(lookback, deltaMinTS)
 			}
-			run := series.collectors[collector]
-			if run == nil {
-				run = &monitorSampleRun{state: state, first: at}
-				series.collectors[collector] = run
-			} else if state != run.state || at-run.last > series.gap {
-				series.finish(collector, run, at)
-				*run = monitorSampleRun{state: state, first: at}
-			}
-			run.last = at
-			if at < from {
-				return
-			}
-			if !run.shown {
-				run.firstShown, run.shown = at, true
-			}
-			if series.count {
-				bucket := min((at-from)/span, beatCount-1)
-				if state == "down" {
-					run.down[bucket]++
-				} else {
-					series.beats[bucket].add(state, 1)
+			timeline.trimSource(source, queryFrom)
+		}
+		err := b.options.SQL.VisitMonitorSamples(ctx, source, ids, queryFrom, until, func(id, collector string, at int64, state string) {
+			if cacheOK {
+				if !timeline.append(source, id, collector, at, state) {
+					cacheOK = false
 				}
+			}
+			if !incremental {
+				feedSample(items[id], collector, at, state)
 			}
 		})
 		if err != nil {
+			b.agent.historyData = nil
 			return err
+		}
+		if incremental && !cacheOK {
+			// Cache cap or out-of-order anomaly hit mid-update; drop cache and redo this source cleanly.
+			b.agent.historyData = nil
+			err = b.options.SQL.VisitMonitorSamples(ctx, source, ids, lookback, until, func(id, collector string, at int64, state string) {
+				feedSample(items[id], collector, at, state)
+			})
+			if err != nil {
+				return err
+			}
+		} else if cacheOK {
+			timeline.pruneSource(source, lookback)
+			timeline.seededFrom[source] = lookback
+			if incremental {
+				for id, series := range items {
+					timeline.visitTarget(source, id, func(collector string, at int64, state string) {
+						feedSample(series, collector, at, state)
+					})
+				}
+			}
 		}
 		for id, series := range items {
 			for collector, run := range series.collectors {
@@ -530,6 +637,13 @@ func (b *APIBackend) readMonitorHistory(ctx context.Context, targets []config.Ta
 			attachMonitorRuns(&api.MonitorDetail{Slots: slots}, series.runs, until)
 		}
 	}
+	if cacheOK {
+		timeline.lastUntil = until
+		timeline.healthSeq = curSeq
+		b.agent.historyData = timeline
+	} else {
+		b.agent.historyData = nil
+	}
 	return nil
 }
 
@@ -559,22 +673,43 @@ type probeState struct {
 
 // probeStates reads the latest probe outcome per host for URL monitors, whose matched process says nothing about the site.
 func (b *APIBackend) probeStates(ctx context.Context, cfg *config.Config) (map[[2]string]probeState, error) {
-	var ids []string
+	var values []string
 	for _, target := range cfg.Targets {
 		if blueprint.ProbeOnly(target) {
-			ids = append(ids, "'"+target.ID+"'")
+			values = append(values, "('"+strings.ReplaceAll(target.ID, "'", "''")+"')")
 		}
 	}
 	result := map[[2]string]probeState{}
-	if len(ids) == 0 {
+	if len(values) == 0 {
 		return result, nil
 	}
-	probeRange := store.MonitorSampleRangeSQL("probe_results", `target_id IN (`+strings.Join(ids, ",")+`)`)
-	// Aggregate the latest timestamp per (collector, target, probe) once and join on the covering
-	// (collector_id, target_id, probe, ts DESC) index instead of a correlated subquery per row.
-	rows, err := b.options.SQL.Query(ctx, `SELECT p.collector_id, p.target_id, p.ok, COALESCE(NULLIF(p.error, ''), NULLIF(p.message, ''), '') AS reason, p.ts
-FROM (SELECT collector_id, target_id, probe, MAX(ts) AS max_ts FROM (`+probeRange+`) GROUP BY collector_id, target_id, probe) latest
-JOIN probe_results p ON p.collector_id = latest.collector_id AND p.target_id = latest.target_id AND p.probe = latest.probe AND p.ts = latest.max_ts`)
+	// Loose index scan over probe_results_export_latest(collector_id, target_id, probe, ts) seeks each
+	// probe's latest row directly instead of grouping across 24 hours of probe history.
+	rows, err := b.options.SQL.Query(ctx, `WITH RECURSIVE
+cols(collector_id) AS (
+  SELECT MIN(collector_id) FROM probe_results
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM probe_results WHERE collector_id > cols.collector_id)
+  FROM cols WHERE collector_id IS NOT NULL
+),
+wanted(target_id) AS (VALUES `+strings.Join(values, ",")+`),
+probes(collector_id, target_id, probe) AS (
+  SELECT c.collector_id, w.target_id,
+    (SELECT MIN(probe) FROM probe_results WHERE collector_id = c.collector_id AND target_id = w.target_id)
+  FROM cols c CROSS JOIN wanted w WHERE c.collector_id IS NOT NULL
+  UNION ALL
+  SELECT p.collector_id, p.target_id,
+    (SELECT MIN(probe) FROM probe_results WHERE collector_id = p.collector_id AND target_id = p.target_id AND probe > p.probe)
+  FROM probes p WHERE p.probe IS NOT NULL
+)
+SELECT r.collector_id, r.target_id, r.ok, COALESCE(NULLIF(r.error, ''), NULLIF(r.message, ''), '') AS reason, r.ts
+FROM probes p
+JOIN probe_results r
+  ON r.collector_id = p.collector_id
+ AND r.target_id = p.target_id
+ AND r.probe = p.probe
+ AND r.ts = (SELECT MAX(ts) FROM probe_results WHERE collector_id = p.collector_id AND target_id = p.target_id AND probe = p.probe)
+WHERE p.probe IS NOT NULL`)
 	if err != nil {
 		return nil, err
 	}

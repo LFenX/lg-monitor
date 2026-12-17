@@ -32,10 +32,12 @@ export class API {
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const method = (init.method || 'GET').toUpperCase()
     const isGet = method === 'GET'
-    if (!isGet && this.etagCache.size > 0) {
+    // Read-only SQL queries (POST /query) mutate nothing; keep GET ETag cache intact so 304 reuse actually works.
+    if (!isGet && path !== '/query' && this.etagCache.size > 0) {
       this.etagCache.clear()
     }
-    const cached = isGet ? this.etagCache.get(path) : undefined
+    const cacheable = isGet && !path.includes('/history') && !path.includes('/metrics')
+    const cached = cacheable ? this.etagCache.get(path) : undefined
     let response: Response
     try {
       response = await this.fetcher('/api/v1' + path, {
@@ -56,6 +58,9 @@ export class API {
     }
     this.receiveScope(response)
     if (isGet && response.status === 304 && cached) {
+      // Refresh LRU position so active core endpoints stay cached while one-off detail views age out.
+      this.etagCache.delete(path)
+      this.etagCache.set(path, cached)
       return cached.value as T
     }
     if (!response.ok) {
@@ -83,10 +88,12 @@ export class API {
     }
     try {
       const value = (await response.json()) as T
-      if (isGet) {
+      if (cacheable) {
         const etag = response.headers?.get?.('ETag')
         if (etag) {
-          if (this.etagCache.size >= 128 && !this.etagCache.has(path)) {
+          if (this.etagCache.has(path)) {
+            this.etagCache.delete(path)
+          } else if (this.etagCache.size >= 32) {
             const oldest = this.etagCache.keys().next().value
             if (oldest !== undefined) this.etagCache.delete(oldest)
           }
@@ -255,8 +262,9 @@ export async function stream(
           }
         }
         receive?.(event, data)
-        // These change nothing in the local monitoring data, so the core reload is skipped.
-        if (event === 'lang' || event === 'cloudSync' || event === 'heartbeat') return
+        // Routine telemetry samples arrive every 2s without changing service states; actual state
+        // transitions publish target/alert/pause/dashboard events, while State runs a 15s calm sync.
+        if (event === 'lang' || event === 'cloudSync' || event === 'heartbeat' || event === 'sample') return
         invalidate()
       })
     } catch {

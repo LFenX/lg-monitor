@@ -68,7 +68,30 @@ func (s *Store) CurrentTargets(ctx context.Context) ([]TargetRecord, error) {
 }
 
 func currentTargets(ctx context.Context, db *sql.DB) ([]TargetRecord, error) {
-	rows, err := db.QueryContext(ctx, `SELECT t.collector_id,t.target_id,t.ts,t.state,t.detail FROM target_status t JOIN (SELECT collector_id,target_id,max(ts) AS ts FROM target_status GROUP BY collector_id,target_id) latest USING(collector_id,target_id,ts) ORDER BY t.collector_id,t.target_id`)
+	// Loose index scan over (collector_id, target_id, ts) seeks each distinct pair once
+	// instead of scanning every retained target_status row via GROUP BY.
+	rows, err := db.QueryContext(ctx, `WITH RECURSIVE
+cols(collector_id) AS (
+  SELECT MIN(collector_id) FROM target_status
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM target_status WHERE collector_id > cols.collector_id)
+  FROM cols WHERE collector_id IS NOT NULL
+),
+pairs(collector_id, target_id) AS (
+  SELECT c.collector_id, (SELECT MIN(target_id) FROM target_status WHERE collector_id = c.collector_id)
+  FROM cols c WHERE c.collector_id IS NOT NULL
+  UNION ALL
+  SELECT p.collector_id, (SELECT MIN(target_id) FROM target_status WHERE collector_id = p.collector_id AND target_id > p.target_id)
+  FROM pairs p WHERE p.target_id IS NOT NULL
+)
+SELECT t.collector_id, t.target_id, t.ts, t.state, t.detail
+FROM pairs p
+JOIN target_status t
+  ON t.collector_id = p.collector_id
+ AND t.target_id = p.target_id
+ AND t.ts = (SELECT MAX(ts) FROM target_status WHERE collector_id = p.collector_id AND target_id = p.target_id)
+WHERE p.target_id IS NOT NULL
+ORDER BY t.collector_id, t.target_id`)
 	if err != nil {
 		return nil, fmt.Errorf("查询当前目标状态失败：%w", err)
 	}

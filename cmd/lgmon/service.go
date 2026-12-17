@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 
 	"github.com/LFenX/lg-monitor/internal/androidrt"
 	"github.com/LFenX/lg-monitor/internal/app"
@@ -191,6 +192,17 @@ func newServiceCommand(deps serviceDependencies) *cobra.Command {
 func nativeRun(ctx context.Context, opts app.LocalOptions) error {
 	if ctx.Err() != nil {
 		return nil
+	}
+	// Keep background service heap compact unless the user explicitly overrides Go's GC knobs.
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		if opts.Role == "collector" {
+			debug.SetMemoryLimit(32 << 20)
+		} else {
+			debug.SetMemoryLimit(64 << 20)
+		}
 	}
 	opts.Firewall = app.NativeLANFirewall{}
 	opts.AllowRestart = true

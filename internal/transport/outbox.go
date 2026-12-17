@@ -121,7 +121,7 @@ func OpenOutbox(ctx context.Context, options OutboxOptions) (*Outbox, error) {
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
 	maxPages := (options.MaxBytes - cacheWALReserve) / cachePageSize
-	uri.RawQuery = url.Values{"_pragma": {"page_size(4096)", "journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", fmt.Sprintf("max_page_count(%d)", maxPages), "wal_autocheckpoint(64)", "journal_size_limit(1048576)", "secure_delete(OFF)"}, "_txlock": {"immediate"}}.Encode()
+	uri.RawQuery = url.Values{"_pragma": {"page_size(4096)", "journal_mode(WAL)", "busy_timeout(5000)", "synchronous(NORMAL)", "cache_size(-512)", fmt.Sprintf("max_page_count(%d)", maxPages), "wal_autocheckpoint(64)", "journal_size_limit(1048576)", "secure_delete(OFF)"}, "_txlock": {"immediate"}}.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		lease.Close()

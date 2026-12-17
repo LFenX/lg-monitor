@@ -62,6 +62,8 @@ var (
 	procGetCursorPos                  = user32.NewProc("GetCursorPos")
 	procCreateIconIndirect            = user32.NewProc("CreateIconIndirect")
 	procDestroyIcon                   = user32.NewProc("DestroyIcon")
+	procSetTimer                      = user32.NewProc("SetTimer")
+	procKillTimer                     = user32.NewProc("KillTimer")
 	procCreateDIBSection              = gdi32.NewProc("CreateDIBSection")
 	procCreateBitmap                  = gdi32.NewProc("CreateBitmap")
 	procCreateSolidBrush              = gdi32.NewProc("CreateSolidBrush")
@@ -75,12 +77,14 @@ const (
 	wmDestroy       = 0x0002
 	wmMove          = 0x0003
 	wmSize          = 0x0005
+	wmActivate      = 0x0006
 	wmSetFocus      = 0x0007
 	wmClose         = 0x0010
 	wmGetMinMaxInfo = 0x0024
 	wmSetIcon       = 0x0080
 	wmNCCalcSize    = 0x0083
 	wmNCLButtonDown = 0x00a1
+	wmTimer         = 0x0113
 	wmDpiChanged    = 0x02e0
 	// wmDispatch runs work queued from other goroutines on the window's own thread, where WebView2 must be used.
 	wmDispatch        = 0x8001
@@ -95,7 +99,14 @@ const (
 	swMinimize           = 6
 	swRestore            = 9
 	sizeRestored         = 0
+	sizeMinimized        = 1
 	sizeMaximized        = 2
+	idleMemoryTimerID    = 1
+	idleMemoryDelayMS    = 15000
+	settleMemoryTimerID  = 2
+	settleMemoryDelayMS  = 8000
+	minTrimTimerID       = 3
+	minTrimDelayMS       = 2500
 	htCaption            = 2
 	htTop                = 12
 	htTopLeft            = 13
@@ -629,6 +640,8 @@ func Run(opts Options) error {
 	customChrome := opts.CustomChrome && !opts.Dialog
 	window := &Window{style: style, customChrome: customChrome}
 	ready := false
+	minimized := false
+	lowMemory := false
 	acceptActivation := false
 	lastMaximized := false
 	hasMaximizedState := false
@@ -645,6 +658,39 @@ func Run(opts Options) error {
 			}
 		case wmSize:
 			if ready {
+				if wParam == sizeMinimized {
+					if !minimized {
+						minimized = true
+						procKillTimer.Call(handle, idleMemoryTimerID)
+						procKillTimer.Call(handle, settleMemoryTimerID)
+						// Hiding the controller stops Chromium's compositor/timers and releases GPU surfaces while minimized.
+						_ = window.view.Hide()
+						if !lowMemory {
+							lowMemory = true
+							window.Dispatch(func() {
+								if ready && lowMemory {
+									setWebViewMemoryUsageLow(window.view, true)
+								}
+							})
+						}
+						go trimWindowProcessTree()
+						procSetTimer.Call(handle, minTrimTimerID, minTrimDelayMS, 0)
+					}
+					return 0
+				}
+				if minimized {
+					minimized = false
+					procKillTimer.Call(handle, minTrimTimerID)
+					if lowMemory {
+						lowMemory = false
+						window.Dispatch(func() {
+							if ready && !lowMemory {
+								setWebViewMemoryUsageLow(window.view, false)
+							}
+						})
+					}
+					_ = window.view.Show()
+				}
 				window.view.Resize()
 				if opts.OnMaximized != nil && (wParam == sizeRestored || wParam == sizeMaximized) {
 					maxNow := wParam == sizeMaximized
@@ -656,6 +702,43 @@ func Run(opts Options) error {
 				}
 			}
 			return 0
+		case wmActivate:
+			if ready {
+				if wParam&0xffff == 0 {
+					// After moving behind other apps, ask WebView2 to shed unused memory while keeping live SSE active.
+					if !minimized && !lowMemory {
+						procSetTimer.Call(handle, idleMemoryTimerID, idleMemoryDelayMS, 0)
+					}
+				} else {
+					procKillTimer.Call(handle, idleMemoryTimerID)
+					if !minimized && lowMemory {
+						lowMemory = false
+						// Defer COM calls out of WM_ACTIVATE so STA message pumping cannot re-enter WndProc.
+						window.Dispatch(func() {
+							if ready && !lowMemory {
+								setWebViewMemoryUsageLow(window.view, false)
+							}
+						})
+					}
+				}
+			}
+		case wmTimer:
+			if ready {
+				switch wParam {
+				case idleMemoryTimerID:
+					procKillTimer.Call(handle, idleMemoryTimerID)
+					if !lowMemory {
+						lowMemory = true
+						setWebViewMemoryUsageLow(window.view, true)
+					}
+					go trimWindowProcessTree()
+					return 0
+				case settleMemoryTimerID, minTrimTimerID:
+					procKillTimer.Call(handle, wParam)
+					go trimWindowProcessTree()
+					return 0
+				}
+			}
 		case wmMove:
 			if ready {
 				_ = window.view.NotifyParentWindowPositionChanged()
@@ -697,12 +780,18 @@ func Run(opts Options) error {
 				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate|swpFrameChanged)
 			return 0
 		case wmClose:
+			procKillTimer.Call(handle, idleMemoryTimerID)
+			procKillTimer.Call(handle, settleMemoryTimerID)
+			procKillTimer.Call(handle, minTrimTimerID)
 			if opts.OnClose != nil {
 				w, h, max := window.LogicalBounds()
 				opts.OnClose(w, h, max)
 			}
 		case wmDestroy:
 			ready = false
+			procKillTimer.Call(handle, idleMemoryTimerID)
+			procKillTimer.Call(handle, settleMemoryTimerID)
+			procKillTimer.Call(handle, minTrimTimerID)
 			if window.view != nil {
 				window.view.ShuttingDown()
 			}
@@ -763,15 +852,25 @@ func Run(opts Options) error {
 	view := edge.NewChromium()
 	window.view = view
 	view.DataPath = opts.DataDir
-	// Prevent WebView2 from downloading ~60+ MiB of unused DRM, ad-filter, speech, and telemetry components.
+	// Prevent WebView2 from downloading unused components and bound V8/GPU/raster/cache memory for a dashboard UI.
 	view.AdditionalBrowserArgs = []string{
 		"--disable-component-update",
 		"--disable-background-networking",
 		"--disable-sync",
 		"--metrics-recording-only",
 		"--no-first-run",
+		"--disable-extensions",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-crash-reporter",
+		"--disable-breakpad",
+		"--disable-speech-api",
+		"--disable-print-preview",
 		"--disk-cache-size=8388608",
-		"--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,OptimizationHints,Translate",
+		"--num-raster-threads=1",
+		"--force-gpu-mem-available-mb=64",
+		"--js-flags=--max-old-space-size=128 --optimize-for-size",
+		"--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,OptimizationHints,Translate,BackForwardCache,Prerender2,msEdgeSidebarV2,msSmartScreenProtection,msEdgeCollections,msEdgeShopping",
 	}
 	view.MessageCallback = func(text string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		if opts.OnMessage != nil {
@@ -805,6 +904,8 @@ func Run(opts Options) error {
 	} else {
 		view.Navigate(opts.URL)
 	}
+	// Shed cold one-time Chromium startup pages after the first page load settles.
+	procSetTimer.Call(handle, settleMemoryTimerID, settleMemoryDelayMS, 0)
 	if opts.OnReady != nil {
 		opts.OnReady(window)
 	}

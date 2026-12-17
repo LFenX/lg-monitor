@@ -131,7 +131,7 @@ function subscribe(api: API, listener: (list?: AgentSession[]) => void) {
     api
       .request<AgentSession[]>('/agents')
       .then((value) => {
-        if (!Array.isArray(value)) return
+        if (!Array.isArray(value) || value === state.list) return
         state.list = value
         state.listeners.forEach((notify) => notify(value))
       })
@@ -141,7 +141,7 @@ function subscribe(api: API, listener: (list?: AgentSession[]) => void) {
   if (state.list) listener(state.list)
   if (state.listeners.size === 1) {
     ask()
-    state.timer = window.setInterval(ask, 5000)
+    state.timer = window.setInterval(ask, 15000)
   }
   return () => {
     state.listeners.delete(listener)

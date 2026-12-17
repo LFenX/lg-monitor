@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/rules"
@@ -25,6 +26,10 @@ type View struct {
 	eventLogs  bool
 	// panels counts panel queries on pooled connections; see QueryParams.
 	panels chan struct{}
+	// deviceUsageMu caches the latest process/container usage scan per collector so DeviceSnapshot
+	// only checks rows newer than the previous call instead of scanning 10 minutes of JSON each poll.
+	deviceUsageMu sync.Mutex
+	deviceUsage   map[string]cachedDeviceUsage
 }
 
 func OpenView(ctx context.Context, path string) (*View, error) {
@@ -88,7 +93,7 @@ func readOnlyDSN(path string) (string, error) {
 		uriPath = "/" + uriPath
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
-	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "busy_timeout(5000)", "cache_size(-3000)", "temp_store(MEMORY)"}}.Encode()
+	uri.RawQuery = url.Values{"mode": {"ro"}, "_pragma": {"query_only(1)", "busy_timeout(5000)", "cache_size(-1500)", "temp_store(MEMORY)"}}.Encode()
 	return uri.String(), nil
 }
 
@@ -98,12 +103,13 @@ func (v *View) Close() error { return v.db.Close() }
 // The connections are opened now: opening one while the disk is busy flushing took seconds, and that wait
 // otherwise landed on the first page someone opened.
 func (v *View) AllowReaders(ctx context.Context, n int) {
+	idle := min(n, 1)
 	v.db.SetMaxOpenConns(n)
-	v.db.SetMaxIdleConns(min(n, 4))
-	v.db.SetConnMaxIdleTime(5 * time.Minute)
+	v.db.SetMaxIdleConns(idle)
+	v.db.SetConnMaxIdleTime(time.Minute)
 	v.panels = make(chan struct{}, n)
-	held := make([]*sql.Conn, 0, n)
-	for range n {
+	held := make([]*sql.Conn, 0, idle)
+	for range idle {
 		conn, err := v.db.Conn(ctx)
 		if err != nil {
 			break

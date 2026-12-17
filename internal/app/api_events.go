@@ -19,13 +19,27 @@ type apiEvents struct {
 	onChange  func()
 	mu        sync.Mutex
 	states    map[targetKey]targetEventState
+	probes    map[probeEventKey]probeEventState
 }
 type targetEventState struct{ state, reason, process, port, service string }
+type probeEventKey struct {
+	collector, target string
+	probe             int
+}
+type probeEventState struct {
+	ok  bool
+	err string
+}
 
 func (e *apiEvents) Pause(state store.NotificationPause) { e.publish("pause", state) }
 
 func newAPIEvents(publisher LivePublisher, logger *slog.Logger) *apiEvents {
-	return &apiEvents{publisher: publisher, logger: logger, states: map[targetKey]targetEventState{}}
+	return &apiEvents{
+		publisher: publisher,
+		logger:    logger,
+		states:    map[targetKey]targetEventState{},
+		probes:    map[probeEventKey]probeEventState{},
+	}
 }
 
 func (e *apiEvents) SetOnChange(fn func()) {
@@ -40,8 +54,12 @@ func (e *apiEvents) publish(name string, value any) {
 
 func (e *apiEvents) Sample(message pipeline.Message) {
 	e.publish("sample", message)
-	if message.Kind == pipeline.KindJobEvent && e.onChange != nil {
-		e.onChange()
+	if message.Kind == pipeline.KindJobEvent {
+		e.publish("target", message)
+		if e.onChange != nil {
+			e.onChange()
+		}
+		return
 	}
 	if status := message.TargetStatus; status != nil {
 		state := targetEventState{status.State, status.Reason, status.Process, status.Port, status.Service}
@@ -49,6 +67,20 @@ func (e *apiEvents) Sample(message pipeline.Message) {
 		e.mu.Lock()
 		previous, exists := e.states[key]
 		e.states[key] = state
+		e.mu.Unlock()
+		if !exists || previous != state {
+			e.publish("target", message)
+			if e.onChange != nil {
+				e.onChange()
+			}
+		}
+	}
+	if probe := message.ProbeResult; probe != nil {
+		state := probeEventState{ok: probe.OK, err: probe.Error}
+		key := probeEventKey{collector: message.CollectorID, target: probe.TargetID, probe: probe.Probe}
+		e.mu.Lock()
+		previous, exists := e.probes[key]
+		e.probes[key] = state
 		e.mu.Unlock()
 		if !exists || previous != state {
 			e.publish("target", message)

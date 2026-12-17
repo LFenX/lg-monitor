@@ -74,18 +74,35 @@ type taskState struct {
 
 // taskStates reads the newest recorded state of every task monitor; the store writes one a minute.
 func (b *APIBackend) taskStates(ctx context.Context, cfg *config.Config) (map[[2]string]taskState, error) {
-	var ids []string
+	var values []string
 	for _, target := range cfg.Targets {
 		if target.Task != "" {
-			ids = append(ids, "'"+target.ID+"'")
+			values = append(values, "('"+strings.ReplaceAll(target.ID, "'", "''")+"')")
 		}
 	}
 	result := map[[2]string]taskState{}
-	if len(ids) == 0 {
+	if len(values) == 0 {
 		return result, nil
 	}
 	since := strconv.FormatInt(b.options.Now().Add(-time.Hour).UnixMilli(), 10)
-	rows, err := b.options.SQL.Query(ctx, `SELECT t.collector_id, t.target_id, t.state, t.detail, t.ts FROM task_status t WHERE t.target_id IN (`+strings.Join(ids, ",")+`) AND t.ts >= `+since+` AND t.ts = (SELECT max(n.ts) FROM task_status n WHERE n.collector_id = t.collector_id AND n.target_id = t.target_id)`)
+	// Loose index scan over (collector_id, target_id, ts) seeks one latest row per (collector, task)
+	// instead of scanning the last hour via task_status_time with a correlated subquery per row.
+	rows, err := b.options.SQL.Query(ctx, `WITH RECURSIVE
+cols(collector_id) AS (
+  SELECT MIN(collector_id) FROM task_status
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM task_status WHERE collector_id > cols.collector_id)
+  FROM cols WHERE collector_id IS NOT NULL
+),
+wanted(target_id) AS (VALUES `+strings.Join(values, ",")+`)
+SELECT t.collector_id, t.target_id, t.state, t.detail, t.ts
+FROM cols c
+CROSS JOIN wanted w
+JOIN task_status t
+  ON t.collector_id = c.collector_id
+ AND t.target_id = w.target_id
+ AND t.ts = (SELECT MAX(ts) FROM task_status WHERE collector_id = c.collector_id AND target_id = w.target_id)
+WHERE c.collector_id IS NOT NULL AND t.ts >= `+since)
 	if err != nil {
 		return nil, err
 	}

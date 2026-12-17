@@ -51,8 +51,11 @@
   transform-box: view-box;
   transform-origin: 120px 120px;
 }
-/* At rest the core breathes, slowly enough not to pull the eye. */
-.bh .bh-core {
+/* Animate the core on pointer focus or active thinking rather than re-rasterizing SVG at 60fps when idle. */
+.bh:hover .bh-core,
+button:hover .bh .bh-core,
+button:focus-visible .bh .bh-core,
+.bh.think .bh-core {
   animation: bh-core 3.2s ease-in-out infinite;
 }
 @keyframes bh-core {

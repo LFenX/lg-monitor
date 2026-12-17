@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unsafe"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestInitialShowCommand(t *testing.T) {
@@ -100,6 +102,10 @@ func TestRunLiveWebViewControllerIsVisible(t *testing.T) {
 	}
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	ole32 := windows.NewLazySystemDLL("ole32.dll")
+	if hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2); hr == 0 {
+		defer ole32.NewProc("CoUninitialize").Call()
+	}
 
 	procIsWindowVisible := user32.NewProc("IsWindowVisible")
 	procEnumChildWindows := user32.NewProc("EnumChildWindows")
@@ -184,5 +190,87 @@ func TestRunLiveWebViewControllerIsVisible(t *testing.T) {
 				t.Fatal("no visible Chromium child HWNDs found inside parent window")
 			}
 		})
+	}
+}
+
+func TestRunLiveWebViewMemoryUsageTargetLevel(t *testing.T) {
+	if os.Getenv("LGMON_TEST_WEBVIEW") != "1" {
+		t.Skip("set LGMON_TEST_WEBVIEW=1 on an interactive Windows desktop to verify ICoreWebView2_19 memory target level")
+	}
+	if !Available() {
+		t.Skip("WebView2 runtime unavailable")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	ole32 := windows.NewLazySystemDLL("ole32.dll")
+	if hr, _, _ := ole32.NewProc("CoInitializeEx").Call(0, 2); hr == 0 {
+		defer ole32.NewProc("CoUninitialize").Call()
+	}
+
+	dataDir, err := os.MkdirTemp("", "lgmon-wv-mem-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for range 20 {
+			if os.RemoveAll(dataDir) == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}()
+
+	var (
+		supported  bool
+		initialLow bool
+		afterLow   bool
+		afterNorm  bool
+		setLowOK   bool
+		setNormOK  bool
+		ran        bool
+	)
+	err = Run(Options{
+		ClassName: "LGMonTestWebView_MemoryTarget",
+		Title:     "lgmon test memory target",
+		Width:     480,
+		Height:    320,
+		Resizable: true,
+		DataDir:   dataDir,
+		HTML:      `<!doctype html><html><body><script>window.chrome.webview.postMessage("ready");</script>ok</body></html>`,
+		OnMessage: func(w *Window, msg string) {
+			if msg != "ready" {
+				return
+			}
+			w.Dispatch(func() {
+				ran = true
+				initialLow, supported = getWebViewMemoryUsageLow(w.view)
+				if supported {
+					setLowOK = setWebViewMemoryUsageLow(w.view, true)
+					afterLow, _ = getWebViewMemoryUsageLow(w.view)
+					setNormOK = setWebViewMemoryUsageLow(w.view, false)
+					afterNorm, _ = getWebViewMemoryUsageLow(w.view)
+				}
+				w.Close()
+			})
+		},
+		OnReady: func(w *Window) {
+			go func() {
+				time.Sleep(8 * time.Second)
+				w.Close()
+			}()
+		},
+	})
+	if err != nil {
+		t.Fatalf("Run failed: %v", err)
+	}
+	if !ran {
+		t.Fatal("WebView2 page did not become ready")
+	}
+	if !supported {
+		t.Skip("installed WebView2 runtime does not expose ICoreWebView2_19")
+	}
+	if initialLow || !setLowOK || !afterLow || !setNormOK || afterNorm {
+		t.Fatalf("unexpected memory target transitions: initialLow=%v setLowOK=%v afterLow=%v setNormOK=%v afterNorm=%v",
+			initialLow, setLowOK, afterLow, setNormOK, afterNorm)
 	}
 }

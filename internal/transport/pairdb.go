@@ -53,7 +53,7 @@ func OpenPairDB(ctx context.Context, path string) (*PairDB, error) {
 		uriPath = "/" + uriPath
 	}
 	uri := url.URL{Scheme: "file", Path: uriPath}
-	uri.RawQuery = url.Values{"_pragma": {"journal_mode(WAL)", "synchronous(NORMAL)", "journal_size_limit(1048576)", "busy_timeout(5000)"}, "_txlock": {"immediate"}}.Encode()
+	uri.RawQuery = url.Values{"_pragma": {"journal_mode(WAL)", "synchronous(NORMAL)", "cache_size(-512)", "journal_size_limit(1048576)", "busy_timeout(5000)"}, "_txlock": {"immediate"}}.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, fmt.Errorf("打开配对数据库失败：%w", err)

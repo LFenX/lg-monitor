@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +78,12 @@ func updateClient() *http.Client {
 }
 
 func run(args []string, stderr io.Writer) int {
+	if os.Getenv("GOGC") == "" {
+		debug.SetGCPercent(50)
+	}
+	if os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(24 << 20)
+	}
 	opts, err := parseOptions(args, stderr)
 	if err != nil {
 		fmt.Fprintln(stderr, err)

@@ -45,6 +45,7 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		owned[i] = message.Clone()
 	}
 	result.Through = input[len(input)-1].Seq
+	var minHealthTS int64
 	err := s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO collector_offsets(collector_id) VALUES(?) ON CONFLICT DO NOTHING`, id); err != nil {
 			return fmt.Errorf("初始化采集水位失败：%w", err)
@@ -96,10 +97,11 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		if len(fresh) == 0 {
 			return nil
 		}
-		accepted, err := s.appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
+		accepted, batchMinTS, err := s.appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
 		if err != nil {
 			return err
 		}
+		minHealthTS = batchMinTS
 		statement, err := tx.PrepareContext(ctx, `INSERT INTO collector_inbox(collector_id,seq,payload,skipped) VALUES(?,?,?,?)`)
 		if err != nil {
 			return fmt.Errorf("准备批次待应用记录失败：%w", err)
@@ -128,6 +130,9 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		}
 		return nil
 	})
+	if err == nil && minHealthTS > 0 {
+		s.recordHealthWrite(minHealthTS)
+	}
 	return result, err
 }
 

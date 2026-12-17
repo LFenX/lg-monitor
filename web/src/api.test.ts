@@ -66,9 +66,62 @@ describe('HTTP authentication and errors', () => {
     expect(third).toEqual({ n: 4 })
     expect((fetcher.mock.calls[3][1]?.headers as Record<string, string>)['If-None-Match']).toBeUndefined()
   })
+  it('keeps GET ETag cache across read-only POST /query calls', async () => {
+    let calls = 0
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls++
+      const headers = (init?.headers || {}) as Record<string, string>
+      if (String(input).endsWith('/query')) {
+        return new Response(JSON.stringify({ columns: ['n'], rows: [[1]], truncated: false }))
+      }
+      if (headers['If-None-Match'] === 'W/"keep"') return new Response(null, { status: 304 })
+      return new Response(JSON.stringify({ ok: calls }), { headers: { ETag: 'W/"keep"' } })
+    })
+    const api = new API('fake', fetcher)
+    const first = await api.request<{ ok: number }>('/monitors')
+    await api.query('SELECT 1')
+    const second = await api.request<{ ok: number }>('/monitors')
+    expect(second).toBe(first)
+    expect(fetcher.mock.calls[2][1]?.headers).toMatchObject({ 'If-None-Match': 'W/"keep"' })
+  })
 })
 
 describe('SSE transport', () => {
+  it('ignores routine sample events for full invalidation while reloading on target/alert changes', async () => {
+    const controller = new AbortController()
+    const payload = new TextEncoder().encode(
+      'event: sample\ndata: {"kind":"process_sample"}\n\n' +
+        'event: target\ndata: {"kind":"target_status"}\n\n' +
+        'event: alert\ndata: {"alert":{}}\n\n',
+    )
+    const received: string[] = []
+    const fetcher = vi.fn(async () => {
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            ctrl.enqueue(payload)
+            ctrl.close()
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    })
+    const invalidate = vi.fn(() => {
+      if (received.includes('alert')) controller.abort()
+    })
+    await stream(
+      new API('fake', fetcher),
+      controller.signal,
+      () => {},
+      invalidate,
+      undefined,
+      undefined,
+      (event) => received.push(event),
+    )
+    expect(received).toEqual(['sample', 'target', 'alert'])
+    // 1 on initial connect + 1 for target + 1 for alert (sample must not trigger invalidate).
+    expect(invalidate).toHaveBeenCalledTimes(3)
+  })
   it('decodes fragmented UTF-8, CRLF, multiline data, heartbeat and reset', async () => {
     const content = new TextEncoder().encode(
       'event: alert\r\ndata: 中文\r\ndata: second\r\n\r\n: heartbeat\r\n\r\nevent: reset\r\ndata: {}\r\n\r\n',

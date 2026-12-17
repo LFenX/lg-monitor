@@ -48,7 +48,7 @@ func OpenAuthDB(ctx context.Context, path string, now func() time.Time) (*AuthDB
 	}
 	dsn := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{
 		"_txlock": {"immediate"},
-		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "temp_store(MEMORY)", "journal_size_limit(1048576)"},
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(1)", "cache_size(-512)", "temp_store(MEMORY)", "journal_size_limit(1048576)"},
 	}.Encode()}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {

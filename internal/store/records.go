@@ -97,10 +97,16 @@ func encodeRecord(message pipeline.Message) (record, error) {
 }
 
 func (s *Store) appendBatch(ctx context.Context, batch []record) error {
+	var minHealthTS int64
 	if err := s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		return s.appendRecords(ctx, tx, batch, s.now().UnixMilli())
+		var err error
+		minHealthTS, err = s.appendRecords(ctx, tx, batch, s.now().UnixMilli())
+		return err
 	}); err != nil {
 		return err
+	}
+	if minHealthTS > 0 {
+		s.recordHealthWrite(minHealthTS)
 	}
 	if !s.tasksNoticed.Load() {
 		for _, row := range batch {

@@ -110,6 +110,9 @@ type Store struct {
 	watermarksLoaded    bool
 	hostnameMu          sync.RWMutex
 	hostnames           map[string]string
+	healthWritesMu      sync.Mutex
+	healthWriteSeq      uint64
+	healthWriteRing     [256]healthWriteEntry
 	archiveDir          string
 	disableArchive      bool
 	maxArchiveBytes     int64
@@ -158,7 +161,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	// The writer never checkpoints at commit time; checkpointLoop does it on its own connection.
 	// NORMAL synchronous in WAL mode avoids per-commit fsync stalls while remaining safe on process crash,
 	// and journal_size_limit keeps the WAL file from staying gigabytes wide after a busy burst.
-	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-16000)", "temp_store(MEMORY)", "journal_size_limit(16777216)"}, "_txlock": {"immediate"}}
+	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-4000)", "temp_store(MEMORY)", "journal_size_limit(16777216)"}, "_txlock": {"immediate"}}
 	uri.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
