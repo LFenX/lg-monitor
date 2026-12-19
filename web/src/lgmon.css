@@ -754,6 +754,10 @@ select.lm-input {
 .lm-dot[data-state='unknown'] {
   background: var(--pending);
 }
+.lm-dot[data-state='paused'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.8px var(--muted);
+}
 .lm-dot[data-state='down'] {
   background: var(--down);
 }
@@ -797,6 +801,11 @@ select.lm-input {
   background: var(--down);
   color: #fff;
 }
+.lm-badge[data-state='paused'] {
+  background: var(--fill-2);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
 .lm-badge.large {
   height: 28px;
   padding: 0 14px;
@@ -826,6 +835,11 @@ select.lm-input {
 .lm-pill[data-state='unknown'] {
   background: var(--pending);
   color: #3b2500;
+}
+.lm-pill[data-state='paused'] {
+  background: var(--fill-2);
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--line-2);
 }
 .lm-beats {
   display: flex;
@@ -1034,6 +1048,28 @@ select.lm-input {
 .lm-note[data-tone='accent'] {
   background: var(--accent-soft);
 }
+.lm-note[data-tone='paused'] {
+  background: var(--fill);
+  border: 1px dashed var(--line-2);
+  color: var(--text-2);
+}
+.lm-paused-banner {
+  justify-content: space-between;
+}
+.lm-paused-banner-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.lm-pause-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text);
+  cursor: pointer;
+}
 .lm-note .lm-btn {
   margin-left: auto;
 }
@@ -1232,6 +1268,15 @@ select.lm-input {
 }
 .lm-row[data-overall='down'] .lm-row-name strong {
   color: var(--down-ink);
+}
+.lm-row[data-overall='paused'] {
+  opacity: 0.72;
+}
+.lm-row[data-overall='paused']:hover {
+  opacity: 0.96;
+}
+.lm-row-sub .paused {
+  color: var(--muted);
 }
 .lm-chev {
   display: grid;
@@ -1488,6 +1533,30 @@ select.lm-input {
 .lm-card[data-overall='unknown']:hover {
   box-shadow: inset 3px 0 0 var(--pending), var(--s2);
 }
+.lm-card[data-overall='paused'] {
+  border-style: dashed;
+  opacity: 0.78;
+}
+.lm-card[data-overall='paused']:hover {
+  opacity: 0.98;
+}
+.lm-card-pause {
+  opacity: 0;
+  transition: opacity 0.15s, color 0.15s;
+}
+.lm-card:hover .lm-card-pause,
+.lm-card:focus-within .lm-card-pause,
+.lm-card-pause[data-paused='true'] {
+  opacity: 1;
+}
+.lm-card-pause[data-paused='true'] {
+  color: var(--accent);
+}
+@media (hover: none) {
+  .lm-card-pause {
+    opacity: 0.8;
+  }
+}
 .lm-card-head {
   display: flex;
   align-items: center;
@@ -1643,6 +1712,10 @@ select.lm-input {
   background: var(--pending);
   box-shadow: 0 0 0 6px var(--pending-soft);
 }
+.lm-orb[data-state='paused'] {
+  background: transparent;
+  box-shadow: inset 0 0 0 3px var(--muted), 0 0 0 6px var(--fill-2);
+}
 @keyframes lm-orb {
   0%,
   100% {
@@ -1686,6 +1759,10 @@ select.lm-input {
 }
 .lm-ring .value[data-state='none'] {
   stroke: transparent;
+}
+.lm-ring .value[data-state='paused'] {
+  stroke: var(--muted);
+  opacity: 0.55;
 }
 .lm-ring text {
   transform: rotate(90deg);
@@ -2422,6 +2499,9 @@ select.lm-input {
 }
 .lm-rules li small {
   color: var(--muted);
+}
+.lm-rules[data-paused] {
+  opacity: 0.62;
 }
 .lm-chart {
   position: relative;
@@ -3251,6 +3331,9 @@ select.lm-input {
 .lm-kids-strip i[data-state='unknown'],
 .lm-kids-strip i[data-state='pending'] {
   background: var(--pending);
+}
+.lm-kids-strip i[data-state='paused'] {
+  background: var(--none);
 }
 .lm-kids-text {
   display: inline-flex;

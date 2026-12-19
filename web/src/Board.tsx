@@ -35,6 +35,7 @@ import { JobBriefText, JobStatusBadge } from './Job'
 import { ago } from './kit'
 import { localizeReason, localizeWatchingList } from './monitor-text'
 import { useGate } from './access'
+import { isMonitorPaused, useMonitorPause } from './MonitorPause'
 import { Dialog, Menu } from './parts'
 import { RoleIcon, roleLabel, roleOf } from './roles'
 import {
@@ -112,6 +113,14 @@ export function parentOptions(items: Monitor[]): ParentOption[] {
 /* What the row says under the name: the problem when there is one, otherwise what is watched. */
 function subtitle(item: Monitor, childCount: number, lang: Lang, t: Translate) {
   const host = item.hosts[0]
+  if (isMonitorPaused(item)) {
+    return (
+      <span className="paused">
+        {t('reasonMonitorPaused')}
+        {childCount > 0 ? ' · ' + t('boardSubServicesCount', { count: childCount }) : ''}
+      </span>
+    )
+  }
   const issue = ownIssue(item)
   if (issue) return <span className="issue">{localizeReason(issue, lang, t)}</span>
   // A job has no host checks: its line is its latest day.
@@ -140,6 +149,8 @@ export const ServiceRow = memo(function ServiceRow({
   last = false,
   pinned = false,
   onTogglePin,
+  onTogglePause,
+  pauseBusyId,
 }: {
   item: Monitor
   depth?: number
@@ -152,6 +163,8 @@ export const ServiceRow = memo(function ServiceRow({
   last?: boolean
   pinned?: boolean
   onTogglePin?: (id: string) => void
+  onTogglePause?: (item: Monitor) => void
+  pauseBusyId?: string
 }) {
   const { now } = useApp()
   const { lang, t } = useI18n()
@@ -224,6 +237,23 @@ export const ServiceRow = memo(function ServiceRow({
             {label}
           </a>
           <EntryLink href={item.entry} name={item.name} />
+          {onTogglePause && (
+            <button
+              type="button"
+              className="lm-pause-btn"
+              data-paused={isMonitorPaused(item) || undefined}
+              disabled={pauseBusyId === item.id}
+              aria-pressed={isMonitorPaused(item)}
+              aria-label={t(isMonitorPaused(item) ? 'monitorResumeAria' : 'monitorPauseAria', { name: item.name })}
+              title={t(isMonitorPaused(item) ? 'monitorResumeBtn' : 'monitorPauseBtn')}
+              onClick={(event) => {
+                event.stopPropagation()
+                onTogglePause(item)
+              }}
+            >
+              <Glyph name={isMonitorPaused(item) ? 'play' : 'pause'} size={12} />
+            </button>
+          )}
           {onTogglePin && (
             <button
               type="button"
@@ -269,12 +299,16 @@ export function ServiceList({
   expandOverride,
   pins,
   onTogglePin,
+  onTogglePause,
+  pauseBusyId,
 }: {
   groups: Group[]
   forceOpen: boolean
   expandOverride?: { mode: 'all' | 'none'; seq: number }
   pins?: Set<string>
   onTogglePin?: (id: string) => void
+  onTogglePause?: (item: Monitor) => void
+  pauseBusyId?: string
 }) {
   const { t } = useI18n()
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
@@ -304,6 +338,8 @@ export function ServiceList({
             expanded={expanded}
             pinned={!!pins?.has(item.id)}
             onTogglePin={onTogglePin}
+            onTogglePause={onTogglePause}
+            pauseBusyId={pauseBusyId}
             onToggleExpand={below.length ? handleToggleExpand : undefined}
           />,
           ...(expanded
@@ -325,6 +361,8 @@ export function ServiceList({
                     depth={depth}
                     guides={depth > 1 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : EMPTY_GUIDES}
                     last={!runs(depth)}
+                    onTogglePause={onTogglePause}
+                    pauseBusyId={pauseBusyId}
                   />
                 )
               })
@@ -340,11 +378,15 @@ export function ServiceCards({
   board,
   pick,
   more,
+  onTogglePause,
+  pauseBusyId,
 }: {
   groups: Group[]
   board?: Pick<BoardView, 'cardStyle' | 'cards'>
   pick?: (id: string, style: CardStyle) => void
   more?: () => void
+  onTogglePause?: (item: Monitor) => void
+  pauseBusyId?: string
 }) {
   const { t } = useI18n()
   return (
@@ -357,6 +399,8 @@ export function ServiceCards({
           style={styleOf(board, item.id)}
           pick={pick}
           more={more}
+          onTogglePause={onTogglePause}
+          pauseBusyId={pauseBusyId}
         />
       ))}
     </div>
@@ -384,6 +428,7 @@ export function Stats({ board }: { board: BoardView }) {
         <dd>
           {stats.up}
           {stats.unknown > 0 && <small>{t('statWaiting', { count: stats.unknown })}</small>}
+          {(stats.paused ?? 0) > 0 && <small>{t('statPaused', { count: stats.paused! })}</small>}
         </dd>
       </div>
       <div className="lm-stat" data-tone={stats.down ? 'down' : undefined}>
@@ -588,6 +633,7 @@ export function BoardPage({ id }: { id: string }) {
     }
   }
   const gate = useGate()
+  const pause = useMonitorPause(board?.items, resource.reload)
   const [layout, setLayout] = useState<Layout>(() => parseBoardLayout(remembered('lgmon-layout-' + id)))
   const [wallboard, setWallboard] = useState(() => readWallboardRotate() > 0)
   const [dialog, setDialog] = useState<'' | 'add' | 'manual' | 'edit' | 'remove' | 'cards'>('')
@@ -856,9 +902,15 @@ export function BoardPage({ id }: { id: string }) {
                       board={board}
                       pick={pickCardStyle}
                       more={openCardsDialog}
+                      onTogglePause={guest ? undefined : pause.toggle}
+                      pauseBusyId={pause.busyId}
                     />
                   ) : layout === 'table' ? (
-                    <ServiceTable groups={section.groups} />
+                    <ServiceTable
+                      groups={section.groups}
+                      onTogglePause={guest ? undefined : pause.toggle}
+                      pauseBusyId={pause.busyId}
+                    />
                   ) : layout === 'matrix' ? (
                     <ServiceMatrix groups={section.groups} />
                   ) : layout === 'metrics' ? (
@@ -866,10 +918,16 @@ export function BoardPage({ id }: { id: string }) {
                   ) : (
                     <ServiceList
                       groups={section.groups}
-                      forceOpen={!!filterState.query.trim() || filterState.status === 'down'}
+                      forceOpen={
+                        !!filterState.query.trim() ||
+                        filterState.status === 'down' ||
+                        filterState.status === 'paused'
+                      }
                       expandOverride={expandOverride}
                       pins={pins}
                       onTogglePin={guest ? undefined : togglePin}
+                      onTogglePause={guest ? undefined : pause.toggle}
+                      pauseBusyId={pause.busyId}
                     />
                   )}
                 </section>
@@ -901,6 +959,7 @@ export function BoardPage({ id }: { id: string }) {
         </Suspense>
       )}
       {dialog === 'remove' && <RemoveBoard board={board} close={() => setDialog('')} />}
+      {pause.dialog}
     </div>
   )
 }

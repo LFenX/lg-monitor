@@ -675,7 +675,7 @@ type probeState struct {
 func (b *APIBackend) probeStates(ctx context.Context, cfg *config.Config) (map[[2]string]probeState, error) {
 	var values []string
 	for _, target := range cfg.Targets {
-		if blueprint.ProbeOnly(target) {
+		if blueprint.ProbeOnly(target) && !target.Paused {
 			values = append(values, "('"+strings.ReplaceAll(target.ID, "'", "''")+"')")
 		}
 	}
@@ -844,7 +844,7 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 	depends, dependents, external := dependencyViews(cfg)
 	result := make([]api.Monitor, 0, len(cfg.Targets))
 	for _, target := range cfg.Targets {
-		item := api.Monitor{ID: target.ID, Name: target.Name, Collector: target.Collector, Watching: summarizeMatch(target), State: "unknown", Hosts: []api.MonitorHost{}, Rules: []api.MonitorRule{}, Beats: make([]string, beatCount), Kind: monitorKind(target), Children: []string{}, Boards: []string{}}
+		item := api.Monitor{ID: target.ID, Name: target.Name, Collector: target.Collector, Watching: summarizeMatch(target), State: "unknown", Paused: target.Paused, Hosts: []api.MonitorHost{}, Rules: []api.MonitorRule{}, Beats: make([]string, beatCount), Kind: monitorKind(target), Children: []string{}, Boards: []string{}}
 		item.Role, item.RoleGuessed = serviceRole(target)
 		item.Entry, item.EntryGuessed = serviceEntry(target)
 		item.Description, item.Depends, item.Dependents = target.Description, depends[target.ID], dependents[target.ID]
@@ -858,13 +858,17 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 			}
 			item.Watching = []string{"批处理任务", scheduleText(target.Job.Schedule)}
 			item.Job, item.State = jobBrief(days)
-			if item.State == "down" && item.Job != nil {
-				item.Issue = item.Job.Summary
-			}
-			if info, err := b.jobInfo(ctx, target); err != nil {
-				return nil, err
-			} else if item.Issue == "" && info.File != nil && info.File.State == "error" {
-				item.Issue = "事件文件读不了：" + info.File.Problem
+			if target.Paused {
+				item.State = "paused"
+			} else {
+				if item.State == "down" && item.Job != nil {
+					item.Issue = item.Job.Summary
+				}
+				if info, err := b.jobInfo(ctx, target); err != nil {
+					return nil, err
+				} else if item.Issue == "" && info.File != nil && info.File.State == "error" {
+					item.Issue = "事件文件读不了：" + info.File.Problem
+				}
 			}
 			result = append(result, item)
 			continue
@@ -877,8 +881,10 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 			uptime := float64(past.up[target.ID]) * 100 / float64(all)
 			item.Uptime = &uptime
 		}
-		if latency, ok := past.latency[target.ID]; ok {
-			item.LatencyMS = &latency
+		if !target.Paused {
+			if latency, ok := past.latency[target.ID]; ok {
+				item.LatencyMS = &latency
+			}
 		}
 		if item.Name == "" {
 			item.Name = target.ID
@@ -886,6 +892,13 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 		up, down := 0, 0
 		for _, record := range states {
 			if record.TargetID != target.ID {
+				continue
+			}
+			if target.Paused {
+				item.Hosts = append(item.Hosts, api.MonitorHost{CollectorID: record.CollectorID, Hostname: names[record.CollectorID], State: "paused", Reason: "监控已暂停", Offline: !online[record.CollectorID]})
+				if len(item.Hosts) == 1 {
+					item.URL = base + "/#/hosts/" + url.PathEscape(record.CollectorID) + "/targets/" + url.PathEscape(target.ID)
+				}
 				continue
 			}
 			var detail struct {
@@ -925,7 +938,9 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 				item.URL = base + "/#/hosts/" + url.PathEscape(record.CollectorID) + "/targets/" + url.PathEscape(target.ID)
 			}
 		}
-		if down > 0 {
+		if target.Paused {
+			item.State = "paused"
+		} else if down > 0 {
 			item.State = "down"
 		} else if up > 0 && up == len(item.Hosts) {
 			item.State = "up"
@@ -935,9 +950,11 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 				item.Rules = append(item.Rules, api.MonitorRule{ID: rule.ID, Type: rule.Type, Severity: rule.Severity})
 			}
 		}
-		for _, alert := range firing {
-			if alert.TargetID == target.ID {
-				item.Firing++
+		if !target.Paused {
+			for _, alert := range firing {
+				if alert.TargetID == target.ID {
+					item.Firing++
+				}
 			}
 		}
 		if slices.ContainsFunc(cfg.Dashboards, func(page config.Dashboard) bool { return page.ID == target.ID }) {
@@ -1030,7 +1047,7 @@ func (b *APIBackend) addMonitor(ctx context.Context, cfg *config.Config, r api.R
 	}
 	if existing >= 0 {
 		old := cfg.Targets[existing]
-		plan.Target.Parent, plan.Target.Role, plan.Target.Description, plan.Target.Depends, plan.Target.Entry = old.Parent, old.Role, old.Description, old.Depends, old.Entry
+		plan.Target.Parent, plan.Target.Role, plan.Target.Description, plan.Target.Depends, plan.Target.Entry, plan.Target.Paused = old.Parent, old.Role, old.Description, old.Depends, old.Entry, old.Paused
 	}
 	if input.Parent != nil {
 		plan.Target.Parent = strings.TrimSpace(*input.Parent)
@@ -1165,16 +1182,32 @@ func (b *APIBackend) editMonitor(ctx context.Context, cfg *config.Config, r api.
 	if err := applyRelations(cfg, &described, input.Description, input.Role, input.Depends, input.Entry); err != nil {
 		return nil, err
 	}
+	cascadeChildren := input.Paused != nil && input.Children != nil && *input.Children
 	if err := b.editTargets(ctx, func(items []config.Target) []config.Target {
+		var affected map[string]bool
+		if input.Paused != nil {
+			affected = map[string]bool{id: true}
+			if cascadeChildren {
+				for _, child := range descendants(config.Children(items), id) {
+					affected[child] = true
+				}
+			}
+		}
 		for i := range items {
 			if items[i].ID == id {
 				items[i].Name, items[i].Parent = name, parent
 				items[i].Role, items[i].Description, items[i].Depends, items[i].Entry = described.Role, described.Description, described.Depends, described.Entry
 			}
+			if input.Paused != nil && affected[items[i].ID] {
+				items[i].Paused = *input.Paused
+			}
 		}
 		return items
 	}); err != nil {
 		return nil, err
+	}
+	if input.Paused != nil && b.options.Events != nil {
+		_ = b.options.Events.Publish("target", map[string]any{"targetId": id, "paused": *input.Paused})
 	}
 	updated := b.options.Config.Snapshot()
 	monitors, err := b.monitors(ctx, updated)

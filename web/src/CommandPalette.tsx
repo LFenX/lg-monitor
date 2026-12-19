@@ -160,7 +160,14 @@ export function CommandPalette({
           icon: 'radar',
           title: item.name,
           secondary: item.watching.join(' · '),
-          hint: item.state === 'up' ? '正常' : item.state === 'down' ? '异常' : '等待',
+          hint:
+            item.state === 'up'
+              ? '正常'
+              : item.state === 'down'
+                ? '异常'
+                : item.state === 'paused'
+                  ? '已暂停'
+                  : '等待',
           run: go('#/monitors/' + encodeURIComponent(item.id)),
         })
       }

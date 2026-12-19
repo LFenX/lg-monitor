@@ -151,9 +151,9 @@ export function nowMs(): number {
 }
 
 export function stateName(state: string, lang: Lang = 'zh', t?: Translate) {
-  if (t) return state === 'up' ? t('up') : state === 'down' ? t('down') : t('unknown')
-  if (lang === 'en') return state === 'up' ? 'Up' : state === 'down' ? 'Down' : 'Unknown'
-  return state === 'up' ? '正常' : state === 'down' ? '异常' : '未知'
+  if (t) return state === 'up' ? t('up') : state === 'down' ? t('down') : state === 'paused' ? t('healthPaused') : t('unknown')
+  if (lang === 'en') return state === 'up' ? 'Up' : state === 'down' ? 'Down' : state === 'paused' ? 'Paused' : 'Unknown'
+  return state === 'up' ? '正常' : state === 'down' ? '异常' : state === 'paused' ? '已暂停' : '未知'
 }
 export function ago(ts: number, now: number, lang: Lang = 'zh', t?: Translate) {
   if (!ts) return t ? t('agoNever') : lang === 'en' ? 'Never' : '暂无'

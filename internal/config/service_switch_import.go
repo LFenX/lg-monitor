@@ -74,7 +74,7 @@ func ServiceSwitchPreviewTargets(host ServiceSwitchCollector, snapshot ServiceSw
 		item := ServiceSwitchImportItem{Ref: ref, Kind: kind, Name: name, Autostart: autostart, Action: "create"}
 		for _, old := range existing {
 			if old.Source != nil && old.Source.Kind == "service-switch" && old.Source.Collector == host.ID && old.Source.Ref == ref {
-				target.ID, item.TargetID, item.Action = old.ID, old.ID, "update"
+				target.ID, target.Paused, item.TargetID, item.Action = old.ID, old.Paused, old.ID, "update"
 				if equalServiceSwitchTargets(old, target) {
 					item.Action = "unchanged"
 				} else {

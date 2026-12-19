@@ -254,17 +254,19 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 		if err != nil {
 			return nil, err
 		}
-		latestProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ok = 1 AND ts >= :since`)
-		certProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ts >= :since AND tls_not_after IS NOT NULL`)
-		rows, err := b.options.SQL.Query(ctx, bind(`SELECT latency_ms, (SELECT tls_not_after FROM (`+certProbe+`) ORDER BY ts DESC LIMIT 1) FROM (`+latestProbe+`) ORDER BY ts DESC LIMIT 1`, params))
-		if err != nil {
-			return nil, err
-		}
-		if len(rows.Rows) == 1 {
-			if latest, ok := number(rows.Rows[0][0]); ok {
-				detail.LatencyNow = &latest
+		if !target.Paused {
+			latestProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ok = 1 AND ts >= :since`)
+			certProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ts >= :since AND tls_not_after IS NOT NULL`)
+			rows, err := b.options.SQL.Query(ctx, bind(`SELECT latency_ms, (SELECT tls_not_after FROM (`+certProbe+`) ORDER BY ts DESC LIMIT 1) FROM (`+latestProbe+`) ORDER BY ts DESC LIMIT 1`, params))
+			if err != nil {
+				return nil, err
 			}
-			detail.CertExpiresAt, _ = rows.Rows[0][1].(int64)
+			if len(rows.Rows) == 1 {
+				if latest, ok := number(rows.Rows[0][0]); ok {
+					detail.LatencyNow = &latest
+				}
+				detail.CertExpiresAt, _ = rows.Rows[0][1].(int64)
+			}
 		}
 	}
 

@@ -55,7 +55,7 @@ func (r *Receiver) setConfigState(session *linkSession, state CollectorConfigSta
 
 func missingConfigCapability(cfg *config.Config, identity Hello) string {
 	for _, target := range cfg.Targets {
-		if !target.AppliesTo(identity.CollectorID, identity.Hostname) {
+		if target.Paused || !target.AppliesTo(identity.CollectorID, identity.Hostname) {
 			continue
 		}
 		if target.Job != nil && target.Job.Source.Kind == "file" && !slices.Contains(identity.Capabilities, JobFileCapability) {

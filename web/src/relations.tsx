@@ -22,12 +22,12 @@ function endLink(end: RelationEnd) {
 }
 
 function troubled(end: RelationEnd) {
-  return end.state !== 'up' || !end.online
+  return (end.state !== 'up' && end.state !== 'paused') || !end.online
 }
 
-function endState(end: RelationEnd): 'up' | 'down' | 'unknown' {
+function endState(end: RelationEnd): 'up' | 'down' | 'unknown' | 'paused' {
   if (!end.online) return 'unknown'
-  return end.state === 'up' || end.state === 'down' ? end.state : 'unknown'
+  return end.state === 'up' || end.state === 'down' || end.state === 'paused' ? end.state : 'unknown'
 }
 
 /* A service with whose computer it is on: services of the same name on two devices stay apart by face and name. */

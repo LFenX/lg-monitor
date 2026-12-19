@@ -51,9 +51,22 @@ func (l *eventLogLimit) admit(now time.Time) bool {
 	return true
 }
 
+func activeTargets(targets []config.Target) []config.Target {
+	result := make([]config.Target, 0, len(targets))
+	for _, target := range targets {
+		if !target.Paused {
+			result = append(result, target)
+		}
+	}
+	return result
+}
+
 func processTargets(targets []config.Target) []config.Target {
 	result := make([]config.Target, 0, len(targets))
 	for _, target := range targets {
+		if target.Paused {
+			continue
+		}
 		// A batch job read from a file has nothing to match; its events come through runJobFiles.
 		if target.Job != nil && !target.HasMatch() {
 			continue
@@ -82,7 +95,7 @@ func eventLogFilters(channel string, targets []config.Target) []collector.EventL
 		filters = []collector.EventLogFilter{{Provider: "Service Control Manager", IDs: []uint16{7031, 7034}}, {Provider: "EventLog", IDs: []uint16{6008}}, {Provider: "Microsoft-Windows-Kernel-Power", IDs: []uint16{41}}}
 	}
 	for _, target := range targets {
-		if target.EventLog == nil || target.EventLog.Channel != channel {
+		if target.Paused || target.EventLog == nil || target.EventLog.Channel != channel {
 			continue
 		}
 		filter := collector.EventLogFilter{Provider: target.EventLog.Provider}
@@ -97,6 +110,9 @@ func eventLogFilters(channel string, targets []config.Target) []collector.EventL
 func eventLogMatches(record collector.EventLogRecord, targets []config.Target, fences map[string]pipeline.EventLogFence) collector.EventLogRecord {
 	record.Presets, record.Targets = collector.EventLogPresets(record), nil
 	for _, target := range targets {
+		if target.Paused {
+			continue
+		}
 		subject := false
 		if record.Subject != "" && slices.Contains(record.Presets, "app_crash") && target.Match.Process != "" {
 			name := func(value string) string {
@@ -307,7 +323,7 @@ func (c *Collector) runEventLogChannel(ctx context.Context, emitter *pipeline.Em
 		fences := make(map[string]pipeline.EventLogFence)
 		var anchor *uint64
 		for _, target := range active.Targets {
-			if target.EventLog == nil || target.EventLog.Channel != channel {
+			if target.Paused || target.EventLog == nil || target.EventLog.Channel != channel {
 				continue
 			}
 			signature := eventLogSignature(*target.EventLog)
@@ -405,7 +421,7 @@ func (c *Collector) runEventLogChannel(ctx context.Context, emitter *pipeline.Em
 			if slices.Contains(collector.EventLogPresets(record), "service_crash") && opts.Services != nil {
 				var names []string
 				for _, target := range active.Targets {
-					if target.Match.Service != "" {
+					if !target.Paused && target.Match.Service != "" {
 						names = append(names, target.Match.Service)
 					}
 				}

@@ -48,7 +48,7 @@ export function SideToggle({ rail, toggle }: { rail: boolean; toggle: () => void
   )
 }
 
-type Tone = 'up' | 'down' | 'unknown' | 'empty'
+type Tone = 'up' | 'down' | 'unknown' | 'paused' | 'empty'
 
 function Tile({
   href,
@@ -89,7 +89,7 @@ function Tile({
 const initial = (name: string) => Array.from(name.trim())[0] || '·'
 
 const toneOf = (state?: string): Tone =>
-  state === 'up' || state === 'down' || state === 'unknown' ? state : 'empty'
+  state === 'up' || state === 'down' || state === 'unknown' || state === 'paused' ? state : 'empty'
 
 export type RailPage = {
   href: string

@@ -132,18 +132,24 @@ func (b *APIBackend) assistantSituation(ctx context.Context, cfg *config.Config,
 		text.WriteString(installNote(guide.Install))
 		text.WriteString(fmt.Sprintf("\n- 触发中的告警 %d 条；通知渠道 %d 个；自定义图表页 %d 页。", guide.State.FiringAlerts, guide.State.Notifiers, guide.State.Dashboards))
 	}
-	up, down, unknown := 0, 0, 0
+	up, down, unknown, paused := 0, 0, 0, 0
 	for _, monitor := range monitors {
 		switch monitor.State {
 		case "up":
 			up++
 		case "down":
 			down++
+		case "paused":
+			paused++
 		default:
 			unknown++
 		}
 	}
-	text.WriteString(fmt.Sprintf("\n- 服务 %d 个（含子服务，按自身状态）：正常 %d，异常 %d，没有数据 %d。", len(monitors), up, down, unknown))
+	if paused > 0 {
+		text.WriteString(fmt.Sprintf("\n- 服务 %d 个（含子服务，按自身状态）：正常 %d，异常 %d，已暂停 %d，没有数据 %d。", len(monitors), up, down, paused, unknown))
+	} else {
+		text.WriteString(fmt.Sprintf("\n- 服务 %d 个（含子服务，按自身状态）：正常 %d，异常 %d，没有数据 %d。", len(monitors), up, down, unknown))
+	}
 	if len(boards) == 0 {
 		text.WriteString("\n- 还没有面板。")
 	} else {

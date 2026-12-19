@@ -165,6 +165,9 @@ func (q *notificationQueue) prepareDelivery(ctx context.Context, job notificatio
 	}
 	for _, target := range cfg.Targets {
 		if target.ID == job.input.Alert.TargetID {
+			if target.Paused {
+				return job, *channel, false
+			}
 			job.input.Target = target
 			break
 		}

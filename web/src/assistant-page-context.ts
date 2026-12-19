@@ -194,7 +194,22 @@ export function resolveActivePageContext(input: ResolveInput): ActivePageContext
     const mon = monitors.find((m) => m.id === first)
     const name = mon?.name || first
     const isDown = mon?.state === 'down' || mon?.overall === 'down'
-    const stateLabel = isDown ? (en ? 'Down' : '异常') : mon?.state === 'up' ? (en ? 'Healthy' : '正常') : en ? 'Pending' : '等待'
+    const isPaused = mon?.paused || mon?.state === 'paused'
+    const stateLabel = isDown
+      ? en
+        ? 'Down'
+        : '异常'
+      : isPaused
+        ? en
+          ? 'Paused'
+          : '已暂停'
+        : mon?.state === 'up'
+          ? en
+            ? 'Healthy'
+            : '正常'
+          : en
+            ? 'Pending'
+            : '等待'
     const detailParts = [stateLabel]
     if (mon?.latencyMs != null && mon.latencyMs >= 0) detailParts.push(`${Math.round(mon.latencyMs)}ms`)
     if (mon?.issue) detailParts.push(mon.issue.slice(0, 42))

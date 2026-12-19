@@ -72,11 +72,12 @@ export function useDeviceFolds() {
   return useMemo(() => ({ collapsed, toggle }), [collapsed, toggle])
 }
 
-const rank = (state: string) => (state === 'down' ? 0 : state === 'up' ? 2 : 1)
+const rank = (state: string) => (state === 'down' ? 0 : state === 'unknown' ? 1 : state === 'paused' ? 3 : 2)
 
 function note(monitor: Monitor, t: Translate) {
   const state = monitor.state
   if (state === 'down') return t('healthDown')
+  if (state === 'paused') return t('healthPaused')
   if (state !== 'up') return t('noDataShort')
   const uptime = monitor.uptime
   return typeof uptime === 'number' ? (uptime >= 99.95 ? '100%' : uptime.toFixed(1) + '%') : ''

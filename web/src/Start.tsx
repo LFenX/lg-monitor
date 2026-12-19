@@ -78,17 +78,19 @@ const UpdateLink = lazy(() => import('./update').then((module) => ({ default: mo
 
 const shown = 6
 
-type Mood = 'loading' | 'offline' | 'empty' | 'down' | 'waiting' | 'up'
+type Mood = 'loading' | 'offline' | 'empty' | 'down' | 'waiting' | 'paused' | 'up'
 
 function mood(loading: boolean, offline: boolean, services: Monitor[], down: Monitor[]): Mood {
   if (offline) return 'offline'
   if (loading) return 'loading'
   if (!services.length) return 'empty'
   if (down.length) return 'down'
-  return services.some((monitor) => monitor.state !== 'up') ? 'waiting' : 'up'
+  const active = services.filter((monitor) => monitor.state !== 'paused')
+  if (!active.length) return 'paused'
+  return active.some((monitor) => monitor.state !== 'up') ? 'waiting' : 'up'
 }
 
-// "All clear" only when every service has answered; a fresh service without data yet is said as such.
+// "All clear" only when every active service has answered; a fresh service without data yet is said as such.
 function headline(state: Mood, services: Monitor[], down: Monitor[]) {
   switch (state) {
     case 'offline':
@@ -99,9 +101,12 @@ function headline(state: Mood, services: Monitor[], down: Monitor[]) {
       return '还没有在监控服务'
     case 'down':
       return down.every((item) => item.parent) ? down.length + ' 个子服务异常' : down.length + ' 个服务异常'
+    case 'paused':
+      return '监控已全部暂停'
     case 'waiting': {
-      const waiting = services.filter((monitor) => monitor.state !== 'up').length
-      return waiting === services.length ? '正在检查服务…' : waiting + ' 个服务还没有数据'
+      const active = services.filter((monitor) => monitor.state !== 'paused')
+      const waiting = active.filter((monitor) => monitor.state !== 'up').length
+      return waiting === active.length ? '正在检查服务…' : waiting + ' 个服务还没有数据'
     }
   }
   return '一切正常'
@@ -120,6 +125,7 @@ function rowNote(monitor: Monitor, lang: Lang = 'zh', t?: Translate) {
     const issue = ownIssue(monitor)
     return issue ? (t ? localizeReason(issue, lang, t) : issue) : t ? t('healthDown') : en ? 'Down' : '异常'
   }
+  if (state === 'paused') return t ? t('healthPaused') : en ? 'Paused' : '已暂停'
   if (state !== 'up') return en ? 'No data yet' : '还没有数据'
   const uptime = monitor.uptime
   return typeof uptime === 'number'
@@ -313,6 +319,7 @@ function remoteNote(health: RemoteHealth | undefined, lang: Lang = 'zh') {
   if (!summary) return health?.error ? (en ? 'Unreachable' : '连不上对方') : en ? 'Loading…' : '正在读取…'
   if (summary.down) return en ? `${summary.down} down` : `${summary.down} 个异常`
   if (summary.state === 'empty') return en ? 'No services' : '还没有服务'
+  if (summary.state === 'paused') return en ? 'Paused' : '已暂停'
   if (summary.state !== 'up') return en ? 'No data yet' : '还没有数据'
   return typeof summary.uptime === 'number'
     ? summary.uptime >= 99.95
@@ -339,7 +346,7 @@ function RemoteBoards({ items, health }: { items: LANOutgoing[]; health: Record<
             <ul>
               {boards.map((item) => {
                 const state = health[item.id]?.summary?.state
-                const dot = state === 'up' || state === 'down' ? state : 'unknown'
+                const dot = state === 'up' || state === 'down' || state === 'paused' ? state : 'unknown'
                 return (
                   <li key={item.id} data-state={dot}>
                     <div className="lm-start-row">
@@ -385,12 +392,20 @@ function cloudBoardLink(deviceId: string, boardId: string) {
   return '#/cloud/' + encodeURIComponent(deviceId) + '/boards/' + encodeURIComponent(boardId)
 }
 
-type CloudTone = 'up' | 'down' | 'unknown' | 'off'
+type CloudTone = 'up' | 'down' | 'unknown' | 'paused' | 'off'
 
 function cloudTone(device: CloudDeviceSummary): CloudTone {
   if (!device.online) return 'off'
   if (device.downCount > 0) return 'down'
-  return device.boards.some((board) => board.summary.up > 0) ? 'up' : 'unknown'
+  if (device.boards.some((board) => board.summary.up > 0)) return 'up'
+  if (
+    device.boards.length > 0 &&
+    device.boards.every((board) => board.summary.state === 'paused' || board.summary.state === 'empty') &&
+    device.boards.some((board) => board.summary.state === 'paused')
+  ) {
+    return 'paused'
+  }
+  return 'unknown'
 }
 
 /* "5 services · 17 sub-services": a device's total alone mixed the two and read as more services than it has. */
@@ -486,7 +501,9 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
                 ? t('startCloudDownShort', { count: device.downCount })
                 : tone === 'up'
                   ? t('startCloudAllUp')
-                  : t('startCloudWaiting')
+                  : tone === 'paused'
+                    ? t('healthPaused')
+                    : t('startCloudWaiting')
           return (
             <li
               key={device.id}
@@ -517,7 +534,11 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
                           paint the whole board red. */}
                       {device.boards.flatMap((board) => {
                         const total = Math.max(board.summary.services + board.summary.children, 1)
-                        if (!device.online || (board.summary.state !== 'up' && !board.summary.down))
+                        if (!device.online)
+                          return [<i key={board.id} style={{ flexGrow: total }} data-state="unknown" />]
+                        if (board.summary.state === 'paused')
+                          return [<i key={board.id} style={{ flexGrow: total }} data-state="paused" />]
+                        if (board.summary.state !== 'up' && !board.summary.down)
                           return [<i key={board.id} style={{ flexGrow: total }} data-state="unknown" />]
                         const down = Math.min(board.summary.down, total)
                         return [
@@ -545,7 +566,9 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
                     device.boards.map((board) => {
                       const state = !device.online
                         ? 'unknown'
-                        : board.summary.state === 'up' || board.summary.state === 'down'
+                        : board.summary.state === 'up' ||
+                            board.summary.state === 'down' ||
+                            board.summary.state === 'paused'
                           ? board.summary.state
                           : 'unknown'
                       const key = device.id + ':' + board.id
@@ -794,7 +817,9 @@ export function StartPage({
               ? `${down.length} down`
               : state === 'waiting'
                 ? 'Checking services…'
-                : t('startAllUp')
+                : state === 'paused'
+                  ? t('healthPaused')
+                  : t('startAllUp')
       : headline(state, monitors, down)
   const [localDark, setLocalDark] = useState(
     () => typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark',

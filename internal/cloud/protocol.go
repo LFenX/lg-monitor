@@ -60,6 +60,7 @@ type CompactMonitorMeta struct {
 	// device can draw the account's cross-device relations, not only its own.
 	Ext     [][3]string `json:"x,omitempty"`
 	DocHash string      `json:"dh,omitempty"`
+	Paused  bool        `json:"ps,omitempty"`
 }
 
 // CompactMeta is uploaded only when its hash changes.
@@ -77,7 +78,7 @@ type CompactJobBrief struct {
 
 // CompactMonitorState is the layer-2 ultra-compact status frame for one monitor.
 type CompactMonitorState struct {
-	State     int              `json:"s"`            // 0=unknown, 1=up, 2=down
+	State     int              `json:"s"`            // 0=unknown, 1=up, 2=down, 3=paused
 	Uptime    int              `json:"u"`            // basis points 0..10000, -1=unknown
 	Latency   int              `json:"l"`            // ms rounded, -1=unknown
 	Firing    int              `json:"f,omitempty"`  // firing alert count
@@ -216,6 +217,8 @@ func StateCode(state string) int {
 		return 1
 	case "down":
 		return 2
+	case "paused":
+		return 3
 	default:
 		return 0
 	}
@@ -228,6 +231,8 @@ func DecodeStateCode(code int) string {
 		return "up"
 	case 2:
 		return "down"
+	case 3:
+		return "paused"
 	default:
 		return "unknown"
 	}
@@ -635,6 +640,7 @@ func BuildCompactSnapshotWithJobs(boards []api.BoardInfo, monitors []api.Monitor
 			Desc:     truncateRunes(m.Description, maxDescRunes),
 			Entry:    shareableEntry(m.Entry),
 			DocHash:  docHashes[m.ID],
+			Paused:   m.Paused,
 		}
 		if len(m.Depends) > 0 {
 			deps := make([]CompactDep, 0, len(m.Depends))
@@ -655,7 +661,7 @@ func BuildCompactSnapshotWithJobs(boards []api.BoardInfo, monitors []api.Monitor
 		cMonitors = append(cMonitors, cm)
 
 		issue := ""
-		if m.State != "up" {
+		if m.State != "up" && m.State != "paused" {
 			issue = truncateRunes(m.Issue, maxIssueRunes)
 		}
 		var jobBrief *CompactJobBrief
@@ -869,6 +875,9 @@ func ReconstructDevice(dev RemoteDevicePayload) reconstructedDevice {
 				result.JobHash[cm.ID] = st.JobHash
 			}
 		} else {
+			if cm.Paused {
+				stateStr = "paused"
+			}
 			beats = make([]string, beatCount)
 		}
 		deps := make([]api.MonitorDependency, 0, len(cm.Deps))
@@ -894,6 +903,7 @@ func ReconstructDevice(dev RemoteDevicePayload) reconstructedDevice {
 			Name:        cm.Name,
 			Watching:    append([]string{}, cm.Watching...),
 			State:       stateStr,
+			Paused:      cm.Paused || stateStr == "paused",
 			Overall:     stateStr,
 			Issue:       issue,
 			Hosts:       []api.MonitorHost{},
@@ -999,10 +1009,12 @@ func summarizeItems(items []api.Monitor) api.BoardSummary {
 			summary.Up++
 		case "down":
 			summary.Down++
+		case "paused":
+			summary.Paused++
 		default:
 			summary.Unknown++
 		}
-		if item.Uptime != nil {
+		if item.State != "paused" && item.Uptime != nil {
 			uptimeSum += *item.Uptime
 			uptimeCount++
 		}
@@ -1016,6 +1028,10 @@ func summarizeItems(items []api.Monitor) api.BoardSummary {
 		summary.State = "down"
 	case summary.Up > 0:
 		summary.State = "up"
+	case summary.Unknown > 0:
+		summary.State = "unknown"
+	case summary.Paused > 0:
+		summary.State = "paused"
 	default:
 		summary.State = "unknown"
 	}

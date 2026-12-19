@@ -84,6 +84,12 @@
 .lm-btable tbody tr[data-state='down']:hover {
   background: color-mix(in srgb, var(--down) 9%, transparent);
 }
+.lm-btable tbody tr[data-state='paused'] {
+  opacity: 0.72;
+}
+.lm-btable tbody tr[data-state='paused']:hover {
+  opacity: 0.96;
+}
 
 .lm-btable-name {
   display: flex;
@@ -156,6 +162,10 @@
 .lm-btable-bar[data-state='unknown'] > i > b {
   background: var(--pending);
 }
+.lm-btable-bar[data-state='paused'] > i > b {
+  background: var(--muted);
+  opacity: 0.45;
+}
 
 .lm-btable .num {
   text-align: right;
@@ -198,6 +208,14 @@
 .lm-mtile[data-state='unknown'] {
   border-left-color: var(--pending);
   background: color-mix(in srgb, var(--pending) 5%, var(--card));
+}
+.lm-mtile[data-state='paused'] {
+  border-style: dashed;
+  border-left: 3px solid var(--line-2);
+  opacity: 0.72;
+}
+.lm-mtile[data-state='paused']:hover {
+  opacity: 0.96;
 }
 
 .lm-mtile-top {
@@ -305,6 +323,13 @@
 .lm-mcard[data-state='down'] {
   border-color: color-mix(in srgb, var(--down) 45%, var(--line));
   box-shadow: inset 3px 0 0 var(--down);
+}
+.lm-mcard[data-state='paused'] {
+  border-style: dashed;
+  opacity: 0.74;
+}
+.lm-mcard[data-state='paused']:hover {
+  opacity: 0.96;
 }
 .lm-mcard-head {
   display: flex;
@@ -505,6 +530,10 @@
 .lm-semi-gauge .value[data-state='unknown'],
 .lm-semi-gauge .value[data-state='none'] {
   stroke: var(--pending);
+}
+.lm-semi-gauge .value[data-state='paused'] {
+  stroke: var(--muted);
+  opacity: 0.5;
 }
 .lm-semi-gauge .figure {
   fill: var(--text);
@@ -960,6 +989,44 @@ select.lm-input.lm-btool-sel {
 }
 .lm-pin-btn[data-pinned='true'] {
   color: var(--accent);
+}
+
+/* Quick pause/resume button in ServiceRow */
+.lm-pause-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--faint);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.lm-row:hover .lm-pause-btn,
+.lm-row:focus-within .lm-pause-btn,
+.lm-pause-btn[data-paused='true'] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .lm-pause-btn {
+    opacity: 0.65;
+  }
+}
+.lm-pause-btn:hover {
+  background: var(--fill-2);
+  color: var(--text);
+}
+.lm-pause-btn[data-paused='true'] {
+  color: var(--accent);
+}
+.lm-pause-btn:disabled {
+  opacity: 0.45;
+  cursor: progress;
 }
 
 /* Service detail SLA budget strip + latency percentiles strip */

@@ -257,7 +257,11 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
                     ) : (
                       <ServiceList
                         groups={section.groups}
-                        forceOpen={!!filterState.query.trim() || filterState.status === 'down'}
+                        forceOpen={
+                          !!filterState.query.trim() ||
+                          filterState.status === 'down' ||
+                          filterState.status === 'paused'
+                        }
                         expandOverride={expandOverride}
                       />
                     )}

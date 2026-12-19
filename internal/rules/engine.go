@@ -165,6 +165,7 @@ type Engine struct {
 	collectorHostname  func(context.Context, string) (string, error)
 	hostnames          map[string]string
 	assignments        map[string]config.Target
+	pausedRules        map[string]bool
 	collectorSource    CollectorSource
 	collectorClock     CollectorClock
 	presence           map[string]CollectorPresence
@@ -355,6 +356,9 @@ func compile(cfg *config.Config, includeDefaultOffline bool, minimum ...time.Dur
 			target.Match.Port = &port
 		}
 		seen[rule.ID] = true
+		if rule.Target != "" && target.Paused {
+			continue
+		}
 		specs = append(specs, ruleSpec{rule: rule, target: target, delay: delay})
 	}
 	return specs, nil
@@ -371,8 +375,8 @@ func (e *Engine) UpdateConfigContext(ctx context.Context, cfg *config.Config) er
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.markRetired(specs)
 	e.updateAssignments(cfg)
+	e.markRetired(specs)
 	for _, next := range specs {
 		for _, previous := range e.specs {
 			if previous.rule.ID != next.rule.ID {
@@ -414,6 +418,7 @@ func (e *Engine) UpdateConfigContext(ctx context.Context, cfg *config.Config) er
 }
 
 const closedMessage = "规则已删除或修改，告警已关闭"
+const pausedClosedMessage = "监控已暂停，告警已关闭"
 
 func (e *Engine) markRetired(next []ruleSpec) {
 	configured := make(map[string]ruleSpec, len(next))
@@ -468,8 +473,12 @@ func (e *Engine) markRetired(next []ruleSpec) {
 		if state.next != nil {
 			alert = state.next.alert
 		}
-		alert.State, alert.ResolvedAt, alert.Summary = StateResolved, at, closedMessage
-		state.next = &pendingTransition{alert: alert, event: Event{AlertID: alert.ID, TS: at, Kind: "closed", Message: closedMessage}}
+		message := closedMessage
+		if e.pausedRules[id.rule] {
+			message = pausedClosedMessage
+		}
+		alert.State, alert.ResolvedAt, alert.Summary = StateResolved, at, message
+		state.next = &pendingTransition{alert: alert, event: Event{AlertID: alert.ID, TS: at, Kind: "closed", Message: message}}
 		state.notify, state.closing = false, true
 	}
 }
@@ -526,6 +535,8 @@ func (e *Engine) observe(ctx context.Context, message pipeline.Message) error {
 		targetID = message.TargetStatus.TargetID
 	} else if message.ProbeResult != nil {
 		targetID = message.ProbeResult.TargetID
+	} else if message.ProcessSample != nil {
+		targetID = message.ProcessSample.TargetID
 	}
 	if targetID != "" {
 		assignment, exists := e.assignments[targetID]
@@ -677,8 +688,19 @@ func (e *Engine) loadHostname(ctx context.Context, id string) error {
 
 func (e *Engine) updateAssignments(cfg *config.Config) {
 	next := make(map[string]config.Target, len(cfg.Targets))
+	paused := make(map[string]bool)
 	for _, target := range cfg.Targets {
+		if target.Paused {
+			paused[target.ID] = true
+			continue
+		}
 		next[target.ID] = config.Target{ID: target.ID, Collector: target.Collector}
+	}
+	pausedRules := make(map[string]bool)
+	for _, rule := range cfg.Rules {
+		if rule.Target != "" && paused[rule.Target] {
+			pausedRules[rule.ID] = true
+		}
 	}
 	for targetID, previous := range e.assignments {
 		updated, exists := next[targetID]
@@ -695,8 +717,14 @@ func (e *Engine) updateAssignments(cfg *config.Config) {
 				delete(e.probes, id)
 			}
 		}
+		for id := range e.processes {
+			if id.target == targetID {
+				delete(e.processes, id)
+			}
+		}
 	}
 	e.assignments = next
+	e.pausedRules = pausedRules
 }
 
 func (e *Engine) evaluateRule(ctx context.Context, spec ruleSpec, id string, now time.Time) error {

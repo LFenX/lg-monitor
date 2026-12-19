@@ -129,6 +129,10 @@
 .lm-rail-dot[data-tone='unknown'] {
   background: var(--pending);
 }
+.lm-rail-dot[data-tone='paused'] {
+  background: var(--side);
+  box-shadow: inset 0 0 0 1.6px var(--muted);
+}
 .lm-rail-count {
   position: absolute;
   top: 1px;

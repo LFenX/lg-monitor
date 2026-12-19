@@ -182,6 +182,7 @@ function cpuTierClass(cpu: number): string {
 function beatLabel(state: string, en: boolean): string {
   if (state === 'up') return en ? 'Up' : '正常'
   if (state === 'down') return en ? 'Down' : '异常'
+  if (state === 'paused') return en ? 'Paused' : '已暂停'
   if (state === 'warn' || state === 'degraded') return en ? 'Degraded' : '降级'
   if (state === 'unknown') return en ? 'Pending' : '等待'
   return en ? 'No sample' : '无采样'
@@ -204,7 +205,8 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
   const downItems = useMemo(() => items.filter((item) => str(item, 'state', 'status') === 'down'), [items])
   const downCount = downItems.length
   const upCount = useMemo(() => items.filter((item) => str(item, 'state', 'status') === 'up').length, [items])
-  const unknownCount = Math.max(0, items.length - downCount - upCount)
+  const pausedCount = useMemo(() => items.filter((item) => str(item, 'state', 'status') === 'paused').length, [items])
+  const unknownCount = Math.max(0, items.length - downCount - upCount - pausedCount)
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -217,7 +219,7 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
         .toLowerCase()
       return hay.includes(q)
     })
-    const stateRank = (s: string) => (s === 'down' ? 0 : s === 'unknown' ? 1 : 2)
+    const stateRank = (s: string) => (s === 'down' ? 0 : s === 'unknown' ? 1 : s === 'paused' ? 3 : 2)
     return [...filtered].sort((a, b) => {
       if (sortBy === 'status') {
         const d = stateRank(str(a, 'state', 'status')) - stateRank(str(b, 'state', 'status'))
@@ -257,12 +259,15 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
     if (widget.subtitle) {
       return widget.subtitle.replace(/\s*·\s*(?:等待|异常|pending|down)\s*0(?=\s*·|$)/gi, '')
     }
-    if (downCount === 0 && unknownCount === 0) {
+    if (downCount === 0 && unknownCount === 0 && pausedCount === 0) {
       return en ? `${items.length} services · all up` : `共 ${items.length} 项 · 全部正常`
     }
+    if (downCount === 0 && unknownCount === 0 && upCount === 0 && pausedCount > 0) {
+      return en ? `${items.length} services · all paused` : `共 ${items.length} 项 · 全部已暂停`
+    }
     return en
-      ? `${items.length} services · ${upCount} up${downCount ? ` · ${downCount} down` : ''}${unknownCount ? ` · ${unknownCount} pending` : ''}`
-      : `共 ${items.length} 项 · 正常 ${upCount}${downCount ? ` · 异常 ${downCount}` : ''}${unknownCount ? ` · 等待 ${unknownCount}` : ''}`
+      ? `${items.length} services · ${upCount} up${downCount ? ` · ${downCount} down` : ''}${pausedCount ? ` · ${pausedCount} paused` : ''}${unknownCount ? ` · ${unknownCount} pending` : ''}`
+      : `共 ${items.length} 项 · 正常 ${upCount}${downCount ? ` · 异常 ${downCount}` : ''}${pausedCount ? ` · 已暂停 ${pausedCount}` : ''}${unknownCount ? ` · 等待 ${unknownCount}` : ''}`
   })()
 
   const previewStates = items.slice(0, 12).map((item) => str(item, 'state', 'status') || 'unknown')
@@ -288,7 +293,10 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
         aria-expanded={false}
         onClick={() => setExpanded(true)}
       >
-        <i className={`ai-w-dot is-${downCount > 0 ? 'down' : upCount > 0 ? 'up' : 'unknown'}`} aria-hidden="true" />
+        <i
+          className={`ai-w-dot is-${downCount > 0 ? 'down' : upCount > 0 ? 'up' : pausedCount > 0 && unknownCount === 0 ? 'paused' : 'unknown'}`}
+          aria-hidden="true"
+        />
         <b className="ai-w-strip-title">{widget.title}</b>
         <span className="ai-w-strip-sub">{stripSummary}</span>
         {downCount > 0 && (
@@ -423,6 +431,8 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
                   <span className="ai-w-pill is-down">
                     {uptime !== undefined && uptime < 99.9 ? `${uptime.toFixed(1)}%` : en ? 'Offline' : '离线'}
                   </span>
+                ) : state === 'paused' ? (
+                  <span className="ai-w-pill is-paused">{en ? 'Paused' : '已暂停'}</span>
                 ) : state === 'unknown' ? (
                   <span className="ai-w-pill is-unknown">{en ? 'Pending' : '等待'}</span>
                 ) : (
@@ -432,7 +442,9 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
                     </span>
                   )
                 )}
-                {latency !== undefined && state !== 'down' && <span className="ai-w-mono">{Math.round(latency)}ms</span>}
+                {latency !== undefined && state !== 'down' && state !== 'paused' && (
+                  <span className="ai-w-mono">{Math.round(latency)}ms</span>
+                )}
               </div>
               {href && <Glyph name="chevron" size={12} className="ai-w-chev" />}
             </>

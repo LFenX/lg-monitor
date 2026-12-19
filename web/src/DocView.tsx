@@ -152,11 +152,7 @@ function ServiceChip({ monitor, id, children }: { monitor?: Monitor; id: string;
     <a className="doc-service" href={href(id)} data-state={state} title={monitor.description || monitor.name}>
       <RoleIcon role={roleOf(monitor)} size={18} title="" />
       {children}
-      <i
-        aria-label={
-          state === 'up' ? healthLabel('up', t) : state === 'down' ? healthLabel('down', t) : t('unknown')
-        }
-      />
+      <i aria-label={healthLabel(state, t) || t('unknown')} />
     </a>
   )
 }

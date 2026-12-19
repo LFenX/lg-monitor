@@ -190,7 +190,7 @@ func (c *Collector) Run(parent context.Context) (err error) {
 		if options.Services != nil {
 			names := make([]string, 0)
 			for _, target := range active.Targets {
-				if target.Match.Service != "" {
+				if !target.Paused && target.Match.Service != "" {
 					names = append(names, target.Match.Service)
 				}
 			}
@@ -216,7 +216,7 @@ func (c *Collector) Run(parent context.Context) (err error) {
 		}
 		if processEvents != nil {
 			// Arm exits for a newly matched PID before a monitor can observe its up state.
-			processEvents.update(newProcessInterest(active.Targets, results))
+			processEvents.update(newProcessInterest(activeTargets(active.Targets), results))
 		}
 		next := make(map[string]match.Result, len(results))
 		batch := make([]pipeline.Message, 0, len(results)*2)
@@ -281,7 +281,7 @@ func (c *Collector) Run(parent context.Context) (err error) {
 		probeCtx, stop := context.WithCancel(ctx)
 		cancelProbes = stop
 		probeDone = make(chan error, 1)
-		done, targets := probeDone, slices.Clone(active.Targets)
+		done, targets := probeDone, activeTargets(active.Targets)
 		go func() {
 			failure := collector.RunProbes(probeCtx, targets, options.Probes, probeForwarder{emitter}, options.Clock)
 			done <- failure

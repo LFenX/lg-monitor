@@ -181,6 +181,9 @@
   color: var(--down-ink);
   font-weight: 600;
 }
+.lm-side-svcs li[data-state='paused'] a {
+  opacity: 0.68;
+}
 /* Sub-services as a few quiet ticks; a long list ends in a count instead of a wall of colour. */
 .lm-side-kids {
   display: inline-flex;
@@ -211,6 +214,9 @@
 .lm-side-kids i[data-state='unknown'],
 .lm-side-kids i[data-state='pending'] {
   background: var(--pending);
+}
+.lm-side-kids i[data-state='paused'] {
+  background: var(--none);
 }
 .lm-side-empty {
   margin: 2px 0 6px 24px;
@@ -410,7 +416,8 @@
 .lm-ava-dot[data-state='unknown'] {
   background: var(--pending);
 }
-.lm-ava-dot[data-state='empty'] {
+.lm-ava-dot[data-state='empty'],
+.lm-ava-dot[data-state='paused'] {
   background: var(--faint);
 }
 

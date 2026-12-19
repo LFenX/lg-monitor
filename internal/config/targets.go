@@ -22,6 +22,10 @@ func TargetConfig(cfg *Config, id, hostname string) (string, []byte, error) {
 	}
 	selected := TargetsFile{Targets: make([]Target, 0, len(cfg.Targets))}
 	for _, target := range cfg.Targets {
+		// Paused targets stay off collectors: collection halts and older collectors never see the monitor-only field.
+		if target.Paused {
+			continue
+		}
 		// Batch jobs are judged on the monitor from their events; a collector only reads the file a job writes them to.
 		if target.Job != nil && (target.Job.Source.Kind != "file" || target.Collector != id && !strings.EqualFold(target.Collector, hostname)) {
 			continue

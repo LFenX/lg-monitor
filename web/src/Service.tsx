@@ -7,6 +7,7 @@ import { buildCSV, downloadText, safeFilename } from './export'
 import { Incidents } from './Incidents'
 import { JobSection } from './Job'
 import { ServiceRow, monitorHref, parentOptions } from './Board'
+import { isMonitorPaused, useMonitorPause } from './MonitorPause'
 import { Glyph, kindGlyph, kindLabel } from './glyphs'
 import { useI18n } from './i18n'
 import { APIError } from './api'
@@ -262,7 +263,7 @@ function entryHost(entry: string) {
  * shows everything the owner sees, without the buttons that change anything.
  */
 export function ServicePage({ id }: { id: string }) {
-  const { api, pulse, manualRefresh, now, scope: own } = useApp()
+  const { api, pulse, manualRefresh, now, scope: own, guest } = useApp()
   const { t, lang } = useI18n()
   const shared = useShared()
   const href = useMonitorHref()
@@ -329,6 +330,11 @@ export function ServicePage({ id }: { id: string }) {
   const gate = useGate()
   const toast = useToast()
   const detail = resource.value
+  const pausePool = useMemo(
+    () => (detail ? [detail.monitor, ...detail.children] : undefined),
+    [detail],
+  )
+  const pause = useMonitorPause(pausePool, resource.reload)
   const latencyStats = useMemo(() => {
     const pts = detail?.latency || []
     if (!pts.length) return null
@@ -366,6 +372,8 @@ export function ServicePage({ id }: { id: string }) {
     )
   const monitor = detail.monitor
   const overall = monitor.state
+  const paused = isMonitorPaused(monitor)
+  const canPause = !shared && !guest
   const issue = ownIssue(monitor)
   const current = now()
   const hosts = monitor.hosts
@@ -484,43 +492,56 @@ export function ServicePage({ id }: { id: string }) {
               <Glyph name="eye" size={14} />
               {shared.badgeLabel || t('readOnly')}
             </span>
-          ) : (
+          ) : !guest ? (
             <>
+              <button
+                type="button"
+                className={paused ? 'lm-btn primary' : 'lm-btn'}
+                disabled={pause.busyId === monitor.id}
+                onClick={() => pause.toggle(monitor)}
+              >
+                <Glyph name={paused ? 'play' : 'pause'} size={16} />
+                {pause.busyId === monitor.id
+                  ? t(paused ? 'monitorResuming' : 'monitorPausing')
+                  : t(paused ? 'monitorResumeBtn' : 'monitorPauseBtn')}
+              </button>
               <button className="lm-btn" onClick={() => setDialog('child')}>
                 <Glyph name="plus" size={16} />
                 {t('serviceAddChild')}
               </button>
               <Menu>
-                <button
-                  disabled={silencing}
-                  onClick={() =>
-                    gate('config', t('serviceSilence1h'), () => {
-                      setSilencing(true)
-                      void api
-                        .request('/silences', {
-                          method: 'POST',
-                          body: JSON.stringify({
-                            target: monitor.id,
-                            for: '1h',
-                            reason: t('serviceSilenceReason', { name: monitor.name }),
-                          }),
-                        })
-                        .then(() => {
-                          toast.success(
-                            t('serviceSilenceDoneTitle', { name: monitor.name }),
-                            t('serviceSilenceDoneDetail'),
+                {!paused && (
+                  <button
+                    disabled={silencing}
+                    onClick={() =>
+                      gate('config', t('serviceSilence1h'), () => {
+                        setSilencing(true)
+                        void api
+                          .request('/silences', {
+                            method: 'POST',
+                            body: JSON.stringify({
+                              target: monitor.id,
+                              for: '1h',
+                              reason: t('serviceSilenceReason', { name: monitor.name }),
+                            }),
+                          })
+                          .then(() => {
+                            toast.success(
+                              t('serviceSilenceDoneTitle', { name: monitor.name }),
+                              t('serviceSilenceDoneDetail'),
+                            )
+                          })
+                          .catch((err: unknown) =>
+                            toast.error(t('serviceSilenceFailed'), err instanceof Error ? err.message : undefined),
                           )
-                        })
-                        .catch((err: unknown) =>
-                          toast.error(t('serviceSilenceFailed'), err instanceof Error ? err.message : undefined),
-                        )
-                        .finally(() => setSilencing(false))
-                    })
-                  }
-                >
-                  <Glyph name="bellOff" size={16} />
-                  {t('serviceSilence1h')}
-                </button>
+                          .finally(() => setSilencing(false))
+                      })
+                    }
+                  >
+                    <Glyph name="bellOff" size={16} />
+                    {t('serviceSilence1h')}
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     const csv = detail.latency.length
@@ -552,9 +573,29 @@ export function ServicePage({ id }: { id: string }) {
                 </button>
               </Menu>
             </>
-          )}
+          ) : null}
         </div>
       </header>
+
+      {paused && (
+        <div className="lm-note lm-paused-banner" data-tone="paused" role="status">
+          <span className="lm-paused-banner-copy">
+            <Glyph name="pause" size={15} />
+            <span>{t('monitorPausedBanner')}</span>
+          </span>
+          {canPause && (
+            <button
+              type="button"
+              className="lm-btn small primary"
+              disabled={pause.busyId === monitor.id}
+              onClick={() => pause.toggle(monitor)}
+            >
+              <Glyph name="play" size={13} />
+              {pause.busyId === monitor.id ? t('monitorResuming') : t('monitorResumeBtn')}
+            </button>
+          )}
+        </div>
+      )}
 
       {monitor.kind === 'job' ? (
         shared && !shared.supportsJobs ? (
@@ -767,6 +808,8 @@ export function ServicePage({ id }: { id: string }) {
                   depth={depth}
                   guides={depth > 0 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : []}
                   last={depth > 0 ? !runs(depth) : false}
+                  onTogglePause={canPause ? pause.toggle : undefined}
+                  pauseBusyId={pause.busyId}
                 />
               )
             })}
@@ -784,10 +827,10 @@ export function ServicePage({ id }: { id: string }) {
         <section className="lm-section" aria-label={t('serviceRulesAria')}>
           <header>
             <h2 className="lm-h2">{t('serviceRulesTitle')}</h2>
-            <small>{t('serviceRulesHint')}</small>
+            <small>{paused ? t('serviceRulesPausedHint') : t('serviceRulesHint')}</small>
           </header>
           {detail.rules.length ? (
-            <ul className="lm-rules">
+            <ul className="lm-rules" data-paused={paused || undefined}>
               {detail.rules.map((rule) => (
                 <li key={rule.id}>
                   <span>{localizeRuleText(rule.text, lang, t)}</span>
@@ -825,6 +868,7 @@ export function ServicePage({ id }: { id: string }) {
       )}
       {dialog === 'edit' && <EditService detail={detail} close={() => setDialog('')} />}
       {dialog === 'remove' && <RemoveService detail={detail} close={() => setDialog('')} />}
+      {pause.dialog}
     </div>
   )
 }

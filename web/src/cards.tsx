@@ -8,6 +8,7 @@ import { useI18n } from './i18n'
 import type { Lang, MessageKey, Translate } from './i18n'
 import { JobBriefText, JobStatusBadge } from './Job'
 import { localizeReason, localizeWatchingList } from './monitor-text'
+import { isMonitorPaused } from './MonitorPause'
 import { RoleIcon, roleLabel, roleOf } from './roles'
 import { ago } from './kit'
 import { useApp } from './state'
@@ -94,6 +95,7 @@ export function styleOf(board: Pick<BoardView, 'cardStyle' | 'cards'> | undefine
 
 function lineText(item: Monitor, lang: Lang, t: Translate) {
   const host = item.hosts[0]
+  if (isMonitorPaused(item)) return t('reasonMonitorPaused')
   const issue = ownIssue(item)
   if (issue) return localizeReason(issue, lang, t)
   if (item.state === 'down') return localizeReason(host?.reason, lang, t) || t('boardCheckFailed')
@@ -102,6 +104,7 @@ function lineText(item: Monitor, lang: Lang, t: Translate) {
 }
 
 function checked(item: Monitor, now: number, lang: Lang, t: Translate) {
+  if (isMonitorPaused(item)) return t('healthPaused')
   return item.hosts[0]?.ts
     ? t('cardCheckedAgo', { ago: ago(item.hosts[0].ts, now, lang, t) })
     : t('cardWaitingCheck')
@@ -647,7 +650,8 @@ function SubServices({ id, below, href }: { id: string; below: Monitor[]; href?:
   const { lang, t } = useI18n()
   const [open, setOpen] = useState(() => !!readFolds()[id])
   const failing = below.filter((child) => child.state === 'down')
-  const waiting = below.filter((child) => !['up', 'down'].includes(child.state))
+  const paused = below.filter((child) => child.state === 'paused')
+  const waiting = below.filter((child) => !['up', 'down', 'paused'].includes(child.state))
   const toggle = () => {
     const next = !open
     setOpen(next)
@@ -692,6 +696,10 @@ function SubServices({ id, below, href }: { id: string; below: Monitor[]; href?:
             <b>{t('cardChildrenDown', { count: failing.length })}</b>
           ) : waiting.length ? (
             <em>{t('cardChildrenNoData', { count: waiting.length })}</em>
+          ) : paused.length === below.length ? (
+            <em>{t('cardChildrenAllPaused')}</em>
+          ) : paused.length ? (
+            <em>{t('cardChildrenPaused', { count: paused.length })}</em>
           ) : (
             <em>{t('cardChildrenAllUp')}</em>
           )}
@@ -710,6 +718,8 @@ export const ServiceCard = memo(function ServiceCard({
   pick,
   more,
   sample = false,
+  onTogglePause,
+  pauseBusyId,
 }: {
   item: Monitor
   below?: Monitor[]
@@ -717,6 +727,8 @@ export const ServiceCard = memo(function ServiceCard({
   pick?: (id: string, style: CardStyle) => void
   more?: () => void
   sample?: boolean
+  onTogglePause?: (item: Monitor) => void
+  pauseBusyId?: string
 }) {
   const { t } = useI18n()
   const href = useMonitorHref()
@@ -752,6 +764,23 @@ export const ServiceCard = memo(function ServiceCard({
         />
         <strong>{name}</strong>
         {!sample && <EntryLink href={item.entry} name={item.name} />}
+        {!sample && onTogglePause && (
+          <button
+            type="button"
+            className="lm-btn ghost small icon lm-card-pause"
+            data-paused={isMonitorPaused(item) || undefined}
+            disabled={pauseBusyId === item.id}
+            aria-pressed={isMonitorPaused(item)}
+            aria-label={t(isMonitorPaused(item) ? 'monitorResumeAria' : 'monitorPauseAria', { name: item.name })}
+            title={t(isMonitorPaused(item) ? 'monitorResumeBtn' : 'monitorPauseBtn')}
+            onClick={(event) => {
+              event.stopPropagation()
+              onTogglePause(item)
+            }}
+          >
+            <Glyph name={isMonitorPaused(item) ? 'play' : 'pause'} size={14} />
+          </button>
+        )}
         {pick && more && <StylePicker value={style} pick={onPickStyle} more={more} />}
       </header>
       <Body item={item} style={style} />

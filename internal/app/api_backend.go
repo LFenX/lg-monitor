@@ -764,6 +764,10 @@ func (b *APIBackend) targets(ctx context.Context, cfg *config.Config) ([]store.T
 			if !target.AppliesTo(host.ID, host.Hostname) {
 				continue
 			}
+			if target.Paused {
+				result = append(result, store.TargetRecord{CollectorID: host.ID, TargetID: target.ID, State: "paused", Detail: json.RawMessage(`{"reason":"监控已暂停"}`)})
+				continue
+			}
 			item, ok := byID[[2]string{host.ID, target.ID}]
 			if !ok {
 				item = store.TargetRecord{CollectorID: host.ID, TargetID: target.ID, State: "unknown", Detail: json.RawMessage(`{"reason":"尚未收到目标采样"}`)}

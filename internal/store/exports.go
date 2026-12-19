@@ -176,7 +176,7 @@ func (v *View) ExportMetrics(ctx context.Context, targets []config.Target) (Expo
 			return ExportMetricSnapshot{}, err
 		}
 		for _, target := range targets {
-			if target.AppliesTo(c.id, c.hostname) {
+			if !target.Paused && target.AppliesTo(c.id, c.hostname) {
 				if err := exportTarget(ctx, tx, b, c.id, target); err != nil {
 					return ExportMetricSnapshot{}, err
 				}

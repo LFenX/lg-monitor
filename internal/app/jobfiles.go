@@ -71,7 +71,7 @@ func (c *Collector) runJobFiles(ctx context.Context, emitter *pipeline.Emitter) 
 			continue
 		}
 		for _, target := range active.Targets {
-			if target.Job == nil || target.Job.Source.Kind != "file" {
+			if target.Paused || target.Job == nil || target.Job.Source.Kind != "file" {
 				continue
 			}
 			if err := c.readJobFile(ctx, emitter, sink, states, tails, target.ID, target.Job.Source.Path); err != nil {

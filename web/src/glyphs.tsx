@@ -79,6 +79,8 @@ const paths = {
   expand: 'M4 8V4h4M16 8V4h-4M4 12v4h4M16 12v4h-4',
   minimize: 'M8 4v4H4M12 4v4h4M8 16v-4H4M12 16v-4h4',
   pin: 'M7 4.5h6l-1 4.5 2 2v1H6v-1l2-2zM10 12v4.5',
+  pause: 'M7 5v10M13 5v10',
+  play: 'M6.5 4.8l9 5.2-9 5.2z',
   keyboard: 'M3 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM5.5 9h.01M8.5 9h.01M11.5 9h.01M14.5 9h.01M7 11.5h6',
 } as const
 

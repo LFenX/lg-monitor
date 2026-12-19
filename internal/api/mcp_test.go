@@ -119,3 +119,45 @@ func TestMCPResultsPreserveStructuredAPIErrorIssues(t *testing.T) {
 		t.Fatalf("result=%+v err=%v", response, err)
 	}
 }
+
+func TestMCPEditMonitorSupportsPausedAndChildren(t *testing.T) {
+	var gotOp Operation
+	var gotReq Request
+	caller := MCPCallerFunc(func(_ context.Context, op Operation, req Request) (MCPResponse, error) {
+		gotOp, gotReq = op, req
+		return MCPResponse{Status: 200, Body: json.RawMessage(`{"id":"blog","name":"博客","state":"paused","overall":"paused","paused":true}`)}, nil
+	})
+	server, err := NewMCPServer(MCPOptions{Caller: caller})
+	if err != nil {
+		t.Fatal(err)
+	}
+	left, right := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(context.Background(), left, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "fake-client", Version: "fake"}, nil)
+	session, err := client.Connect(context.Background(), right, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "edit_monitor",
+		Arguments: map[string]any{"id": "blog", "paused": true, "children": true},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("edit_monitor call failed: res=%+v err=%v", res, err)
+	}
+	if gotOp != EditMonitor || gotReq.Params["id"] != "blog" {
+		t.Fatalf("unexpected operation/path: op=%s params=%+v", gotOp, gotReq.Params)
+	}
+	var body MonitorEdit
+	if err := json.Unmarshal(gotReq.Body, &body); err != nil {
+		t.Fatalf("unmarshal forwarded body: %v", err)
+	}
+	if body.Paused == nil || !*body.Paused || body.Children == nil || !*body.Children {
+		t.Fatalf("forwarded body = %+v", body)
+	}
+}

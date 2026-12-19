@@ -231,6 +231,11 @@ func Replay(parent context.Context, opts ReplayOptions) (result ReplayResult, re
 		return strings.Compare(a.CollectorID, b.CollectorID)
 	})
 	cfg := *opts.Config
+	// Replay evaluates historical samples even when monitoring is currently paused.
+	cfg.Targets = slices.Clone(opts.Config.Targets)
+	for i := range cfg.Targets {
+		cfg.Targets[i].Paused = false
+	}
 	rule := opts.Rule
 	rule.Renotify = ""
 	cfg.Rules = []config.Rule{rule}

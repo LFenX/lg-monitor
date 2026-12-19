@@ -21,7 +21,7 @@ import (
 // DefaultBoard is created on first use, so a fresh install never asks where a monitor should go.
 var DefaultBoard = config.Board{ID: "main", Name: "我的服务"}
 
-var stateRank = map[string]int{"": 0, "up": 1, "unknown": 2, "down": 3}
+var stateRank = map[string]int{"": 0, "paused": 1, "up": 2, "unknown": 3, "down": 4}
 
 func worse(a, b string) string {
 	if stateRank[b] > stateRank[a] {
@@ -189,11 +189,13 @@ func summarize(items []api.Monitor) api.BoardSummary {
 			summary.Up++
 		case "down":
 			summary.Down++
+		case "paused":
+			summary.Paused++
 		default:
 			summary.Unknown++
 		}
 		worst = worse(worst, item.State)
-		if item.Uptime != nil {
+		if item.State != "paused" && item.Uptime != nil {
 			total += *item.Uptime
 			counted++
 		}

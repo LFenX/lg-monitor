@@ -458,6 +458,10 @@ tbody tr:hover {
   background: var(--tint-sky);
   color: var(--accent);
 }
+.badge-paused {
+  background: var(--fill-2);
+  color: var(--muted);
+}
 .notice {
   display: flex;
   align-items: center;

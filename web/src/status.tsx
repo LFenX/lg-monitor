@@ -9,7 +9,13 @@ import { createPortal } from 'react-dom'
 import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
 import { getVisualViewportRect } from './viewport'
 
-export const healthText: Record<string, string> = { up: '正常', down: '异常', unknown: '等待', '': '无数据' }
+export const healthText: Record<string, string> = {
+  up: '正常',
+  down: '异常',
+  unknown: '等待',
+  paused: '已暂停',
+  '': '无数据',
+}
 
 export function healthLabel(state: string | undefined, t?: Translate): string {
   const key = state || ''
@@ -17,6 +23,7 @@ export function healthLabel(state: string | undefined, t?: Translate): string {
     if (key === 'up') return t('healthUp')
     if (key === 'down') return t('healthDown')
     if (key === 'unknown') return t('healthUnknown')
+    if (key === 'paused') return t('healthPaused')
     if (key === '') return t('healthEmpty')
   }
   return healthText[key] ?? key
@@ -68,9 +75,9 @@ export function moment(ts: number, now: number, lang: Lang = 'zh') {
   return sameDay ? clock(ts) : dayText(ts, lang) + ' ' + clock(ts)
 }
 
-/* Abnormal first, then waiting, then healthy; ties keep the order the board was arranged in. */
+/* Abnormal first, then waiting, then healthy, then paused; ties keep the order the board was arranged in. */
 export function severity(state?: string) {
-  return state === 'down' ? 0 : state === 'unknown' ? 1 : 2
+  return state === 'down' ? 0 : state === 'unknown' ? 1 : state === 'paused' ? 3 : 2
 }
 
 export function Dot({ state, label }: { state: Health | Beat | 'empty' | undefined; label?: string }) {
@@ -96,6 +103,7 @@ export function StateBadge({ state, children }: { state: Health | undefined; chi
 /* Like the classic uptime list: the pill's colour is the service's state now, its text the last 24 hours. */
 export function UptimePill({ value, state }: { value: number | null | undefined; state?: Health }) {
   const { t } = useI18n()
+  const paused = state === 'paused'
   const tone = state || (value == null ? 'none' : value >= 99.9 ? 'up' : value >= 95 ? 'unknown' : 'down')
   return (
     <span
@@ -103,7 +111,7 @@ export function UptimePill({ value, state }: { value: number | null | undefined;
       data-state={tone}
       title={t('uptimePillTitle', { state: healthLabel(state || '', t), uptime: percentText(value) })}
     >
-      {value == null ? healthLabel(state || '', t) : percentText(value)}
+      {paused || value == null ? healthLabel(state || '', t) : percentText(value)}
     </span>
   )
 }

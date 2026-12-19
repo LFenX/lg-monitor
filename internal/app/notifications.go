@@ -103,12 +103,24 @@ func (q *notificationQueue) setConfig(cfg *config.Config) {
 				next = &cfg.Targets[i]
 			}
 		}
-		if previous == nil || next == nil || !reflect.DeepEqual(previous.Match, next.Match) || !reflect.DeepEqual(previous.Probes, next.Probes) {
+		if previous == nil || next == nil || previous.Paused || next.Paused || !reflect.DeepEqual(previous.Match, next.Match) || !reflect.DeepEqual(previous.Probes, next.Probes) {
 			delete(q.probes, key)
 			delete(q.targets, key)
 		}
 	}
 	q.active = cfg
+}
+
+func (q *notificationQueue) targetPausedLocked(id string) bool {
+	if q.active == nil {
+		return false
+	}
+	for i := range q.active.Targets {
+		if q.active.Targets[i].ID == id {
+			return q.active.Targets[i].Paused
+		}
+	}
+	return false
 }
 
 func (q *notificationQueue) observe(message pipeline.Message) {
@@ -124,8 +136,14 @@ func (q *notificationQueue) observe(message pipeline.Message) {
 			q.eventChanged = make(chan struct{})
 		}
 	case pipeline.KindTargetStatus:
+		if q.targetPausedLocked(message.TargetStatus.TargetID) {
+			return
+		}
 		q.targets[targetKey{message.CollectorID, message.TargetStatus.TargetID}] = *message.TargetStatus
 	case pipeline.KindProbeResult:
+		if q.targetPausedLocked(message.ProbeResult.TargetID) {
+			return
+		}
 		key := targetKey{message.CollectorID, message.ProbeResult.TargetID}
 		if q.probes[key] == nil {
 			q.probes[key] = make(map[int]pipeline.ProbeResult)
@@ -133,6 +151,9 @@ func (q *notificationQueue) observe(message pipeline.Message) {
 		q.probes[key][message.ProbeResult.Probe] = *message.ProbeResult
 	case pipeline.KindProcessSample:
 		sample := message.ProcessSample
+		if q.targetPausedLocked(sample.TargetID) {
+			return
+		}
 		key := targetKey{message.CollectorID, sample.TargetID}
 		status := q.targets[key]
 		for i := range status.Processes {

@@ -14,7 +14,7 @@ import { useToast } from './toast'
 import { getVisualViewportRect, isIMEEvent } from './viewport'
 import type { BoardView, Health, Monitor } from './types'
 
-export type StatusFilter = 'all' | 'down' | 'unknown' | 'up'
+export type StatusFilter = 'all' | 'down' | 'unknown' | 'up' | 'paused'
 export type SortMode = 'severity' | 'name' | 'uptimeAsc' | 'uptimeDesc' | 'latencyDesc' | 'checked'
 export type GroupByMode = 'none' | 'role' | 'kind' | 'status' | 'host'
 
@@ -161,12 +161,13 @@ export function sectionizeGroups(
 export function buildBoardMarkdown(board: BoardView, lang: Lang = 'zh', t?: Translate): string {
   const s = board.summary
   const en = lang === 'en'
+  const pausedText = (s.paused ?? 0) > 0 ? (en ? ` · Paused ${s.paused}` : ` · 暂停 ${s.paused}`) : ''
   const lines = en
     ? [
         `# ${board.name} Status Summary`,
         '',
         `- Generated: ${new Date().toLocaleString('en-US')}`,
-        `- Summary: Up ${s.up} · Down ${s.down} · Waiting ${s.unknown} (${s.services} services, ${s.children} sub-services)`,
+        `- Summary: Up ${s.up} · Down ${s.down} · Waiting ${s.unknown}${pausedText} (${s.services} services, ${s.children} sub-services)`,
         '',
         '| Service | State | 24h Uptime | 7d Uptime | Latency | Host | Watching |',
         '| --- | --- | ---: | ---: | ---: | --- | --- |',
@@ -175,7 +176,7 @@ export function buildBoardMarkdown(board: BoardView, lang: Lang = 'zh', t?: Tran
         `# ${board.name} 状态摘要`,
         '',
         `- 生成时间：${new Date().toLocaleString()}`,
-        `- 概况：正常 ${s.up} · 异常 ${s.down} · 等待 ${s.unknown}（共 ${s.services} 个服务，${s.children} 个子服务）`,
+        `- 概况：正常 ${s.up} · 异常 ${s.down} · 等待 ${s.unknown}${pausedText}（共 ${s.services} 个服务，${s.children} 个子服务）`,
         '',
         '| 服务 | 状态 | 24h 可用率 | 7d 可用率 | 响应 | 主机 | 监控项 |',
         '| --- | --- | ---: | ---: | ---: | --- | --- |',
@@ -212,6 +213,7 @@ const statusKeys: Record<StatusFilter, MessageKey> = {
   down: 'statDown',
   unknown: 'waiting',
   up: 'statUp',
+  paused: 'boardToolbarPaused',
 }
 
 type PanelPos = { left: number; top: number; maxHeight: number }
@@ -262,15 +264,17 @@ export function BoardToolbar({
     let up = 0,
       down = 0,
       unknown = 0,
+      paused = 0,
       pinned = 0
     for (const g of groups) {
       const worst = groupWorstState(g)
       if (worst === 'down') down++
       else if (worst === 'unknown') unknown++
-      else up++
+      else if (worst === 'up') up++
+      if (g.item.state === 'paused' || g.below.some((c) => c.state === 'paused')) paused++
       if (pins.has(g.item.id)) pinned++
     }
-    return { all: groups.length, up, down, unknown, pinned }
+    return { all: groups.length, up, down, unknown, paused, pinned }
   }, [groups, pins])
 
   const kinds = useMemo(() => {
@@ -536,6 +540,9 @@ export function BoardToolbar({
                     ['down', counts.down],
                     ['unknown', counts.unknown],
                     ['up', counts.up],
+                    ...(counts.paused > 0 || state.status === 'paused'
+                      ? ([['paused', counts.paused]] as [StatusFilter, number][])
+                      : []),
                   ] as [StatusFilter, number][]
                 ).map(([id, count]) => (
                   <button

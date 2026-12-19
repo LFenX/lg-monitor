@@ -362,6 +362,15 @@ li[data-state='down'] > .lm-start-row .lm-start-fold small {
 .lm-start-kids i[data-state='pending'] {
   background: var(--pending);
 }
+.lm-start-kids i[data-state='paused'] {
+  background: var(--none);
+}
+.lm-start-list li[data-state='paused'] > .lm-start-row > a {
+  opacity: 0.68;
+}
+.lm-start-cloud-bar i[data-state='paused'] {
+  background: var(--none);
+}
 .lm-start-sub .lm-start-fold {
   height: 26px;
 }

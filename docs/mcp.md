@@ -87,7 +87,7 @@ HTTP 方式采用 SDK 的无持久会话模式，每次重新认证，不依赖�
 | `add_monitor` | 加一个服务的唯一工具：建好目标、TCP/HTTP 探测、process_absent/service_stopped/probe_failed/cert_expiry 规则或计划任务的 sql 规则、通知渠道（一个都没有时自动创建本机 toast 渠道 desktop），并放进面板：board 省略时子服务跟随主服务，否则放进第一个面板，一个都没有时自动建“我的服务”；返回 boardUrl 和 monitorUrl；同 id 再调用就地更新（省略 parent、description、role、depends 保持） | name，加 port/process/service/url/task 之一；可选 id、board、parent、description、role、depends、collector、cmdline、severity、for、notify、tags | config |
 | `list_monitors` | 全部服务的类型、自身 state 与整体 overall、每台电脑上的原因、parent/children、所在面板、规则、触发中告警数，以及 24 小时心跳、可用率和最近延迟；添加后用它确认生效 | 无 | read |
 | `get_monitor` | 单个服务：24 小时 96 格与 30 天日条、24 小时/7 天/30 天可用率、响应时间、证书到期、子服务、事件（incidents：本服务和子服务最近 7 天的异常时段，含服务名、起止、持续时长、原因和期间告警）和人话版告警规则；用户问某个服务怎么样、出过什么问题时用它 | id | read |
-| `edit_monitor` | 改已有服务显示的名字，或改它挂在哪个服务下面（parent 传主服务 ID，空字符串改回主服务）；也用来补说明（description）、角色（role，决定依赖关系图里的图标，空字符串改回推断）和依赖（depends，整个替换，`[]` 清空）；检查方式、告警和所在面板不变 | id；可选 name、parent、description、role、depends | config |
+| `edit_monitor` | 改已有服务显示的名字、改挂靠关系（parent 传主服务 ID，空字符串改回主服务），或暂时停止/恢复监控（paused=true 暂停采集、告警和通知，paused=false 恢复，配合 children=true 可连同子服务一起操作）；也用来补说明（description）、角色（role，决定依赖关系图里的图标，空字符串改回推断）、依赖（depends，整个替换，`[]` 清空）和访问入口（entry）；检查方式、告警规则和所在面板不变 | id；可选 name、parent、paused、children、description、role、depends、entry | config |
 | `get_monitor_doc` | 读一个服务的 Markdown 文档；没有文档时 markdown 为空。改文档前先读原文 | id | read |
 | `list_external_services` | 列出同一云账号其他电脑上的全部服务（设备 ID、设备名、是否在线、服务 ID、名称、角色、状态、所在面板），用来给 `edit_monitor` 的 depends 写跨设备的外部依赖 `{target, device}`；未登录时为空列表 | 无 | read |
 | `put_monitor_doc` | 整篇替换一个服务的 Markdown 文档（最多 256 KiB），空字符串删除；显示在服务详情的“文档”一节。`[[服务ID]]` 显示成带状态的服务链接，语言为 deps 的代码块画依赖关系图（空块画这个服务的上下游，写几个服务 ID 画它们之间的关系）；不要写密钥 | id、markdown | config |

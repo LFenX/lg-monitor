@@ -187,7 +187,8 @@ type Monitor struct {
 	Name      string        `json:"name"`
 	Collector string        `json:"collector,omitempty"`
 	Watching  []string      `json:"watching" jsonschema_description:"用人话描述监控的对象。"`
-	State     string        `json:"state" jsonschema:"enum=up,enum=down,enum=unknown"`
+	State     string        `json:"state" jsonschema:"enum=up,enum=down,enum=unknown,enum=paused"`
+	Paused    bool          `json:"paused,omitempty" jsonschema_description:"true 表示已暂时停止监控：暂停期间不采集状态、不触发告警和通知，历史记录保留。"`
 	Hosts     []MonitorHost `json:"hosts"`
 	Rules     []MonitorRule `json:"rules"`
 	Firing    int           `json:"firing"`
@@ -202,7 +203,7 @@ type Monitor struct {
 	Children  []string      `json:"children" jsonschema_description:"直接子服务的 ID。"`
 	Depth     int           `json:"depth" jsonschema_description:"在面板服务树里的层级，主服务为 0。"`
 	Boards    []string      `json:"boards" jsonschema_description:"直接列在哪些面板上；子服务随父服务显示时为空。"`
-	Overall   string        `json:"overall" jsonschema:"enum=up,enum=down,enum=unknown" jsonschema_description:"该服务自身的探测状态，与 state 相同。"`
+	Overall   string        `json:"overall" jsonschema:"enum=up,enum=down,enum=unknown,enum=paused" jsonschema_description:"该服务自身的探测状态，与 state 相同。"`
 	// Role, Description and the dependency lists are for people: the list, the dependency view and the docs.
 	Role         string              `json:"role" jsonschema_description:"服务角色，决定依赖关系图里的图标：web、api、app、database、cache、queue、storage、tunnel、gateway、worker、scheduler、ai、mcp、external。"`
 	RoleGuessed  bool                `json:"roleGuessed,omitempty" jsonschema_description:"true 表示没有设置角色，这是按监控类型和名字推断的。"`
@@ -388,6 +389,8 @@ type MonitorEdit struct {
 	Role        *string              `json:"role,omitempty" jsonschema:"maxLength=16" jsonschema_description:"服务角色（决定图标）：web、api、app、database、cache、queue、storage、tunnel、gateway、worker、scheduler、ai、mcp、external；空字符串表示按监控类型推断。"`
 	Depends     *[]config.Dependency `json:"depends,omitempty" jsonschema:"maxItems=64" jsonschema_description:"整个替换这个服务用到的服务（可以跨面板）；[] 表示清空。同一云账号其他设备上的服务写 {target, device}（从 list_external_services 找），会显示在面板的外部依赖区。只用于展示依赖关系，不影响告警。"`
 	Entry       *string              `json:"entry,omitempty" jsonschema:"maxLength=500" jsonschema_description:"访问入口：http:// 或 https:// 开头、点“打开”去的地址，例如对外的域名；空字符串表示清除，改回按网址或端口推断。"`
+	Paused      *bool                `json:"paused,omitempty" jsonschema_description:"true 暂时停止监控（暂停期间不采集状态、不触发告警和通知，已有告警会关闭）；false 恢复监控；省略不变。"`
+	Children    *bool                `json:"children,omitempty" jsonschema_description:"与 paused 一起使用：true 时同时停止或恢复该服务下面的全部子服务。"`
 }
 
 type AssistantInput struct {
@@ -415,7 +418,7 @@ func agentRoutes() []Route {
 		{Explore, "GET", "/api/v1/explore", "搜索这台电脑上的监听端口、Windows 服务、进程和计划任务，并给出可直接添加监控的参数", ScopeRead, nil, ExploreResult{}, []Parameter{{"collector", "采集器 ID；只有一台电脑时省略"}, {"kind", "ports、services、processes 或 tasks；默认 ports"}, {"q", "名称关键词，不区分大小写"}, {"state", "services：running、stopped 或 attention（自动启动但已停止）；tasks：attention（上次运行失败）"}, {"limit", "每页条数，1～200，默认 50"}, {"offset", "跳过的条数，默认 0"}}},
 		{ListMonitors, "GET", "/api/v1/monitors", "全部监控及其当前状态、规则、告警数和面板", ScopeRead, nil, []Monitor{}, nil},
 		{AddMonitor, "POST", "/api/v1/monitors", "一次调用创建或更新监控：目标、探测、告警规则、通知渠道和面板", ScopeConfig, blueprint.MonitorInput{}, MonitorResult{}, nil},
-		{EditMonitor, "PUT", "/api/v1/monitors/{id}", "改名或改挂在哪个服务下面；检查方式和告警不变", ScopeConfig, MonitorEdit{}, Monitor{}, nil},
+		{EditMonitor, "PUT", "/api/v1/monitors/{id}", "改名、改挂靠或暂停/恢复监控（支持连同子服务）；检查方式和告警规则不变", ScopeConfig, MonitorEdit{}, Monitor{}, nil},
 		{RemoveMonitor, "DELETE", "/api/v1/monitors/{id}", "删除监控目标及其规则，并从所有面板移除；有子服务时需要 children=true 整组删除", ScopeConfig, nil, Confirmation{}, []Parameter{{"children", "true 时连同全部子服务一起删除"}}},
 		{ListDashboardTemplates, "GET", "/api/v1/dashboard-templates", "可直接创建的面板模板", ScopeRead, nil, []blueprint.Template{}, nil},
 		{CreateDashboard, "POST", "/api/v1/dashboards", "按模板创建面板", ScopeConfig, blueprint.TemplateInput{}, DashboardResult{}, nil},

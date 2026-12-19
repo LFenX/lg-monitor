@@ -266,6 +266,10 @@
 .doc-service[data-state='down'] i {
   background: var(--down);
 }
+.doc-service[data-state='paused'] i {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.6px var(--muted);
+}
 .doc-service[data-missing] {
   padding-left: 7px;
   border-style: dashed;

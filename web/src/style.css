@@ -607,7 +607,8 @@ code {
   color: var(--primary);
 }
 .badge-offline,
-.badge-unknown {
+.badge-unknown,
+.badge-paused {
   color: var(--muted);
   background: var(--hover);
 }

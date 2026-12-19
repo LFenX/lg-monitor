@@ -85,12 +85,13 @@ function latencyText(value: number | null) {
 /* Abnormal first, then unknown, then healthy; the same order everywhere a list of monitors appears. */
 export function bySeverity(a: Monitor, b: Monitor) {
   const rank = (item: Monitor) =>
-    item.state === 'down' || item.firing ? 0 : item.state === 'unknown' ? 1 : 2
+    item.state === 'down' || item.firing ? 0 : item.state === 'unknown' ? 1 : item.state === 'paused' ? 3 : 2
   return rank(a) - rank(b) || a.name.localeCompare(b.name)
 }
 
 function reasonText(monitor: Monitor) {
   const host = monitor.hosts[0]
+  if (monitor.state === 'paused') return '监控已暂停'
   if (monitor.firing) return monitor.firing + ' 条告警触发中'
   if (!host) return '等待第一轮采样'
   if (monitor.state === 'up') return host.reason || '运行正常'

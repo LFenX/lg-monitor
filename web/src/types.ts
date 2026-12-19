@@ -29,6 +29,7 @@ export type Target = {
   name?: string
   tags?: string[]
   collector?: string
+  paused?: boolean
   source?: { kind: 'service-switch'; collector: string; ref: string }
   probes?: { type: string }[]
 }
@@ -246,13 +247,14 @@ export type Guide = {
   modules?: { name: string; purpose: string; tools: string[] }[]
 }
 export type Beat = 'up' | 'down' | 'unknown' | ''
-export type Health = 'up' | 'down' | 'unknown'
+export type Health = 'up' | 'down' | 'unknown' | 'paused'
 export type Monitor = {
   id: string
   name: string
   collector?: string
   watching: string[]
   state: Health
+  paused?: boolean
   hosts: {
     collectorId: string
     hostname: string
@@ -429,6 +431,7 @@ export type BoardStats = {
   up: number
   down: number
   unknown: number
+  paused?: number
   uptime: number | null
   state: Health | 'empty'
   external?: number

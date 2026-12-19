@@ -78,6 +78,8 @@ type Target struct {
 	Depends     []Dependency `yaml:"depends,omitempty" json:"depends,omitempty" jsonschema:"maxItems=64" jsonschema_description:"这个服务用到的其他服务（可以跨面板）。只用于展示依赖关系，不影响告警；父子关系另用 parent。"`
 	// Job makes this target a batch job watched through its business events; it then has no match or probes.
 	Job *Job `yaml:"job,omitempty" json:"job,omitempty" jsonschema_description:"批处理任务：状态只来自任务自己上报的业务事件（每日记录、阶段、小时分区），不看进程或端口。"`
+	// Paused suspends collection, rule evaluation, and notifications without deleting the target or its history.
+	Paused bool `yaml:"paused,omitempty" json:"paused,omitempty" jsonschema_description:"为 true 时暂时停止对该目标的采集、告警与通知，保留其配置和历史数据；恢复时改为 false 或省略。只在监控器使用，不下发采集器。"`
 }
 
 // Dependency says this service uses another one, and how.

@@ -76,7 +76,7 @@ type taskState struct {
 func (b *APIBackend) taskStates(ctx context.Context, cfg *config.Config) (map[[2]string]taskState, error) {
 	var values []string
 	for _, target := range cfg.Targets {
-		if target.Task != "" {
+		if target.Task != "" && !target.Paused {
 			values = append(values, "('"+strings.ReplaceAll(target.ID, "'", "''")+"')")
 		}
 	}
@@ -120,11 +120,11 @@ WHERE c.collector_id IS NOT NULL AND t.ts >= `+since)
 	return result, nil
 }
 
-// TaskWatches lists the task monitors the store records every minute.
+// TaskWatches lists the active task monitors the store records every minute.
 func TaskWatches(cfg *config.Config) []store.TaskWatch {
 	var result []store.TaskWatch
 	for _, target := range cfg.Targets {
-		if target.Task != "" {
+		if target.Task != "" && !target.Paused {
 			result = append(result, store.TaskWatch{Target: target.ID, Collector: target.Collector, Task: target.Task})
 		}
 	}

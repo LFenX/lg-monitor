@@ -186,6 +186,9 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 	if history, ok := opts.Store.(healthStore); ok {
 		history.SetHealthTargets(initial.Targets)
 	}
+	if syncer, ok := opts.Observer.(interface{ SyncConfig(*config.Config) }); ok {
+		syncer.SyncConfig(initial)
+	}
 	at := opts.Now().UnixMilli()
 	if opts.Source == nil {
 		if err := opts.Store.RegisterCollector(ioCtx, store.CollectorRecord{ID: opts.ID, Hostname: opts.Hostname, Version: opts.Version, FirstSeen: at, LastSeen: at}); err != nil {
@@ -406,6 +409,9 @@ func (r *Runtime) Run(parent context.Context) (runErr error) {
 				opts.Logger.Warn("Rule retirement persistence failed; evaluation will retry")
 			}
 			queue.setConfig(cfg)
+			if syncer, ok := opts.Observer.(interface{ SyncConfig(*config.Config) }); ok {
+				syncer.SyncConfig(cfg)
+			}
 			if policy, ok := opts.Store.(retentionStore); ok {
 				if err := policy.SetRetention(cfg.Settings.Retention); err != nil {
 					opts.Logger.Warn("Retention update failed; keeping previous policy", "error", err)

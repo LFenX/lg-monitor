@@ -742,7 +742,8 @@ export function DependencyMap({
   const exportSVG = () => {
     const esc = (s: string) =>
       s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-    const stateColor = (st: string) => (st === 'down' ? '#dc3545' : st === 'up' ? '#248f54' : '#d4891a')
+    const stateColor = (st: string) =>
+      st === 'down' ? '#dc3545' : st === 'up' ? '#248f54' : st === 'paused' ? '#8b8982' : '#d4891a'
     const edgeLines = map.edges
       .map((edge) => {
         const down =
@@ -1018,7 +1019,9 @@ export function DependencyMap({
                           ? healthLabel('up', t)
                           : state === 'down'
                             ? healthLabel('down', t)
-                            : t('unknown')
+                            : state === 'paused'
+                              ? healthLabel('paused', t)
+                              : t('unknown')
                       }
                     />
                   </Node>

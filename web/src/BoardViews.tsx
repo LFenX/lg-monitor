@@ -7,6 +7,7 @@ import { Glyph, kindLabel } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
+import { isMonitorPaused } from './MonitorPause'
 import { localizeReason, localizeWatchingList } from './monitor-text'
 import { RoleIcon, roleLabel, roleOf } from './roles'
 import { useMonitorHref } from './shared'
@@ -113,7 +114,15 @@ function flattenGroups(groups: GroupItem[]): FlatRow[] {
 
 type TableSortKey = 'severity' | 'name' | 'uptime' | 'uptime7d' | 'latency' | 'checked'
 
-export function ServiceTable({ groups }: { groups: GroupItem[] }) {
+export function ServiceTable({
+  groups,
+  onTogglePause,
+  pauseBusyId,
+}: {
+  groups: GroupItem[]
+  onTogglePause?: (item: Monitor) => void
+  pauseBusyId?: string
+}) {
   const { now } = useApp()
   const { lang, t } = useI18n()
   const href = useMonitorHref()
@@ -196,7 +205,10 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
           {rows.map(({ item, depth }) => {
             const role = roleOf(item)
             const host = item.hosts[0]
-            const issue = localizeReason(ownIssue(item) || (item.state === 'down' ? host?.reason : ''), lang, t)
+            const paused = isMonitorPaused(item)
+            const issue = paused
+              ? ''
+              : localizeReason(ownIssue(item) || (item.state === 'down' ? host?.reason : ''), lang, t)
             const pct = item.uptime == null ? null : Math.max(0, Math.min(100, item.uptime))
             const showIndent = sortKey === 'severity' && asc && depth > 0
             return (
@@ -225,7 +237,9 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
                         {item.name}
                       </a>
                       <span className="lm-btable-sub" data-bad={!!issue || undefined}>
-                        {issue || item.description || localizeWatchingList(item.watching, lang, t).join(' · ') || '—'}
+                        {paused
+                          ? t('reasonMonitorPaused')
+                          : issue || item.description || localizeWatchingList(item.watching, lang, t).join(' · ') || '—'}
                       </span>
                     </div>
                   </div>
@@ -244,10 +258,23 @@ export function ServiceTable({ groups }: { groups: GroupItem[] }) {
                 </td>
                 <td className="num small muted">{percentText(item.uptime7d)}</td>
                 <td className="num small">{item.latencyMs != null ? latencyText(item.latencyMs) : '—'}</td>
-                <td className="num small muted">{host?.ts ? ago(host.ts, tsNow, lang, t) : '—'}</td>
+                <td className="num small muted">{!paused && host?.ts ? ago(host.ts, tsNow, lang, t) : '—'}</td>
                 <td className="num" onClick={(e) => e.stopPropagation()}>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <EntryLink href={item.entry} name={item.name} />
+                    {onTogglePause && (
+                      <button
+                        type="button"
+                        className="lm-btn ghost small icon"
+                        disabled={pauseBusyId === item.id}
+                        aria-pressed={paused}
+                        aria-label={t(paused ? 'monitorResumeAria' : 'monitorPauseAria', { name: item.name })}
+                        title={t(paused ? 'monitorResumeBtn' : 'monitorPauseBtn')}
+                        onClick={() => onTogglePause(item)}
+                      >
+                        <Glyph name={paused ? 'play' : 'pause'} size={13} />
+                      </button>
+                    )}
                     <a className="lm-btn ghost small" href={href(item.id)}>
                       {t('tableDetail')}
                     </a>
@@ -281,7 +308,11 @@ export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
               <strong>{item.name}</strong>
             </div>
             <div className="lm-mtile-foot">
-              <b>{item.uptime != null ? percentText(item.uptime) : healthLabel(item.state, t)}</b>
+              <b>
+                {item.state === 'paused' || item.uptime == null
+                  ? healthLabel(item.state, t)
+                  : percentText(item.uptime)}
+              </b>
               <span>{item.latencyMs != null ? latencyText(item.latencyMs) : kindLabel(item.kind, t)}</span>
             </div>
             <span className="lm-mtile-tip" role="tooltip">
@@ -298,7 +329,11 @@ export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
                 </span>
               )}
               <span style={{ color: 'var(--muted)' }}>
-                {host?.ts ? t('cardCheckedAgo', { ago: ago(host.ts, tsNow, lang, t) }) : t('boardWaitingFirstCheck')}
+                {item.state === 'paused'
+                  ? t('reasonMonitorPaused')
+                  : host?.ts
+                    ? t('cardCheckedAgo', { ago: ago(host.ts, tsNow, lang, t) })
+                    : t('boardWaitingFirstCheck')}
               </span>
             </span>
           </a>
@@ -331,7 +366,14 @@ function MetricSpark({
   const avg = points.reduce((sum, p) => sum + p.ms, 0) / points.length
   const x = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / Math.max(1, nowMs - from)) * width))
   const y = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / maxMs) * (height - 8) - 2))
-  const stroke = state === 'down' ? 'var(--down)' : state === 'unknown' ? 'var(--pending)' : 'var(--up-ink)'
+  const stroke =
+    state === 'down'
+      ? 'var(--down)'
+      : state === 'unknown'
+        ? 'var(--pending)'
+        : state === 'paused'
+          ? 'var(--muted)'
+          : 'var(--up-ink)'
 
   if (points.length === 1) {
     const px = x(points[0].ts)
@@ -404,7 +446,11 @@ export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
             <div className="lm-mcard-meta">
               <span>{item.hosts[0]?.hostname || kindLabel(item.kind, t)}</span>
               <span>
-                {item.hosts[0]?.ts ? t('cardCheckedAgo', { ago: ago(item.hosts[0].ts, tsNow, lang, t) }) : t('cardWaitingCheck')}
+                {item.state === 'paused'
+                  ? t('reasonMonitorPaused')
+                  : item.hosts[0]?.ts
+                    ? t('cardCheckedAgo', { ago: ago(item.hosts[0].ts, tsNow, lang, t) })
+                    : t('cardWaitingCheck')}
               </span>
             </div>
           </a>
@@ -503,7 +549,10 @@ export function WallboardOverlay({
 
   const stats = board.summary
   const avgUptime = useMemo(() => {
-    const vals = board.items.map((i) => i.uptime).filter((v): v is number => typeof v === 'number')
+    const vals = board.items
+      .filter((i) => i.state !== 'paused')
+      .map((i) => i.uptime)
+      .filter((v): v is number => typeof v === 'number')
     if (!vals.length) return null
     return vals.reduce((s, v) => s + v, 0) / vals.length
   }, [board.items])
@@ -512,7 +561,19 @@ export function WallboardOverlay({
     <div className="lm-wallboard" role="dialog" aria-modal="true" aria-label={t('boardWallboardDialogAria', { name: board.name })}>
       <header className="lm-wb-head">
         <div className="lm-wb-title">
-          <Dot state={stats.down > 0 ? 'down' : stats.up > 0 ? 'up' : 'unknown'} />
+          <Dot
+            state={
+              stats.down > 0
+                ? 'down'
+                : stats.up > 0
+                  ? 'up'
+                  : stats.unknown > 0
+                    ? 'unknown'
+                    : (stats.paused ?? 0) > 0
+                      ? 'paused'
+                      : 'unknown'
+            }
+          />
           <h1>{board.name}</h1>
           <span className="lm-wb-clock">{clock}</span>
         </div>
@@ -527,6 +588,11 @@ export function WallboardOverlay({
           {stats.unknown > 0 && (
             <span className="lm-wb-kpi" data-tone="warn">
               {t('waiting')} <b>{stats.unknown}</b>
+            </span>
+          )}
+          {(stats.paused ?? 0) > 0 && (
+            <span className="lm-wb-kpi" data-tone="paused">
+              {t('healthPaused')} <b>{stats.paused}</b>
             </span>
           )}
           {avgUptime != null && (

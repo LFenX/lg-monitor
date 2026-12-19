@@ -36,6 +36,7 @@ export function localizeReason(text: string | undefined, lang: Lang, t: Translat
   let m: RegExpExecArray | null
   if (text === '正常') return t('healthUp')
   if (text === '异常') return t('healthDown')
+  if (text === '监控已暂停') return t('reasonMonitorPaused')
   if (text === '没有找到匹配的进程') return t('reasonNoProcess')
   if (text === '进程命令行不匹配') return t('reasonCmdlineMismatch')
   if (text === '进程名匹配，但命令行不匹配') return t('reasonProcCmdlineMismatch')
@@ -100,6 +101,7 @@ export function localizeReason(text: string | undefined, lang: Lang, t: Translat
   if (text === '服务已停止') return t('reasonAlertServiceStopped')
   if (text === '采集器失联，请检查采集器进程与网络') return t('reasonAlertCollectorLost')
   if (text === '规则已删除或修改，告警已关闭') return t('reasonAlertRuleClosed')
+  if (text === '监控已暂停，告警已关闭') return t('reasonAlertPausedClosed')
   if ((m = /^第\s*(\d+)\s*个探测失败：(.+)$/.exec(text)))
     return t('reasonAlertProbeFailed', { num: m[1], detail: localizeReason(m[2], lang, t) })
   if ((m = /^第\s*(\d+)\s*个脚本检查失败：(.+)$/.exec(text)))
