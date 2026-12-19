@@ -73,6 +73,55 @@ func TestNativeSetupDoesNotBlessWritableExistingConfiguration(t *testing.T) {
 	}
 }
 
+func TestNativeSetupAcceptsEmptyUserWritableCustomHomeAndSealsACL(t *testing.T) {
+	f := newSetupCommandFixture(t)
+	policy := secrets.NativePathPolicy()
+	if err := os.MkdirAll(f.home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.ProtectTree(filepath.Dir(f.service.program), true); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an empty custom directory created by a non-elevated user (readable/writable by ordinary Users, like D:\).
+	descriptor, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := descriptor.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := windows.SetNamedSecurityInfo(f.home, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.Check(f.home); err == nil {
+		t.Fatal("expected pre-existing user-writable empty directory to fail raw PathPolicy.Check")
+	}
+	installer, err := winsvc.NewSetup(winsvc.SetupOptions{
+		Service: f.service,
+		Files:   setupFileStore{Source: f.source, Paths: policy, Guard: setupGuardPath},
+		Pairer:  f.service,
+		Binding: func(context.Context) (winsvc.Definition, bool, error) {
+			return f.service.definition, f.service.installed, nil
+		},
+		Lock:    func(context.Context) (func(), error) { return func() {}, nil },
+		Now:     time.Now,
+		Source:  f.source,
+		Program: f.service.program,
+		Version: "fake",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := installer.Install(context.Background(), winsvc.SetupRequest{Role: "both", Home: f.home, Listen: "127.0.0.1:7443", Confirmed: true})
+	if err != nil || res.Status != "ok" {
+		t.Fatalf("expected install into empty user-writable folder to succeed: res=%+v err=%v", res, err)
+	}
+	if err := policy.Check(f.home); err != nil {
+		t.Fatalf("empty custom home was not sealed after install: %v", err)
+	}
+}
+
 func TestNativeSetupPairingPreservesIdentityAndRejectsWrongPinBeforeService(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()

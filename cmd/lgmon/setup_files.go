@@ -104,6 +104,11 @@ func (f setupFileStore) Check(ctx context.Context, home, program string, upgrade
 	if err != nil {
 		return false, fmt.Errorf("读取现有数据目录失败：%w", err)
 	}
+	if len(entries) == 0 {
+		// An empty directory holds no untrusted scripts or configuration; setupGuardPath already verified
+		// that home and its parents have no reparse points, and Initialize seals its ACL before writing.
+		return false, nil
+	}
 	// Changing ownership would otherwise turn untrusted scripts/configuration into SYSTEM input.
 	if err := filepath.WalkDir(home, func(path string, _ fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -115,9 +120,6 @@ func (f setupFileStore) Check(ctx context.Context, home, program string, upgrade
 		return f.Paths.Check(path)
 	}); err != nil {
 		return false, fmt.Errorf("已有数据目录含不受信任所有者或普通用户可写内容，未改变权限或启动服务；请先由管理员核对并恢复可信备份：%w", err)
-	}
-	if len(entries) == 0 {
-		return false, nil
 	}
 	known := false
 	for _, name := range []string{"config/settings.yaml", "config/targets.yaml", "config/rules.yaml", "config/notifiers.yaml", "data/pki/authority.json", "data/pki/collector.json", "data/lgmon.db", "data/outbox.db", "data/setup/installation.json"} {
@@ -199,8 +201,35 @@ func (f setupFileStore) Initialize(ctx context.Context, home string) error {
 	if err := f.Guard(home); err != nil {
 		return err
 	}
+	// An existing empty folder created by an unprivileged user (for example via the setup folder picker)
+	// must stay empty both before and after ProtectTree seals its ACL so nothing dropped in during the
+	// window before locking can become SYSTEM input.
+	untrustedEmpty := false
+	if _, statErr := os.Lstat(home); statErr == nil {
+		if f.Paths.Check(home) != nil {
+			entries, readErr := os.ReadDir(home)
+			if readErr != nil {
+				return fmt.Errorf("读取现有数据目录失败：%w", readErr)
+			}
+			if len(entries) != 0 {
+				return fmt.Errorf("已有数据目录非空且不受保护，未改变权限或启动服务")
+			}
+			untrustedEmpty = true
+		}
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return fmt.Errorf("读取安装数据目录失败：%w", statErr)
+	}
 	if err := f.Paths.ProtectTree(home, false); err != nil {
 		return fmt.Errorf("保护安装数据目录失败：%w", err)
+	}
+	if untrustedEmpty {
+		entries, readErr := os.ReadDir(home)
+		if readErr != nil {
+			return fmt.Errorf("复核受保护数据目录失败：%w", readErr)
+		}
+		if len(entries) != 0 {
+			return fmt.Errorf("数据目录在保护完成前出现非预期文件，已中止安装")
+		}
 	}
 	directory := filepath.Join(home, "config")
 	if err := os.MkdirAll(directory, 0o700); err != nil {

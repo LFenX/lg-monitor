@@ -1181,3 +1181,40 @@ it('says which ports Windows kept and how to get them back, until it is dismisse
   await userEvent.click(within(notice).getByRole('button', { name: '知道了' }))
   expect(screen.queryByText(/7444 → 17444/)).not.toBeInTheDocument()
 })
+
+it('uses the same 6-cell verification code input across login, register, and password reset with accessible errors', async () => {
+  registered.add('user@example.com')
+  render(<App />)
+  await userEvent.click(await screen.findByRole('button', { name: '登录同步多设备' }))
+  const dialog = await screen.findByRole('dialog', { name: '登录并同步多设备' })
+
+  const assertSixCellCode = () => {
+    const codeInput = within(dialog).getByLabelText('6 位验证码')
+    expect(codeInput).toBeVisible()
+    expect(dialog.querySelectorAll('.lm-otp-cell')).toHaveLength(6)
+    expect(dialog.querySelector('.lm-cloud-code-head button')).toBeVisible()
+    return codeInput
+  }
+
+  // 1. OTP Login view
+  const loginCode = assertSixCellCode()
+  await userEvent.type(within(dialog).getByLabelText('邮箱地址'), 'user@example.com')
+  await userEvent.type(loginCode, '123')
+  await userEvent.click(within(dialog).getByRole('button', { name: '登录' }))
+  expect(loginCode).toHaveAttribute('aria-invalid', 'true')
+  expect(loginCode).toHaveAccessibleDescription('请输入 6 位数字验证码')
+  expect(dialog.querySelector('.lm-otp-cell')).toHaveAttribute('data-invalid', 'true')
+
+  // 2. Register view
+  await userEvent.click(within(dialog).getByRole('tab', { name: '注册' }))
+  const regCode = assertSixCellCode()
+  expect(regCode).not.toHaveAttribute('aria-invalid')
+
+  // 3. Password reset view
+  await userEvent.click(within(dialog).getByRole('tab', { name: '登录' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: '用密码登录' }))
+  await userEvent.click(within(dialog).getByRole('button', { name: '忘记密码？用验证码重置' }))
+  const resetCode = assertSixCellCode()
+  fireEvent.paste(resetCode, { clipboardData: { getData: () => '123-456' } })
+  expect(resetCode).toHaveValue('123456')
+}, 15000)

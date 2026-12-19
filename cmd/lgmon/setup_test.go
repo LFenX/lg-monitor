@@ -314,6 +314,52 @@ func TestSetupRejectsUntrustedExistingInputsBeforeChangingOwnership(t *testing.T
 	}
 }
 
+func TestSetupAcceptsExistingEmptyUntrustedDirectoryAndGuardsInitialize(t *testing.T) {
+	f := newSetupCommandFixture(t)
+	if err := os.MkdirAll(f.home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	policy := &setupObservedPaths{setupTestPaths: setupTestPaths{fail: f.home}}
+	files := setupFileStore{Source: f.source, Paths: policy, Guard: setupGuardPath}
+	installer, err := winsvc.NewSetup(winsvc.SetupOptions{
+		Service: f.service,
+		Files:   files,
+		Pairer:  f.service,
+		Binding: func(context.Context) (winsvc.Definition, bool, error) {
+			return f.service.definition, f.service.installed, nil
+		},
+		Lock:    func(context.Context) (func(), error) { return func() {}, nil },
+		Now:     func() time.Time { return time.UnixMilli(2000000000000) },
+		Source:  f.source,
+		Program: f.service.program,
+		Version: "fake",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An empty custom folder created by an unprivileged user passes check and gets sealed during install.
+	if _, err := installer.Check(context.Background(), winsvc.SetupRequest{Role: "both", Home: f.home, Listen: "127.0.0.1:7443"}); err != nil {
+		t.Fatalf("empty existing home rejected by Check: %v", err)
+	}
+	if res, err := installer.Install(context.Background(), winsvc.SetupRequest{Role: "both", Home: f.home, Listen: "127.0.0.1:7443", Confirmed: true}); err != nil || res.Status != "ok" || policy.protected == 0 {
+		t.Fatalf("empty existing home install failed: res=%+v err=%v protected=%d", res, err, policy.protected)
+	}
+
+	// If an untrusted folder is non-empty when Initialize runs directly, it refuses before touching ACLs.
+	dirty := filepath.Join(t.TempDir(), "dirty-home")
+	if err := os.MkdirAll(dirty, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirty, "stray.txt"), []byte("untrusted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dirtyPolicy := &setupObservedPaths{setupTestPaths: setupTestPaths{fail: dirty}}
+	dirtyFiles := setupFileStore{Source: f.source, Paths: dirtyPolicy, Guard: setupGuardPath}
+	if err := dirtyFiles.Initialize(context.Background(), dirty); err == nil || dirtyPolicy.protected != 0 {
+		t.Fatalf("dirty untrusted folder should be refused before ProtectTree: err=%v protected=%d", err, dirtyPolicy.protected)
+	}
+}
+
 func writeSetupMetadata(t *testing.T, directory, home string) {
 	t.Helper()
 	ini := "[Setup]\r\nProduct=lg-monitor\r\nHome=" + home + "\r\nRole=both\r\n"

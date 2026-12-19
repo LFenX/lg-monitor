@@ -606,7 +606,7 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
 }
 
 /* ---------- Consistent accent focus ring on legacy inputs too ---------- */
-input:not([type='checkbox']):not([type='radio']):not([type='range']):focus,
+input:not([type='checkbox']):not([type='radio']):not([type='range']):not(.lm-otp-input):focus,
 textarea:focus {
   outline: none;
   border-color: var(--accent);

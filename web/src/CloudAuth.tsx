@@ -7,6 +7,7 @@ import { APIError } from './api'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import type { MessageKey } from './locales/zh'
+import { OtpCodeInput } from './OtpCodeInput'
 import { Dialog } from './parts'
 import { useApp } from './state'
 import type { CloudStatus } from './types'
@@ -17,6 +18,13 @@ type View = 'login' | 'register' | 'reset'
 type Method = 'otp' | 'password'
 
 const errorCode = (err: unknown) => (err instanceof APIError ? err.code : '')
+const isCodeError = (err: unknown) => {
+  const code = errorCode(err)
+  if (code.startsWith('otp_') || code === 'invalid_code' || code === 'code_invalid' || code === 'code_expired') {
+    return true
+  }
+  return err instanceof Error && /验证码|verification code/i.test(err.message)
+}
 
 export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus) => void }) {
   const { api, cloudStatus, lan, refresh } = useApp()
@@ -35,6 +43,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
   const [submitting, setSubmitting] = useState(false)
   const [info, setInfo] = useState('')
   const [error, setError] = useState('')
+  const [codeError, setCodeError] = useState(false)
 
   const counting = cooldown > 0
   useEffect(() => {
@@ -50,6 +59,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
     setCode('')
     setPassword('')
     setError('')
+    setCodeError(false)
     setInfo(note)
   }
 
@@ -71,6 +81,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
   const sendCode = () => {
     const trimmed = email.trim()
     if (!trimmed) {
+      setCodeError(false)
       setError(t('cloudErrEmail'))
       return
     }
@@ -78,6 +89,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
     gate('config', t('cloudSendCode'), () => {
       setSending(true)
       setError('')
+      setCodeError(false)
       setInfo('')
       api
         .request<{ ok: boolean; cooldownSec?: number }>('/cloud/auth/otp/request', {
@@ -99,6 +111,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
     gate('config', label, () => {
       setSubmitting(true)
       setError('')
+      setCodeError(false)
       setInfo('')
       api
         .request<CloudStatus>(endpoint, { method: 'POST', body: JSON.stringify(body) })
@@ -107,7 +120,10 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
           onSuccess?.(status)
         })
         .catch((err: unknown) => {
-          if (!redirected(err)) setError(err instanceof Error ? err.message : fallback)
+          if (!redirected(err)) {
+            setCodeError(isCodeError(err))
+            setError(err instanceof Error ? err.message : fallback)
+          }
         })
         .finally(() => setSubmitting(false))
     })
@@ -118,22 +134,26 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
     const trimmedCode = code.trim()
     const name = deviceName.trim() || undefined
     if (!trimmedEmail) {
+      setCodeError(false)
       setError(t('cloudErrEmail'))
       return
     }
     if ((view !== 'login' || method === 'otp') && trimmedCode.length !== 6) {
+      setCodeError(true)
       setError(t('cloudErrCode'))
       return
     }
 
     if (view === 'reset') {
       if (password.length < 8) {
+        setCodeError(false)
         setError(t('cloudErrNewPassword'))
         return
       }
       gate('config', t('cloudResetSubmit'), () => {
         setSubmitting(true)
         setError('')
+        setCodeError(false)
         setInfo('')
         api
           .request('/cloud/auth/password/reset', {
@@ -144,7 +164,10 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
             setMethod('password')
             go('login', t('cloudResetDone'))
           })
-          .catch((err: unknown) => setError(err instanceof Error ? err.message : t('cloudErrReset')))
+          .catch((err: unknown) => {
+            setCodeError(isCodeError(err))
+            setError(err instanceof Error ? err.message : t('cloudErrReset'))
+          })
           .finally(() => setSubmitting(false))
       })
       return
@@ -152,6 +175,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
 
     if (view === 'register') {
       if (password && password.length < 8) {
+        setCodeError(false)
         setError(t('cloudErrNewPassword'))
         return
       }
@@ -241,22 +265,11 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
 
       {needsCode && (
         <div className="lm-cloud-field">
-          <label htmlFor="lm-cloud-code">{t('cloudCodeLabel')}</label>
-          <div className="lm-cloud-code-row">
-            <input
-              id="lm-cloud-code"
-              type="text"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              maxLength={6}
-              className="lm-input lm-cloud-code-input"
-              placeholder={t('cloudCodePlaceholder')}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D+/g, '').slice(0, 6))}
-            />
+          <div className="lm-cloud-code-head">
+            <label htmlFor="lm-cloud-code">{t('cloudCodeLabel')}</label>
             <button
               type="button"
-              className="lm-btn"
+              className="lm-btn lm-cloud-code-send"
               disabled={sending || cooldown > 0 || !email.trim()}
               onClick={sendCode}
             >
@@ -267,6 +280,20 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
                   : t('cloudSendCode')}
             </button>
           </div>
+          <OtpCodeInput
+            id="lm-cloud-code"
+            value={code}
+            onChange={(next) => {
+              setCode(next)
+              if (codeError) {
+                setCodeError(false)
+                setError('')
+              }
+            }}
+            invalid={codeError}
+            disabled={submitting}
+            describedBy={error ? 'lm-cloud-auth-err' : undefined}
+          />
         </div>
       )}
 
@@ -327,8 +354,11 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
         </p>
       )}
       {error && (
-        <p className="lm-error" style={{ margin: 0 }}>
-          {error}
+        <p id="lm-cloud-auth-err" className="lm-error lm-cloud-error" role="alert">
+          <span className="lm-cloud-error-mark" aria-hidden="true">
+            !
+          </span>
+          <span>{error}</span>
         </p>
       )}
 
@@ -341,6 +371,7 @@ export function CloudAuthForm({ onSuccess }: { onSuccess?: (status: CloudStatus)
               onClick={() => {
                 setMethod(method === 'otp' ? 'password' : 'otp')
                 setError('')
+                setCodeError(false)
                 setInfo('')
               }}
             >

@@ -188,6 +188,16 @@
       .quiet:hover {
         color: var(--text);
       }
+      .quiet-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        margin-top: 14px;
+      }
+      .quiet-row .quiet {
+        margin-top: 0;
+      }
       .where {
         margin-top: 18px;
         color: var(--muted);
@@ -570,13 +580,18 @@
 
       function failed(message) {
         creep = null
+        const canEdit = !state.installed && !state.update
         main.innerHTML =
           '<section class="screen" aria-label="没有装好">' +
           mark('warn') +
           '<h1>没有装好</h1><p class="lead">' +
           text(message) +
-          '</p><button class="primary" id="retry">重试</button><button class="quiet" id="log">查看日志</button><p class="where" id="newer"></p></section>'
+          '</p><button class="primary" id="retry">重试</button><div class="quiet-row">' +
+          (canEdit ? '<button class="quiet" id="edit-custom">返回修改设置</button>' : '') +
+          '<button class="quiet" id="log">查看日志</button></div><p class="where" id="newer"></p></section>'
         document.getElementById('retry').onclick = () => start(!!state.installed || state.update)
+        const editCustom = document.getElementById('edit-custom')
+        if (editCustom) editCustom.onclick = customize
         document.getElementById('log').onclick = () => post({ type: 'log' })
       }
 

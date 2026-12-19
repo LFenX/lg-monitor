@@ -386,7 +386,7 @@ func run(args []string, stderr io.Writer) int {
 						window.Send(map[string]any{"type": "pickedHome", "path": ""})
 						return
 					}
-					window.Send(map[string]any{"type": "pickedHome", "path": selected})
+					window.Send(map[string]any{"type": "pickedHome", "path": resolvePickedHome(selected)})
 				}()
 			case "install":
 				if !installing.CompareAndSwap(false, true) {
@@ -436,8 +436,8 @@ func run(args []string, stderr io.Writer) int {
 					return
 				}
 				wizardArgs := []string{"/LGMONROLE=collector"}
-				if message.Choice.Home != "" {
-					wizardArgs = append(wizardArgs, "/LGMONHOME="+message.Choice.Home)
+				if home := strings.TrimSpace(message.Choice.Home); home != "" {
+					wizardArgs = append(wizardArgs, "/LGMONHOME="+filepath.Clean(home))
 				}
 				if process, err := launch(ep, wizardArgs, 1); err == nil {
 					go func() {

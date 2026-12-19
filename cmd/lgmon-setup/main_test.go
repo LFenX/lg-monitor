@@ -33,6 +33,11 @@ func TestTheEngineGetsExactlyTheChoice(t *testing.T) {
 	if defaults := engineArgs(choice{}, "x.log"); !slices.Contains(defaults, "/LGMONROLE=both") {
 		t.Fatalf("default role %v", defaults)
 	}
+	// Trailing backslashes must be stripped so Windows CommandLineToArgvW cannot interpret \" as an escaped quote.
+	cleaned := engineArgs(choice{Role: "both", Home: `D:\custom home\`}, "x.log")
+	if !slices.Contains(cleaned, `/LGMONHOME=D:\custom home`) {
+		t.Fatalf("trailing backslash not cleaned in %v", cleaned)
+	}
 }
 
 func TestProgressFollowsTheEngineLog(t *testing.T) {
@@ -103,6 +108,52 @@ func TestResolveInitialFolderFallsBackToNearestExistingParent(t *testing.T) {
 	}
 	if got := resolveInitialFolder(""); got != "" {
 		t.Fatalf("resolveInitialFolder empty = %q, want empty", got)
+	}
+}
+
+func TestResolvePickedHomeAdaptsDriveRootNonEmptyAndEmptyFolders(t *testing.T) {
+	if got := resolvePickedHome(`D:\`); got != `D:\lg-monitor` {
+		t.Fatalf("drive root = %q, want D:\\lg-monitor", got)
+	}
+	emptyDir := filepath.Join(t.TempDir(), "my-lgmon-data")
+	if err := os.MkdirAll(emptyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvePickedHome(emptyDir); got != emptyDir {
+		t.Fatalf("empty folder = %q, want %q", got, emptyDir)
+	}
+
+	parentDir := filepath.Join(t.TempDir(), "Apps")
+	if err := os.MkdirAll(parentDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parentDir, "other.txt"), []byte("other app"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := resolvePickedHome(parentDir), filepath.Join(parentDir, "lg-monitor"); got != want {
+		t.Fatalf("non-empty unrelated folder = %q, want %q", got, want)
+	}
+
+	existingHome := filepath.Join(t.TempDir(), "existing-custom")
+	if err := os.MkdirAll(filepath.Join(existingHome, "config"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(existingHome, "config", "settings.yaml"), []byte("httpListen: 127.0.0.1:7444\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvePickedHome(existingHome); got != existingHome {
+		t.Fatalf("existing lgmon home = %q, want %q", got, existingHome)
+	}
+
+	namedDir := filepath.Join(t.TempDir(), "lg-monitor")
+	if err := os.MkdirAll(namedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(namedDir, "note.txt"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolvePickedHome(namedDir); got != namedDir {
+		t.Fatalf("existing lg-monitor named dir should not double-append: got %q, want %q", got, namedDir)
 	}
 }
 

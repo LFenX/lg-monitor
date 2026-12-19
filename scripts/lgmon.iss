@@ -199,10 +199,20 @@ begin
 end;
 
 function Quoted(Value: String): String;
+var
+  I: Integer;
+  Suffix: String;
 begin
   if (Pos('"', Value) <> 0) or (Pos(#13, Value) <> 0) or (Pos(#10, Value) <> 0) then
     RaiseException('目录和地址不能含双引号或换行。');
-  Result := '"' + Value + '"';
+  // Windows CommandLineToArgvW treats \" as an escaped literal quote, so double trailing backslashes.
+  Suffix := '';
+  I := Length(Value);
+  while (I >= 1) and (Value[I] = '\') do begin
+    Suffix := Suffix + '\';
+    I := I - 1;
+  end;
+  Result := '"' + Value + Suffix + '"';
 end;
 
 function JsonString(Value: String): String;
@@ -238,7 +248,7 @@ end;
 
 function DataHome(Param: String): String;
 begin
-  Result := Trim(HomePage.Values[0]);
+  Result := RemoveBackslashUnlessRoot(Trim(HomePage.Values[0]));
 end;
 
 function HasMonitor: Boolean;

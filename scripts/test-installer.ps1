@@ -378,6 +378,21 @@ try {
     Invoke-FixtureUninstall $front $true
     $results += [pscustomobject]@{case='upgrade';oldServiceRemovedFirst=$true;homePreserved=$true;frontEndSilent=$true;realSCM=$false}
 
+    # Custom directory regression: a pre-existing empty folder writable by ordinary Users, passed with a trailing backslash.
+    $customEmpty = New-InstallerFixture 'custom-empty-home'
+    $customEmpty.home = Join-Path $customEmpty.root 'custom empty 目录'
+    New-Item -ItemType Directory -Path $customEmpty.home | Out-Null
+    $customAcl = Get-Acl -LiteralPath $customEmpty.home
+    $customAcl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('S-1-5-32-545'), [Security.AccessControl.FileSystemRights]::Modify, [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit', [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow))
+    Set-Acl -LiteralPath $customEmpty.home -AclObject $customAcl
+    Invoke-FixtureInstall $customEmpty 'both' $true @(('/LGMONHOME=' + $customEmpty.home + '\'))
+    $customState = Read-FixtureState $customEmpty
+    if (-not $customState.installed -or $customState.state -ne 'running') { throw '预建空自定义目录（含普通用户写权限与末尾反斜杠）安装失败。' }
+    $customMeta = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes((Join-Path $customEmpty.root 'program\setup.ini')))
+    if (-not $customMeta.Contains('Home=' + $customEmpty.home + "`r`n")) { throw '自定义目录的 setup.ini 没有去除末尾反斜杠或路径不符。' }
+    Invoke-FixtureUninstall $customEmpty $true
+    $results += [pscustomobject]@{case='custom-empty-home';emptyUserWritableAccepted=$true;trailingBackslashHandled=$true;realSCM=$false}
+
     $failure = New-InstallerFixture 'startup-failure'
     [IO.File]::WriteAllText((Join-Path $failure.root 'fault.txt'),'start')
     Invoke-FixtureInstall $failure 'both' $false

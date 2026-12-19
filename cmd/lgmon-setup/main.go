@@ -7,6 +7,7 @@ package main
 
 import (
 	_ "embed"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -118,6 +119,52 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	return opts, nil
 }
 
+// resolvePickedHome adapts a directory picked in the OS folder dialog (which requires an existing folder)
+// into a valid lgmon data home: drive roots (e.g. D:\) and non-empty directories belonging to other files
+// get a "\lg-monitor" subfolder appended, while empty folders and existing lgmon homes are kept as-is.
+func resolvePickedHome(selected string) string {
+	clean := filepath.Clean(strings.TrimSpace(selected))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	volume := filepath.VolumeName(clean)
+	if clean == volume+string(filepath.Separator) || strings.EqualFold(clean, volume) {
+		return filepath.Join(clean, "lg-monitor")
+	}
+	entries, err := os.ReadDir(clean)
+	if err != nil {
+		// Unreadable existing folders (e.g. a previously protected lgmon service home) stay as-is so
+		// elevated setup can inspect and reuse them.
+		if errors.Is(err, os.ErrPermission) || errors.Is(err, os.ErrNotExist) {
+			return clean
+		}
+		return clean
+	}
+	if len(entries) == 0 || hasKnownLgmonData(clean) || strings.EqualFold(filepath.Base(clean), "lg-monitor") {
+		return clean
+	}
+	return filepath.Join(clean, "lg-monitor")
+}
+
+func hasKnownLgmonData(directory string) bool {
+	for _, rel := range []string{
+		"config/settings.yaml",
+		"config/targets.yaml",
+		"config/rules.yaml",
+		"config/notifiers.yaml",
+		"data/pki/authority.json",
+		"data/pki/collector.json",
+		"data/lgmon.db",
+		"data/outbox.db",
+		"data/setup/installation.json",
+	} {
+		if info, err := os.Lstat(filepath.Join(directory, filepath.FromSlash(rel))); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
+}
+
 // engineArgs are the Inno Setup command-line arguments for a silent install of c that logs to log.
 func engineArgs(c choice, log string) []string {
 	role := c.Role
@@ -125,8 +172,8 @@ func engineArgs(c choice, log string) []string {
 		role = "both"
 	}
 	args := []string{"/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/LGMONROLE=" + role, "/LGMONCONFIRM", "/LOG=" + log}
-	if c.Home != "" {
-		args = append(args, "/LGMONHOME="+c.Home)
+	if home := strings.TrimSpace(c.Home); home != "" {
+		args = append(args, "/LGMONHOME="+filepath.Clean(home))
 	}
 	if role == "collector" {
 		if c.Monitor != "" {
