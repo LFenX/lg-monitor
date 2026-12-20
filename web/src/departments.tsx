@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useGate } from './access'
 import { Avatar, AvatarPicker, randomAvatar } from './avatar'
 import { Glyph } from './glyphs'
+import { type MessageKey, useI18n } from './i18n'
 import { Dialog } from './parts'
 import { useApp, useResource, useVisibleInterval } from './state'
 import type { DepartmentCard, DepartmentList, DepartmentPerson, DepartmentRequest } from './types'
@@ -107,19 +108,26 @@ function roleOf(card: DepartmentCard, me: string, pending: boolean) {
   return pending ? 'pending' : ''
 }
 
-const roleText: Record<string, string> = { leader: '负责人', member: '成员', pending: '等待负责人同意' }
+const roleTextKeys: Record<string, MessageKey> = {
+  leader: 'vw_deptRoleLeader',
+  member: 'vw_deptRoleMember',
+  pending: 'vw_deptRolePending',
+}
 
 function People({ card, act, leader, me }: { card: Placed; act: Act; leader: boolean; me: string }) {
+  const { t } = useI18n()
   return (
-    <ul className="lm-dept-people" aria-label={card.name + ' 的成员'}>
+    <ul className="lm-dept-people" aria-label={t('vw_deptMembersAria', { name: card.name })}>
       {card.people.map((person: DepartmentPerson) => (
         <li key={person.key}>
           <Avatar value={person.avatar} seed={person.key} size={26} />
           <span>
             <b>{person.name}</b>
-            {person.key === me && <small>（我）</small>}
+            {person.key === me && <small>{t('vw_deptMeSuffix')}</small>}
           </span>
-          <em data-role={person.role}>{roleText[person.role]}</em>
+          <em data-role={person.role}>
+            {roleTextKeys[person.role] ? t(roleTextKeys[person.role]) : person.role}
+          </em>
           {leader && person.key !== me && (
             <>
               <button
@@ -128,13 +136,13 @@ function People({ card, act, leader, me }: { card: Placed; act: Act; leader: boo
                   act(card, 'role', { key: person.key, role: person.role === 'leader' ? 'member' : 'leader' })
                 }
               >
-                {person.role === 'leader' ? '改为成员' : '设为负责人'}
+                {person.role === 'leader' ? t('vw_deptSetMember') : t('vw_deptSetLeader')}
               </button>
               <button
                 className="lm-btn small ghost danger"
                 onClick={() => act(card, 'remove', { key: person.key })}
               >
-                移出
+                {t('vw_deptRemoveMember')}
               </button>
             </>
           )}
@@ -145,6 +153,7 @@ function People({ card, act, leader, me }: { card: Placed; act: Act; leader: boo
 }
 
 function Requests({ card, act }: { card: Placed; act: Act }) {
+  const { t } = useI18n()
   const [list, setList] = useState<DepartmentRequest[]>()
   const [tick, setTick] = useState(0)
   useEffect(() => {
@@ -154,22 +163,22 @@ function Requests({ card, act }: { card: Placed; act: Act }) {
     // act is rebuilt on every render; the list is read again after each decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.key, tick])
-  if (!list) return <p className="lm-muted lm-small">正在读取加入申请…</p>
-  if (!list.length) return <p className="lm-muted lm-small">没有待处理的加入申请。</p>
+  if (!list) return <p className="lm-muted lm-small">{t('vw_deptLoadingRequests')}</p>
+  if (!list.length) return <p className="lm-muted lm-small">{t('vw_deptNoRequests')}</p>
   return (
-    <ul className="lm-dept-requests" aria-label={card.name + ' 的加入申请'}>
+    <ul className="lm-dept-requests" aria-label={t('vw_deptRequestsAria', { name: card.name })}>
       {list.map((request) => (
         <li key={request.id}>
           <Avatar value={request.avatar} seed={request.key} size={26} />
           <b>{request.name}</b>
-          <span className="lm-muted lm-small">想加入</span>
+          <span className="lm-muted lm-small">{t('vw_deptWantsToJoin')}</span>
           <button
             className="lm-btn small"
             onClick={() =>
               act(card, 'decide', { request: request.id, approve: false }).then(() => setTick((n) => n + 1))
             }
           >
-            拒绝
+            {t('vw_deptReject')}
           </button>
           <button
             className="lm-btn small primary"
@@ -177,7 +186,7 @@ function Requests({ card, act }: { card: Placed; act: Act }) {
               act(card, 'decide', { request: request.id, approve: true }).then(() => setTick((n) => n + 1))
             }
           >
-            同意
+            {t('vw_deptApprove')}
           </button>
         </li>
       ))}
@@ -204,6 +213,7 @@ function Department({
   addChild: (parent: Placed) => void
   editing: (card: Placed) => void
 }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState<'' | 'people' | 'requests'>('')
   const role = roleOf(card, me, pending)
   const leader = role === 'leader'
@@ -216,8 +226,11 @@ function Department({
         <span className="lm-dept-text">
           <b>{card.name}</b>
           <small>
-            {card.people.length} 人 · 负责人 {leaders.map((person) => person.name).join('、') || '—'}
-            {card.local ? ' · 托管在这台电脑' : ' · 由 ' + card.hostName + ' 托管'}
+            {t('vw_deptMetaSummary', {
+              count: card.people.length,
+              leaders: leaders.map((person) => person.name).join(t('vw_listSep')) || '—',
+            })}
+            {card.local ? t('vw_deptHostedLocal') : t('vw_deptHostedRemote', { host: card.hostName })}
           </small>
         </span>
         <span className="lm-dept-faces" aria-hidden="true">
@@ -227,7 +240,7 @@ function Department({
         </span>
         {role && (
           <em className="lm-dept-role" data-role={role}>
-            {roleText[role]}
+            {roleTextKeys[role] ? t(roleTextKeys[role]) : role}
           </em>
         )}
         <span className="lm-actions">
@@ -236,7 +249,7 @@ function Department({
             aria-expanded={open === 'people'}
             onClick={() => setOpen(open === 'people' ? '' : 'people')}
           >
-            成员
+            {t('vw_deptBtnMembers')}
           </button>
           {leader && (
             <button
@@ -244,37 +257,37 @@ function Department({
               aria-expanded={open === 'requests'}
               onClick={() => setOpen(open === 'requests' ? '' : 'requests')}
             >
-              加入申请
+              {t('vw_deptBtnRequests')}
             </button>
           )}
           {leader && (
             <button
               className="lm-btn small ghost"
               onClick={() => editing(card)}
-              title="改名称、头像和上级部门"
+              title={t('vw_deptBtnEditTitle')}
             >
               <Glyph name="edit" size={14} />
-              编辑
+              {t('vw_deptBtnEdit')}
             </button>
           )}
           {leader && (
             <button
               className="lm-btn small ghost"
               onClick={() => addChild(card)}
-              title="在这个部门下面再建一个"
+              title={t('vw_deptBtnSubTitle')}
             >
               <Glyph name="plus" size={14} />
-              下级
+              {t('vw_deptBtnSub')}
             </button>
           )}
           {!role && (
             <button className="lm-btn small primary" onClick={() => act(card, 'join', {})}>
-              申请加入
+              {t('vw_deptBtnJoin')}
             </button>
           )}
           {(role === 'member' || role === 'leader') && (
             <button className="lm-btn small ghost" onClick={() => act(card, 'leave', {})}>
-              退出
+              {t('vw_deptBtnLeave')}
             </button>
           )}
         </span>
@@ -297,22 +310,23 @@ function CreateDepartment({
   done: () => void
 }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const [name, setName] = useState(''),
     [under, setUnder] = useState(parent?.key || ''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   return (
     <Dialog
-      title={parent ? '在「' + parent.name + '」下面建部门' : '新建部门'}
+      title={parent ? t('vw_deptCreateUnderTitle', { name: parent.name }) : t('vw_deptCreateTitle')}
       close={close}
       footer={
         <>
           {error && <p className="lm-error">{error}</p>}
           <button className="lm-btn" onClick={close}>
-            取消
+            {t('cancel')}
           </button>
           <button className="lm-btn primary" form="lm-new-dept" disabled={busy || !name.trim()}>
-            {busy ? '正在创建…' : '创建'}
+            {busy ? t('vw_deptCreating') : t('vw_deptCreateBtn')}
           </button>
         </>
       }
@@ -330,12 +344,12 @@ function CreateDepartment({
               done()
               close()
             })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : '创建失败'))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_deptCreateFailed')))
             .finally(() => setBusy(false))
         }}
       >
         <label>
-          部门名称
+          {t('vw_deptFieldName')}
           <input
             className="lm-input"
             value={name}
@@ -344,9 +358,9 @@ function CreateDepartment({
           />
         </label>
         <label>
-          上级部门
+          {t('vw_deptFieldParent')}
           <select className="lm-input" value={under} onChange={(event) => setUnder(event.target.value)}>
-            <option value="">没有（顶层部门）</option>
+            <option value="">{t('vw_deptParentNone')}</option>
             {options.map((item) => (
               <option key={item.key} value={item.key}>
                 {'　'.repeat(item.depth) + item.name}
@@ -355,7 +369,7 @@ function CreateDepartment({
           </select>
         </label>
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
-          部门由这台电脑托管，你是负责人；同一内网的人不用打开“内网可见”也能看到并申请加入，由负责人同意。头像随机，之后可以改。
+          {t('vw_deptCreateHint')}
         </p>
       </form>
     </Dialog>
@@ -374,6 +388,7 @@ function EditDepartment({
   act: Act
   close: () => void
 }) {
+  const { t } = useI18n()
   const [name, setName] = useState(card.name),
     [avatar, setAvatar] = useState(card.avatar || ''),
     [under, setUnder] = useState(card.parent || ''),
@@ -387,7 +402,7 @@ function EditDepartment({
   if (picking) {
     return (
       <AvatarPicker
-        title={'给「' + name + '」选头像'}
+        title={t('vw_deptPickAvatarTitle', { name })}
         value={avatar}
         seed={card.key}
         save={async (next) => setAvatar(next)}
@@ -397,16 +412,16 @@ function EditDepartment({
   }
   return (
     <Dialog
-      title={'编辑部门「' + card.name + '」'}
+      title={t('vw_deptEditTitle', { name: card.name })}
       close={close}
       footer={
         <>
           {error && <p className="lm-error">{error}</p>}
           <button className="lm-btn" onClick={close}>
-            取消
+            {t('cancel')}
           </button>
           <button className="lm-btn primary" form="lm-edit-dept" disabled={busy || !name.trim()}>
-            {busy ? '正在保存…' : '保存'}
+            {busy ? t('vw_avatarSaving') : t('save')}
           </button>
         </>
       }
@@ -422,7 +437,7 @@ function EditDepartment({
           if (avatar !== (card.avatar || '')) body.avatar = avatar
           act(card, 'edit', body)
             .then(close)
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
             .finally(() => setBusy(false))
         }}
       >
@@ -431,16 +446,16 @@ function EditDepartment({
           <div>
             <button type="button" className="lm-btn small" onClick={() => setAvatar(randomAvatar(avatar))}>
               <Glyph name="refresh" size={14} />
-              随机换一个
+              {t('vw_avatarShuffleAction')}
             </button>
             <button type="button" className="lm-btn small ghost" onClick={() => setPicking(true)}>
               <Glyph name="sparkle" size={14} />
-              选择头像
+              {t('vw_avatarPickerTitle')}
             </button>
           </div>
         </div>
         <label>
-          部门名称
+          {t('vw_deptFieldName')}
           <input
             className="lm-input"
             value={name}
@@ -449,10 +464,10 @@ function EditDepartment({
           />
         </label>
         <label>
-          上级部门
+          {t('vw_deptFieldParent')}
           <select className="lm-input" value={under} onChange={(event) => setUnder(event.target.value)}>
-            <option value="">没有（顶层部门）</option>
-            {unseen && <option value={card.parent}>现在看不到的上级部门（保持不变）</option>}
+            <option value="">{t('vw_deptParentNone')}</option>
+            {unseen && <option value={card.parent}>{t('vw_deptUnseenParent')}</option>}
             {places.map((item) => (
               <option key={item.key} value={item.key}>
                 {'　'.repeat(item.depth) + item.name}
@@ -461,7 +476,7 @@ function EditDepartment({
           </select>
         </label>
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
-          只能挂到别的部门下面，不能挂在它自己或它的下级部门下面。成员和负责人不受影响。
+          {t('vw_deptEditHint')}
         </p>
       </form>
     </Dialog>
@@ -470,6 +485,7 @@ function EditDepartment({
 
 export function DepartmentsSection() {
   const { api, refresh } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const departments = useDepartments()
   const [creating, setCreating] = useState<{ parent?: Placed } | null>(null),
@@ -482,7 +498,7 @@ export function DepartmentsSection() {
   const mine = flat.filter((item) => item.people.some((person) => person.key === me))
   const act: Act = (card, action, body) =>
     new Promise((resolve, reject) =>
-      gate('config', '部门操作', () => {
+      gate('config', t('vw_deptActionGateLabel'), () => {
         setError('')
         api
           .request(
@@ -505,25 +521,28 @@ export function DepartmentsSection() {
             resolve(result)
           })
           .catch((err: unknown) => {
-            setError(err instanceof Error ? err.message : '操作失败')
+            setError(err instanceof Error ? err.message : t('vw_deptActionFailed'))
             reject(err)
           })
       }),
     )
   return (
-    <section className="lm-section" aria-label="部门">
+    <section className="lm-section" aria-label={t('vw_deptSectionTitle')}>
       <header>
         <div>
-          <h2 className="lm-h2">部门</h2>
+          <h2 className="lm-h2">{t('vw_deptSectionTitle')}</h2>
           <small>
             {mine.length
-              ? '我在：' + mine.map((item) => item.name).join('、')
-              : '可以加入一个部门，也可以不加入'}
+              ? t('vw_deptInList', { names: mine.map((item) => item.name).join(t('vw_listSep')) })
+              : t('vw_deptOptionalJoinHint')}
           </small>
         </div>
-        <button className="lm-btn small" onClick={() => gate('config', '新建部门', () => setCreating({}))}>
+        <button
+          className="lm-btn small"
+          onClick={() => gate('config', t('vw_deptCreateTitle'), () => setCreating({}))}
+        >
           <Glyph name="plus" size={14} />
-          新建部门
+          {t('vw_deptCreateTitle')}
         </button>
       </header>
       {error && <p className="lm-error">{error}</p>}
@@ -531,21 +550,25 @@ export function DepartmentsSection() {
         .filter((host) => host.problem)
         .map((host) => (
           <p key={host.id} className="lm-error">
-            {'找到托管部门的电脑「' +
-              (host.name || host.address) +
-              '」' +
-              (host.address ? '（' + host.address + '）' : '') +
-              '，但读不到它的部门：' +
-              host.problem}
+            {host.address
+              ? t('vw_deptHostProblemWithAddr', {
+                  name: host.name || host.address,
+                  address: host.address,
+                  problem: host.problem,
+                })
+              : t('vw_deptHostProblem', {
+                  name: host.name || host.address,
+                  problem: host.problem,
+                })}
           </p>
         ))}
       {!value ? (
-        <p className="lm-muted lm-small">正在内网里找部门…</p>
+        <p className="lm-muted lm-small">{t('vw_deptSearching')}</p>
       ) : flat.length === 0 ? (
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
           {(value.hosts || []).some((host) => host.problem)
-            ? '找到了托管部门的电脑，但还读不到它的部门，见上面的原因。'
-            : '还没有发现部门。发现靠广播，只能找到同一网段的电脑；托管部门的电脑在其他网段时，到下面「附近的电脑」输入它的地址并点「记住」，部门就会出现在这里。确实还没有部门时，新建一个，同一内网的人就能申请加入。'}
+            ? t('vw_deptFoundUnreadable')
+            : t('vw_deptEmptyHint')}
         </p>
       ) : (
         <ul className="lm-depts">

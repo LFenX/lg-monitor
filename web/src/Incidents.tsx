@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useState } from 'react'
-import { type Lang, type Translate, useI18n } from './i18n'
+import { type Lang, type Translate, translate, useI18n } from './i18n'
 import { localizeReason } from './monitor-text'
 import { useMonitorHref } from './shared'
 import { Dot } from './status'
@@ -44,22 +44,11 @@ export function durationText(ms: number, lang: Lang = 'zh', t?: Translate) {
     hours = Math.floor((seconds % 86400) / 3600),
     minutes = Math.floor((seconds % 3600) / 60),
     rest = seconds % 60
-  if (t) {
-    if (days) return hours ? t('durationDaysHours', { d: days, h: hours }) : t('durationDays', { d: days })
-    if (hours) return minutes ? t('durationHoursMins', { h: hours, m: minutes }) : t('durationHours', { h: hours })
-    if (minutes) return rest ? t('durationMinsSecs', { m: minutes, s: rest }) : t('durationMins', { m: minutes })
-    return t('durationSecs', { s: rest })
-  }
-  if (lang === 'en') {
-    if (days) return days + 'd' + (hours ? ' ' + hours + 'h' : '')
-    if (hours) return hours + 'h' + (minutes ? ' ' + minutes + 'm' : '')
-    if (minutes) return minutes + 'm' + (rest ? ' ' + rest + 's' : '')
-    return rest + 's'
-  }
-  if (days) return days + ' 天' + (hours ? ' ' + hours + ' 小时' : '')
-  if (hours) return hours + ' 小时' + (minutes ? ' ' + minutes + ' 分' : '')
-  if (minutes) return minutes + ' 分' + (rest ? ' ' + rest + ' 秒' : '')
-  return rest + ' 秒'
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
+  if (days) return hours ? tr('durationDaysHours', { d: days, h: hours }) : tr('durationDays', { d: days })
+  if (hours) return minutes ? tr('durationHoursMins', { h: hours, m: minutes }) : tr('durationHours', { h: hours })
+  if (minutes) return rest ? tr('durationMinsSecs', { m: minutes, s: rest }) : tr('durationMins', { m: minutes })
+  return tr('durationSecs', { s: rest })
 }
 
 function severityLabel(severity: string, t: Translate) {

@@ -24,7 +24,7 @@ import {
   rowSlots,
   severity,
 } from './status'
-import { isIMEEvent, lockBodyScroll } from './viewport'
+import { isIMEEvent, lockBodyScroll, useModalFocusTrap } from './viewport'
 import type { BoardView, Monitor } from './types'
 
 const WALLBOARD_ROTATE_KEY = 'lgmon-wallboard-rotate'
@@ -478,6 +478,12 @@ export function WallboardOverlay({
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour12: false }))
   const [rotateSec, setRotateSec] = useState<number>(() => readWallboardRotate())
   const rotatingRef = useRef(false)
+  const wallboardRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(
+    wallboardRef,
+    true,
+    '.lm-select-pop, dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+  )
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -507,8 +513,16 @@ export function WallboardOverlay({
       }
     }
     const onKey = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
       if (event.key === 'Escape') {
+        if (
+          document.querySelector(
+            'dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+          )
+        ) {
+          return
+        }
+        event.preventDefault()
         event.stopPropagation()
         clearWallboardRotate()
         exitRef.current()
@@ -558,7 +572,14 @@ export function WallboardOverlay({
   }, [board.items])
 
   return createPortal(
-    <div className="lm-wallboard" role="dialog" aria-modal="true" aria-label={t('boardWallboardDialogAria', { name: board.name })}>
+    <div
+      ref={wallboardRef}
+      tabIndex={-1}
+      className="lm-wallboard"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t('boardWallboardDialogAria', { name: board.name })}
+    >
       <header className="lm-wb-head">
         <div className="lm-wb-title">
           <Dot

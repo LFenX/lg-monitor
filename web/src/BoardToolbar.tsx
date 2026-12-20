@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { buildCSV, copyText, downloadText, safeFilename } from './export'
 import { Glyph, kindLabel } from './glyphs'
-import { useI18n } from './i18n'
+import { getLocaleOption, translate, useI18n } from './i18n'
 import type { Lang, MessageKey, Translate } from './i18n'
 import { localizeWatchingList } from './monitor-text'
 import { roleLabel, roleOf } from './roles'
@@ -75,10 +75,20 @@ export function filterAndSortGroups(
   groups: ServiceGroup[],
   state: BoardFilterState,
   pins: Set<string>,
+  lang: Lang = 'zh',
+  t?: Translate,
 ): ServiceGroup[] {
   const words = state.query.trim().toLowerCase()
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
   const hitText = (item: Monitor) =>
-    [item.name, item.id, item.description || '', ...item.watching, ...(item.hosts || []).map((h) => h.hostname)]
+    [
+      item.name,
+      item.id,
+      item.description || '',
+      ...item.watching,
+      ...localizeWatchingList(item.watching, lang, tr),
+      ...(item.hosts || []).map((h) => h.hostname),
+    ]
       .join(' ')
       .toLowerCase()
       .includes(words)
@@ -151,7 +161,7 @@ export function sectionizeGroups(
       const host =
         item.hosts[0]?.hostname ||
         item.collector ||
-        (t ? t('boardGroupUnassignedHost') : lang === 'en' ? 'Unassigned host' : '未指定主机')
+        (t ? t('boardGroupUnassignedHost') : translate(lang, 'boardGroupUnassignedHost'))
       add(host, host, group)
     }
   }
@@ -160,32 +170,29 @@ export function sectionizeGroups(
 
 export function buildBoardMarkdown(board: BoardView, lang: Lang = 'zh', t?: Translate): string {
   const s = board.summary
-  const en = lang === 'en'
-  const pausedText = (s.paused ?? 0) > 0 ? (en ? ` · Paused ${s.paused}` : ` · 暂停 ${s.paused}`) : ''
-  const lines = en
-    ? [
-        `# ${board.name} Status Summary`,
-        '',
-        `- Generated: ${new Date().toLocaleString('en-US')}`,
-        `- Summary: Up ${s.up} · Down ${s.down} · Waiting ${s.unknown}${pausedText} (${s.services} services, ${s.children} sub-services)`,
-        '',
-        '| Service | State | 24h Uptime | 7d Uptime | Latency | Host | Watching |',
-        '| --- | --- | ---: | ---: | ---: | --- | --- |',
-      ]
-    : [
-        `# ${board.name} 状态摘要`,
-        '',
-        `- 生成时间：${new Date().toLocaleString()}`,
-        `- 概况：正常 ${s.up} · 异常 ${s.down} · 等待 ${s.unknown}${pausedText}（共 ${s.services} 个服务，${s.children} 个子服务）`,
-        '',
-        '| 服务 | 状态 | 24h 可用率 | 7d 可用率 | 响应 | 主机 | 监控项 |',
-        '| --- | --- | ---: | ---: | ---: | --- | --- |',
-      ]
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
+  const pausedText = (s.paused ?? 0) > 0 ? tr('vw_boardMdPaused', { count: s.paused ?? 0 }) : ''
+  const lines = [
+    tr('vw_boardMdHeading', { name: board.name }),
+    '',
+    tr('vw_boardMdGenerated', { time: new Date().toLocaleString(getLocaleOption(lang).intlLocale) }),
+    tr('vw_boardMdSummary', {
+      up: s.up,
+      down: s.down,
+      unknown: s.unknown,
+      paused: pausedText,
+      services: s.services,
+      children: s.children,
+    }),
+    '',
+    tr('vw_boardMdTableHeader'),
+    '| --- | --- | ---: | ---: | ---: | --- | --- |',
+  ]
   for (const item of board.items) {
     const prefix = item.depth ? '↳ '.repeat(Math.min(item.depth, 3)) : ''
-    const watching = t ? localizeWatchingList(item.watching, lang, t) : item.watching
+    const watching = localizeWatchingList(item.watching, lang, tr)
     lines.push(
-      `| ${prefix}${item.name.replace(/\|/g, '\\|')} | ${healthLabel(item.state, t)} | ${percentText(item.uptime)} | ${percentText(item.uptime7d)} | ${item.latencyMs != null ? latencyText(item.latencyMs) : '—'} | ${item.hosts[0]?.hostname || '—'} | ${watching.join(' · ').replace(/\|/g, '\\|')} |`,
+      `| ${prefix}${item.name.replace(/\|/g, '\\|')} | ${healthLabel(item.state, tr)} | ${percentText(item.uptime)} | ${percentText(item.uptime7d)} | ${item.latencyMs != null ? latencyText(item.latencyMs) : '—'} | ${item.hosts[0]?.hostname || '—'} | ${watching.join(' · ').replace(/\|/g, '\\|')} |`,
     )
   }
   return lines.join('\n') + '\n'
@@ -337,6 +344,15 @@ export function BoardToolbar({
     setPos(placePopover(triggerRef.current))
   }, [open])
 
+  const hasPos = pos !== null
+  useEffect(() => {
+    if (!open || !hasPos) return
+    const first = popRef.current?.querySelector<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )
+    ;(first || popRef.current)?.focus({ preventScroll: true })
+  }, [open, hasPos])
+
   useEffect(() => {
     if (!open) return
     const onOutside = (event: Event) => {
@@ -348,11 +364,41 @@ export function BoardToolbar({
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      const mobileBohemia =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!document.querySelector('.ai-dock, .ai-panel')
+      if (
+        mobileBohemia ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-select-pop, .lm-menu-list, .lm-lang-popover, .lm-me-menu, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+        )
+      ) {
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (event.key === 'Tab' && popRef.current) {
+        const nodes = [
+          ...popRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((el) => el.offsetParent !== null || el === document.activeElement)
+        const active = document.activeElement as HTMLElement | null
+        const atStart = !nodes.length || active === nodes[0] || active === popRef.current
+        const atEnd = !nodes.length || active === nodes[nodes.length - 1]
+        if ((event.shiftKey && atStart) || (!event.shiftKey && atEnd)) {
+          event.preventDefault()
+          setOpen(false)
+          triggerRef.current?.focus({ preventScroll: true })
+        }
       }
     }
     let syncRaf = 0
@@ -371,6 +417,7 @@ export function BoardToolbar({
     const dismiss = () => setOpen(false)
     document.addEventListener('pointerdown', onOutside)
     document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusin', onOutside)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', sync, { passive: true })
     window.addEventListener('lgmon-vv', sync)
@@ -380,6 +427,7 @@ export function BoardToolbar({
       if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
       document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusin', onOutside)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', sync)
       window.removeEventListener('lgmon-vv', sync)
@@ -389,10 +437,19 @@ export function BoardToolbar({
   }, [open])
 
   const exportCSV = () => {
-    const headers =
-      lang === 'en'
-        ? ['ID', 'Name', 'Depth', 'State', 'Kind', '24h Uptime(%)', '7d Uptime(%)', '30d Uptime(%)', 'Latency(ms)', 'Host', 'Watching']
-        : ['ID', '名称', '层级', '状态', '类型', '24h可用率(%)', '7d可用率(%)', '30d可用率(%)', '响应(ms)', '主机', '监控项']
+    const headers = [
+      t('vw_csvId'),
+      t('vw_csvName'),
+      t('vw_csvDepth'),
+      t('vw_csvState'),
+      t('vw_csvKind'),
+      t('vw_csvUptime24h'),
+      t('vw_csvUptime7d'),
+      t('vw_csvUptime30d'),
+      t('vw_csvLatency'),
+      t('vw_csvHost'),
+      t('vw_csvWatching'),
+    ]
     const csv = buildCSV(
       headers,
       board.items.map((item) => [
@@ -526,6 +583,7 @@ export function BoardToolbar({
         createPortal(
           <div
             ref={popRef}
+            tabIndex={-1}
             className="lm-bdisp-pop"
             role="dialog"
             aria-label={t('boardToolbarDisplayAria')}

@@ -274,12 +274,12 @@ export function GrowthPage() {
         if (err instanceof APIError && err.status === 401) {
           clearSession()
         }
-        setError(err instanceof Error ? err.message : '读取数据失败')
+        setError(err instanceof Error ? err.message : t('vw_growthLoadFailed'))
       } finally {
         setLoading(false)
       }
     },
-    [api, clearSession],
+    [api, clearSession, t],
   )
 
   useEffect(() => {
@@ -362,7 +362,7 @@ export function GrowthPage() {
       list.push({
         id: adm.id,
         keyId: '__admin__',
-        keyLabel: lang === 'en' ? 'Admin Devices' : '管理员设备',
+        keyLabel: t('vw_growthAdminDevices'),
         name: adm.name,
         version: adm.version || meta?.version,
         os: normalizeOS(adm.os || meta?.os),
@@ -380,8 +380,7 @@ export function GrowthPage() {
         id,
         keyId: isAdm ? '__admin__' : meta.keyId || '__unknown__',
         keyLabel:
-          meta.label ||
-          (isAdm ? (lang === 'en' ? 'Admin Devices' : '管理员设备') : lang === 'en' ? 'Other' : '其他'),
+          meta.label || (isAdm ? t('vw_growthAdminDevices') : t('vw_growthOther')),
         name: meta.label || id,
         version: meta.version,
         os: normalizeOS(meta.os),
@@ -392,7 +391,7 @@ export function GrowthPage() {
       })
     }
     return list
-  }, [keys, admins, analytics, license?.device, lang])
+  }, [keys, admins, analytics, license?.device, t])
 
   const keyScopedDevices = useMemo(() => {
     const adminIds = new Set(admins.map((admin) => admin.id))
@@ -484,16 +483,17 @@ export function GrowthPage() {
     return (
       <div className="lm-page">
         <p className="lm-note" data-tone="down">
-          {lang === 'en' ? 'Admin growth dashboard is not available to guests.' : '访客无法查看管理员看板。'}
+          {t('vw_growthGuestDenied')}
         </p>
       </div>
     )
   }
 
-  const stateLabels: Record<LicenseKey['state'], string> =
-    lang === 'en'
-      ? { active: 'Active', revoked: 'Revoked', expired: 'Expired' }
-      : { active: '有效', revoked: '已收回', expired: '已过期' }
+  const stateLabels: Record<LicenseKey['state'], string> = {
+    active: t('vw_growthStateActive'),
+    revoked: t('vw_growthStateRevoked'),
+    expired: t('vw_growthStateExpired'),
+  }
 
   const isSingleKey = selectedKey !== 'all'
   const funnelTop = Math.max(metrics.activated, 1)
@@ -576,11 +576,7 @@ export function GrowthPage() {
             <div>
               <h2>{t('growthLoginTitle')}</h2>
               <p className="lm-muted lm-small">
-                {autoLoggingIn
-                  ? lang === 'en'
-                    ? 'Verifying whitelisted admin account…'
-                    : '已识别白名单管理员账号，正在免密登录…'
-                  : t('growthLoginHint')}
+                {autoLoggingIn ? t('vw_growthAutoLoggingIn') : t('growthLoginHint')}
               </p>
             </div>
           </div>
@@ -605,7 +601,7 @@ export function GrowthPage() {
                     // Session stays in memory for this tab.
                   }
                 })
-                .catch((err: unknown) => setError(err instanceof Error ? err.message : '登录失败'))
+                .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_growthLoginFailed')))
                 .finally(() => setLoggingIn(false))
             }}
           >
@@ -647,11 +643,11 @@ export function GrowthPage() {
           <section className="lm-growth-controls" aria-label={t('growthKeyFilter')}>
             <div className="lm-growth-keys-filter">
               <span className="lm-growth-filter-label">
-                {lang === 'en' ? 'Distribution Channel (OS)' : '分发渠道（系统平台）'}
+                {t('vw_growthChannelLabel')}
               </span>
-              <div className="lm-growth-pills" role="group" aria-label={lang === 'en' ? 'Platform channel' : '系统渠道筛选'}>
+              <div className="lm-growth-pills" role="group" aria-label={t('vw_growthChannelAria')}>
                 {([
-                  ['all', lang === 'en' ? 'All Channels' : '全部渠道', channelCounts.all],
+                  ['all', t('vw_growthAllChannels'), channelCounts.all],
                   ['windows', 'Windows', channelCounts.windows],
                   ['linux', 'Linux', channelCounts.linux],
                   ['android', 'Android', channelCounts.android],
@@ -700,7 +696,7 @@ export function GrowthPage() {
                     aria-pressed={selectedKey === '__admin__'}
                     onClick={() => setSelectedKey('__admin__')}
                   >
-                    <span>{lang === 'en' ? 'Admin Devices' : '管理员设备'}</span>
+                    <span>{t('vw_growthAdminDevices')}</span>
                     <small>{channelAdminCount}</small>
                   </button>
                 )}
@@ -741,7 +737,7 @@ export function GrowthPage() {
           {/* 4 Executive KPI Cards */}
           <section className="lm-growth-kpis">
             <article className="lm-growth-kpi">
-              <span className="lm-growth-kpi-label">{lang === 'en' ? 'Installer file downloads' : '安装包下载次数'}</span>
+              <span className="lm-growth-kpi-label">{t('vw_growthKpiInstallerDownloads')}</span>
               <strong className="lm-growth-kpi-val">
                 {selectedChannel === 'windows'
                   ? windowsDownloads === null
@@ -762,24 +758,20 @@ export function GrowthPage() {
               <small className="lm-growth-kpi-sub">
                 {assets
                   ? `Windows ${fmtNum(assets.installer + assets.legacyInstaller)} · Linux ${fmtNum(assets.linux || 0)}${(assets.android || 0) > 0 || selectedChannel === 'android' ? ` · Android ${fmtNum(assets.android || 0)}` : ''}`
-                  : lang === 'en'
-                    ? 'GitHub · all releases'
-                    : 'GitHub · 所有版本累计'}
+                  : t('vw_growthGithubAllReleases')}
                 {ghStats?.version ? ` · ${ghStats.version}` : ''}
               </small>
             </article>
             <article className="lm-growth-kpi">
-              <span className="lm-growth-kpi-label">{lang === 'en' ? 'Waiting at the beta key screen' : '已到密钥页 · 待激活'}</span>
+              <span className="lm-growth-kpi-label">{t('vw_growthKpiWaitingGate')}</span>
               <strong className="lm-growth-kpi-val">{pending === undefined ? '—' : fmtNum(pending)}</strong>
-              <small className="lm-growth-kpi-sub">{lang === 'en' ? 'First seen in the last 30 days · all keys' : '近 30 天首次到达 · 全部密钥'}</small>
+              <small className="lm-growth-kpi-sub">{t('vw_growthKpiWaitingGateSub')}</small>
             </article>
             <article className="lm-growth-kpi">
               <span className="lm-growth-kpi-label">{t('growthKpiActivated')}</span>
               <strong className="lm-growth-kpi-val">{fmtNum(metrics.activated)}</strong>
               <small className="lm-growth-kpi-sub">
-                {isSingleKey
-                  ? t('growthSingleKeyNote')
-                  : (lang === 'en' ? 'Devices in the selected cohort' : '当前所选范围的设备')}
+                {isSingleKey ? t('growthSingleKeyNote') : t('vw_growthSelectedCohort')}
               </small>
             </article>
             <article className="lm-growth-kpi">
@@ -794,7 +786,7 @@ export function GrowthPage() {
               <strong className="lm-growth-kpi-val">{fmtNum(metrics.firstBoard)}</strong>
               <small className="lm-growth-kpi-sub">
                 {pct(metrics.firstBoard, metrics.activated)} · {metrics.anyFeature}{' '}
-                {lang === 'en' ? 'with features' : '台用进阶功能'}
+                {t('vw_growthWithFeatures')}
               </small>
             </article>
           </section>
@@ -810,25 +802,21 @@ export function GrowthPage() {
                 {metrics.activated > 0 && (
                   <span
                     className={'lm-growth-cov' + (missingTelemetryCount > 0 ? ' is-partial' : '')}
-                    title={
-                      lang === 'en'
-                        ? `${metrics.reportingCount} of ${metrics.activated} activated devices reported milestone telemetry`
-                        : `已激活 ${metrics.activated} 台设备中，有 ${metrics.reportingCount} 台上报了匿名里程碑遥测`
-                    }
+                    title={t('vw_growthTelemetryTitle', {
+                      activated: metrics.activated,
+                      reporting: metrics.reportingCount,
+                    })}
                   >
-                    {lang === 'en'
-                      ? `Telemetry ${metrics.reportingCount}/${metrics.activated}`
-                      : `已上报遥测 ${metrics.reportingCount}/${metrics.activated} 台`}
+                    {t('vw_growthTelemetryPill', {
+                      reporting: metrics.reportingCount,
+                      activated: metrics.activated,
+                    })}
                   </span>
                 )}
               </header>
               {metrics.activated === 0 && admins.length > 0 && !includeAdmins && selectedKey === 'all' && (
                 <div className="lm-growth-hint-bar">
-                  <span>
-                    {lang === 'en'
-                      ? 'Admin devices are currently hidden from this funnel.'
-                      : '当前默认排除了管理员设备，开启后可查看自有设备的完整漏斗数据。'}
-                  </span>
+                  <span>{t('vw_growthAdminsHiddenHint')}</span>
                   <button
                     type="button"
                     className="lm-btn small"
@@ -840,9 +828,10 @@ export function GrowthPage() {
               )}
               {missingTelemetryCount > 0 && (
                 <p className="lm-growth-cov-note">
-                  {lang === 'en'
-                    ? `${missingTelemetryCount} device(s) have not reported usage yet (offline, older build, or pending heartbeat). Board/monitor/feature counts reflect the ${metrics.reportingCount} reporting device(s).`
-                    : `另有 ${missingTelemetryCount} 台已激活设备暂未上报遥测（可能离线、运行旧版本或尚未完成心跳）；面板、服务与功能统计基于已上报的 ${metrics.reportingCount} 台设备。`}
+                  {t('vw_growthMissingTelemetryNote', {
+                    missing: missingTelemetryCount,
+                    reporting: metrics.reportingCount,
+                  })}
                 </p>
               )}
               <AcquisitionDetails stats={ghStats} data={acquisition} lang={lang} />
@@ -860,9 +849,9 @@ export function GrowthPage() {
                           <b>{fmtNum(step.count)}</b>
                           {idx > 0 && (
                             <small>
-                              {lang === 'en' ? 'of activated' : '占已激活'} {pct(step.count, metrics.activated)}
+                              {t('vw_growthOfActivated')} {pct(step.count, metrics.activated)}
                               {metrics.reportingCount > 0 && metrics.reportingCount < metrics.activated
-                                ? ` · ${lang === 'en' ? 'of reported' : '占已上报'} ${pct(step.count, metrics.reportingCount)}`
+                                ? ` · ${t('vw_growthOfReported')} ${pct(step.count, metrics.reportingCount)}`
                                 : ''}
                             </small>
                           )}
@@ -962,7 +951,7 @@ export function GrowthPage() {
                           {firstBoard} <small>({pct(firstBoard, devs.length)})</small>
                         </td>
                         <td className="num">{avgMonitors !== null ? avgMonitors.toFixed(1) : '—'}</td>
-                        <td className="muted">{lastSeen ? ago(lastSeen, currentNow) : '—'}</td>
+                        <td className="muted">{lastSeen ? ago(lastSeen, currentNow, lang, t) : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -985,10 +974,18 @@ export function GrowthPage() {
                 <table className="lm-growth-table">
                   <thead>
                     <tr>
-                      {(lang === 'en'
-                        ? ['Version', 'Windows', 'Linux', 'Linux script', 'Android', 'Legacy Win', 'Checksums', 'Metadata', 'Other', 'Total']
-                        : ['版本', 'Windows 安装包', 'Linux 安装包', 'Linux 脚本', 'Android APK', '旧版安装包', '校验文件', '安装信息', '其他', '合计']
-                      ).map((label) => (
+                      {[
+                        t('vw_growthRelColVersion'),
+                        t('vw_growthRelColWindows'),
+                        t('vw_growthRelColLinux'),
+                        t('vw_growthRelColLinuxScript'),
+                        t('vw_growthRelColAndroid'),
+                        t('vw_growthRelColLegacyWin'),
+                        t('vw_growthRelColChecksums'),
+                        t('vw_growthRelColMetadata'),
+                        t('vw_growthRelColOther'),
+                        t('vw_growthRelColTotal'),
+                      ].map((label) => (
                         <th key={label}>{label}</th>
                       ))}
                     </tr>

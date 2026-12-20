@@ -7,7 +7,7 @@ import { AgentCard } from './AgentCard'
 import { Avatar, byOwner } from './avatar'
 import { BrandMark, Wordmark } from './brand'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { readActiveClientLocale, translateCached, useI18n } from './i18n'
 import type { Lang, Translate } from './i18n'
 import { localizeReason } from './monitor-text'
 import { OSBadge } from './os'
@@ -35,6 +35,7 @@ import {
   startHostDrag,
   startHostResizeTop,
   syncHostTheme,
+  useHostMaximized,
 } from './launcher'
 import { TopResizeStrip, WindowControls, onChromeMouseDown } from './TopMenuBar'
 import { useTripleClick } from './license'
@@ -91,25 +92,27 @@ function mood(loading: boolean, offline: boolean, services: Monitor[], down: Mon
 }
 
 // "All clear" only when every active service has answered; a fresh service without data yet is said as such.
-function headline(state: Mood, services: Monitor[], down: Monitor[]) {
+function headline(state: Mood, services: Monitor[], down: Monitor[], t: Translate) {
   switch (state) {
     case 'offline':
-      return '暂时读不到状态'
+      return t('sh_startHeadOffline')
     case 'loading':
-      return '正在读取…'
+      return t('sh_startHeadLoading')
     case 'empty':
-      return '还没有在监控服务'
+      return t('sh_startHeadEmpty')
     case 'down':
-      return down.every((item) => item.parent) ? down.length + ' 个子服务异常' : down.length + ' 个服务异常'
+      return down.every((item) => item.parent)
+        ? t('sh_startHeadSubDown', { count: down.length })
+        : t('sh_startHeadSvcDown', { count: down.length })
     case 'paused':
-      return '监控已全部暂停'
+      return t('sh_startHeadPaused')
     case 'waiting': {
       const active = services.filter((monitor) => monitor.state !== 'paused')
       const waiting = active.filter((monitor) => monitor.state !== 'up').length
-      return waiting === active.length ? '正在检查服务…' : waiting + ' 个服务还没有数据'
+      return waiting === active.length ? t('sh_startHeadChecking') : t('sh_startHeadWaiting', { count: waiting })
     }
   }
-  return '一切正常'
+  return t('sh_startHeadAllUp')
 }
 
 // Troubled ones first, so the window answers "is anything wrong" at a glance; otherwise the board's order.
@@ -119,24 +122,20 @@ function troubledFirst(items: Monitor[], families?: Set<string>) {
 }
 
 function rowNote(monitor: Monitor, lang: Lang = 'zh', t?: Translate) {
-  const en = lang === 'en'
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
   const state = monitor.state
   if (state === 'down') {
     const issue = ownIssue(monitor)
-    return issue ? (t ? localizeReason(issue, lang, t) : issue) : t ? t('healthDown') : en ? 'Down' : '异常'
+    return issue ? localizeReason(issue, lang, tr) : tr('healthDown')
   }
-  if (state === 'paused') return t ? t('healthPaused') : en ? 'Paused' : '已暂停'
-  if (state !== 'up') return en ? 'No data yet' : '还没有数据'
+  if (state === 'paused') return tr('healthPaused')
+  if (state !== 'up') return tr('sh_startNoDataYet')
   const uptime = monitor.uptime
   return typeof uptime === 'number'
     ? uptime >= 99.95
       ? '100%'
       : uptime.toFixed(1) + '%'
-    : t
-      ? t('healthUp')
-      : en
-        ? 'Up'
-        : '正常'
+    : tr('healthUp')
 }
 
 /* Every state under a service, so a collapsed row still tells whether something below it is wrong. */
@@ -192,7 +191,6 @@ function ServiceRow({
   foldKey?: string
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const [more, setMore] = useState(false)
   const children = level < 3 ? troubledFirst(all.filter((item) => item.parent === monitor.id)) : []
   const below = children.length ? descendants(monitor, all) : []
@@ -213,14 +211,14 @@ function ServiceRow({
             className="lm-start-fold"
             aria-expanded={open}
             aria-label={
-              en
-                ? `${open ? 'Collapse' : 'Expand'} sub-services of ${monitor.name}`
-                : `${open ? '收起' : '展开'}${monitor.name}的子服务`
+              open
+                ? t('sh_startFoldCollapse', { name: monitor.name })
+                : t('sh_startFoldExpand', { name: monitor.name })
             }
             title={
-              en
-                ? `${below.length} sub-services${failing ? `, ${failing} down` : ''}`
-                : `${below.length} 个子服务${failing ? `，${failing} 个异常` : ''}`
+              failing
+                ? t('sh_startSubCountDownTitle', { total: below.length, down: failing })
+                : t('sh_startSubCountTitle', { total: below.length })
             }
             onClick={() => folds.toggle(fold, !open)}
           >
@@ -229,7 +227,7 @@ function ServiceRow({
                 <i key={item.id} data-state={item.state} />
               ))}
             </span>
-            <small>{failing ? (en ? `${failing} down` : `${failing} 异常`) : below.length}</small>
+            <small>{failing ? t('sh_startSubDownShort', { count: failing }) : below.length}</small>
             <Glyph name="chevron" size={14} />
           </button>
         )}
@@ -237,7 +235,7 @@ function ServiceRow({
       {open && children.length > 0 && (
         <ul
           className="lm-start-sub"
-          aria-label={en ? `Sub-services of ${monitor.name}` : monitor.name + ' 的子服务'}
+          aria-label={t('sh_startSubListAria', { name: monitor.name })}
         >
           {visible.map((child) => (
             <ServiceRow
@@ -253,9 +251,7 @@ function ServiceRow({
           {children.length > visible.length && (
             <li className="more">
               <button onClick={() => setMore(true)}>
-                {en
-                  ? `Show ${children.length - visible.length} more`
-                  : `再显示 ${children.length - visible.length} 个`}
+                {t('sh_startShowMore', { count: children.length - visible.length })}
               </button>
             </li>
           )}
@@ -282,7 +278,7 @@ function useRemoteHealth(items: LANOutgoing[]) {
             .then((remote): [string, RemoteHealth] => [id, { summary: remote.board.summary }])
             .catch((err: unknown): [string, RemoteHealth] => [
               id,
-              { error: err instanceof Error ? err.message : '读不到' },
+              { error: err instanceof Error ? err.message : translateCached(readActiveClientLocale(), 'sh_startRemoteUnreadable') },
             ]),
         ),
       ).then((entries) => {
@@ -313,26 +309,23 @@ function useRemoteHealth(items: LANOutgoing[]) {
   return health
 }
 
-function remoteNote(health: RemoteHealth | undefined, lang: Lang = 'zh') {
-  const en = lang === 'en'
+function remoteNote(health: RemoteHealth | undefined, t: Translate) {
   const summary = health?.summary
-  if (!summary) return health?.error ? (en ? 'Unreachable' : '连不上对方') : en ? 'Loading…' : '正在读取…'
-  if (summary.down) return en ? `${summary.down} down` : `${summary.down} 个异常`
-  if (summary.state === 'empty') return en ? 'No services' : '还没有服务'
-  if (summary.state === 'paused') return en ? 'Paused' : '已暂停'
-  if (summary.state !== 'up') return en ? 'No data yet' : '还没有数据'
+  if (!summary) return health?.error ? t('sh_startRemoteUnreachable') : t('sh_startHeadLoading')
+  if (summary.down) return t('sh_cmdDownHint', { count: summary.down })
+  if (summary.state === 'empty') return t('sh_startRemoteEmpty')
+  if (summary.state === 'paused') return t('healthPaused')
+  if (summary.state !== 'up') return t('sh_startNoDataYet')
   return typeof summary.uptime === 'number'
     ? summary.uptime >= 99.95
       ? '100%'
       : summary.uptime.toFixed(1) + '%'
-    : en
-      ? 'Up'
-      : '正常'
+    : t('healthUp')
 }
 
 /* Boards other people let this computer see: one group per person, with their avatar and nickname. */
 function RemoteBoards({ items, health }: { items: LANOutgoing[]; health: Record<string, RemoteHealth> }) {
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   return (
     <section id="start-remote" className="lm-start-remote" aria-label={t('startSharedTitle')}>
       <h2>{t('startSharedTitle')}</h2>
@@ -354,7 +347,7 @@ function RemoteBoards({ items, health }: { items: LANOutgoing[]; health: Record<
                         <Dot state={health[item.id]?.error ? 'unknown' : dot} />
                         <span className="name">{item.boardName}</span>
                         <span className="note" title={health[item.id]?.error}>
-                          {remoteNote(health[item.id], lang)}
+                          {remoteNote(health[item.id], t)}
                         </span>
                       </a>
                     </div>
@@ -409,10 +402,11 @@ function cloudTone(device: CloudDeviceSummary): CloudTone {
 }
 
 /* "5 services · 17 sub-services": a device's total alone mixed the two and read as more services than it has. */
-function countText(services: number, children: number, en: boolean) {
-  const parts = en
-    ? [services + (services === 1 ? ' service' : ' services'), children ? children + ' sub-services' : '']
-    : [services + ' 个服务', children ? children + ' 个子服务' : '']
+function countText(services: number, children: number, t: Translate) {
+  const parts = [
+    t('sh_startCountServices', { count: services }),
+    children ? t('sh_startCountSubServices', { count: children }) : '',
+  ]
   return parts.filter(Boolean).join(' · ')
 }
 
@@ -427,7 +421,7 @@ function CloudBoardServices({
   folds: ReturnType<typeof useFolds>
 }) {
   const { api } = useApp()
-  const { lang } = useI18n()
+  const { t } = useI18n()
   const view = useResource(
     (signal) =>
       api.request<CloudBoardView>(
@@ -441,7 +435,7 @@ function CloudBoardServices({
   if (!items)
     return (
       <p className="lm-start-cloud-loading">
-        {view.error ? view.error : lang === 'en' ? 'Loading services…' : '正在读取服务…'}
+        {view.error ? view.error : t('sh_startLoadingServices')}
       </p>
     )
   const ids = new Set(items.map((item) => item.id))
@@ -468,7 +462,6 @@ function CloudBoardServices({
    all is well; opening it lists its boards with their services and sub-services. */
 function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const { now } = useApp()
   const folds = useFolds()
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -487,13 +480,10 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
           const seen = device.stateUpdated || device.lastSeen
           const services = device.boards.reduce((sum, board) => sum + board.summary.services, 0)
           const children = device.boards.reduce((sum, board) => sum + board.summary.children, 0)
-          const counts = countText(services, children, en)
+          const counts = countText(services, children, t)
           const meta = device.online
-            ? (en ? 'Online · ' : '在线 · ') + counts
-            : (en ? 'Last seen ' : '') +
-              (seen ? ago(seen, now(), lang, t) : '—') +
-              (en ? ' · ' : '在线 · ') +
-              counts
+            ? t('sh_startCloudOnlineMeta', { counts })
+            : t('sh_startCloudLastSeenMeta', { ago: seen ? ago(seen, now(), lang, t) : '—', counts })
           const pill =
             tone === 'off'
               ? t('startCloudOffline')
@@ -580,22 +570,18 @@ function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
                               <Dot state={state} />
                               <span className="name">{board.name}</span>
                               <span className="svc">
-                                {countText(board.summary.services, board.summary.children, en)}
+                                {countText(board.summary.services, board.summary.children, t)}
                               </span>
-                              <span className="note">{remoteNote({ summary: board.summary }, lang)}</span>
+                              <span className="note">{remoteNote({ summary: board.summary }, t)}</span>
                             </a>
                             <button
                               type="button"
                               className="lm-start-fold"
                               aria-expanded={showing}
                               aria-label={
-                                (showing
-                                  ? en
-                                    ? 'Hide services of '
-                                    : '收起服务：'
-                                  : en
-                                    ? 'Show services of '
-                                    : '展开服务：') + board.name
+                                showing
+                                  ? t('sh_startCloudHideServices', { name: board.name })
+                                  : t('sh_startCloudShowServices', { name: board.name })
                               }
                               onClick={() => setBoardOpen((value) => ({ ...value, [key]: !showing }))}
                             >
@@ -673,15 +659,14 @@ export function StartPage({
   const live = status === 'connected'
   const empty = state === 'empty'
   // The headline and counts describe this computer only; other devices and shared boards have their own chips.
-  const localCount = (
-    lang === 'en'
-      ? [services.length ? services.length + ' services' : '', children ? children + ' sub-services' : '']
-      : [services.length ? services.length + ' 个服务' : '', children ? children + ' 个子服务' : '']
-  )
+  const localCount = [
+    services.length ? t('sh_startCountServices', { count: services.length }) : '',
+    children ? t('sh_startCountSubServices', { count: children }) : '',
+  ]
     .filter(Boolean)
     .join(' · ')
   const scoped = (list: string[]) =>
-    list.length ? [(lang === 'en' ? 'This computer: ' : '本机：') + list[0], ...list.slice(1)] : list
+    list.length ? [t('sh_startThisComputerPrefix', { text: list[0] }), ...list.slice(1)] : list
   const facts =
     state === 'offline'
       ? [
@@ -690,7 +675,7 @@ export function StartPage({
             : t('startOfflineRetry'),
         ]
       : scoped(
-          [localCount, firing ? (lang === 'en' ? firing + ' alerts' : firing + ' 条告警') : ''].filter(
+          [localCount, firing ? t('sh_startAlertsCount', { count: firing }) : ''].filter(
             Boolean,
           ),
         )
@@ -715,16 +700,16 @@ export function StartPage({
     }
     const dotState: 'up' | 'down' | 'unknown' =
       downCount > 0 ? 'down' : pending === remoteBoards.length || unreachable > 0 ? 'unknown' : 'up'
-    const countLabel = lang === 'en' ? `${remoteBoards.length} boards` : `${remoteBoards.length} 个面板`
+    const countLabel = t('sh_startBoardsCount', { count: remoteBoards.length })
     let detail = t('startSharedAllUp')
     if (pending === remoteBoards.length) {
       detail = t('startSharedLoading')
     } else if (downCount > 0) {
-      detail = lang === 'en' ? `${downCount} down` : `${downCount} 个服务异常`
+      detail = t('sh_startSharedDown', { count: downCount })
     } else if (unreachable > 0) {
-      detail = lang === 'en' ? `${unreachable} unreachable` : `${unreachable} 个连不上`
+      detail = t('sh_startSharedUnreachable', { count: unreachable })
     } else if (upCount > 0) {
-      detail = lang === 'en' ? `${upCount} up` : `${upCount} 个正常`
+      detail = t('sh_startSharedUp', { count: upCount })
     }
     // The people behind the shared boards: a name or two reads at a glance, more stack like agent icons.
     const people = byOwner(remoteBoards).map(([key, boards]) => ({
@@ -734,7 +719,7 @@ export function StartPage({
       boards: boards.map((item) => item.boardName),
     }))
     const named =
-      people.length <= 2 ? people.map((person) => person.name).join(lang === 'en' ? ', ' : '、') : ''
+      people.length <= 2 ? people.map((person) => person.name).join(t('sh_listSep')) : ''
     return {
       dotState,
       title: `${named || t('startSharedSummary')} · ${countLabel}`,
@@ -805,22 +790,8 @@ export function StartPage({
         ]
       : []),
   ]
-  const titleText =
-    lang === 'en'
-      ? state === 'offline'
-        ? t('startOffline')
-        : state === 'loading'
-          ? t('startLoading')
-          : state === 'empty'
-            ? t('startEmpty')
-            : state === 'down'
-              ? `${down.length} down`
-              : state === 'waiting'
-                ? 'Checking services…'
-                : state === 'paused'
-                  ? t('healthPaused')
-                  : t('startAllUp')
-      : headline(state, monitors, down)
+  const titleText = headline(state, monitors, down, t)
+  const nextLang = lang === 'zh' ? 'en' : 'zh' // i18n-exempt: toggles active locale
   const [localDark, setLocalDark] = useState(
     () => typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark',
   )
@@ -841,9 +812,10 @@ export function StartPage({
     }
   }
   const customChrome = hasCustomChrome()
+  const hostMaximized = useHostMaximized(customChrome)
   return (
     <div className={'lm-start' + (customChrome ? ' has-chrome' : '')} data-mood={state}>
-      <TopResizeStrip enabled={customChrome} onResizeTop={startHostResizeTop} />
+      <TopResizeStrip enabled={customChrome && !hostMaximized} onResizeTop={startHostResizeTop} />
       <i className="lm-start-glow" aria-hidden="true" />
       {customChrome && (
         <div
@@ -851,7 +823,6 @@ export function StartPage({
           onMouseDown={(event) => onChromeMouseDown(event, { enabled: true, onDragStart: startHostDrag })}
         >
           <WindowControls
-            en={lang === 'en'}
             compact
             showMaximize={false}
             onMinimize={minimizeHostWindow}
@@ -878,29 +849,29 @@ export function StartPage({
             <a
               className="lm-start-lang lm-start-muted"
               {...boardLink('#/settings/notifications')}
-              title={lang === 'en' ? 'Notifications paused — click to manage' : '告警通知已暂停，点击管理'}
+              title={t('sh_startMutedTitle')}
             >
               <Glyph name="bellOff" size={13} />
-              {lang === 'en' ? 'Muted' : '免打扰'}
+              {t('sh_startMutedBadge')}
             </a>
           )}
           <button
             type="button"
             className="lm-start-lang"
             onClick={toggleTheme}
-            title={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
-            aria-label={lang === 'en' ? 'Toggle theme' : '切换深浅色主题'}
+            title={t('sh_startToggleTheme')}
+            aria-label={t('sh_startToggleTheme')}
           >
             <Glyph name={darkMode ? 'sun' : 'moon'} size={13} />
           </button>
           <button
             type="button"
             className="lm-start-lang"
-            onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+            onClick={() => setLang(nextLang)}
             title={t('langSwitchTitle')}
             aria-label={t('langSwitchTitle')}
           >
-            {lang === 'zh' ? 'EN' : '中'}
+            {t('sh_langToggleShort')}
           </button>
           <span className="lm-start-live" data-live={live || undefined}>
             <i aria-hidden="true" />
@@ -916,7 +887,7 @@ export function StartPage({
             <UpdateCard />
           </Suspense>
         )}
-        <section className="lm-start-hero" aria-label={lang === 'en' ? 'Service overview' : '服务概况'}>
+        <section className="lm-start-hero" aria-label={t('sh_startOverviewAria')}>
           <div className="lm-start-hero-main">
             <h1>{titleText}</h1>
             {facts.length > 0 && <p>{facts.join(' · ')}</p>}
@@ -939,7 +910,7 @@ export function StartPage({
             </div>
             <ul
               className="lm-start-list"
-              aria-label={lang === 'en' ? 'Services on this computer' : '本机服务'}
+              aria-label={t('sh_startLocalServicesAria')}
             >
               {listed.map((monitor) => (
                 <ServiceRow key={monitor.id} monitor={monitor} all={monitors} folds={folds} />
@@ -947,9 +918,7 @@ export function StartPage({
               {ordered.length > shown && (
                 <li className="more">
                   <a {...boardLink('#/')}>
-                    {lang === 'en'
-                      ? `${ordered.length - shown} more services — view in dashboard`
-                      : `还有 ${ordered.length - shown} 个服务，在看板里查看`}
+                    {t('sh_startMoreServicesLink', { count: ordered.length - shown })}
                   </a>
                 </li>
               )}
@@ -961,7 +930,7 @@ export function StartPage({
           <nav
             className="lm-start-chips"
             data-count={chips.length}
-            aria-label={lang === 'en' ? 'Other devices and shared boards' : '其他设备与共享面板'}
+            aria-label={t('sh_startOtherDevicesAria')}
           >
             {chips.map((chip) => (
               <button
@@ -1036,7 +1005,7 @@ export function StartPage({
               className="lm-start-foot-link"
               onClick={() => openCurrentInBrowser('#/')}
             >
-              {lang === 'en' ? 'Browser' : '网页版'}
+              {t('sh_winBrowserLabel')}
             </button>
           )}
           {launcher && (

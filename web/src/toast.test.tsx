@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useState } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { ToastProvider, useToast } from './toast'
@@ -66,5 +67,39 @@ describe('ToastProvider & NotificationBell helpers', () => {
     expect(minutesUntilTomorrowNine(evening)).toBe('660m')
     const morning = new Date(2026, 5, 1, 8, 0, 0, 0).getTime()
     expect(minutesUntilTomorrowNine(morning)).toBe('60m')
+  })
+
+  it('re-parents a toast to document.body when triggered in the same batch that unmounts a <dialog open>', () => {
+    function DialogBatchDemo() {
+      const [open, setOpen] = useState(true)
+      const toast = useToast()
+      return (
+        <div>
+          {open && (
+            <dialog open>
+              <button
+                onClick={() => {
+                  setOpen(false)
+                  toast.success('saved-after-close')
+                }}
+              >
+                submit-and-close
+              </button>
+            </dialog>
+          )}
+        </div>
+      )
+    }
+
+    render(
+      <ToastProvider>
+        <DialogBatchDemo />
+      </ToastProvider>,
+    )
+    fireEvent.click(screen.getByText('submit-and-close'))
+    const toastNode = screen.getByText('saved-after-close')
+    expect(toastNode).toBeInTheDocument()
+    expect(document.body.contains(toastNode)).toBe(true)
+    expect(toastNode.closest('dialog')).toBeNull()
   })
 })

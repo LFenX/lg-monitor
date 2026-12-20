@@ -108,6 +108,7 @@ function stripAlertMarker(children: ReactNode, marker: string): ReactNode {
   return walk(children)
 }
 
+// i18n-exempt-start: matches user-authored Chinese/English markdown callout prefixes, never rendered as UI copy
 const callouts: Record<string, { tone: string; glyph: 'bell' | 'sparkle' | 'bolt' | 'check' }> = {
   注意: { tone: 'warn', glyph: 'bell' },
   警告: { tone: 'danger', glyph: 'bolt' },
@@ -118,6 +119,7 @@ const callouts: Record<string, { tone: string; glyph: 'bell' | 'sparkle' | 'bolt
   Tip: { tone: 'tip', glyph: 'sparkle' },
   Warning: { tone: 'warn', glyph: 'bell' },
 }
+// i18n-exempt-end
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
   const { copied, copy } = useCopy()

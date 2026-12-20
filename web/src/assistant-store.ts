@@ -26,7 +26,10 @@ import type {
   PageActivityScenario,
   PageOperatorActionKind,
 } from './assistant-signals'
+import { translateAssistant } from './assistant-ansi'
 import { inferToolHref } from './assistant-tools-ui'
+import { readActiveClientLocale } from './i18n'
+import type { Lang } from './i18n'
 import { compactTurnForStorage, normalizeTurn } from './assistant-types'
 import type {
   Ask,
@@ -386,8 +389,8 @@ function updateLastTurn(change: (last: Turn) => Turn, streamDelta = false) {
   )
 }
 
-function activeEn(): boolean {
-  return lastSendOpts.lang === 'en'
+function activeLang(): Lang {
+  return lastSendOpts.lang ?? readActiveClientLocale()
 }
 
 function currentHashSafe(): string {
@@ -418,7 +421,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
   const s = (k: string) => (typeof data[k] === 'string' ? (data[k] as string) : undefined)
   const n = (k: string) => (typeof data[k] === 'number' ? (data[k] as number) : undefined)
-  const en = activeEn()
+  const lang = activeLang()
 
   if (event === 'run') {
     const rid = s('runId')
@@ -655,7 +658,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           phase: 'completed',
           scenario: 'completed',
           takeover: false,
-          label: label || (en ? 'Bohemia finished · Control returned' : '波西米亚已完成操作 · 控制权已归还'),
+          label: label || translateAssistant(lang, 'as_storeControlReturned'),
           activeTarget: undefined,
           updatedAt: now,
         }))
@@ -684,16 +687,14 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const fallbackLabel =
       label ||
       (action === 'takeover'
-        ? en
-          ? 'Bohemia is taking control of the workspace…'
-          : '波西米亚已接管左侧界面，正在自动操作…'
+        ? translateAssistant(lang, 'as_storeTakingControl')
         : action === 'navigate'
-          ? en
-            ? `Navigating to ${s('routeName') || route || 'page'}…`
-            : `正在切换到「${s('routeName') || route || '目标页面'}」…`
-          : en
-            ? `Operating ${target || 'workspace'}…`
-            : `正在操作「${target || '当前界面'}」…`)
+          ? translateAssistant(lang, 'as_storeNavigatingTo', {
+              target: s('routeName') || route || translateAssistant(lang, 'as_storeTargetPage'),
+            })
+          : translateAssistant(lang, 'as_storeOperatingTarget', {
+              target: target || translateAssistant(lang, 'as_storeCurrentWorkspace'),
+            }))
 
     setPageActivity((prev) => ({
       ...prev,
@@ -788,15 +789,12 @@ function applySSEEvent(event: string, raw: string, id?: string) {
         const seq = ++runActionSeq
         const actionText = toolLabel
           ? toolDetail
-            ? en
-              ? `${toolLabel}: ${toolDetail.slice(0, 28)}`
-              : `正在${toolLabel}「${toolDetail.slice(0, 24)}」…`
-            : en
-              ? `${toolLabel}…`
-              : `正在${toolLabel}…`
-          : en
-            ? 'Updating workspace…'
-            : '正在更新当前页面内容…'
+            ? translateAssistant(lang, 'as_storeToolRunningDetail', {
+                label: toolLabel,
+                detail: toolDetail.slice(0, 24),
+              })
+            : translateAssistant(lang, 'as_storeToolRunning', { label: toolLabel })
+          : translateAssistant(lang, 'as_storeUpdatingWorkspace')
 
         setPageActivity((prev) => ({
           ...prev,
@@ -806,7 +804,15 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           userReclaimed: runUserReclaimed,
           label: actionText,
           detail: toolDetail || prev.detail,
-          lastDoneLabel: toolState === 'done' ? (toolDetail ? `${toolLabel}「${toolDetail.slice(0, 18)}」` : toolLabel) : prev.lastDoneLabel,
+          lastDoneLabel:
+            toolState === 'done'
+              ? toolDetail
+                ? translateAssistant(lang, 'as_storeToolDoneDetail', {
+                    label: toolLabel,
+                    detail: toolDetail.slice(0, 18),
+                  })
+                : toolLabel
+              : prev.lastDoneLabel,
           actionCount: toolState === 'running' ? prev.actionCount + 1 : prev.actionCount,
           mutationSeq: decision.isMutation && toolState === 'done' ? prev.mutationSeq + 1 : prev.mutationSeq,
           touchedHrefs:
@@ -898,12 +904,8 @@ function applySSEEvent(event: string, raw: string, id?: string) {
         // Pause input lock softly while awaiting user confirmation on the right so UI never feels stuck.
         takeover: false,
         label: askLabel
-          ? en
-            ? `Paused for your approval: ${askLabel}`
-            : `已暂停操作，等待你在右侧确认：${askLabel}`
-          : en
-            ? 'Paused for your approval on the right…'
-            : '已暂停操作，等待你在右侧确认…',
+          ? translateAssistant(lang, 'as_storeApprovalPausedDetail', { label: askLabel })
+          : translateAssistant(lang, 'as_storeApprovalPaused'),
         updatedAt: Date.now(),
       }))
     }
@@ -933,7 +935,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           scenario: resumeTakeover ? 'takeover' : runScenarioBeforeApproval,
           phase: phaseForScenario(resumeTakeover ? 'takeover' : runScenarioBeforeApproval),
           takeover: resumeTakeover,
-          label: en ? 'Approval granted — resuming…' : '已确认，继续执行操作…',
+          label: translateAssistant(lang, 'as_storeApprovalResuming'),
           updatedAt: Date.now(),
         }))
       } else {
@@ -968,15 +970,12 @@ function applySSEEvent(event: string, raw: string, id?: string) {
       const keepTakeover = (state.pageActivity.takeover || runHadTakeover) && !runUserReclaimed && canShowDesktopTakeover()
       const labelText = chLabel
         ? chSubject
-          ? en
-            ? `${chLabel}: ${chSubject.slice(0, 24)}`
-            : `已${chLabel}「${chSubject.slice(0, 24)}」`
-          : en
-            ? chLabel
-            : `已${chLabel}`
-        : en
-          ? 'Applying page update…'
-          : '正在应用页面变更…'
+          ? translateAssistant(lang, 'as_storeAppliedDetail', {
+              label: chLabel,
+              subject: chSubject.slice(0, 24),
+            })
+          : translateAssistant(lang, 'as_storeApplied', { label: chLabel })
+        : translateAssistant(lang, 'as_storeApplyingUpdate')
       setPageActivity((prev) => ({
         ...prev,
         phase: 'modifying',
@@ -1058,7 +1057,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
   }
 
   if (event === 'error') {
-    updateLastTurn((last) => ({ ...last, error: s('message') || (en ? 'Bohemia encountered an error' : '波西米亚出错了') }))
+    updateLastTurn((last) => ({ ...last, error: s('message') || translateAssistant(lang, 'as_storeErrorGeneric') }))
     return
   }
 
@@ -1075,15 +1074,16 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     window.location.hash = targetHash
     if (isContentPagePath(targetHash)) {
       const keepTakeover = (state.pageActivity.takeover || runHadTakeover) && !runUserReclaimed && canShowDesktopTakeover()
+      const navLabel = translateAssistant(lang, 'as_storeOpenedHash', { hash: targetHash })
       setPageActivity((prev) => ({
         ...prev,
         phase: 'modifying',
         scenario: keepTakeover ? 'takeover' : 'navigate',
         takeover: keepTakeover,
-        label: en ? `Opened ${targetHash}` : `已切换到 ${targetHash}`,
+        label: navLabel,
         activeTarget: {
           action: 'navigate',
-          label: en ? `Opened ${targetHash}` : `已切换到 ${targetHash}`,
+          label: navLabel,
           route: targetHash,
           href: targetHash,
           seq: ++runActionSeq,
@@ -1101,14 +1101,14 @@ registerPageControlHandlers({
   reclaim: () => {
     runUserReclaimed = true
     clearAuraSettleTimer()
-    const en = activeEn()
+    const lang = activeLang()
     setPageActivity((prev) => ({
       ...prev,
       phase: 'completed',
       scenario: 'completed',
       takeover: false,
       userReclaimed: true,
-      label: en ? 'Control returned to you' : '控制权已归还给你，可自由操作',
+      label: translateAssistant(lang, 'as_storeReclaimed'),
       activeTarget: undefined,
       updatedAt: Date.now(),
     }))
@@ -1138,8 +1138,8 @@ syncPublishedSignals()
 function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, completedRunId?: string) {
   markRunCompleted(completedRunId || state.activeRunId)
   if (expectedEpoch !== runEpoch) return
-  const en = activeEn()
-  const noReplyMsg = lastSendOpts.noReplyText || (en ? 'No reply received. Please retry.' : '没有收到回答，请重试')
+  const lang = activeLang()
+  const noReplyMsg = lastSendOpts.noReplyText || translateAssistant(lang, 'as_storeNoReplyRetry')
   const nextInterject = interjectText
   interjectText = ''
   const wasInterjected = Boolean(nextInterject)
@@ -1172,16 +1172,10 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
             takeover: false,
             activeTarget: undefined,
             label: hadTakeover
-              ? en
-                ? 'Bohemia completed control · Control returned'
-                : '波西米亚已完成操作 · 控制权已归还'
+              ? translateAssistant(lang, 'as_storeCompletedTakeover')
               : prev.pageActivity.pageName
-                ? en
-                  ? `Updated "${prev.pageActivity.pageName}"`
-                  : `已更新「${prev.pageActivity.pageName}」`
-                : en
-                  ? 'Updated current page'
-                  : '已完成当前页面更新',
+                ? translateAssistant(lang, 'as_storeUpdatedPage', { name: prev.pageActivity.pageName })
+                : translateAssistant(lang, 'as_storeUpdatedCurrentPage'),
             mutationSeq: hadMutation ? prev.pageActivity.mutationSeq + 1 : prev.pageActivity.mutationSeq,
             updatedAt: Date.now(),
           }
@@ -1231,9 +1225,7 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
               (hasUsefulOutput
                 ? undefined
                 : streamDropped
-                  ? en
-                    ? 'Connection interrupted before reply completed. Please retry.'
-                    : '连接在回复完成前意外断开，请重试'
+                  ? translateAssistant(lang, 'as_storeStreamDropped')
                   : noReplyMsg),
       }
       return {
@@ -1286,9 +1278,12 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
     .flatMap((turn) => {
       const steers = turn.items.filter((i): i is SteerItem => i.kind === 'steer').map((i) => i.text)
       const userText = steers.length ? [turn.question, ...steers].join('\n\n') : turn.question
+      const lang = opts.lang ?? readActiveClientLocale()
       const assistantText =
         turn.answer.trim() ||
-        (turn.continuedByFollowUp ? '（上一轮执行已由用户新指令接续）' : '（该轮由用户手动停止）')
+        (turn.continuedByFollowUp
+          ? translateAssistant(lang, 'as_storeContinuedByFollowUp')
+          : translateAssistant(lang, 'as_storeStoppedByUser'))
       return [
         { role: 'user', text: userText },
         { role: 'assistant', text: assistantText },
@@ -1375,7 +1370,9 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
       body: JSON.stringify(body),
     })
     if (!response.ok || !response.body) {
-      let message = opts.lang === 'en' ? `Bohemia unavailable (HTTP ${response.status})` : '波西米亚暂时不可用（HTTP ' + response.status + '）'
+      let message = translateAssistant(opts.lang ?? readActiveClientLocale(), 'as_storeHttpUnavailable', {
+        status: response.status,
+      })
       try {
         const value = await response.json()
         if (typeof value?.error?.message === 'string') message = value.error.message
@@ -1392,7 +1389,10 @@ export async function sendAssistantMessage(api: API, rawText: string, opts: Send
     if (!controller.signal.aborted && !userStopped && myEpoch === runEpoch) {
       updateLastTurn((last) => ({
         ...last,
-        error: err instanceof Error ? err.message : opts.connectFailedText || '连接波西米亚失败',
+        error:
+          err instanceof Error
+            ? err.message
+            : opts.connectFailedText || translateAssistant(opts.lang ?? readActiveClientLocale(), 'as_storeConnectFailed'),
       }))
     }
   } finally {
@@ -1550,7 +1550,7 @@ export async function answerAssistantConfirm(
     }
     setAsk({
       state: 'waiting',
-      problem: err instanceof Error ? err.message : '没有发出去，请再点一次',
+      problem: err instanceof Error ? err.message : translateAssistant(activeLang(), 'as_storeConfirmSendFailed'),
     })
   }
 }

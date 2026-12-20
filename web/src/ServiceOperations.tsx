@@ -2,7 +2,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { APIError } from './api'
+import { type MessageKey, useI18n } from './i18n'
 import { timestamp } from './model'
+import { localizeServiceOpsText } from './monitor-text'
 import { useApp, useResource } from './state'
 import { Empty, ErrorNotice, Modal, Panel } from './ui'
 import './operations.css'
@@ -19,12 +21,12 @@ type Record = {
   finishedAt: number
 }
 type Review = { grant: Grant; version: string; requestId: string }
-const states: { [key: string]: string } = {
-  running: '等待确认结果',
-  succeeded: '已核对运行',
-  failed: '未完成',
-  denied: '已拒绝',
-  unknown: '结果未知，需核对',
+const stateKeys: { [key: string]: MessageKey } = {
+  running: 'vw_svcOpsStateRunning',
+  succeeded: 'vw_svcOpsStateSucceeded',
+  failed: 'vw_svcOpsStateFailed',
+  denied: 'vw_svcOpsStateDenied',
+  unknown: 'vw_svcOpsStateUnknown',
 }
 function storageKey(collector: string) {
   return 'lgmon-operation:' + collector
@@ -44,6 +46,7 @@ function newRequestId() {
 
 export function ServiceOperations({ collector, hostname }: { collector: string; hostname: string }) {
   const { api, scope } = useApp()
+  const { lang, t } = useI18n()
   const [revision, setRevision] = useState(0)
   const policy = useResource(
     (signal) =>
@@ -75,12 +78,12 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
       setReason('')
       setError('')
     } catch {
-      setError('无法生成操作请求 ID，请检查浏览器后重试')
+      setError(t('vw_svcOpsGenIdFailed'))
     }
   }
   const query = async () => {
     if (!/^[a-f0-9]{32}$/.test(requestId)) {
-      setError('请填写 32 位小写十六进制请求 ID')
+      setError(t('vw_svcOpsInvalidId'))
       return
     }
     pending.current?.abort()
@@ -94,7 +97,8 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
       })
       if (!controller.signal.aborted) setRecord(result)
     } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '操作记录读取失败')
+      if (!controller.signal.aborted)
+        setError(err instanceof Error ? err.message : t('vw_svcOpsLoadFailed'))
     } finally {
       if (!controller.signal.aborted) setBusy(false)
     }
@@ -143,7 +147,7 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
       }
     } catch (err) {
       if (!controller.signal.aborted) {
-        setError(err instanceof Error ? err.message : '执行结果未确认，请按原请求 ID 查询')
+        setError(err instanceof Error ? err.message : t('vw_svcOpsUnconfirmed'))
         if (err instanceof APIError && err.status === 409) setRevision((value) => value + 1)
       }
     } finally {
@@ -152,31 +156,29 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
   }
   return (
     <Panel
-      title="受限服务操作"
+      title={t('vw_svcOpsTitle')}
       extra={
         <button className="button" disabled={busy} onClick={() => setRevision((value) => value + 1)}>
-          刷新本机授权
+          {t('vw_svcOpsRefreshGrant')}
         </button>
       }
     >
       <div className="operation-body">
-        <p className="small muted">
-          默认关闭，只能在采集器本机由管理员逐条授权精确服务。执行需要管理员访问令牌和本人逐次确认。
-        </p>
+        <p className="small muted">{t('vw_svcOpsIntro')}</p>
         {policy.error ? (
           <p className="muted">{policy.error}</p>
         ) : policy.value?.enabled ? (
           <>
-            <p>{policy.value.reason}</p>
+            <p>{localizeServiceOpsText(policy.value.reason, lang, t)}</p>
             <div className="app-list">
               {policy.value.services.map((grant) => (
                 <article key={grant.id}>
                   <div style={{ minWidth: 0 }}>
                     <strong style={{ overflowWrap: 'anywhere' }}>{grant.service}</strong>
-                    <p className="small muted">无参数重启此精确服务</p>
+                    <p className="small muted">{t('vw_svcOpsExactRestartHint')}</p>
                   </div>
                   <button className="button" disabled={scope !== 'admin' || busy} onClick={() => open(grant)}>
-                    准备重启 {grant.service}
+                    {t('vw_svcOpsPrepareRestart', { service: grant.service })}
                   </button>
                 </article>
               ))}
@@ -184,26 +186,30 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
           </>
         ) : (
           <Empty
-            title={policy.loading ? '正在读取本机授权' : policy.value?.reason || '尚未启用远程服务操作'}
+            title={
+              policy.loading
+                ? t('vw_svcOpsLoadingGrant')
+                : localizeServiceOpsText(policy.value?.reason, lang, t) || t('vw_svcOpsDisabledDefault')
+            }
           />
         )}
         <ErrorNotice message={review ? '' : error} />
         {record && (
           <div role="status">
-            <strong>{states[record.state] || '状态无效'}</strong>
+            <strong>{stateKeys[record.state] ? t(stateKeys[record.state]) : t('vw_svcOpsStateInvalid')}</strong>
             <p>
-              {record.service} · {record.message}
+              {record.service} · {localizeServiceOpsText(record.message, lang, t)}
             </p>
             <p className="small muted">
-              登记：{timestamp(record.startedAt)}
-              {record.finishedAt > 0 && <> · 记录终态：{timestamp(record.finishedAt)}</>}
+              {t('vw_svcOpsRegisteredAt', { time: timestamp(record.startedAt, lang, t) })}
+              {record.finishedAt > 0 && t('vw_svcOpsFinishedAt', { time: timestamp(record.finishedAt, lang, t) })}
             </p>
           </div>
         )}
         <label className="operation-field">
-          原请求 ID
+          {t('vw_svcOpsOrigRequestId')}
           <input
-            aria-label="服务操作请求 ID"
+            aria-label={t('vw_svcOpsRequestIdAria')}
             className="mono"
             value={requestId}
             disabled={busy}
@@ -214,28 +220,30 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
           />
         </label>
         <button className="button" disabled={busy || !requestId} onClick={() => void query()}>
-          只读查询操作结果
+          {t('vw_svcOpsQueryResult')}
         </button>
-        {busy && <p role="status">正在等待操作结果；已接受的操作不会因离开页面而撤销。请保留原请求 ID。</p>}
-        {scope !== 'admin' && <p className="small muted">当前权限只能查看授权和已有操作结果。</p>}
+        {busy && <p role="status">{t('vw_svcOpsWaitingNote')}</p>}
+        {scope !== 'admin' && <p className="small muted">{t('vw_svcOpsReadOnlyNote')}</p>}
       </div>
       {review && (
-        <Modal title="确认重启服务" close={() => setReview(undefined)}>
+        <Modal title={t('vw_svcOpsConfirmModalTitle')} close={() => setReview(undefined)}>
           <div className="operation-body operation-review">
             <p>
-              主机：<strong>{hostname}</strong>
+              {t('vw_svcOpsHostLabel')}
+              <strong>{hostname}</strong>
             </p>
             <p>
-              精确服务：<strong>{review.grant.service}</strong>
+              {t('vw_svcOpsExactServiceLabel')}
+              <strong>{review.grant.service}</strong>
             </p>
-            <p>重启会中断此服务。已接受的操作不能通过关闭弹窗撤回；结果未知时只查询原请求，不要再次发起。</p>
+            <p>{t('vw_svcOpsInterruptWarning')}</p>
             <p className="small mono" style={{ overflowWrap: 'anywhere' }}>
-              请求 ID：{review.requestId}
+              {t('vw_svcOpsRequestIdLine', { id: review.requestId })}
             </p>
             <label className="operation-field">
-              操作原因
+              {t('vw_svcOpsReasonLabel')}
               <textarea
-                aria-label="服务重启原因"
+                aria-label={t('vw_svcOpsReasonAria')}
                 value={reason}
                 disabled={busy}
                 onChange={(event) => setReason(event.target.value)}
@@ -248,7 +256,7 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
                 disabled={busy}
                 onChange={(event) => setConfirmed(event.target.checked)}
               />
-              我已核对主机和精确服务，确认本次重启会中断服务
+              {t('vw_svcOpsConfirmCheck')}
             </label>
             <ErrorNotice message={error} />
             <button
@@ -258,7 +266,7 @@ export function ServiceOperations({ collector, hostname }: { collector: string; 
               }
               onClick={() => void execute()}
             >
-              {busy ? '等待结果…' : '确认执行本次重启'}
+              {busy ? t('vw_svcOpsWaitingBtn') : t('vw_svcOpsExecuteBtn')}
             </button>
           </div>
         </Modal>

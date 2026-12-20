@@ -43,7 +43,7 @@
 .dv-jump a[aria-current='page'] {
   border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
   background: color-mix(in srgb, var(--accent) 10%, var(--card));
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 600;
 }
 .dv-device {

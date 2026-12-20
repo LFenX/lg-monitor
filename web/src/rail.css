@@ -108,7 +108,7 @@
 }
 .lm-rail-tile[aria-current='page'] .lm-rail-letter {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-rail-dot {
   position: absolute;
@@ -152,6 +152,7 @@
 }
 .lm-rail-count.is-accent {
   background: var(--accent);
+  color: var(--on-accent, #fff);
 }
 .lm-rail-bottom {
   flex: none;

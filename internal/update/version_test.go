@@ -26,3 +26,34 @@ func TestNewerComparesReleaseNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestParseStableVersionAndSupportsRollback(t *testing.T) {
+	for _, tc := range []struct {
+		raw       string
+		wantClean string
+		wantOK    bool
+		wantRoll  bool
+	}{
+		{"0.45.0", "0.45.0", true, true},
+		{"v0.45.0", "0.45.0", true, true},
+		{"0.45.1", "0.45.1", true, true},
+		{"1.0.0", "1.0.0", true, true},
+		{"0.44.1", "0.44.1", true, false},
+		{"v0.44.99", "0.44.99", true, false},
+		{"0.1.0", "0.1.0", true, false},
+		{"dev", "", false, false},
+		{"v0.45.0-rc1", "", false, false},
+		{"0.45", "", false, false},
+		{"00.45.0", "", false, false},
+		{"2000.0.0", "", false, false},
+		{"", "", false, false},
+	} {
+		_, _, _, clean, ok := ParseStableVersion(tc.raw)
+		if ok != tc.wantOK || clean != tc.wantClean {
+			t.Errorf("ParseStableVersion(%q) = (%q, %v), want (%q, %v)", tc.raw, clean, ok, tc.wantClean, tc.wantOK)
+		}
+		if got := SupportsRollback(tc.raw); got != tc.wantRoll {
+			t.Errorf("SupportsRollback(%q) = %v, want %v", tc.raw, got, tc.wantRoll)
+		}
+	}
+}

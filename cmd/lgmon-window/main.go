@@ -63,8 +63,17 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	if err != nil {
 		return options{}, err
 	}
-	if *action != "" && *action != "check" && *action != "download" && *action != "apply" {
-		return options{}, fmt.Errorf("更新小窗只接受 check、download 或 apply 操作")
+	validAction := *action == "" || *action == "check" || *action == "download" || *action == "apply"
+	if !validAction {
+		if ver, ok := strings.CutPrefix(*action, "rollback:"); ok {
+			if _, _, _, clean, valid := update.ParseStableVersion(ver); valid {
+				*action = "rollback:" + clean
+				validAction = true
+			}
+		}
+	}
+	if !validAction {
+		return options{}, fmt.Errorf("更新小窗只接受 check、download、apply 或 rollback:<版本> 操作")
 	}
 	return options{start: start, data: dataDir(*data), updateAction: *action}, nil
 }

@@ -3,6 +3,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useI18n } from './i18n'
 import { useApp } from './state'
+import { APPEARANCE_EVENT, APPEARANCE_PREVIEW_EVENT } from './uidiy-theme'
 import { Empty } from './ui'
 import { bytes } from './model'
 
@@ -142,19 +143,36 @@ export function Chart({
   area?: boolean
 }) {
   const ref = useRef<HTMLDivElement>(null)
+  const svgRef = useRef<SVGSVGElement | null>(null)
+  const wheelHandlerRef = useRef<((event: WheelEvent) => void) | null>(null)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const { theme } = useApp()
   const { lang, t } = useI18n()
   const [size, setSize] = useState({ width: 640, height: 240 })
+  const [styleTick, setStyleTick] = useState(0)
+  useEffect(() => {
+    const bump = () => setStyleTick((v) => v + 1)
+    window.addEventListener(APPEARANCE_EVENT, bump)
+    window.addEventListener(APPEARANCE_PREVIEW_EVENT, bump)
+    return () => {
+      window.removeEventListener(APPEARANCE_EVENT, bump)
+      window.removeEventListener(APPEARANCE_PREVIEW_EVENT, bump)
+    }
+  }, [])
   const [hidden, setHidden] = useState<Set<number>>(() => new Set())
   const [zoom, setZoom] = useState<[number, number] | null>(null)
   const [hoverTs, setHoverTs] = useState<number | null>(null)
   const [drag, setDrag] = useState<{ startX: number; curX: number } | null>(null)
   const hasData = series.some((item) => item.data.length > 0)
+  const seriesKey = series.map((item) => item.name).join('\0')
 
   useEffect(() => {
     setZoom(null)
   }, [period?.from, period?.to, series.length])
+
+  useEffect(() => {
+    setHidden((prev) => (prev.size === 0 ? prev : new Set()))
+  }, [seriesKey])
 
   useEffect(() => {
     const el = ref.current
@@ -171,10 +189,19 @@ export function Chart({
     return () => observer.disconnect()
   }, [hasData])
 
+  useEffect(() => {
+    const svg = svgRef.current
+    if (!svg || !hasData) return
+    const listener = (event: WheelEvent) => wheelHandlerRef.current?.(event)
+    svg.addEventListener('wheel', listener, { passive: false })
+    return () => svg.removeEventListener('wheel', listener)
+  }, [hasData])
+
   const colors = useMemo(() => {
     void theme
-    return tokens(ref.current)
-  }, [theme, size.width])
+    void styleTick
+    return tokens(ref.current ?? (typeof document !== 'undefined' ? document.documentElement : null))
+  }, [theme, styleTick, size.width])
 
   const format = useMemo(() => {
     return (value: unknown) => {
@@ -192,7 +219,7 @@ export function Chart({
     let minV = Infinity
     let maxV = -Infinity
     series.forEach((s, idx) => {
-      if (hidden.has(idx)) return
+      if (series.length > 1 && hidden.has(idx)) return
       for (const [ts, val] of s.data) {
         if (period?.from == null && ts < minT) minT = ts
         if (period?.to == null && ts > maxT) maxT = ts
@@ -240,7 +267,7 @@ export function Chart({
   const xTicks = Array.from({ length: xTickCount }, (_, i) => domain.minT + (spanT * i) / (xTickCount - 1))
 
   const renderedSeries = series.map((item, sIdx) => {
-    if (hidden.has(sIdx)) return { item, sIdx, color: colors.series[sIdx % colors.series.length], segments: [] as { line: string; area: string; pts: Pt[] }[] }
+    if (showLegend && hidden.has(sIdx)) return { item, sIdx, color: colors.series[sIdx % colors.series.length], segments: [] as { line: string; area: string; pts: Pt[] }[] }
     const color = colors.series[sIdx % colors.series.length]
     const segments: { line: string; area: string; pts: Pt[] }[] = []
     let current: Pt[] = []
@@ -273,7 +300,7 @@ export function Chart({
       ? []
       : series
           .map((item, sIdx) => {
-            if (hidden.has(sIdx)) return null
+            if (showLegend && hidden.has(sIdx)) return null
             const hit = findNearestPoint(item.data, hoverTs)
             if (!hit) return null
             return {
@@ -316,10 +343,12 @@ export function Chart({
     setDrag(null)
   }
 
-  const onWheel = (event: React.WheelEvent<SVGSVGElement>) => {
+  wheelHandlerRef.current = (event: WheelEvent) => {
     if (!event.ctrlKey && !event.metaKey) return
     event.preventDefault()
-    const rect = event.currentTarget.getBoundingClientRect()
+    const svg = svgRef.current
+    if (!svg) return
+    const rect = svg.getBoundingClientRect()
     const px = Math.max(pad.left, Math.min(pad.left + plotW, event.clientX - rect.left))
     const ratio = (px - pad.left) / plotW
     const factor = event.deltaY > 0 ? 1.25 : 0.8
@@ -346,11 +375,12 @@ export function Chart({
     <div
       ref={ref}
       className="chart"
-      role="img"
-      aria-label={title}
       style={{ position: 'relative', userSelect: 'none' }}
     >
       <svg
+        ref={svgRef}
+        role="img"
+        aria-label={title}
         width={size.width}
         height={size.height}
         viewBox={`0 0 ${size.width} ${size.height}`}
@@ -358,12 +388,12 @@ export function Chart({
         onPointerMove={onPointerMove}
         onPointerDown={onPointerDown}
         onPointerUp={finishDrag}
+        onPointerCancel={() => setDrag(null)}
         onPointerLeave={() => {
           setHoverTs(null)
           setDrag(null)
         }}
         onDoubleClick={() => setZoom(null)}
-        onWheel={onWheel}
       >
         <defs>
           <clipPath id={`clip-${uid}`}>
@@ -512,6 +542,7 @@ export function Chart({
               <button
                 key={`${idx}:${item.name}`}
                 type="button"
+                aria-pressed={!off}
                 onClick={() =>
                   setHidden((prev) => {
                     const next = new Set(prev)

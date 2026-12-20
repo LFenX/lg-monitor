@@ -35,7 +35,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   assistantOpen,
   onToggleAssistant,
 }: MobileBottomNavProps) {
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const ai = useAssistantIndicator()
   if (!isAndroidApp()) return null
 
@@ -45,12 +45,11 @@ export const MobileBottomNav = memo(function MobileBottomNav({
   const isSettings = clean === '#/settings' || clean.startsWith('#/settings/')
   const isAssistant = clean === '#/assistant' || assistantOpen
   const isBoard = boardsActive && !isAlerts && !isDevices && !isSettings && !isAssistant
-  const en = lang === 'en'
 
   return (
     <nav
       className="lm-android-tabbar"
-      aria-label={en ? 'Primary navigation' : '底部导航'}
+      aria-label={t('sh_mobileNavAria')}
     >
       <a
         href={boardsHref}
@@ -73,7 +72,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
         <span className="lm-atab-icon">
           <Glyph name="bell" size={20} />
           {alertsCount > 0 && (
-            <span className="lm-atab-badge" aria-label={en ? `${alertsCount} active alerts` : `${alertsCount} 条告警`}>
+            <span className="lm-atab-badge" aria-label={t('sh_mobileAlertsBadgeAria', { count: alertsCount })}>
               {alertsCount > 99 ? '99+' : alertsCount}
             </span>
           )}

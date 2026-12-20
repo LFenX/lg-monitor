@@ -5,7 +5,6 @@
 package webwindow
 
 import (
-	"os"
 	"syscall"
 	"unsafe"
 
@@ -120,50 +119,8 @@ func setWebViewMemoryUsageLow(view *edge.Chromium, low bool) bool {
 }
 
 // trimProcessWorkingSet asks Windows to release unused resident pages from the lightweight window host.
+// WebView2's own GPU and renderer processes are intentionally left untouched so active compositor tiles
+// and graphics caches are never forcibly paged out while the window is rendering.
 func trimProcessWorkingSet() {
 	_, _, _ = procSetProcessWorkingSetSize.Call(uintptr(windows.CurrentProcess()), ^uintptr(0), ^uintptr(0))
-}
-
-// trimWindowProcessTree releases cold one-time startup/cached pages from this host process and its
-// own child WebView2 processes into the OS standby list without affecting any unrelated processes.
-func trimWindowProcessTree() {
-	trimProcessWorkingSet()
-	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
-	if err != nil {
-		return
-	}
-	defer windows.CloseHandle(snap)
-
-	type procLink struct {
-		pid, ppid uint32
-	}
-	var all []procLink
-	var entry windows.ProcessEntry32
-	entry.Size = uint32(unsafe.Sizeof(entry))
-	for err = windows.Process32First(snap, &entry); err == nil; err = windows.Process32Next(snap, &entry) {
-		all = append(all, procLink{pid: entry.ProcessID, ppid: entry.ParentProcessID})
-	}
-
-	self := uint32(os.Getpid())
-	owned := map[uint32]bool{self: true}
-	for changed := true; changed; {
-		changed = false
-		for _, item := range all {
-			if owned[item.ppid] && !owned[item.pid] {
-				owned[item.pid] = true
-				changed = true
-			}
-		}
-	}
-	delete(owned, self)
-
-	const access = windows.PROCESS_SET_QUOTA | windows.PROCESS_QUERY_LIMITED_INFORMATION
-	for pid := range owned {
-		h, err := windows.OpenProcess(access, false, pid)
-		if err != nil {
-			continue
-		}
-		_, _, _ = procSetProcessWorkingSetSize.Call(uintptr(h), ^uintptr(0), ^uintptr(0))
-		_ = windows.CloseHandle(h)
-	}
 }

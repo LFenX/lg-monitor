@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { APIError } from './api'
 import type { FeishuStep } from './FeishuInspection'
 import type { Confirmation } from './FeishuSetup'
+import { useI18n } from './i18n'
 import { useApp, useResource } from './state'
 import type { TemplateDefinition } from './templates'
 import { Empty, ErrorNotice, Modal } from './ui'
@@ -20,6 +21,7 @@ export function FeishuTrial({
   invalid: (error: APIError) => void
 }) {
   const { api, data } = useApp()
+  const { t } = useI18n()
   const apps = data?.notifiers.feishuApps || [],
     channels = data?.notifiers.notifiers || []
   const hooks = channels.filter((channel) => channel.type === 'feishu_webhook')
@@ -91,7 +93,7 @@ export function FeishuTrial({
           close()
           return
         }
-        setError(err instanceof Error ? err.message : '测试发送失败')
+        setError(err instanceof Error ? err.message : t('st_feishuErrTestSend'))
         if (err instanceof APIError && err.status === 429) setCooldown(10)
       }
     } finally {
@@ -99,14 +101,12 @@ export function FeishuTrial({
     }
   }
   return (
-    <Modal title="发送到测试群" close={close}>
-      <p className="muted">
-        使用当前未保存的模板；不会保存模板或启用通知渠道。卡片带有测试标记，请在飞书中查看实际效果。
-      </p>
+    <Modal title={t('st_feishuTrialTitle')} close={close}>
+      <p className="muted">{t('st_feishuTrialLead')}</p>
       {destination ? (
         <div className="form-body">
           <label>
-            发送方式
+            {t('st_feishuTrialMethod')}
             <select
               value={destination}
               disabled={busy}
@@ -118,12 +118,12 @@ export function FeishuTrial({
             >
               {apps.map((app) => (
                 <option key={app.id} value={'app:' + app.id}>
-                  应用：{app.id}
+                  {t('st_feishuTrialAppOption', { id: app.id })}
                 </option>
               ))}
               {hooks.map((channel) => (
                 <option key={channel.id} value={'hook:' + channel.id}>
-                  自定义机器人：{channel.chatName || channel.id}
+                  {t('st_feishuTrialHookOption', { name: channel.chatName || channel.id })}
                 </option>
               ))}
             </select>
@@ -134,9 +134,9 @@ export function FeishuTrial({
                 message={groups.error || (groups.value?.status === 'error' ? groups.value.message : '')}
               />
               <label>
-                测试群
+                {t('st_feishuTrialGroup')}
                 <select
-                  aria-label="测试群"
+                  aria-label={t('st_feishuTrialGroup')}
                   value={chat}
                   disabled={busy || groups.loading}
                   onChange={(event) => {
@@ -145,21 +145,25 @@ export function FeishuTrial({
                   }}
                 >
                   {!groups.value?.chats?.length && (
-                    <option value="">{groups.loading ? '正在读取群…' : '尚未发现群'}</option>
+                    <option value="">
+                      {groups.loading ? t('st_feishuTrialLoadingGroups') : t('st_feishuTrialNoGroups')}
+                    </option>
                   )}
                   {groups.value?.chats?.map((chat) => (
                     <option key={chat.id} value={chat.id}>
-                      {chat.name || '未命名的群'}
+                      {chat.name || t('st_feishuUnnamedGroup')}
                     </option>
                   ))}
                 </select>
               </label>
               <p className="small muted">
-                试发状态：{state === 'resolved' ? '恢复' : '触发'}。可选择专门的测试群。
+                {t('st_feishuTrialStateNote', {
+                  state: state === 'resolved' ? t('st_stateResolved') : t('st_stateFiring'),
+                })}
               </p>
             </>
           ) : (
-            <p className="small muted">向已保存的自定义机器人发送触发测试卡片。</p>
+            <p className="small muted">{t('st_feishuTrialHookNote')}</p>
           )}
           <ErrorNotice message={error} />
           {message && (
@@ -169,21 +173,25 @@ export function FeishuTrial({
           )}
           <div className="modal-actions">
             <button className="button" onClick={close}>
-              关闭
+              {t('close')}
             </button>
             <button
               className="button primary"
               disabled={busy || cooldown > 0 || (app !== '' && (!chat || groups.loading))}
               onClick={() => void send()}
             >
-              {busy ? '正在发送…' : cooldown ? cooldown + ' 秒后可重发' : '发送当前草稿'}
+              {busy
+                ? t('st_sending')
+                : cooldown
+                  ? t('st_resendCooldown', { seconds: cooldown })
+                  : t('st_feishuTrialSendDraft')}
             </button>
           </div>
         </div>
       ) : (
-        <Empty title="先接入飞书或配置自定义机器人">
+        <Empty title={t('st_feishuTrialEmptyTitle')}>
           <a href="#/notifications/setup" target="_blank" rel="noopener noreferrer">
-            在新页面接入飞书 ↗
+            {t('st_feishuTrialSetupLink')}
           </a>
         </Empty>
       )}

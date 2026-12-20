@@ -180,7 +180,7 @@
 }
 .viz-log-lvl[data-tone='info'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .viz-log-copy {
   margin-left: auto;

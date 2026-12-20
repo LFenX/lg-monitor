@@ -183,7 +183,7 @@ body:has(.lm-start) {
   line-height: 1;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: 10.5px;
   font-weight: 600;
   white-space: nowrap;
@@ -370,7 +370,8 @@ li[data-state='down'] > .lm-start-row .lm-start-fold small {
   background: var(--none);
 }
 .lm-start-list li[data-state='paused'] > .lm-start-row > a {
-  opacity: 0.68;
+  background: color-mix(in srgb, var(--fill) 65%, var(--card));
+  color: var(--text-2);
 }
 .lm-start-cloud-bar i[data-state='paused'] {
   background: var(--none);
@@ -627,7 +628,7 @@ li[data-state='down'] > .lm-start-row .lm-start-fold small {
   justify-content: center;
   gap: 8px;
   padding-top: 2px;
-  color: var(--faint);
+  color: var(--muted);
   font:
     400 11px/1 Georgia,
     'Times New Roman',

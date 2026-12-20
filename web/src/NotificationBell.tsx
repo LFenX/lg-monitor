@@ -8,7 +8,7 @@ import { isAndroidApp } from './android'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
-import { localizeReason } from './monitor-text'
+import { localizeNotificationError, localizeReason } from './monitor-text'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { Alert, NotificationLogEntry } from './types'
@@ -101,6 +101,7 @@ function formatClock(ts: number | null) {
 /* Single global watcher so opt-in browser banner/chime/Notification never double-fires across nav instances. */
 export function AlertWatcher() {
   const { data, now } = useApp()
+  const { lang, t } = useI18n()
   const toast = useToast()
   const [prefs, setPrefs] = useState<BrowserAlertPrefs>(readPrefs)
   const seen = useRef<Set<string> | null>(null)
@@ -130,11 +131,14 @@ export function AlertWatcher() {
     if (prefs.inAppBanner && ts - lastBannerAt.current >= ALERT_TOAST_COOLDOWN_MS) {
       lastBannerAt.current = ts
       const first = fresh[0]
+      const firstSummary = localizeReason(first.summary, lang, t)
       toast.warn(
-        fresh.length === 1 ? first.summary || '有新的告警触发' : `新增 ${fresh.length} 条告警触发`,
-        fresh.length === 1 ? first.targetId || first.ruleId : first.summary || first.ruleId,
+        fresh.length === 1
+          ? firstSummary || t('st_nbNewAlertFallback')
+          : t('st_nbNewAlertsMany', { count: fresh.length }),
+        fresh.length === 1 ? first.targetId || first.ruleId : firstSummary || first.ruleId,
         {
-          label: '查看',
+          label: t('st_nbViewAction'),
           onClick: () => {
             window.location.hash =
               fresh.length === 1
@@ -156,8 +160,11 @@ export function AlertWatcher() {
     ) {
       lastDesktopAt.current = ts
       const first = fresh[0]
+      const firstSummary = localizeReason(first.summary, lang, t)
       new Notification(
-        fresh.length === 1 ? first.summary || 'lgmon 告警' : `lgmon · ${fresh.length} 条告警`,
+        fresh.length === 1
+          ? firstSummary || t('st_nbDesktopTitleFallback')
+          : t('st_nbDesktopTitleMany', { count: fresh.length }),
         {
           body: first.targetId || first.ruleId,
           tag: 'lgmon-live-alert',
@@ -165,7 +172,7 @@ export function AlertWatcher() {
         },
       )
     }
-  }, [data?.alerts, data?.pause?.paused, now, prefs, toast])
+  }, [data?.alerts, data?.pause?.paused, now, prefs, toast, lang, t])
 
   return null
 }
@@ -176,7 +183,6 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const { api, data, scope, guest, now, refresh } = useApp()
   const { lang, t } = useI18n()
   const toast = useToast()
-  const en = lang === 'en'
   const android = isAndroidApp()
   const [open, setOpen] = useState(false)
   const [tab, setTab] = useState<Tab>('firing')
@@ -224,10 +230,10 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         })
         .catch((err: unknown) => {
           if (signal?.aborted) return
-          setHistoryError(err instanceof Error ? err.message : en ? 'Failed to load history' : '读取发送记录失败')
+          setHistoryError(err instanceof Error ? err.message : t('st_nbErrHistory'))
         })
     },
-    [api, guest, en],
+    [api, guest, t],
   )
 
   useEffect(() => {
@@ -263,16 +269,48 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     updatePos()
     const releaseScroll = window.innerWidth <= 640 ? lockBodyScroll() : undefined
     const onOutside = (event: Event) => {
-      const target = event.target as Node
+      const target = event.target
+      if (!(target instanceof Node)) return
       if (panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
+      if (target instanceof Element && target.closest('.lm-select-pop')) return
       setOpen(false)
     }
     const onKey = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      const mobileBohemia =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!document.querySelector('.ai-dock, .ai-panel')
+      if (
+        mobileBohemia ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-select-pop, .lm-menu-list, .lm-lang-popover, .lm-me-menu, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+        )
+      ) {
+        return
+      }
       if (event.key === 'Escape') {
+        event.preventDefault()
         event.stopPropagation()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (event.key === 'Tab' && panelRef.current) {
+        const nodes = [
+          ...panelRef.current.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ].filter((el) => el.offsetParent !== null || el === document.activeElement)
+        const active = document.activeElement as HTMLElement | null
+        const atStart = !nodes.length || active === nodes[0] || active === panelRef.current
+        const atEnd = !nodes.length || active === nodes[nodes.length - 1]
+        if ((event.shiftKey && atStart) || (!event.shiftKey && atEnd)) {
+          event.preventDefault()
+          setOpen(false)
+          triggerRef.current?.focus({ preventScroll: true })
+        }
       }
     }
     const onHash = () => setOpen(false)
@@ -281,6 +319,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     window.addEventListener('hashchange', onHash)
     document.addEventListener('pointerdown', onOutside)
     document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusin', onOutside)
     window.addEventListener('keydown', onKey)
     return () => {
       releaseScroll?.()
@@ -289,9 +328,18 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
       window.removeEventListener('hashchange', onHash)
       document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusin', onOutside)
       window.removeEventListener('keydown', onKey)
     }
   }, [open, placement])
+
+  useEffect(() => {
+    if (!open) return
+    const first = panelRef.current?.querySelector<HTMLElement>(
+      'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )
+    ;(first || panelRef.current)?.focus({ preventScroll: true })
+  }, [open])
 
   const pauseFor = (duration: string, label: string) => {
     setBusy('pause:' + duration)
@@ -299,15 +347,15 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     void api
       .request('/notifications/pause', {
         method: 'PUT',
-        body: JSON.stringify({ for: duration, reason: '通知中心快捷暂停' }),
+        body: JSON.stringify({ for: duration, reason: t('st_nbQuickPauseReason') }),
       })
       .then(() => {
-        toast.success(en ? `Notifications paused (${label})` : `已暂停告警通知（${label}）`)
+        toast.success(t('st_nbPausedToast', { label }))
         refresh()
       })
       .catch((err: unknown) => {
         setOptimisticPause(null)
-        toast.error(en ? 'Pause failed' : '暂停通知失败', err instanceof Error ? err.message : undefined)
+        toast.error(t('st_nbPauseFailed'), err instanceof Error ? err.message : undefined)
       })
       .finally(() => setBusy(''))
   }
@@ -318,12 +366,12 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     void api
       .request('/notifications/pause', { method: 'DELETE' })
       .then(() => {
-        toast.success(en ? 'Notifications resumed' : '已恢复告警通知')
+        toast.success(t('st_nbResumedToast'))
         refresh()
       })
       .catch((err: unknown) => {
         setOptimisticPause(null)
-        toast.error(en ? 'Resume failed' : '恢复通知失败', err instanceof Error ? err.message : undefined)
+        toast.error(t('st_nbResumeFailed'), err instanceof Error ? err.message : undefined)
       })
       .finally(() => setBusy(''))
   }
@@ -334,7 +382,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     void api
       .request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
       .then(() => {
-        toast.success(en ? 'Alert acknowledged' : '已确认告警', alert.summary || alert.ruleId)
+        toast.success(t('st_nbAckedToast'), localizeReason(alert.summary, lang, t) || alert.ruleId)
         refresh()
       })
       .catch((err: unknown) => {
@@ -343,7 +391,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
           next.delete(alert.id)
           return next
         })
-        toast.error(en ? 'Ack failed' : '确认告警失败', err instanceof Error ? err.message : undefined)
+        toast.error(t('st_nbAckFailed'), err instanceof Error ? err.message : undefined)
       })
       .finally(() => setBusy(''))
   }
@@ -353,14 +401,14 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     void api
       .request('/silences', {
         method: 'POST',
-        body: JSON.stringify({ rule: alert.ruleId, for: '1h', reason: '通知中心静音 1 小时' }),
+        body: JSON.stringify({ rule: alert.ruleId, for: '1h', reason: t('st_nbSilence1hReason') }),
       })
       .then(() => {
-        toast.success(en ? 'Silenced for 1 hour' : '已静音 1 小时', alert.ruleId)
+        toast.success(t('st_nbSilenced1hToast'), alert.ruleId)
         refresh()
       })
       .catch((err: unknown) =>
-        toast.error(en ? 'Silence failed' : '设置静音失败', err instanceof Error ? err.message : undefined),
+        toast.error(t('st_nbSilenceFailed'), err instanceof Error ? err.message : undefined),
       )
       .finally(() => setBusy(''))
   }
@@ -368,13 +416,13 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const togglePref = async (key: keyof BrowserAlertPrefs) => {
     if (key === 'desktop' && !prefs.desktop) {
       if (typeof Notification === 'undefined') {
-        toast.warn(en ? 'Browser notifications unavailable' : '当前浏览器不支持系统通知')
+        toast.warn(t('st_nbBrowserNotifUnsupported'))
         return
       }
       if (Notification.permission !== 'granted') {
         const perm = await Notification.requestPermission()
         if (perm !== 'granted') {
-          toast.warn(en ? 'Notification permission denied' : '未获得浏览器通知权限')
+          toast.warn(t('st_nbBrowserNotifDenied'))
           return
         }
       }
@@ -385,18 +433,12 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     if (key === 'sound' && next.sound) playGentleChime()
   }
 
-  const label = en ? 'Notification center' : '通知中心'
+  const label = t('st_nbLabel')
   const statusText = paused
-    ? en
-      ? `Paused until ${formatClock(data?.pause?.until ?? null)}`
-      : `已暂停至 ${formatClock(data?.pause?.until ?? null)}`
+    ? t('st_nbStatusPaused', { time: formatClock(data?.pause?.until ?? null) })
     : firing.length > 0
-      ? en
-        ? `${firing.length} firing`
-        : `${firing.length} 条触发中`
-      : en
-        ? 'All quiet'
-        : '全部正常'
+      ? t('st_nbStatusFiring', { count: firing.length })
+      : t('st_nbStatusQuiet')
 
   return (
     <>
@@ -413,7 +455,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         <Glyph name={paused ? 'bellOff' : 'bell'} size={16} />
         {(firing.length > 0 || paused) && (
           <span className="lm-bell-badge" data-paused={paused || undefined}>
-            {paused ? (en ? 'Z' : '静') : firing.length > 99 ? '99+' : firing.length}
+            {paused ? t('st_nbBadgePaused') : firing.length > 99 ? '99+' : firing.length}
           </span>
         )}
       </button>
@@ -421,6 +463,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         createPortal(
           <div
             ref={panelRef}
+            tabIndex={-1}
             className="lm-nc-panel"
             style={pos}
             role="dialog"
@@ -439,8 +482,8 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   <a
                     className="lm-btn ghost small icon"
                     href="#/settings/notifications"
-                    title={en ? 'Notification settings' : '通知与弹窗设置'}
-                    aria-label={en ? 'Notification settings' : '通知与弹窗设置'}
+                    title={t('st_nbSettingsTitle')}
+                    aria-label={t('st_nbSettingsTitle')}
                     onClick={() => setOpen(false)}
                   >
                     <Glyph name="settings" size={15} />
@@ -449,7 +492,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                 <button
                   type="button"
                   className="lm-btn ghost small icon"
-                  aria-label={en ? 'Close' : '关闭'}
+                  aria-label={t('close')}
                   onClick={() => {
                     setOpen(false)
                     triggerRef.current?.focus({ preventScroll: true })
@@ -464,13 +507,9 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
               (paused ? (
                 <div className="lm-nc-pause" data-paused="true">
                   <span>
-                    {en
-                      ? `Muted until ${formatClock(data?.pause?.until ?? null)}`
-                      : `免打扰中，至 ${formatClock(data?.pause?.until ?? null)} 恢复`}
+                    {t('st_nbMutedUntil', { time: formatClock(data?.pause?.until ?? null) })}
                     {data?.pause?.suppressed
-                      ? en
-                        ? ` · ${data.pause.suppressed} suppressed`
-                        : ` · 已拦截 ${data.pause.suppressed} 条`
+                      ? t('st_nbSuppressedSuffix', { count: data.pause.suppressed })
                       : ''}
                   </span>
                   <button
@@ -479,43 +518,43 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     disabled={busy === 'resume'}
                     onClick={resume}
                   >
-                    {en ? 'Resume' : '立即恢复'}
+                    {t('st_nbResumeBtn')}
                   </button>
                 </div>
               ) : (
                 <div className="lm-nc-pause">
-                  <span>{en ? 'Snooze:' : '快捷暂停：'}</span>
+                  <span>{t('st_nbSnoozeLabel')}</span>
                   <button
                     type="button"
                     className="lm-nc-chip"
                     disabled={!!busy}
-                    onClick={() => pauseFor('15m', en ? '15m' : '15 分钟')}
+                    onClick={() => pauseFor('15m', t('st_nbDur15m'))}
                   >
-                    {en ? '15m' : '15分'}
+                    {t('st_nbDur15mShort')}
                   </button>
                   <button
                     type="button"
                     className="lm-nc-chip"
                     disabled={!!busy}
-                    onClick={() => pauseFor('1h', en ? '1h' : '1 小时')}
+                    onClick={() => pauseFor('1h', t('st_nbDur1h'))}
                   >
-                    {en ? '1h' : '1小时'}
+                    {t('st_nbDur1hShort')}
                   </button>
                   <button
                     type="button"
                     className="lm-nc-chip"
                     disabled={!!busy}
-                    onClick={() => pauseFor('4h', en ? '4h' : '4 小时')}
+                    onClick={() => pauseFor('4h', t('st_nbDur4h'))}
                   >
-                    {en ? '4h' : '4小时'}
+                    {t('st_nbDur4hShort')}
                   </button>
                   <button
                     type="button"
                     className="lm-nc-chip"
                     disabled={!!busy}
-                    onClick={() => pauseFor(minutesUntilTomorrowNine(now()), en ? 'until 09:00' : '至明早 9 点')}
+                    onClick={() => pauseFor(minutesUntilTomorrowNine(now()), t('st_nbDur9am'))}
                   >
-                    {en ? '9 AM' : '明早9点'}
+                    {t('st_nbDur9amShort')}
                   </button>
                 </div>
               ))}
@@ -527,7 +566,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                 aria-selected={tab === 'firing'}
                 onClick={() => setTab('firing')}
               >
-                {en ? `Active (${firing.length})` : `触发中 (${firing.length})`}
+                {t('st_nbTabFiring', { count: firing.length })}
               </button>
               {!guest && (
                 <button
@@ -536,7 +575,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   aria-selected={tab === 'history'}
                   onClick={() => setTab('history')}
                 >
-                  {en ? 'Recent sent' : '最近送达'}
+                  {t('st_nbTabHistory')}
                 </button>
               )}
               <button
@@ -545,7 +584,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                 aria-selected={tab === 'prefs'}
                 onClick={() => setTab('prefs')}
               >
-                {en ? (android ? 'In-app' : 'Browser') : android ? '应用提醒' : '网页提醒'}
+                {android ? t('st_nbTabPrefsAndroid') : t('st_nbTabPrefsWeb')}
               </button>
             </div>
 
@@ -563,19 +602,13 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                       <div className="lm-nc-item-meta">
                         <span>
                           {alert.severity === 'critical'
-                            ? en
-                              ? 'Critical'
-                              : '严重'
+                            ? t('st_tplSevCritical')
                             : alert.severity === 'warning'
-                              ? en
-                                ? 'Warning'
-                                : '警告'
-                              : en
-                                ? 'Info'
-                                : '提示'}
+                              ? t('st_tplSevWarning')
+                              : t('st_tplSevInfo')}
                         </span>
                         {alert.targetId && <span>· {alert.targetId}</span>}
-                        {alert.acknowledgedAt ? <span>· {en ? 'Acknowledged' : '已确认'}</span> : null}
+                        {alert.acknowledgedAt ? <span>· {t('st_nbAckedTag')}</span> : null}
                       </div>
                       <div className="lm-nc-item-actions">
                         {canEdit && !alert.acknowledgedAt && (
@@ -585,7 +618,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                             disabled={busy === 'ack:' + alert.id}
                             onClick={() => ackAlert(alert)}
                           >
-                            {en ? 'Ack' : '确认'}
+                            {t('st_nbAckBtn')}
                           </button>
                         )}
                         {canEdit && (
@@ -595,7 +628,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                             disabled={busy === 'silence:' + alert.id}
                             onClick={() => silenceAlert(alert)}
                           >
-                            {en ? 'Silence 1h' : '静音 1h'}
+                            {t('st_nbSilence1hBtn')}
                           </button>
                         )}
                         <a
@@ -604,19 +637,15 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                           href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
                           onClick={() => setOpen(false)}
                         >
-                          {en ? 'Diagnose' : '诊断'}
+                          {t('st_nbDiagnoseBtn')}
                         </a>
                       </div>
                     </article>
                   ))
                 ) : (
                   <div className="lm-nc-empty">
-                    <strong>{en ? 'Everything looks healthy' : '此刻风平浪静'}</strong>
-                    {en
-                      ? 'No alerts are firing right now.'
-                      : android
-                        ? '没有触发中的告警。系统通知已自动开启 4 秒合并与 60 秒声音冷却。'
-                        : '没有触发中的告警。Windows 桌面弹窗已自动开启 4 秒合并与 60 秒声音冷却。'}
+                    <strong>{t('st_nbEmptyTitle')}</strong>
+                    {android ? t('st_nbEmptyAndroid') : t('st_nbEmptyDesktop')}
                   </div>
                 ))}
 
@@ -630,11 +659,11 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                       style={{ marginTop: 8 }}
                       onClick={() => loadHistory()}
                     >
-                      {en ? 'Retry' : '重试'}
+                      {t('st_nbRetryBtn')}
                     </button>
                   </div>
                 ) : history === null ? (
-                  <div className="lm-nc-empty">{en ? 'Loading…' : '正在读取发送记录…'}</div>
+                  <div className="lm-nc-empty">{t('st_nbHistoryLoading')}</div>
                 ) : history.length ? (
                   history.map((entry) => (
                     <article key={entry.id} className="lm-nc-item">
@@ -650,41 +679,33 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                           data-tone={entry.skipped ? 'skip' : entry.ok ? 'ok' : 'fail'}
                         >
                           {entry.skipped
-                            ? en
-                              ? 'Skipped'
-                              : '已跳过'
+                            ? t('st_nbStatusSkipped')
                             : entry.ok
-                              ? en
-                                ? 'Sent'
-                                : '已送达'
-                              : en
-                                ? 'Failed'
-                                : '失败'}
+                              ? t('st_nbStatusSent')
+                              : t('st_nbStatusFailed')}
                         </span>
                         <span>{entry.notifierId}</span>
                         <span>
-                          · {entry.state === 'resolved' ? (en ? 'Resolved' : '恢复') : en ? 'Firing' : '触发'}
+                          · {entry.state === 'resolved' ? t('st_stateResolved') : t('st_stateFiring')}
                         </span>
-                        {entry.error && <span style={{ color: 'var(--down-ink)' }}>· {entry.error}</span>}
+                        {entry.error && (
+                          <span style={{ color: 'var(--down-ink)' }}>
+                            · {localizeNotificationError(entry.error, lang, t)}
+                          </span>
+                        )}
                       </div>
                     </article>
                   ))
                 ) : (
-                  <div className="lm-nc-empty">{en ? 'No notifications sent yet.' : '还没有通知发送记录。'}</div>
+                  <div className="lm-nc-empty">{t('st_nbHistoryEmpty')}</div>
                 ))}
 
               {tab === 'prefs' && (
                 <div className="lm-nc-prefs">
                   <label className="lm-nc-pref">
                     <span>
-                      <strong>{en ? 'In-page quiet banner' : '页内静默横幅'}</strong>
-                      <small>
-                        {en
-                          ? 'At most 1 snackbar every 30s on new alerts'
-                          : android
-                            ? '新告警出现时在页面底部轻提示（30 秒内最多 1 条）'
-                            : '新告警出现时在右下角轻提示（30 秒内最多 1 条）'}
-                      </small>
+                      <strong>{t('st_nbPrefBannerTitle')}</strong>
+                      <small>{android ? t('st_nbPrefBannerHintAndroid') : t('st_nbPrefBannerHintDesktop')}</small>
                     </span>
                     <input
                       type="checkbox"
@@ -694,8 +715,8 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   </label>
                   <label className="lm-nc-pref">
                     <span>
-                      <strong>{en ? 'Gentle chime' : '轻柔提示音'}</strong>
-                      <small>{en ? 'Soft two-note tone with 60s cooldown' : '双音柔和提示，60 秒冷却，默认关闭'}</small>
+                      <strong>{t('st_nbPrefSoundTitle')}</strong>
+                      <small>{t('st_nbPrefSoundHint')}</small>
                     </span>
                     <input
                       type="checkbox"
@@ -706,8 +727,8 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   {!android && (
                     <label className="lm-nc-pref">
                       <span>
-                        <strong>{en ? 'Browser notification' : '浏览器通知'}</strong>
-                        <small>{en ? 'Useful when viewing from another computer' : '在远程电脑打开网页时使用，60 秒冷却'}</small>
+                        <strong>{t('st_nbPrefDesktopTitle')}</strong>
+                        <small>{t('st_nbPrefDesktopHint')}</small>
                       </span>
                       <input
                         type="checkbox"
@@ -722,11 +743,11 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
 
             <footer className="lm-nc-foot">
               <a href="#/alerts" onClick={() => setOpen(false)}>
-                {en ? 'All alerts' : '查看全部告警'}
+                {t('st_nbFootAllAlerts')}
               </a>
               {!guest && (
                 <a href="#/notifications" onClick={() => setOpen(false)}>
-                  {en ? (android ? 'Notification & quiet hours' : 'Popup & quiet hours') : android ? '通知与免打扰设置' : '弹窗与免打扰设置'}
+                  {android ? t('st_nbFootSettingsAndroid') : t('st_nbFootSettingsDesktop')}
                 </a>
               )}
             </footer>

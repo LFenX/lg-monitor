@@ -1,10 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { type Lang, type MessageKey, type Translate, useI18n } from './i18n'
 import { AskAgent, Heartbeat, SectionTitle, ago, canConfigure, stateName } from './kit'
+import { localizeReason, localizeWatchingList } from './monitor-text'
 import { useApp } from './state'
 import type { Monitor } from './types'
 import { Empty, ErrorNotice, Icon, Modal } from './ui'
+import { isCoarsePointer } from './viewport'
 
 type Kind = 'port' | 'process' | 'service' | 'url'
 export type MonitorPreset = { name?: string; port?: number; process?: string; service?: string; url?: string }
@@ -17,45 +20,52 @@ type Created = {
   next: string[]
 }
 
-const kinds: { id: Kind; label: string; field: string; placeholder: string; help: string }[] = [
+const kinds: {
+  id: Kind
+  labelKey: MessageKey
+  fieldKey: MessageKey
+  placeholderKey?: MessageKey
+  placeholderLiteral?: string
+  helpKey: MessageKey
+}[] = [
   {
     id: 'port',
-    label: '端口',
-    field: '端口号',
-    placeholder: '例如 3000',
-    help: '盯住占用这个端口的程序，每 10 秒连一次；连不上就告警。',
+    labelKey: 'vw_addSvcKindPort',
+    fieldKey: 'vw_monKindPortField',
+    placeholderKey: 'vw_monKindPortPlaceholder',
+    helpKey: 'vw_monKindPortHelp',
   },
   {
     id: 'url',
-    label: '网址',
-    field: '网址',
-    placeholder: 'https://example.com/health',
-    help: '定期访问这个地址；打不开、返回错误或 HTTPS 证书快到期都会告警。',
+    labelKey: 'vw_addSvcKindUrl',
+    fieldKey: 'vw_addSvcKindUrl',
+    placeholderLiteral: 'https://example.com/health',
+    helpKey: 'vw_monKindUrlHelp',
   },
   {
     id: 'service',
-    label: 'Windows 服务',
-    field: '服务名',
-    placeholder: '例如 postgresql-x64-16',
-    help: '填服务名（不是显示名）；服务停止就告警。不确定名字可以去“探索”里搜。',
+    labelKey: 'vw_addSvcKindService',
+    fieldKey: 'vw_monKindServiceField',
+    placeholderKey: 'vw_monKindServicePlaceholder',
+    helpKey: 'vw_monKindServiceHelp',
   },
   {
     id: 'process',
-    label: '进程',
-    field: '进程名',
-    placeholder: '例如 nginx.exe',
-    help: '这个进程不在了就告警。',
+    labelKey: 'vw_addSvcKindProcess',
+    fieldKey: 'vw_monKindProcessField',
+    placeholderKey: 'vw_monKindProcessPlaceholder',
+    helpKey: 'vw_monKindProcessHelp',
   },
 ]
 
-const kindLabels: Record<Monitor['kind'], string> = {
-  port: '端口',
-  url: '网址',
-  service: 'Windows 服务',
-  process: '进程',
-  task: '计划任务',
-  job: '批处理任务',
-  other: '自定义',
+const kindLabelKeys: Record<Monitor['kind'], MessageKey> = {
+  port: 'vw_addSvcKindPort',
+  url: 'vw_addSvcKindUrl',
+  service: 'vw_addSvcKindService',
+  process: 'vw_addSvcKindProcess',
+  task: 'vw_addSvcKindTask',
+  job: 'vw_monKindJob',
+  other: 'vw_monKindOther',
 }
 const kindIcons: Record<Monitor['kind'], 'plug' | 'globe' | 'layers' | 'cpu' | 'radar'> = {
   task: 'radar',
@@ -89,18 +99,21 @@ export function bySeverity(a: Monitor, b: Monitor) {
   return rank(a) - rank(b) || a.name.localeCompare(b.name)
 }
 
-function reasonText(monitor: Monitor) {
+function reasonText(monitor: Monitor, lang: Lang, t: Translate) {
   const host = monitor.hosts[0]
-  if (monitor.state === 'paused') return '监控已暂停'
-  if (monitor.firing) return monitor.firing + ' 条告警触发中'
-  if (!host) return '等待第一轮采样'
-  if (monitor.state === 'up') return host.reason || '运行正常'
-  return host.reason || (monitor.state === 'down' ? '检测失败' : '还没有足够的数据')
+  if (monitor.state === 'paused') return t('vw_monReasonPaused')
+  if (monitor.firing) return t('vw_monReasonFiring', { count: monitor.firing })
+  if (!host) return t('vw_monReasonWaiting')
+  const reason = localizeReason(host.reason, lang, t)
+  if (monitor.state === 'up') return reason || t('vw_monReasonHealthy')
+  return reason || (monitor.state === 'down' ? t('boardCheckFailed') : t('vw_monReasonNoData'))
 }
 
 export function MonitorCard({ monitor }: { monitor: Monitor }) {
   const { now } = useApp()
+  const { lang, t } = useI18n()
   const host = monitor.hosts[0]
+  const watching = localizeWatchingList(monitor.watching, lang, t).join(' · ')
   return (
     <a
       className="mon-card"
@@ -109,31 +122,31 @@ export function MonitorCard({ monitor }: { monitor: Monitor }) {
       href={monitorLink(monitor)}
     >
       <header>
-        <span className="mon-kind" title={kindLabels[monitor.kind]}>
+        <span className="mon-kind" title={t(kindLabelKeys[monitor.kind])}>
           <Icon name={kindIcons[monitor.kind]} size={15} />
         </span>
         <strong title={monitor.name}>{monitor.name}</strong>
-        <span className="mon-pill">{stateName(monitor.state)}</span>
+        <span className="mon-pill">{stateName(monitor.state, lang, t)}</span>
       </header>
-      <p className="mon-target" title={monitor.watching.join(' · ')}>
-        {monitor.watching.join(' · ')}
+      <p className="mon-target" title={watching}>
+        {watching}
       </p>
       <Heartbeat beats={monitor.beats} />
       <dl className="mon-stats">
         <div>
-          <dt>24 小时</dt>
+          <dt>{t('vw_monStat24h')}</dt>
           <dd>{percentText(monitor.uptime)}</dd>
         </div>
         <div>
-          <dt>耗时</dt>
+          <dt>{t('vw_monStatLatency')}</dt>
           <dd>{latencyText(monitor.latencyMs)}</dd>
         </div>
         <div>
-          <dt>检查</dt>
-          <dd>{host?.ts ? ago(host.ts, now()) : '—'}</dd>
+          <dt>{t('vw_monStatChecked')}</dt>
+          <dd>{host?.ts ? ago(host.ts, now(), lang, t) : '—'}</dd>
         </div>
       </dl>
-      <p className="mon-reason">{reasonText(monitor)}</p>
+      <p className="mon-reason">{reasonText(monitor, lang, t)}</p>
     </a>
   )
 }
@@ -146,18 +159,19 @@ export function MonitorTable({
   remove?: (monitor: Monitor) => void
 }) {
   const { now } = useApp()
+  const { lang, t } = useI18n()
   return (
     <div className="mon-table">
       <table>
         <thead>
           <tr>
-            <th>服务</th>
-            <th>状态</th>
-            <th className="hide-narrow">最近 24 小时</th>
-            <th>可用率</th>
-            <th className="hide-narrow">耗时</th>
-            <th className="hide-narrow">最近检查</th>
-            <th aria-label="操作" />
+            <th>{t('statServices')}</th>
+            <th>{t('vw_invColState')}</th>
+            <th className="hide-narrow">{t('vw_monColRecent24h')}</th>
+            <th>{t('vw_monColUptime')}</th>
+            <th className="hide-narrow">{t('vw_monStatLatency')}</th>
+            <th className="hide-narrow">{t('vw_monColLastCheck')}</th>
+            <th aria-label={t('vw_exploreColActionAria')} />
           </tr>
         </thead>
         <tbody>
@@ -172,27 +186,27 @@ export function MonitorTable({
                     </span>
                     <span>
                       <strong>{item.name}</strong>
-                      <small>{item.watching.join(' · ')}</small>
+                      <small>{localizeWatchingList(item.watching, lang, t).join(' · ')}</small>
                     </span>
                   </a>
                 </td>
                 <td>
-                  <span className="mon-pill">{stateName(item.state)}</span>
-                  <small className="mon-why">{reasonText(item)}</small>
+                  <span className="mon-pill">{stateName(item.state, lang, t)}</span>
+                  <small className="mon-why">{reasonText(item, lang, t)}</small>
                 </td>
                 <td className="hide-narrow">
                   <Heartbeat beats={item.beats} size="sm" />
                 </td>
                 <td className="num">{percentText(item.uptime)}</td>
                 <td className="num hide-narrow">{latencyText(item.latencyMs)}</td>
-                <td className="muted small hide-narrow">{host?.ts ? ago(host.ts, now()) : '—'}</td>
+                <td className="muted small hide-narrow">{host?.ts ? ago(host.ts, now(), lang, t) : '—'}</td>
                 <td>
                   <div className="row-actions">
                     {remove && (
                       <button
                         className="icon-button"
-                        title="删除监控"
-                        aria-label={'删除监控 ' + item.name}
+                        title={t('vw_monDeleteTitle')}
+                        aria-label={t('vw_monDeleteAria', { name: item.name })}
                         onClick={() => remove(item)}
                       >
                         <Icon name="trash" size={16} />
@@ -211,6 +225,7 @@ export function MonitorTable({
 
 export function AddMonitorDialog({ close, preset }: { close: () => void; preset?: MonitorPreset }) {
   const { api, scope, refresh } = useApp()
+  const { lang, t } = useI18n()
   const initial: Kind = preset?.url
     ? 'url'
     : preset?.service
@@ -236,33 +251,36 @@ export function AddMonitorDialog({ close, preset }: { close: () => void; preset?
     !!trimmed &&
     (kind !== 'port' || (/^\d{1,5}$/.test(trimmed) && Number(trimmed) >= 1 && Number(trimmed) <= 65535)) &&
     (kind !== 'url' || /^https?:\/\/\S+$/i.test(trimmed))
-  const prompt =
-    '用 lg-monitor 的 add_monitor 监控' +
-    spec.label +
-    ' ' +
-    (trimmed || '<' + spec.field + '>') +
-    '，名字叫“' +
-    (name.trim() || '<名字>') +
-    '”，然后把生成的面板地址给我。'
+  const prompt = t('vw_monAgentAddPrompt', {
+    kind: t(spec.labelKey),
+    target: trimmed || '<' + t(spec.fieldKey) + '>',
+    name: name.trim() || t('vw_monNameToken'),
+  })
   if (created)
     return (
-      <Modal title="监控已添加" close={close}>
+      <Modal title={t('vw_monAddedModalTitle')} close={close}>
         <p>
-          <strong>{created.monitor.name}</strong> 已经开始监控
-          {created.monitor.watching.length ? '（' + created.monitor.watching.join('、') + '）' : ''}
-          。第一轮结果约十秒后出现。
+          <strong>{created.monitor.name}</strong>
+          {t('vw_monAddedStartPrefix')}
+          {created.monitor.watching.length
+            ? t('vw_monAddedWatching', { list: localizeWatchingList(created.monitor.watching, lang, t).join(t('vw_listSep')) })
+            : ''}
+          {t('vw_monAddedStartSuffix')}
         </p>
         <p className="muted small">
-          已自动配好告警规则
-          {created.board ? (created.boardCreated ? '，并新建了面板' : '，并放进了面板') : ''}。
+          {t('vw_monAddedRulesPrefix')}
+          {created.board
+            ? t(created.boardCreated ? 'vw_monAddedBoardCreated' : 'vw_monAddedBoardJoined')
+            : ''}
+          {t('vw_monAddedRulesSuffix')}
         </p>
         <div className="modal-actions">
           <button className="button" onClick={close}>
-            完成
+            {t('vw_monDoneBtn')}
           </button>
           {created.board && (
             <a className="button" href={'#/boards/' + encodeURIComponent(created.board)} onClick={close}>
-              打开面板
+              {t('vw_monOpenBoardBtn')}
             </a>
           )}
           <a
@@ -270,13 +288,13 @@ export function AddMonitorDialog({ close, preset }: { close: () => void; preset?
             href={'#/monitors/' + encodeURIComponent(created.monitor.id)}
             onClick={close}
           >
-            查看监控 <Icon name="arrow" size={16} />
+            {t('vw_monViewMonitorBtn')} <Icon name="arrow" size={16} />
           </a>
         </div>
       </Modal>
     )
   return (
-    <Modal title="添加监控" close={close}>
+    <Modal title={t('vw_monAddModalTitle')} close={close}>
       <form
         className="form-grid"
         onSubmit={(event) => {
@@ -301,14 +319,15 @@ export function AddMonitorDialog({ close, preset }: { close: () => void; preset?
               refresh()
             })
             .catch((err: unknown) => {
-              if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '添加监控失败')
+              if (!controller.signal.aborted)
+                setError(err instanceof Error ? err.message : t('vw_monAddFailed'))
             })
             .finally(() => {
               if (!controller.signal.aborted) setBusy(false)
             })
         }}
       >
-        <div className="segmented" role="group" aria-label="监控类型">
+        <div className="segmented" role="group" aria-label={t('vw_monKindGroupAria')}>
           {kinds.map((item) => (
             <button
               type="button"
@@ -319,31 +338,31 @@ export function AddMonitorDialog({ close, preset }: { close: () => void; preset?
                 setValue('')
               }}
             >
-              {item.label}
+              {t(item.labelKey)}
             </button>
           ))}
         </div>
         <p className="muted small" style={{ margin: 0 }}>
-          {spec.help}
+          {t(spec.helpKey)}
         </p>
         <label>
-          {spec.field}
+          {t(spec.fieldKey)}
           <input
             value={value}
             onChange={(event) => setValue(event.target.value)}
-            placeholder={spec.placeholder}
+            placeholder={spec.placeholderKey ? t(spec.placeholderKey) : spec.placeholderLiteral}
             inputMode={kind === 'port' ? 'numeric' : undefined}
             spellCheck={false}
-            autoFocus
+            autoFocus={!isCoarsePointer()}
             required
           />
         </label>
         <label>
-          名字
+          {t('vw_addSvcFieldName')}
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
-            placeholder="例如 博客网站"
+            placeholder={t('vw_monNamePlaceholder')}
             maxLength={80}
             required
           />
@@ -352,17 +371,14 @@ export function AddMonitorDialog({ close, preset }: { close: () => void; preset?
         {editable ? (
           <div className="modal-actions">
             <button type="button" className="button" onClick={close}>
-              取消
+              {t('cancel')}
             </button>
             <button className="button primary" disabled={!valid || busy}>
-              {busy ? '正在添加…' : '添加监控'}
+              {busy ? t('vw_addSvcAdding') : t('vw_monAddModalTitle')}
             </button>
           </div>
         ) : (
-          <AskAgent
-            prompt={prompt}
-            note="这个网页现在只能查看，不能直接修改。把这句话交给已接入的 Agent，它会替你加上："
-          />
+          <AskAgent prompt={prompt} note={t('vw_monReadOnlyAgentNote')} />
         )}
       </form>
     </Modal>
@@ -379,6 +395,7 @@ function storedView(): 'cards' | 'list' {
 
 export function Monitors() {
   const { api, monitors, scope, refresh, data } = useApp()
+  const { lang, t } = useI18n()
   const [query, setQuery] = useState(''),
     [filter, setFilter] = useState<'all' | 'down' | 'unknown' | 'up'>('all'),
     [kind, setKind] = useState<'' | Monitor['kind']>(''),
@@ -404,7 +421,17 @@ export function Monitors() {
         (filter === 'all' || item.state === filter) &&
         (!kind || item.kind === kind) &&
         (!keyword ||
-          (item.name + ' ' + item.id + ' ' + item.watching.join(' ')).toLowerCase().includes(keyword)),
+          (
+            item.name +
+            ' ' +
+            item.id +
+            ' ' +
+            item.watching.join(' ') +
+            ' ' +
+            localizeWatchingList(item.watching, lang, t).join(' ')
+          )
+            .toLowerCase()
+            .includes(keyword)),
     )
     .sort(bySeverity)
   const pick = (value: 'cards' | 'list') => {
@@ -422,41 +449,45 @@ export function Monitors() {
     <div className="fade-in">
       <div className="page-head">
         <div>
-          <h1>服务</h1>
-          <p className="muted">每个监控盯住一个端口、网址、Windows 服务或进程。异常的排在最前面。</p>
+          <h1>{t('statServices')}</h1>
+          <p className="muted">{t('vw_monPageLead')}</p>
         </div>
         <div className="page-head-stats">
           <span>
-            <b className="tone-up">{counts.up}</b>正常
+            <b className="tone-up">{counts.up}</b>
+            {t('up')}
           </span>
           <span>
-            <b className={counts.down ? 'tone-down' : ''}>{counts.down}</b>异常
+            <b className={counts.down ? 'tone-down' : ''}>{counts.down}</b>
+            {t('down')}
           </span>
           <span>
-            <b className={counts.unknown ? 'tone-unknown' : ''}>{counts.unknown}</b>未知
+            <b className={counts.unknown ? 'tone-unknown' : ''}>{counts.unknown}</b>
+            {t('unknown')}
           </span>
           <span>
-            <b>{percentText(average)}</b>平均可用率
+            <b>{percentText(average)}</b>
+            {t('vw_monAvgUptime')}
           </span>
         </div>
       </div>
       <div className="toolbar">
         <label className="search-field">
           <Icon name="search" size={16} />
-          <span className="sr-only">搜索监控</span>
+          <span className="sr-only">{t('vw_monSearchSrLabel')}</span>
           <input
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索名字、端口、进程…"
+            placeholder={t('vw_monSearchPlaceholder')}
           />
         </label>
-        <div className="seg" role="group" aria-label="按状态筛选">
+        <div className="seg" role="group" aria-label={t('vw_monFilterStateAria')}>
           {(
             [
-              ['all', '全部'],
-              ['down', '异常'],
-              ['unknown', '未知'],
-              ['up', '正常'],
+              ['all', t('vw_exploreChipAll')],
+              ['down', t('down')],
+              ['unknown', t('unknown')],
+              ['up', t('up')],
             ] as const
           ).map(([id, label]) => (
             <button key={id} aria-pressed={filter === id} data-tone={id} onClick={() => setFilter(id)}>
@@ -466,39 +497,39 @@ export function Monitors() {
         </div>
         {kinds.length > 1 && (
           <label className="select-wrap">
-            <span className="sr-only">类型</span>
+            <span className="sr-only">{t('vw_exploreKindTablistAria')}</span>
             <select value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-              <option value="">全部类型</option>
+              <option value="">{t('vw_monAllKindsOption')}</option>
               {kinds.map((value) => (
                 <option key={value} value={value}>
-                  {kindLabels[value]}
+                  {t(kindLabelKeys[value])}
                 </option>
               ))}
             </select>
           </label>
         )}
         <div className="toolbar-end">
-          <div className="seg icon-seg" role="group" aria-label="显示方式">
+          <div className="seg icon-seg" role="group" aria-label={t('boardDisplayMode')}>
             <button
               aria-pressed={view === 'cards'}
               onClick={() => pick('cards')}
-              title="卡片"
-              aria-label="卡片视图"
+              title={t('viewCards')}
+              aria-label={t('vw_monViewCardsAria')}
             >
               <Icon name="grid" size={16} />
             </button>
             <button
               aria-pressed={view === 'list'}
               onClick={() => pick('list')}
-              title="列表"
-              aria-label="列表视图"
+              title={t('viewList')}
+              aria-label={t('vw_monViewListAria')}
             >
               <Icon name="list" size={16} />
             </button>
           </div>
           <button className="button primary" onClick={() => setAdding(true)}>
             <Icon name="plus" size={16} />
-            添加监控
+            {t('vw_monAddModalTitle')}
           </button>
         </div>
       </div>
@@ -514,26 +545,29 @@ export function Monitors() {
           <MonitorTable monitors={shown} remove={canConfigure(scope) ? setRemoving : undefined} />
         )
       ) : monitors.length ? (
-        <Empty title="没有符合条件的监控">换个关键词或筛选条件。</Empty>
+        <Empty title={t('vw_monNoMatchTitle')}>{t('vw_monNoMatchBody')}</Empty>
       ) : (
         <>
-          <Empty title="还没有监控">
-            点“添加监控”，或者去 <a href="#/explore">探索</a> 看看这台电脑上在运行什么。
+          <Empty title={t('vw_monEmptyTitle')}>
+            {t('vw_monEmptyBefore')}
+            <a href="#/explore">{t('vw_monEmptyExploreLink')}</a>
+            {t('vw_monEmptyAfter')}
           </Empty>
-          <SectionTitle title="也可以直接告诉 Agent" />
-          <AskAgent prompt="调用 lg-monitor 的 start_here，看看这台电脑上有什么值得监控，把最重要的几个加上监控。" />
+          <SectionTitle title={t('vw_monAlsoAskAgentTitle')} />
+          <AskAgent prompt={t('vw_monAlsoAskAgentPrompt')} />
         </>
       )}
       {adding && <AddMonitorDialog close={() => setAdding(false)} />}
       {removing && (
-        <Modal title="删除监控" close={() => setRemoving(undefined)}>
+        <Modal title={t('vw_monDeleteTitle')} close={() => setRemoving(undefined)}>
           <p>
-            删除 <strong>{removing.name}</strong>
-            ？它的告警规则会一起删除，历史数据保留到过期；分类面板不受影响。
+            {t('vw_monDeleteConfirmBefore')}
+            <strong>{removing.name}</strong>
+            {t('vw_monDeleteConfirmAfter')}
           </p>
           <div className="modal-actions">
             <button className="button" onClick={() => setRemoving(undefined)}>
-              取消
+              {t('cancel')}
             </button>
             <button
               className="button danger"
@@ -544,14 +578,16 @@ export function Monitors() {
                 void api
                   .request('/monitors/' + encodeURIComponent(removing.id), { method: 'DELETE' })
                   .then(() => refresh())
-                  .catch((err: unknown) => setError(err instanceof Error ? err.message : '删除监控失败'))
+                  .catch((err: unknown) =>
+                    setError(err instanceof Error ? err.message : t('vw_monDeleteFailed')),
+                  )
                   .finally(() => {
                     setBusy(false)
                     setRemoving(undefined)
                   })
               }}
             >
-              {busy ? '正在删除…' : '删除'}
+              {busy ? t('vw_monDeleting') : t('delete')}
             </button>
           </div>
         </Modal>

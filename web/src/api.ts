@@ -1,7 +1,12 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { readActiveClientLocale, translateCached } from './i18n'
 import type { Query, RuleError, Scope, StreamStatus } from './types'
 import type { ValidationIssue } from './templates'
+
+function msg(key: Parameters<typeof translateCached>[1], vars?: Record<string, string | number>) {
+  return translateCached(readActiveClientLocale(), key, vars)
+}
 
 export class APIError extends Error {
   constructor(
@@ -18,6 +23,7 @@ export class APIError extends Error {
 export class API {
   scope: Scope = ''
   guest = false
+  private guestKnown = false
   onScope?: (value: Scope) => void
   onGuest?: (value: boolean) => void
   onUnauthorized?: () => void
@@ -54,7 +60,7 @@ export class API {
       })
     } catch (err) {
       if (init.signal?.aborted) throw err
-      throw new APIError('无法连接监控器，请检查地址和网络')
+      throw new APIError(msg('sh_apiCannotConnect'))
     }
     this.receiveScope(response)
     if (isGet && response.status === 304 && cached) {
@@ -65,7 +71,7 @@ export class API {
     }
     if (!response.ok) {
       if (response.status === 401) this.onUnauthorized?.()
-      let message = '请求失败（HTTP ' + response.status + '）'
+      let message = msg('sh_apiHttpFailed', { status: response.status })
       let issues: ValidationIssue[] = []
       let code = ''
       try {
@@ -102,7 +108,7 @@ export class API {
       }
       return value
     } catch {
-      throw new APIError('监控器返回的数据格式无效，请重试')
+      throw new APIError(msg('sh_apiInvalidFormat'))
     }
   }
 
@@ -113,10 +119,19 @@ export class API {
       this.onScope?.(value)
     }
     if (value !== 'read' && value !== 'config' && value !== 'admin') return
-    const isGuest = response.headers.get('X-Lgmon-Guest') === '1'
-    if (isGuest !== this.guest) {
-      this.guest = isGuest
-      this.onGuest?.(isGuest)
+    const guestHeader = response.headers.get('X-Lgmon-Guest')
+    if (guestHeader === '1') {
+      if (!this.guestKnown || !this.guest) {
+        this.guestKnown = true
+        this.guest = true
+        this.onGuest?.(true)
+      }
+    } else if (guestHeader === '0') {
+      if (!this.guestKnown || this.guest) {
+        this.guestKnown = true
+        this.guest = false
+        this.onGuest?.(false)
+      }
     }
   }
 
@@ -126,7 +141,7 @@ export class API {
       body: JSON.stringify({ sql }),
       signal,
     })
-    if (result.truncated) throw new APIError('结果超过一万行，请缩小查询范围')
+    if (result.truncated) throw new APIError(msg('sh_apiQueryTruncated'))
     return result.rows.map((row) => Object.fromEntries(result.columns.map((name, i) => [name, row[i]])) as T)
   }
 }
@@ -163,7 +178,7 @@ export async function readEvents(
         const line = buffer.slice(0, end).replace(/\r$/, '')
         buffer = buffer.slice(end + 1)
         size += line.length
-        if (size > 1024 * 1024) throw new APIError('实时事件过大，正在重新读取快照')
+        if (size > 1024 * 1024) throw new APIError(msg('sh_apiEventTooLarge'))
         if (!line) {
           if (data.length || name === 'reset') receive(name, data.join('\n'), eventId || undefined)
           name = 'message'
@@ -175,7 +190,7 @@ export async function readEvents(
         else if (line.startsWith('event:')) name = line.slice(6).trimStart()
         else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
       }
-      if (buffer.length > 1024 * 1024) throw new APIError('实时事件过大，正在重新读取快照')
+      if (buffer.length > 1024 * 1024) throw new APIError(msg('sh_apiEventTooLarge'))
       if (next.done) break
     }
   } finally {
@@ -229,7 +244,7 @@ export async function stream(
         !response.body ||
         !response.headers.get('Content-Type')?.startsWith('text/event-stream')
       )
-        throw new APIError('实时连接暂时不可用')
+        throw new APIError(msg('sh_apiStreamUnavailable'))
       delay = 1000
       status('connected')
       invalidate()
@@ -250,7 +265,7 @@ export async function stream(
                 !Number.isInteger(row.consecutive),
             )
           )
-            throw new APIError('规则错误事件无效，请重新读取数据')
+            throw new APIError(msg('sh_apiRuleErrorsInvalid'))
           ruleErrors?.(rows)
         }
         if (event === 'dashboard') {
@@ -258,13 +273,13 @@ export async function stream(
             const change = JSON.parse(data)
             if (typeof change.id === 'string') dashboard?.(change.id)
           } catch {
-            throw new APIError('面板更新事件无效，请重新读取面板')
+            throw new APIError(msg('sh_apiDashboardEventInvalid'))
           }
         }
         receive?.(event, data)
         // Routine telemetry samples arrive every 2s without changing service states; actual state
         // transitions publish target/alert/pause/dashboard events, while State runs a 15s calm sync.
-        if (event === 'lang' || event === 'cloudSync' || event === 'heartbeat' || event === 'sample') return
+        if (event === 'lang' || event === 'appearance' || event === 'cloudSync' || event === 'heartbeat' || event === 'sample') return
         invalidate()
       })
     } catch {

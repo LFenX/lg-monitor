@@ -9,9 +9,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 	"unsafe"
 
+	"github.com/LFenX/lg-monitor/internal/update"
 	"golang.org/x/sys/windows"
 )
 
@@ -54,7 +56,15 @@ func OpenUpdateWindow(ctx context.Context, target string, action string) error {
 	switch action {
 	case "check", "download", "apply":
 	default:
-		action = "check"
+		if ver, ok := strings.CutPrefix(action, "rollback:"); ok {
+			if _, _, _, clean, valid := update.ParseStableVersion(ver); valid {
+				action = "rollback:" + clean
+			} else {
+				action = "check"
+			}
+		} else {
+			action = "check"
+		}
 	}
 	args := []string{"--url", target, "--update-action", action}
 	if !NoDesktop() {

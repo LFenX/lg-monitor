@@ -13,7 +13,8 @@ import {
 import type { ReactNode } from 'react'
 import type { LiveUpdate } from './html-dashboard'
 import { API, APIError, stream, summarySQL } from './api'
-import { notifyServerLang, useLangSync } from './i18n'
+import { notifyServerAppearance, useAppearanceSync } from './appearance'
+import { notifyServerLang, readActiveClientLocale, translateCached, useLangSync } from './i18n'
 import type {
   Alert,
   BoardInfo,
@@ -171,7 +172,7 @@ function sameSummaries(a: Summary[], b: Summary[]) {
 
 export function useApp() {
   const value = useContext(Context)
-  if (!value) throw new Error('缺少页面上下文')
+  if (!value) throw new Error(translateCached(readActiveClientLocale(), 'sh_stateMissingContext'))
   return value
 }
 
@@ -194,6 +195,7 @@ export function State({
 }) {
   const [saved] = useState(() => readSnapshot(keep, now()))
   useLangSync(api, guest)
+  useAppearanceSync(api, guest)
   const boardPage = useBoardPage()
   const [data, setData] = useState<Snapshot | undefined>(saved?.data),
     [error, setError] = useState(''),
@@ -296,6 +298,7 @@ export function State({
     let active = true,
       busy = false,
       queued = false,
+      queuedFull = false,
       retryTimer: ReturnType<typeof setTimeout> | undefined,
       // Live samples arrive every second or two; boards and monitors are heavier and change slower.
       wantExtras = true,
@@ -310,7 +313,10 @@ export function State({
       }
     }
     const load = async (live = false) => {
-      if (!live) wantExtras = true
+      if (!live) {
+        wantExtras = true
+        queuedFull = true
+      }
       if (busy) {
         queued = true
         return
@@ -319,6 +325,8 @@ export function State({
       lastLoadAt.current = now()
       do {
         queued = false
+        const isLive = !queuedFull
+        queuedFull = false
         const runExtras = wantExtras || now() - extrasAt >= 5000
         let extrasPromise: Promise<void> | undefined
         if (runExtras) {
@@ -396,7 +404,7 @@ export function State({
                   nextRemoteBoards === previous.remoteBoards &&
                   nextCloudStatus === previous.cloudStatus &&
                   nextCloudDevices === previous.cloudDevices
-                if (unchanged && live) return previous
+                if (unchanged && isLive) return previous
                 return {
                   guide: nextGuide,
                   monitors: nextMonitors,
@@ -458,7 +466,7 @@ export function State({
                 lastDataRef.current = next
                 setData(next)
               }
-              if (!unchanged || !live) {
+              if (!unchanged || !isLive) {
                 setUpdated(now())
                 setVersion((value) => value + 1)
               }
@@ -482,7 +490,11 @@ export function State({
                 return
               }
             }
-            setError(err instanceof Error ? err.message : '读取监控数据失败')
+            setError(
+              err instanceof Error
+                ? err.message
+                : translateCached(readActiveClientLocale(), 'sh_stateLoadMonitorFailed'),
+            )
           })
         await (extrasPromise ? Promise.all([corePromise, extrasPromise]) : corePromise)
       } while (queued && active)
@@ -531,7 +543,7 @@ export function State({
     const onVisible = () => {
       if (!document.hidden && hiddenDirty) {
         hiddenDirty = false
-        reload.current(true)
+        reload.current(false)
       }
     }
     document.addEventListener('visibilitychange', onVisible)
@@ -561,10 +573,20 @@ export function State({
         if (event === 'lang') {
           if (!guest) {
             try {
-              const parsed = JSON.parse(raw) as { lang?: unknown }
-              notifyServerLang(parsed?.lang)
+              const parsed = JSON.parse(raw) as { lang?: unknown; version?: unknown }
+              notifyServerLang(parsed?.lang, parsed?.version)
             } catch {
               /* Ignore malformed language sync event. */
+            }
+          }
+          return
+        }
+        if (event === 'appearance') {
+          if (!guest) {
+            try {
+              notifyServerAppearance(JSON.parse(raw))
+            } catch {
+              /* Ignore malformed appearance sync event. */
             }
           }
           return
@@ -704,7 +726,11 @@ export function useResource<T>(
           .catch((err: unknown) => {
             if (active) {
               if (err instanceof APIError && [401, 403, 404].includes(err.status)) setValue(undefined)
-              setError(err instanceof Error ? err.message : '读取数据失败')
+              setError(
+                err instanceof Error
+                  ? err.message
+                  : translateCached(readActiveClientLocale(), 'sh_stateLoadDataFailed'),
+              )
             }
           })
       } while (queued && active)

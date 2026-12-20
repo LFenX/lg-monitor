@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { buildCSV, downloadText, safeFilename } from './export'
 import { type Lang, type Translate, useI18n } from './i18n'
+import { getLocaleOption } from './locales/meta'
 import { hostLink, targetLink, timestamp, title } from './model'
 import { localizeReason } from './monitor-text'
 import { useApp, useResource } from './state'
@@ -75,12 +76,17 @@ export function Alerts() {
             (!severity || alert.severity === severity) &&
             (!collector || alert.collectorId === collector) &&
             (!qLower ||
-              [alert.summary, alert.targetId, defTitleById.get(alert.targetId) || alert.targetId]
+              [
+                alert.summary,
+                localizeReason(alert.summary, lang, t),
+                alert.targetId,
+                defTitleById.get(alert.targetId) || alert.targetId,
+              ]
                 .join(' ')
                 .toLowerCase()
                 .includes(qLower)),
         ),
-    [sourceAlerts, optimisticAcked, now, severity, collector, qLower, defTitleById],
+    [sourceAlerts, optimisticAcked, now, severity, collector, qLower, defTitleById, lang, t],
   )
   const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds])
   const visibleSelected = useMemo(
@@ -102,7 +108,7 @@ export function Alerts() {
     setOptimisticAcked((prev) => new Set(prev).add(alert.id))
     try {
       await api.request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
-      toast.success(t('alertsAckSuccess'), alert.summary || alert.ruleId)
+      toast.success(t('alertsAckSuccess'), localizeReason(alert.summary, lang, t) || alert.ruleId)
       refresh()
     } catch (err) {
       setOptimisticAcked((prev) => {
@@ -176,9 +182,18 @@ export function Alerts() {
   }
   const exportCSV = () => {
     const csv = buildCSV(
-      lang === 'en'
-        ? ['ID', 'Rule', 'Severity', 'State', 'Host', 'Target', 'Summary', 'Started At', 'Resolved At', 'Acknowledged']
-        : ['ID', '规则', '严重程度', '状态', '主机', '目标', '摘要', '开始时间', '恢复时间', '已确认'],
+      [
+        'ID',
+        t('sh_csvRule'),
+        t('sh_csvSeverity'),
+        t('sh_csvState'),
+        t('sh_csvHost'),
+        t('sh_csvTarget'),
+        t('sh_csvSummary'),
+        t('sh_csvStartedAt'),
+        t('sh_csvResolvedAt'),
+        t('sh_csvAcknowledged'),
+      ],
       alerts.map((a) => [
         a.id,
         a.ruleId,
@@ -186,7 +201,7 @@ export function Alerts() {
         a.state,
         a.collectorId,
         a.targetId,
-        a.summary,
+        localizeReason(a.summary, lang, t),
         new Date(a.startedAt).toISOString(),
         a.resolvedAt > 0 ? new Date(a.resolvedAt).toISOString() : '',
         a.acknowledgedAt ? t('yes') : t('no'),
@@ -348,7 +363,7 @@ export function Alerts() {
                         <td>
                           <input
                             type="checkbox"
-                            aria-label={t('alertsSelectOneAria', { name: alert.summary || alert.id })}
+                            aria-label={t('alertsSelectOneAria', { name: alert.summary ? summaryText : alert.id })}
                             checked={selectedSet.has(alert.id)}
                             onChange={() => toggleSelect(alert.id)}
                           />
@@ -486,8 +501,7 @@ function dayLabel(ts: number, now: number, lang: Lang, t: Translate) {
   const diff = Math.round((start(today) - start(day)) / 86400000)
   if (diff === 0) return t('aiToday')
   if (diff === 1) return t('aiYesterday')
-  if (lang === 'en') return day.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  return day.getMonth() + 1 + ' 月 ' + day.getDate() + ' 日'
+  return day.toLocaleDateString(getLocaleOption(lang).intlLocale, { month: 'short', day: 'numeric' })
 }
 
 function clock(ts: number) {
@@ -532,7 +546,13 @@ export function AlertHistory({
         (!severity || alert.severity === severity) &&
         (!collector || alert.collectorId === collector) &&
         (!q ||
-          [alert.summary, alert.targetId, alert.ruleId, title(data?.definitions || [], alert.targetId, lang, t)]
+          [
+            alert.summary,
+            localizeReason(alert.summary, lang, t),
+            alert.targetId,
+            alert.ruleId,
+            title(data?.definitions || [], alert.targetId, lang, t),
+          ]
             .join(' ')
             .toLowerCase()
             .includes(q)),

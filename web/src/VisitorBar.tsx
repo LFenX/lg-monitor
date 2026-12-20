@@ -35,7 +35,7 @@ function formatCount(n: number) {
  */
 export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }) {
   const { guest, lan } = useApp()
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const [stats, setStats] = useState<GitHubStats | null>(null)
 
   useEffect(() => {
@@ -77,7 +77,7 @@ export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }
   // Zeros from a host that could not reach GitHub would read as "nobody downloads this".
   const counted = !!stats && (stats.available ?? stats.updatedAt > 0)
   return (
-    <aside className="lm-guest-bar" aria-label={lang === 'en' ? 'LAN Visitor Banner' : '内网访客提示'}>
+    <aside className="lm-guest-bar" aria-label={t('sh_visitorBannerAria')}>
       <div className="lm-guest-who">
         <Avatar value={lan?.avatar} seed={lan?.fingerprint || owner} size={38} label={owner} />
         <div className="lm-guest-copy">
@@ -202,12 +202,8 @@ export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
     visitors.length > 0 ? `${visitors.length} ${t('visitorsOnline')}` : t('visitorsNone')
   const label = compact
     ? visitors.length > 0
-      ? lang === 'en'
-        ? 'LAN'
-        : '访客'
-      : lang === 'en'
-        ? 'LAN 0'
-        : '访客 0'
+      ? t('sh_visitorCompactActive')
+      : t('sh_visitorCompactZero')
     : fullLabel
 
   return (

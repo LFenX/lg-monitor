@@ -202,9 +202,32 @@ export function SelectEnhancer() {
       setActive(next)
     }
 
+    const MODAL_BACKDROP_SEL = '.lm-overlay, dialog[open], .lm-admin, .agent-sheet-scrim, .palette-backdrop'
+    let suppressBackdropTarget: EventTarget | null = null
+    let suppressTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearBackdropSuppression = () => {
+      suppressBackdropTarget = null
+      if (suppressTimer) {
+        clearTimeout(suppressTimer)
+        suppressTimer = undefined
+      }
+    }
+
+    const armBackdropSuppression = (target: EventTarget | null) => {
+      clearBackdropSuppression()
+      suppressBackdropTarget = target
+      suppressTimer = setTimeout(clearBackdropSuppression, 400)
+    }
+
     const onMouseDown = (event: MouseEvent) => {
       if (event.button !== 0 || event.defaultPrevented) return
       const target = event.target
+      if (suppressBackdropTarget && target === suppressBackdropTarget) {
+        event.preventDefault()
+        event.stopPropagation()
+        return
+      }
       // Keep focus inside select while pressing an option item inside the custom popup.
       if (target instanceof Node && popRef.current?.contains(target)) {
         event.preventDefault()
@@ -225,6 +248,11 @@ export function SelectEnhancer() {
         return
       }
       if (activeRef.current) {
+        if (target instanceof Element && target.matches(MODAL_BACKDROP_SEL)) {
+          event.preventDefault()
+          event.stopPropagation()
+          armBackdropSuppression(target)
+        }
         close(false)
       }
     }
@@ -234,7 +262,21 @@ export function SelectEnhancer() {
       if (!current) return
       const target = event.target
       if (target === current.el || (target instanceof Node && popRef.current?.contains(target))) return
+      if (target instanceof Element && target.matches(MODAL_BACKDROP_SEL)) {
+        event.stopPropagation()
+        armBackdropSuppression(target)
+      }
       close(false)
+    }
+
+    const onOutsideClick = (event: MouseEvent) => {
+      if (!suppressBackdropTarget) return
+      const matched = event.target === suppressBackdropTarget
+      clearBackdropSuppression()
+      if (matched) {
+        event.preventDefault()
+        event.stopPropagation()
+      }
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
@@ -373,6 +415,7 @@ export function SelectEnhancer() {
 
     document.addEventListener('mousedown', onMouseDown, true)
     document.addEventListener('pointerdown', onOutsidePointerDown, true)
+    document.addEventListener('click', onOutsideClick, true)
     window.addEventListener('keydown', onKeyDown, true)
     document.addEventListener('focusin', onFocusIn, true)
     window.addEventListener('resize', onSyncPosition, { passive: true })
@@ -384,9 +427,11 @@ export function SelectEnhancer() {
 
     return () => {
       if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
+      clearBackdropSuppression()
       close(false)
       document.removeEventListener('mousedown', onMouseDown, true)
       document.removeEventListener('pointerdown', onOutsidePointerDown, true)
+      document.removeEventListener('click', onOutsideClick, true)
       window.removeEventListener('keydown', onKeyDown, true)
       document.removeEventListener('focusin', onFocusIn, true)
       window.removeEventListener('resize', onSyncPosition)
@@ -428,7 +473,14 @@ export function SelectEnhancer() {
 
   if (!active || !pos || typeof document === 'undefined') return null
 
-  const container = document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body
+  // Native <dialog open> runs in the browser Top Layer and marks document.body inert, so portal inside it.
+  const topDialog = active.el.closest('dialog[open]')
+  const container =
+    topDialog instanceof HTMLElement
+      ? topDialog
+      : document.fullscreenElement instanceof HTMLElement
+        ? document.fullscreenElement
+        : document.body
 
   const pick = (value: string) => {
     const el = active.el

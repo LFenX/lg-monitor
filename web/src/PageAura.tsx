@@ -4,12 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
+import type { Translate } from './i18n'
 import {
   dismissPageAura,
   reclaimPageControl,
   stopPageControlRun,
 } from './assistant-signals'
 import type { PageActivity, PageOperatorTarget } from './assistant-signals'
+import { isIMEEvent } from './viewport'
 
 /*
  * Scenario-adaptive AI manipulation aura & ChatGPT Computer-Use style Operator takeover for `.lm-main`.
@@ -159,43 +161,46 @@ function formatClock(sec: number): string {
   return `${m}:${String(r).padStart(2, '0')}`
 }
 
-function scenarioFallbackLabel(activity: PageActivity, en: boolean): string {
+function scenarioFallbackLabel(activity: PageActivity, t: Translate): string {
   switch (activity.scenario) {
     case 'takeover':
-      return en ? 'Bohemia is operating this workspace…' : '波西米亚正在接管并操作左侧界面…'
+      return t('as_auraLabelTakeover')
     case 'inspect':
-      return en ? 'Bohemia is inspecting this page…' : '波西米亚正在巡检当前页面数据…'
+      return t('as_auraLabelInspect')
     case 'diagnose':
-      return en ? 'Bohemia is diagnosing issues…' : '波西米亚正在分析当前页面异常…'
+      return t('as_auraLabelDiagnose')
     case 'navigate':
-      return en ? 'Bohemia switched to this view' : '波西米亚已为你定位到此视图'
+      return t('as_auraLabelNavigate')
     case 'mutate':
-      return en ? 'Bohemia is updating this page…' : '波西米亚正在应用界面更新…'
+      return t('as_auraLabelMutate')
     case 'approval':
-      return en ? 'Paused — waiting for your approval on the right' : '已暂停操作 — 等待你在右侧确认'
+      return t('as_auraLabelApproval')
     case 'completed':
-      return en ? 'Bohemia finished updating this page' : '波西米亚已完成当前页面操作'
+      return t('as_auraLabelCompleted')
     default:
       return ''
   }
 }
 
-function scenarioBadge(scenario: PageActivity['scenario'], en: boolean): { text: string; glyph: 'eye' | 'search' | 'compass' | 'sparkle' | 'lock' | 'check' | 'bolt' } {
+function scenarioBadge(
+  scenario: PageActivity['scenario'],
+  t: Translate,
+): { text: string; glyph: 'eye' | 'search' | 'compass' | 'sparkle' | 'lock' | 'check' | 'bolt' } {
   switch (scenario) {
     case 'inspect':
-      return { text: en ? 'Inspecting' : '巡检扫描', glyph: 'eye' }
+      return { text: t('as_auraBadgeInspect'), glyph: 'eye' }
     case 'diagnose':
-      return { text: en ? 'Diagnosing' : '故障排查', glyph: 'search' }
+      return { text: t('as_auraBadgeDiagnose'), glyph: 'search' }
     case 'navigate':
-      return { text: en ? 'Focused' : '视图定位', glyph: 'compass' }
+      return { text: t('as_auraBadgeNavigate'), glyph: 'compass' }
     case 'mutate':
-      return { text: en ? 'Updating' : '正在写入', glyph: 'sparkle' }
+      return { text: t('as_auraBadgeMutate'), glyph: 'sparkle' }
     case 'approval':
-      return { text: en ? 'Awaiting approval' : '等待确认', glyph: 'lock' }
+      return { text: t('as_auraBadgeApproval'), glyph: 'lock' }
     case 'takeover':
-      return { text: en ? 'AI in control' : 'AI 接管中', glyph: 'bolt' }
+      return { text: t('as_auraBadgeTakeover'), glyph: 'bolt' }
     case 'completed':
-      return { text: en ? 'Done' : '已完成', glyph: 'check' }
+      return { text: t('as_auraBadgeCompleted'), glyph: 'check' }
     default:
       return { text: '', glyph: 'sparkle' }
   }
@@ -208,8 +213,7 @@ export function PageAura({
   activity: PageActivity
   hidden?: boolean
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const active = !hidden && activity.scenario !== 'none'
   const isTakeover = active && activity.takeover && activity.scenario === 'takeover'
 
@@ -256,17 +260,30 @@ export function PageAura({
     return () => window.clearInterval(id)
   }, [isTakeover, activity.startedAt])
 
-  // Escape key immediately reclaims manual control during takeover (when no modal dialog is open).
+  // Escape key reclaims manual control during takeover once no higher overlay, menu, or Bohemia popup is open.
   useEffect(() => {
     if (!isTakeover) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      if (document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      const mobileBohemia =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!document.querySelector('.ai-dock, .ai-panel')
+      if (
+        mobileBohemia ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-select-pop, .lm-menu-list, .lm-lang-popover, .lm-me-menu, .lm-nc-panel, .lm-bdisp-pop, .lm-mb-menu, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .el-studio, .lm-app[data-drawer="open"], .ai-pop-menu, .ai-history, .ai-slash-pop, .ai-tel-pop, .ai-workspace[data-side="open"]',
+        )
+      ) {
+        return
+      }
       event.preventDefault()
+      event.stopPropagation()
       reclaimPageControl()
     }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
   }, [isTakeover])
 
   // Pulse-highlight any service/board item inside #main-content that Bohemia just modified.
@@ -409,18 +426,16 @@ export function PageAura({
     [spawnRipple],
   )
 
-  const badge = useMemo(() => scenarioBadge(activity.scenario, en), [activity.scenario, en])
+  const badge = useMemo(() => scenarioBadge(activity.scenario, t), [activity.scenario, t])
 
   if (!active) return null
 
-  const label = activity.label || scenarioFallbackLabel(activity, en)
+  const label = activity.label || scenarioFallbackLabel(activity, t)
   const stepText =
     activity.step && activity.totalSteps
       ? `${activity.step}/${activity.totalSteps}`
       : activity.actionCount > 0
-        ? en
-          ? `${activity.actionCount} ops`
-          : `${activity.actionCount} 步`
+        ? t('as_auraOpsCount', { count: activity.actionCount })
         : ''
 
   return (
@@ -448,11 +463,7 @@ export function PageAura({
           <div
             className="lm-ai-lock-shield"
             role="presentation"
-            aria-label={
-              en
-                ? 'Workspace locked while Bohemia is controlling it'
-                : '波西米亚正在接管左侧操作，当前已暂停手动交互'
-            }
+            aria-label={t('as_auraShieldAria')}
             onClick={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
             onMouseDown={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
             onPointerDown={(e) => handleBlockedInteraction(e, e.clientX, e.clientY)}
@@ -502,7 +513,7 @@ export function PageAura({
               </svg>
               <span className="lm-ai-op-cursor-tag">
                 <BohemiaMark size={11} think />
-                <span>{en ? 'Bohemia' : '波西米亚'}</span>
+                <span>{t('bohemia')}</span>
               </span>
             </div>
           </>
@@ -524,16 +535,12 @@ export function PageAura({
             className={`lm-ai-op-capsule${blockedHint ? ' is-nudged' : ''}`}
             data-nudge={nudgeSeq}
             role="region"
-            aria-label={en ? 'Bohemia computer control bar' : '波西米亚界面接管控制栏'}
+            aria-label={t('as_auraControlBarAria')}
           >
             {blockedHint && (
               <div className="lm-ai-op-blocked-toast" role="alert">
                 <Glyph name="lock" size={12} />
-                <span>
-                  {en
-                    ? 'Bohemia is operating this pane — click "Take over" to regain manual control.'
-                    : '波西米亚正在接管操作中，中途不允许手动交互 — 点击「接管控制」可立即取回'}
-                </span>
+                <span>{t('as_auraBlockedToast')}</span>
               </div>
             )}
             <div className="lm-ai-op-main">
@@ -555,10 +562,7 @@ export function PageAura({
                   </div>
                   {(activity.reason || activity.lastDoneLabel) && (
                     <div className="lm-ai-op-sub">
-                      {activity.reason ||
-                        (en
-                          ? `Previous: ${activity.lastDoneLabel}`
-                          : `刚完成：${activity.lastDoneLabel}`)}
+                      {activity.reason || t('as_auraPreviousDone', { label: activity.lastDoneLabel ?? '' })}
                     </div>
                   )}
                 </div>
@@ -567,20 +571,20 @@ export function PageAura({
                 <button
                   type="button"
                   className="lm-ai-op-takeover-btn"
-                  title={en ? 'Reclaim manual control immediately (Esc)' : '立即取回手动控制权（Esc）'}
+                  title={t('as_auraTakeOverTitle')}
                   onClick={() => reclaimPageControl()}
                 >
                   <Glyph name="user" size={13} />
-                  <span>{en ? 'Take over' : '接管控制'}</span>
+                  <span>{t('as_auraTakeOverBtn')}</span>
                 </button>
                 <button
                   type="button"
                   className="lm-ai-op-stop-btn"
-                  title={en ? 'Stop Bohemia run' : '停止波西米亚任务'}
+                  title={t('as_auraStopTitle')}
                   onClick={() => stopPageControlRun()}
                 >
                   <Glyph name="close" size={12} />
-                  <span>{en ? 'Stop' : '停止'}</span>
+                  <span>{t('aiStop')}</span>
                 </button>
               </div>
             </div>
@@ -605,7 +609,7 @@ export function PageAura({
               <button
                 type="button"
                 className="lm-ai-aura-dismiss"
-                aria-label={en ? 'Dismiss indicator' : '关闭提示'}
+                aria-label={t('as_auraDismissAria')}
                 onClick={() => dismissPageAura()}
               >
                 <Glyph name="close" size={10} />

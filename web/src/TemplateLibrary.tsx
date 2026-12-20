@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import './notifications.css'
 import { CardPreview } from './CardPreview'
+import { useI18n } from './i18n'
 import { useApp, useResource } from './state'
 import { Empty, ErrorNotice, Panel } from './ui'
 import type { Template } from './types'
@@ -12,6 +13,7 @@ import { ReadOnlyNote } from './access'
 
 export function TemplateLibrary() {
   const { api, version } = useApp()
+  const { t } = useI18n()
   const [revision, setRevision] = useState(0)
   const resource = useResource(
     (signal) => api.request<Template[]>('/templates', { signal }),
@@ -19,15 +21,15 @@ export function TemplateLibrary() {
   )
   return (
     <Panel
-      title="卡片模板"
+      title={t('st_tplLibTitle')}
       className="template-library"
       extra={
         <div className="inline">
           <button className="button" onClick={() => setRevision((value) => value + 1)}>
-            刷新模板
+            {t('st_tplLibRefresh')}
           </button>
           <a className="button primary" href="#/notifications/templates/new">
-            新建模板
+            {t('st_tplLibNew')}
           </a>
         </div>
       }
@@ -40,7 +42,7 @@ export function TemplateLibrary() {
           ))}
         </div>
       ) : (
-        <Empty title={resource.loading ? '正在读取模板' : '尚无卡片模板'} />
+        <Empty title={resource.loading ? t('st_tplLibLoading') : t('st_tplLibEmpty')} />
       )}
     </Panel>
   )
@@ -48,6 +50,7 @@ export function TemplateLibrary() {
 
 function TemplateCard({ entry, revision }: { entry: Template; revision: number }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const [preview, setPreview] = useState<PreviewResult[]>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -66,19 +69,21 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
         if (!controller.signal.aborted) setPreview(value)
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '预览读取失败')
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_tplErrPreview'))
       })
     return () => controller.abort()
-  }, [api, entry.id, revision])
+  }, [api, entry.id, revision, t])
   return (
     <article className="template-card">
       <div className="template-card-heading">
         <div>
           <h3>{entry.name || entry.id}</h3>
-          <span className="soft-label small">{entry.preset ? '预设模板' : '自定义模板'}</span>
+          <span className="soft-label small">
+            {entry.preset ? t('st_tplBadgePreset') : t('st_tplBadgeCustom')}
+          </span>
         </div>
         <a className="button" href={'#/notifications/templates/' + encodeURIComponent(entry.id)}>
-          {entry.preset ? '基于此模板自定义' : '编辑模板'}
+          {entry.preset ? t('st_tplCustomizeBtn') : t('st_tplEditBtn')}
         </a>
       </div>
       <ErrorNotice message={error} />
@@ -86,11 +91,13 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
         <div className="preview-pair">
           {preview.map((value, index) => (
             <div key={index}>
-              <p className="preview-state">{index ? '恢复' : '触发'}</p>
+              <p className="preview-state">{index ? t('st_stateResolved') : t('st_stateFiring')}</p>
               {value.warning && <p className="notice small">{value.warning}</p>}
               <CardPreview
                 card={value.card}
-                label={(entry.name || entry.id) + ' · ' + (index ? '恢复预览' : '触发预览')}
+                label={t(index ? 'st_tplPreviewResolvedLabel' : 'st_tplPreviewFiringLabel', {
+                  name: entry.name || entry.id,
+                })}
               />
             </div>
           ))}
@@ -98,7 +105,7 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
       ) : (
         !error && (
           <p className="muted preview-loading" role="status">
-            正在读取触发和恢复预览
+            {t('st_tplPreviewLoading')}
           </p>
         )
       )}
@@ -108,6 +115,7 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
 
 export function RuleTemplates() {
   const { api, scope, version, refresh } = useApp()
+  const { t } = useI18n()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
     [success, setSuccess] = useState('')
@@ -131,19 +139,22 @@ export function RuleTemplates() {
       await api.request('/config/rules', {
         method: 'PUT',
         body: JSON.stringify({
-          rules: ruleTemplatePatch(current.rules || [], id, template),
+          rules: ruleTemplatePatch(current.rules || [], id, template, t),
         }),
       })
-      setSuccess('已更新该规则的卡片模板。')
+      setSuccess(t('st_tplRuleSaved'))
       refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '规则模板保存失败')
+      setError(err instanceof Error ? err.message : t('st_tplRuleSaveErr'))
     } finally {
       setBusy('')
     }
   }
   return (
-    <Panel title="规则的卡片模板" extra={!editable && <span className="small muted">只能查看</span>}>
+    <Panel
+      title={t('st_tplRuleTemplatesTitle')}
+      extra={!editable && <span className="small muted">{t('st_tplReadOnlyTag')}</span>}
+    >
       <ErrorNotice message={error || resource.error} />
       {success && (
         <p className="notice notice-success" role="status">
@@ -159,12 +170,12 @@ export function RuleTemplates() {
                 <span className="small muted">{String(rule.id)}</span>
               </span>
               <select
-                aria-label={String(rule.name || rule.id) + '的卡片模板'}
+                aria-label={t('st_tplRuleSelectAria', { name: String(rule.name || rule.id) })}
                 value={String(rule.template || '')}
                 disabled={!editable || !!busy}
                 onChange={(event) => void save(String(rule.id), event.target.value)}
               >
-                <option value="">跟随群默认模板</option>
+                <option value="">{t('st_tplFollowGroupDefault')}</option>
                 {resource.value!.templates.map((item) => (
                   <option key={item.id} value={item.id}>
                     {item.name || item.id}
@@ -175,7 +186,7 @@ export function RuleTemplates() {
           ))}
         </div>
       ) : (
-        <Empty title={resource.loading ? '正在读取规则' : '尚无告警规则'} />
+        <Empty title={resource.loading ? t('st_tplRulesLoading') : t('st_tplRulesEmpty')} />
       )}
     </Panel>
   )
@@ -183,6 +194,7 @@ export function RuleTemplates() {
 
 export function RuleNotifications() {
   const { api, data, scope, version, refresh } = useApp()
+  const { t } = useI18n()
   const editable = scope === 'config' || scope === 'admin'
   const source = useResource(
     (signal) => api.request<{ rules?: Record<string, unknown>[] }>('/config/rules', { signal }),
@@ -199,7 +211,7 @@ export function RuleNotifications() {
     setSuccess('')
     try {
       const current = await api.request<{ rules?: Record<string, unknown>[] }>('/config/rules')
-      if (!current.rules?.some((rule) => rule.id === id)) throw new Error('规则已不存在，请刷新后重试')
+      if (!current.rules?.some((rule) => rule.id === id)) throw new Error(t('st_tplRuleNotFound'))
       await api.request('/config/rules', {
         method: 'PUT',
         body: JSON.stringify({
@@ -207,10 +219,10 @@ export function RuleNotifications() {
           rules: current.rules.map((rule) => (rule.id === id ? { ...rule, notify: selected[id] } : rule)),
         }),
       })
-      setSuccess('规则的通知渠道已更新。')
+      setSuccess(t('st_tplRuleNotifSaved'))
       refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '规则通知保存失败')
+      setError(err instanceof Error ? err.message : t('st_tplRuleNotifSaveErr'))
     } finally {
       setBusy('')
     }
@@ -218,17 +230,17 @@ export function RuleNotifications() {
   return (
     <>
       <div className="breadcrumbs">
-        <a href="#/notifications">通知</a>
+        <a href="#/notifications">{t('st_tplBreadNotif')}</a>
         <span>/</span>
-        <span>规则通知设置</span>
+        <span>{t('st_tplRuleNotifTitle')}</span>
       </div>
       <div className="page-heading">
         <div>
-          <h1>规则通知设置</h1>
-          <p className="muted">选择每条规则的通知渠道；不修改规则的触发条件。</p>
+          <h1>{t('st_tplRuleNotifTitle')}</h1>
+          <p className="muted">{t('st_tplRuleNotifLead')}</p>
         </div>
       </div>
-      <Panel title="通知渠道">
+      <Panel title={t('st_tplChannelsTitle')}>
         <div className="form-body">
           <ErrorNotice message={error || source.error} />
           {success && (
@@ -236,7 +248,7 @@ export function RuleNotifications() {
               {success}
             </p>
           )}
-          <ReadOnlyNote what="保存规则的卡片模板" />
+          <ReadOnlyNote what={t('st_tplReadOnlyRuleTpl')} />
           {source.value?.rules?.length ? (
             source.value.rules.map((rule) => {
               const id = String(rule.id),
@@ -262,19 +274,19 @@ export function RuleNotifications() {
                       {channel.chatName || channel.id}
                     </label>
                   ))}
-                  <p className="small muted">渠道的告警范围必须包含这条规则的级别，否则保存会提示错误。</p>
+                  <p className="small muted">{t('st_tplRuleScopeHint')}</p>
                   <button
                     className="button primary"
                     disabled={!editable || !!busy || !selected[id]}
                     onClick={() => void save(id)}
                   >
-                    {busy === id ? '正在保存…' : '保存通知渠道'}
+                    {busy === id ? t('st_caSaving') : t('st_tplSaveChannelsBtn')}
                   </button>
                 </section>
               )
             })
           ) : (
-            <Empty title={source.loading ? '正在读取规则' : '尚无告警规则'} />
+            <Empty title={source.loading ? t('st_tplRulesLoading') : t('st_tplRulesEmpty')} />
           )}
         </div>
       </Panel>

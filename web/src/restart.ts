@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { API } from './api'
+import { readActiveClientLocale, translateCached } from './i18n'
 import type { SystemRestartResult } from './types'
 
 /*
@@ -62,7 +63,7 @@ export function useSystemRestart(api: API) {
       return true
     } catch (err: unknown) {
       setRestarting(false)
-      setRestartError(err instanceof Error ? err.message : '重启 lgmon 失败')
+      setRestartError(err instanceof Error ? err.message : translateCached(readActiveClientLocale(), 'sh_restartFailed'))
       return false
     }
   }, [api])

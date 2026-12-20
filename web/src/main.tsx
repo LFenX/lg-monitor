@@ -8,6 +8,7 @@ import './style.css'
 import './redesign.css'
 import './lgmon.css'
 import './controls.css'
+import './uidiy.css'
 
 initScrollbars()
 

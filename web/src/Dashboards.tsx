@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DashboardPanel } from './DashboardPanel'
 import { HTMLDashboard } from './HTMLDashboard'
+import { type MessageKey, type Translate, useI18n } from './i18n'
 import { TeamDashboardGroup } from './SharedTeams'
 import type { DashboardDefinition, DashboardPanelDefinition } from './dashboard'
 import {
@@ -12,13 +13,32 @@ import {
   SectionTitle,
   boardIcon,
   canConfigure,
-  panelTypeNames,
-  themeNames,
+  panelTypeName,
+  themeName,
+  themeNameKeys,
 } from './kit'
 import { useApp, useResource } from './state'
 import type { BoardTemplate, Monitor, Query } from './types'
 import { Empty, ErrorNotice, Icon, Modal } from './ui'
 import './dashboards.css'
+
+const BUILTIN_TEMPLATE_KEYS: Record<string, { title: MessageKey; desc: MessageKey }> = {
+  system: { title: 'vw_dashTplSystemTitle', desc: 'vw_dashTplSystemDesc' },
+  services: { title: 'vw_dashTplServicesTitle', desc: 'vw_dashTplServicesDesc' },
+  websites: { title: 'vw_dashTplWebsitesTitle', desc: 'vw_dashTplWebsitesDesc' },
+  alerts: { title: 'vw_dashTplAlertsTitle', desc: 'vw_dashTplAlertsDesc' },
+  windows: { title: 'vw_dashTplWindowsTitle', desc: 'vw_dashTplWindowsDesc' },
+}
+
+function templateTitle(template: BoardTemplate, t: Translate) {
+  const entry = BUILTIN_TEMPLATE_KEYS[template.id]
+  return entry ? t(entry.title) : template.title
+}
+
+function templateDesc(template: BoardTemplate, t: Translate) {
+  const entry = BUILTIN_TEMPLATE_KEYS[template.id]
+  return entry ? t(entry.desc) : template.description
+}
 
 type Definition = Omit<DashboardDefinition, 'panels'> & {
   html?: { file: string; source: string }
@@ -57,6 +77,7 @@ export function Dashboards({ id }: { id?: string }) {
 
 function Gallery() {
   const { api, boards, scope, refresh, monitors } = useApp()
+  const { t } = useI18n()
   const templates = useResource(
     (signal) => api.request<BoardTemplate[]>('/dashboard-templates', { signal }),
     [api],
@@ -68,11 +89,8 @@ function Gallery() {
     <div className="fade-in">
       <div className="page-head">
         <div>
-          <h1>面板</h1>
-          <p className="muted">
-            一类内容一页：本机、服务、网站、告警、Windows 系统。已经生成的直接打开，没生成的点一下就有；Agent
-            做的自定义面板列在下面。
-          </p>
+          <h1>{t('boards')}</h1>
+          <p className="muted">{t('vw_dashGalleryLead')}</p>
         </div>
       </div>
       <ErrorNotice message={templates.error} />
@@ -80,8 +98,8 @@ function Gallery() {
         <div className="notice setup-banner">
           <Icon name="board" size={18} />
           <span>
-            <strong>还没有面板</strong>
-            <span>每类内容一页：点下面任意一张的“生成这页”，或者让 Agent 调用 create_dashboard。</span>
+            <strong>{t('vw_dashEmptyTitle')}</strong>
+            <span>{t('vw_dashEmptyDesc')}</span>
           </span>
         </div>
       )}
@@ -95,20 +113,24 @@ function Gallery() {
                   <Icon name={boardIcon(template.icon)} size={18} />
                 </span>
                 <span>
-                  <strong>{template.title}</strong>
-                  <small>{(page?.panelCount ?? template.layout.length) + ' 张卡片'}</small>
+                  <strong>{templateTitle(template, t)}</strong>
+                  <small>{t('vw_dashCardCount', { count: page?.panelCount ?? template.layout.length })}</small>
                 </span>
-                {page ? <span className="bc-tag on">已生成</span> : <span className="bc-tag">未生成</span>}
+                {page ? (
+                  <span className="bc-tag on">{t('vw_dashTagGenerated')}</span>
+                ) : (
+                  <span className="bc-tag">{t('vw_dashTagPending')}</span>
+                )}
               </div>
               <LayoutPreview layout={page?.layout || template.layout} />
-              <p>{template.description}</p>
+              <p>{templateDesc(template, t)}</p>
             </>
           )
           return page ? (
             <a className="board-card" key={template.id} href={'#/views/' + encodeURIComponent(page.id)}>
               {inner}
               <span className="bc-foot">
-                打开 <Icon name="arrow" size={14} />
+                {t('vw_lanOpenBtn')} <Icon name="arrow" size={14} />
               </span>
             </a>
           ) : (
@@ -117,14 +139,17 @@ function Gallery() {
               <span className="bc-foot">
                 <button className="button primary small-button" onClick={() => setChosen(template)}>
                   <Icon name="plus" size={14} />
-                  生成这页
+                  {t('vw_dashGeneratePageBtn')}
                 </button>
               </span>
             </article>
           )
         })}
       </div>
-      <SectionTitle title="自定义面板" count={custom.length ? custom.length + ' 页' : undefined} />
+      <SectionTitle
+        title={t('vw_dashCustomSectionTitle')}
+        count={custom.length ? t('vw_dashCustomPagesCount', { count: custom.length }) : undefined}
+      />
       {custom.length ? (
         <div className="board-gallery">
           {custom.map((page) => (
@@ -135,23 +160,22 @@ function Gallery() {
                 </span>
                 <span>
                   <strong>{page.title}</strong>
-                  <small>{page.html ? '自定义 HTML' : page.panelCount + ' 张卡片'}</small>
+                  <small>
+                    {page.html ? t('vw_dashCustomHtml') : t('vw_dashCardCount', { count: page.panelCount })}
+                  </small>
                 </span>
-                {page.theme && <span className="bc-tag">{themeNames[page.theme] || page.theme}</span>}
+                {page.theme && <span className="bc-tag">{themeName(page.theme, t)}</span>}
               </div>
               <LayoutPreview layout={page.layout} />
-              <p>{page.error ? '文件有错误：' + page.error : page.description || page.id}</p>
+              <p>{page.error ? t('vw_dashFileErrorPrefix', { error: page.error }) : page.description || page.id}</p>
               <span className="bc-foot">
-                打开 <Icon name="arrow" size={14} />
+                {t('vw_lanOpenBtn')} <Icon name="arrow" size={14} />
               </span>
             </a>
           ))}
         </div>
       ) : (
-        <AskAgent
-          prompt="用 lg-monitor 帮我做一页面板：<说说你想看什么，比如“左边大大的 CPU 和内存，右边网站响应时间曲线，底下最近的告警”>。先用 get_schema 看看有哪些数据，再用 put_dashboard 保存。"
-          note="需要分类面板之外的组合时，让 Agent 做：它可以自由组合 13 种卡片，保存前服务器会把每张卡片真跑一遍。把这句话改成你的想法交给它："
-        />
+        <AskAgent prompt={t('vw_dashCustomAgentPrompt')} note={t('vw_dashCustomAgentNote')} />
       )}
       <TeamDashboardGroup />
       {chosen && (
@@ -185,45 +209,45 @@ function TemplateDialog({
   done: (id: string) => void
 }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const [target, setTarget] = useState(''),
     [theme, setTheme] = useState(''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const pending = useRef<AbortController | null>(null)
   useEffect(() => () => pending.current?.abort(), [])
-  const prompt =
-    '用 lg-monitor 的 create_dashboard 按模板 ' +
-    template.id +
-    (target ? '（target 用监控 ' + target + '）' : '') +
-    (theme ? ' 生成一页面板，主题用 ' + theme : ' 生成一页面板') +
-    '，然后把地址给我。'
+  const prompt = t('vw_dashTemplatePrompt', {
+    id: template.id,
+    target: target ? t('vw_dashTemplatePromptTarget', { target }) : '',
+    theme: theme ? t('vw_dashTemplatePromptTheme', { theme }) : '',
+  })
   return (
-    <Modal title={'生成「' + template.title + '」'} close={close}>
+    <Modal title={t('vw_dashTemplateModalTitle', { title: templateTitle(template, t) })} close={close}>
       <div className="form-grid">
         <p className="muted small" style={{ margin: 0 }}>
-          {template.description}
+          {templateDesc(template, t)}
         </p>
         <LayoutPreview layout={template.layout} />
         {template.targeted && monitors.length > 0 && (
           <label>
-            范围
+            {t('vw_dashTemplateScopeLabel')}
             <select value={target} onChange={(event) => setTarget(event.target.value)}>
-              <option value="">全部监控</option>
+              <option value="">{t('vw_dashTemplateAllMonitors')}</option>
               {monitors.map((item) => (
                 <option key={item.id} value={item.id}>
-                  只看 {item.name}
+                  {t('vw_dashTemplateOnlyMonitor', { name: item.name })}
                 </option>
               ))}
             </select>
           </label>
         )}
         <label>
-          配色
+          {t('vw_dashTemplateThemeLabel')}
           <select value={theme} onChange={(event) => setTheme(event.target.value)}>
-            <option value="">跟随网页（推荐）</option>
-            {Object.entries(themeNames).map(([id, name]) => (
+            <option value="">{t('vw_dashTemplateThemeAuto')}</option>
+            {Object.entries(themeNameKeys).map(([id, key]) => (
               <option key={id} value={id}>
-                {name}
+                {t(key)}
               </option>
             ))}
           </select>
@@ -232,7 +256,7 @@ function TemplateDialog({
         {editable ? (
           <div className="modal-actions">
             <button className="button" onClick={close}>
-              取消
+              {t('cancel')}
             </button>
             <button
               className="button primary"
@@ -257,30 +281,30 @@ function TemplateDialog({
                   })
                   .catch((err: unknown) => {
                     if (!controller.signal.aborted)
-                      setError(err instanceof Error ? err.message : '生成面板失败')
+                      setError(err instanceof Error ? err.message : t('vw_dashTemplateCreateFailed'))
                   })
                   .finally(() => {
                     if (!controller.signal.aborted) setBusy(false)
                   })
               }}
             >
-              {busy ? '正在生成…' : '生成面板'}
+              {busy ? t('vw_dashTemplateGenerating') : t('vw_dashTemplateGenerateBtn')}
             </button>
           </div>
         ) : (
-          <AskAgent prompt={prompt} note="这个网页现在只能查看，不能直接保存。把这句话交给 Agent：" />
+          <AskAgent prompt={prompt} note={t('vw_dashTemplateReadOnlyNote')} />
         )}
       </div>
     </Modal>
   )
 }
 
-const rangeNames: Record<string, string> = {
-  '15m': '15 分钟',
-  '1h': '1 小时',
-  '6h': '6 小时',
-  '24h': '24 小时',
-  '7d': '7 天',
+const rangeNameKeys: Record<string, MessageKey> = {
+  '15m': 'vw_dashRange15m',
+  '1h': 'vw_dashRange1h',
+  '6h': 'vw_dashRange6h',
+  '24h': 'vw_dashRange24h',
+  '7d': 'vw_dashRange7d',
 }
 
 /* Sharing goes through the existing team feature; this explains where it lives and what it needs. */
@@ -296,37 +320,29 @@ function ShareDialog({
   close: () => void
 }) {
   const { scope } = useApp()
+  const { t } = useI18n()
   return (
-    <Modal title={'分享「' + title + '」'} close={close}>
+    <Modal title={t('vw_dashShareModalTitle', { title })} close={close}>
       {html ? (
-        <p>自定义 HTML 面板不能分享，只有声明式面板可以按卡片、主机和成员范围授权。</p>
+        <p>{t('vw_dashShareHtmlUnsupported')}</p>
       ) : (
         <>
-          <p>
-            分享给团队成员后，他们在自己的电脑上实时只读查看这页，可以只给部分卡片和主机，随时可以撤销。成员设备通过一次性邀请加入你的团队。
-          </p>
+          <p>{t('vw_dashShareIntro')}</p>
           <ol className="share-steps">
-            <li>在“团队”里建一个团队，生成邀请交给对方加入；</li>
-            <li>选这页面板，勾选卡片、主机和成员，保存分享。</li>
+            <li>{t('vw_dashShareStep1')}</li>
+            <li>{t('vw_dashShareStep2')}</li>
           </ol>
           {scope === 'admin' ? (
             <div className="modal-actions">
               <button className="button" onClick={close}>
-                取消
+                {t('cancel')}
               </button>
               <a className="button primary" href={'#/teams?share=' + encodeURIComponent(id)} onClick={close}>
-                去分享这页 <Icon name="arrow" size={16} />
+                {t('vw_dashShareGoBtn')} <Icon name="arrow" size={16} />
               </a>
             </div>
           ) : (
-            <AskAgent
-              prompt={
-                '用 lg-monitor 把面板 ' +
-                id +
-                ' 分享给团队：先 list_teams 看有哪些团队，向我确认要给哪些成员、哪些卡片和主机，再 create_share。'
-              }
-              note="团队与分享需要管理员权限，这个网页现在不能直接操作。把这句话交给接入了全部工具（--tools all）的 Agent："
-            />
+            <AskAgent prompt={t('vw_dashShareAgentPrompt', { id })} note={t('vw_dashShareAdminNote')} />
           )}
         </>
       )}
@@ -336,10 +352,11 @@ function ShareDialog({
 
 function BoardPicker({ current }: { current: string }) {
   const { boards } = useApp()
+  const { t } = useI18n()
   if (boards.length < 2 && boards.some((page) => page.id === current)) return null
   return (
     <label>
-      <span className="sr-only">选择面板</span>
+      <span className="sr-only">{t('vw_dashPickerSrLabel')}</span>
       <select
         value={current}
         onChange={(event) => {
@@ -348,13 +365,13 @@ function BoardPicker({ current }: { current: string }) {
       >
         {!boards.some((page) => page.id === current) && (
           <option value={current} disabled>
-            此面板已删除，请重新选择
+            {t('vw_dashPickerDeleted')}
           </option>
         )}
         {boards.map((page) => (
           <option key={page.id} value={page.id}>
             {page.title}
-            {page.error ? '（文件有错误）' : ''}
+            {page.error ? t('vw_dashPickerFileErrorSuffix') : ''}
           </option>
         ))}
       </select>
@@ -364,6 +381,7 @@ function BoardPicker({ current }: { current: string }) {
 
 function DashboardView({ id }: { id: string }) {
   const { api, data, dashboardChanges, status, scope, refresh } = useApp()
+  const { t } = useI18n()
   const [revision, setRevision] = useState(0)
   const reload = useCallback(() => setRevision((value) => value + 1), [])
   const source = useResource(
@@ -392,13 +410,13 @@ function DashboardView({ id }: { id: string }) {
       const start = new Date(from).getTime(),
         stop = new Date(to).getTime()
       if (!Number.isFinite(start) || !Number.isFinite(stop) || start >= stop)
-        return { error: '请选择有效的固定起止时间，开始必须早于结束。', query: '' }
+        return { error: t('vw_dashInvalidFixedRange'), query: '' }
       params.set('from', String(start))
       params.set('to', String(stop))
     }
     if (usesCollector && collector) params.set('collector', collector)
     return { error: '', query: params.toString() }
-  }, [mode, effectiveRange, from, to, collector, usesCollector])
+  }, [mode, effectiveRange, from, to, collector, usesCollector, t])
   const query = request.query
   const htmlParams = useMemo<Record<string, unknown>>(
     () =>
@@ -415,24 +433,26 @@ function DashboardView({ id }: { id: string }) {
     return (
       <div className="fade-in">
         <div className="board-head">
-          <a className="back" href="#/views" aria-label="返回面板库">
+          <a className="back" href="#/views" aria-label={t('vw_dashBackToGalleryAria')}>
             <Icon name="arrow" size={17} />
           </a>
           <div className="board-tools">{picker}</div>
         </div>
         <ErrorNotice message={source.error} />
-        <Empty title="打不开这页面板">
-          可以从上面换一页，或者 <a href="#/views">返回面板库</a>。
+        <Empty title={t('vw_dashOpenFailedTitle')}>
+          {t('vw_dashOpenFailedBefore')}
+          <a href="#/views">{t('vw_dashBackToGalleryAria')}</a>
+          {t('vw_dashOpenFailedAfter')}
         </Empty>
       </div>
     )
-  if (!definition) return <div className="loading-state">正在读取面板</div>
+  if (!definition) return <div className="loading-state">{t('vw_dashLoading')}</div>
   const ranges = ['15m', '1h', '6h', '24h', '7d']
   if (!ranges.includes(definition.defaultRange)) ranges.unshift(definition.defaultRange)
   return (
     <div className="board-view fade-in" data-board-theme={definition.theme || undefined}>
       <div className="board-head">
-        <a className="back" href="#/views" aria-label="返回面板库">
+        <a className="back" href="#/views" aria-label={t('vw_dashBackToGalleryAria')}>
           <Icon name="arrow" size={17} />
         </a>
         <span className="board-icon lg">
@@ -442,28 +462,31 @@ function DashboardView({ id }: { id: string }) {
           <h1>{definition.title}</h1>
           <p>
             {definition.description ||
-              (definition.html ? '自定义页面' : definition.panels.length + ' 张卡片')}
+              (definition.html
+                ? t('vw_dashCustomPage')
+                : t('vw_dashCardCount', { count: definition.panels.length }))}
           </p>
         </div>
         <div className="board-tools">
           <span className="live-dot">
-            <i />每 {definition.refresh} 刷新
+            <i />
+            {t('vw_dashRefreshEvery', { interval: definition.refresh })}
           </span>
           {picker}
           <label>
-            <span className="sr-only">时间方式</span>
+            <span className="sr-only">{t('vw_sharedTeamsTimeMode')}</span>
             <select value={mode} onChange={(event) => setMode(event.target.value)}>
-              <option value="relative">相对范围</option>
-              <option value="fixed">固定起止</option>
+              <option value="relative">{t('vw_dashModeRelative')}</option>
+              <option value="fixed">{t('vw_dashModeFixed')}</option>
             </select>
           </label>
           {mode === 'relative' ? (
             <label>
-              <span className="sr-only">时间范围</span>
+              <span className="sr-only">{t('vw_sharedTeamsTimeRange')}</span>
               <select value={effectiveRange} onChange={(event) => setRange(event.target.value)}>
                 {ranges.map((value) => (
                   <option key={value} value={value}>
-                    最近 {rangeNames[value] || value}
+                    {t('vw_dashRecentRange', { range: rangeNameKeys[value] ? t(rangeNameKeys[value]) : value })}
                   </option>
                 ))}
               </select>
@@ -471,24 +494,24 @@ function DashboardView({ id }: { id: string }) {
           ) : (
             <>
               <label>
-                <span className="sr-only">开始时间</span>
+                <span className="sr-only">{t('vw_sharedTeamsStartTime')}</span>
                 <input type="datetime-local" value={from} onChange={(event) => setFrom(event.target.value)} />
               </label>
               <label>
-                <span className="sr-only">结束时间</span>
+                <span className="sr-only">{t('vw_sharedTeamsEndTime')}</span>
                 <input type="datetime-local" value={to} onChange={(event) => setTo(event.target.value)} />
               </label>
             </>
           )}
           {usesCollector && (data?.collectors.length || 0) > 1 && (
             <label>
-              <span className="sr-only">主机</span>
+              <span className="sr-only">{t('vw_sharedTeamsHost')}</span>
               <select
-                aria-label="主机"
+                aria-label={t('vw_sharedTeamsHost')}
                 value={collector}
                 onChange={(event) => setCollector(event.target.value)}
               >
-                <option value="">全部电脑</option>
+                <option value="">{t('vw_dashAllComputers')}</option>
                 {data?.collectors.map((host) => (
                   <option key={host.id} value={host.id}>
                     {host.hostname || host.id}
@@ -497,22 +520,27 @@ function DashboardView({ id }: { id: string }) {
               </select>
             </label>
           )}
-          <button className="icon-button" title="刷新面板" aria-label="刷新面板" onClick={reload}>
+          <button
+            className="icon-button"
+            title={t('vw_dashRefreshAria')}
+            aria-label={t('vw_dashRefreshAria')}
+            onClick={reload}
+          >
             <Icon name="refresh" size={18} />
           </button>
           <button className="button small-button" onClick={() => setSharing(true)}>
             <Icon name="share" size={15} />
-            分享
+            {t('vw_dashShareBtn')}
           </button>
           <button className="button small-button" onClick={() => setEditing(true)}>
             <Icon name="sparkles" size={15} />
-            改造这页
+            {t('vw_dashEditPageBtn')}
           </button>
           {canConfigure(scope) && !definition.html && (
             <button
               className="icon-button"
-              title="删除面板"
-              aria-label="删除面板"
+              title={t('boardDelete')}
+              aria-label={t('boardDelete')}
               onClick={() => setRemoving(true)}
             >
               <Icon name="trash" size={17} />
@@ -521,7 +549,7 @@ function DashboardView({ id }: { id: string }) {
         </div>
       </div>
       <ErrorNotice
-        message={definition.error ? '文件有错误，当前保留上一次成功的版本：' + definition.error : ''}
+        message={definition.error ? t('vw_dashFileErrorKeepLast', { error: definition.error }) : ''}
       />
       <ErrorNotice message={source.error} />
       <ErrorNotice message={error} />
@@ -556,14 +584,15 @@ function DashboardView({ id }: { id: string }) {
         </div>
       )}
       <details className="dashboard-details">
-        <summary>查询详情</summary>
-        <p>
-          {definition.file} · 版本 {definition.version}
-        </p>
+        <summary>{t('vw_dashQueryDetails')}</summary>
+        <p>{t('vw_dashFileVersion', { file: definition.file, version: definition.version })}</p>
         {definition.panels.map((panel) => (
           <div key={panel.id}>
             <strong>
-              {panel.title}（{panelTypeNames[panel.type] || panel.type}）
+              {t('vw_dashPanelTitleWithType', {
+                title: panel.title,
+                type: panelTypeName(panel.type, t),
+              })}
             </strong>
             <pre>{panel.query}</pre>
           </div>
@@ -578,29 +607,24 @@ function DashboardView({ id }: { id: string }) {
         />
       )}
       {editing && (
-        <Modal title="改造这页面板" close={() => setEditing(false)}>
-          <AskAgent
-            prompt={
-              '用 lg-monitor 改一下面板 ' +
-              id +
-              '：先 get_dashboard 读出现在的定义，然后<说说你想怎么改，比如“加一张内存排行”“换成 terminal 主题”“把 CPU 换成仪表盘”>，最后用 put_dashboard 保存。'
-            }
-            note="面板由 Agent 维护。把下面这句改成你的想法交给它，保存后这里会自动刷新："
-          />
+        <Modal title={t('vw_dashEditModalTitle')} close={() => setEditing(false)}>
+          <AskAgent prompt={t('vw_dashEditAgentPrompt', { id })} note={t('vw_dashEditAgentNote')} />
           <p className="muted small" style={{ marginTop: 14 }}>
-            面板 ID
+            {t('vw_dashIdLabel')}
           </p>
           <CopyBox text={id} />
         </Modal>
       )}
       {removing && (
-        <Modal title="删除面板" close={() => setRemoving(false)}>
+        <Modal title={t('boardDelete')} close={() => setRemoving(false)}>
           <p>
-            删除面板 <strong>{definition.title}</strong>？监控和数据不受影响，之后可以从模板重新生成。
+            {t('vw_dashDeleteConfirmBefore')}
+            <strong>{definition.title}</strong>
+            {t('vw_dashDeleteConfirmAfter')}
           </p>
           <div className="modal-actions">
             <button className="button" disabled={deleting} onClick={() => setRemoving(false)}>
-              取消
+              {t('cancel')}
             </button>
             <button
               className="button danger"
@@ -614,14 +638,16 @@ function DashboardView({ id }: { id: string }) {
                     refresh()
                     window.location.hash = '#/views'
                   })
-                  .catch((err: unknown) => setError(err instanceof Error ? err.message : '删除面板失败'))
+                  .catch((err: unknown) =>
+                    setError(err instanceof Error ? err.message : t('vw_dashDeleteFailed')),
+                  )
                   .finally(() => {
                     setDeleting(false)
                     setRemoving(false)
                   })
               }}
             >
-              {deleting ? '删除中…' : '删除'}
+              {deleting ? t('vw_dashDeleting') : t('delete')}
             </button>
           </div>
         </Modal>
@@ -652,6 +678,9 @@ function LivePanel({
   paused?: boolean
 }) {
   const { api } = useApp()
+  const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const [data, setData] = useState<Data>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(false)
@@ -693,7 +722,8 @@ function LivePanel({
         setData(result)
         setError('')
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '卡片读取失败')
+        if (!controller.signal.aborted)
+          setError(err instanceof Error ? err.message : tRef.current('vw_dashCardLoadFailed'))
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)

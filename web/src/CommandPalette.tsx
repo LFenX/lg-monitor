@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { allows } from './access'
 import { useI18n } from './i18n'
 import { inLauncher, openCurrentInBrowser, setHostWindowMode } from './launcher'
+import { localizeWatchingList } from './monitor-text'
 import { useApp } from './state'
 import { useToast } from './toast'
 import type { ExploreItem, ExploreResult, ThemeChoice } from './types'
@@ -53,7 +54,7 @@ export function CommandPalette({
     guest,
     refresh,
   } = useApp()
-  const { lang, setLang } = useI18n()
+  const { lang, setLang, t } = useI18n()
   const toast = useToast()
   const [query, setQuery] = useState(''),
     [selected, setSelected] = useState(0),
@@ -65,16 +66,23 @@ export function CommandPalette({
     const opener = document.activeElement as HTMLElement | null
     const releaseScroll = lockBodyScroll()
     input.current?.focus({ preventScroll: true })
-    const onEscape = (event: KeyboardEvent) => {
-      if (ime.isComposing(event)) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (ime.isComposing(event) || event.defaultPrevented) return
+      if (document.querySelector('dialog[open], .lm-admin, .lm-select-pop')) return
       if (event.key === 'Escape') {
+        event.preventDefault()
         event.stopPropagation()
         close()
+        return
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault()
+        input.current?.focus({ preventScroll: true })
       }
     }
-    window.addEventListener('keydown', onEscape)
+    window.addEventListener('keydown', onKeyDown)
     return () => {
-      window.removeEventListener('keydown', onEscape)
+      window.removeEventListener('keydown', onKeyDown)
       releaseScroll()
       if (opener && opener.isConnected && opener.focus && !(isCoarsePointer() && isEditableElement(opener))) {
         opener.focus({ preventScroll: true })
@@ -118,20 +126,20 @@ export function CommandPalette({
     const paused = !!data?.pause?.paused
 
     const pages: [string, string, IconName, string][] = [
-      ['告警中心', '#/alerts', 'alert', 'alerts'],
-      ['波西米亚对话页', '#/assistant', 'sparkles', 'bohemia ai chat assistant 全屏 页面'],
+      [t('sh_cmdPageAlerts'), '#/alerts', 'alert', 'alerts'],
+      [t('sh_cmdPageAssistant'), '#/assistant', 'sparkles', 'bohemia ai chat assistant'],
       ...(!guest
         ? ([
-            ['设备监控', '#/devices', 'server', 'devices cpu memory disk'],
-            ['通知与桌面弹窗', '#/notifications', 'bell', 'notifications toast quiet hours feishu'],
-            ['局域网与共享', '#/lan', 'globe', 'lan share'],
-            ['团队', '#/teams', 'layers', 'teams'],
-            ['自定义视图', '#/views', 'board', 'dashboards views'],
-            ['探索这台电脑', '#/explore', 'compass', 'explore ports services processes'],
-            ['接入 Agent', '#/connect', 'plug', 'mcp agent'],
-            ['存储与归档', '#/settings/storage', 'layers', 'storage archive sqlite'],
-            ['弹窗免打扰设置', '#/settings/notifications', 'bell', 'toast popup mute'],
-            ['系统设置', '#/settings', 'settings', 'settings general'],
+            [t('sh_cmdPageDevices'), '#/devices', 'server', 'devices cpu memory disk'],
+            [t('sh_cmdPageNotifications'), '#/notifications', 'bell', 'notifications toast quiet hours feishu'],
+            [t('sh_cmdPageLan'), '#/lan', 'globe', 'lan share'],
+            [t('sh_cmdPageTeams'), '#/teams', 'layers', 'teams'],
+            [t('sh_cmdPageViews'), '#/views', 'board', 'dashboards views'],
+            [t('sh_cmdPageExplore'), '#/explore', 'compass', 'explore ports services processes'],
+            [t('sh_cmdPageConnect'), '#/connect', 'plug', 'mcp agent'],
+            [t('sh_cmdPageStorage'), '#/settings/storage', 'layers', 'storage archive sqlite'],
+            [t('sh_cmdPageNotifSettings'), '#/settings/notifications', 'bell', 'toast popup mute'],
+            [t('sh_cmdPageSettings'), '#/settings', 'settings', 'settings general'],
           ] as [string, string, IconName, string][])
         : []),
     ]
@@ -140,37 +148,39 @@ export function CommandPalette({
       if (match(board.name, board.id, board.description))
         result.push({
           id: 'board:' + board.id,
-          group: '面板',
+          group: t('sh_cmdGroupBoards'),
           icon: 'board',
           title: board.name,
           secondary: board.description,
-          hint: board.summary.down ? board.summary.down + ' 个异常' : '',
+          hint: board.summary.down ? t('sh_cmdDownHint', { count: board.summary.down }) : '',
           run: go('#/boards/' + encodeURIComponent(board.id)),
         })
 
     for (const [title, hash, icon, alias] of pages)
       if (match(title, alias))
-        result.push({ id: 'page:' + hash, group: '页面', icon, title, run: go(hash) })
+        result.push({ id: 'page:' + hash, group: t('sh_cmdGroupPages'), icon, title, run: go(hash) })
 
-    for (const item of monitors)
-      if (match(item.name, item.id, item.description, ...item.watching)) {
+    for (const item of monitors) {
+      const watching = localizeWatchingList(item.watching, lang, t)
+      if (match(item.name, item.id, item.description, ...watching, ...item.watching)) {
         result.push({
           id: 'mon:' + item.id,
-          group: '服务',
+          group: t('sh_cmdGroupServices'),
           icon: 'radar',
           title: item.name,
-          secondary: item.watching.join(' · '),
+          secondary: watching.join(' · '),
           hint:
             item.state === 'up'
-              ? '正常'
+              ? t('healthUp')
               : item.state === 'down'
-                ? '异常'
+                ? t('healthDown')
                 : item.state === 'paused'
-                  ? '已暂停'
-                  : '等待',
+                  ? t('healthPaused')
+                  : t('healthUnknown'),
           run: go('#/monitors/' + encodeURIComponent(item.id)),
         })
       }
+    }
 
     if (!guest) {
       for (const dev of cloudDevices) {
@@ -178,11 +188,11 @@ export function CommandPalette({
         if (match(dev.name, dev.id)) {
           result.push({
             id: 'cdev:' + dev.id,
-            group: '云端设备',
+            group: t('sh_cmdGroupCloud'),
             icon: 'server',
             title: dev.name,
-            secondary: '设备状态',
-            hint: dev.online ? '在线' : '离线',
+            secondary: t('sh_cmdDeviceStatus'),
+            hint: dev.online ? t('sh_cmdOnline') : t('sh_cmdOffline'),
             run: go('#/cloud/' + encodeURIComponent(dev.id) + '/devices'),
           })
         }
@@ -190,11 +200,11 @@ export function CommandPalette({
           if (match(b.name, dev.name, b.id)) {
             result.push({
               id: 'cboard:' + dev.id + ':' + b.id,
-              group: '云端设备',
+              group: t('sh_cmdGroupCloud'),
               icon: 'board',
               title: b.name,
               secondary: dev.name,
-              hint: b.summary?.down > 0 ? b.summary.down + ' 个异常' : '',
+              hint: b.summary?.down > 0 ? t('sh_cmdDownHint', { count: b.summary.down }) : '',
               run: go('#/cloud/' + encodeURIComponent(dev.id) + '/boards/' + encodeURIComponent(b.id)),
             })
           }
@@ -205,7 +215,7 @@ export function CommandPalette({
         if (match(rb.boardName, rb.ownerName, rb.id)) {
           result.push({
             id: 'rboard:' + rb.id,
-            group: '共享面板',
+            group: t('sh_cmdGroupShared'),
             icon: 'board',
             title: rb.boardName,
             secondary: rb.ownerName,
@@ -219,7 +229,7 @@ export function CommandPalette({
       if (match(page.title, page.id, page.description))
         result.push({
           id: 'view:' + page.id,
-          group: '自定义视图',
+          group: t('sh_cmdGroupViews'),
           icon: 'board',
           title: page.title,
           secondary: page.description,
@@ -230,31 +240,32 @@ export function CommandPalette({
       if (match(host.hostname, host.id))
         result.push({
           id: 'host:' + host.id,
-          group: '电脑',
+          group: t('sh_cmdGroupHosts'),
           icon: 'server',
           title: host.hostname || host.id,
-          hint: host.online ? '在线' : '离线',
+          hint: host.online ? t('sh_cmdOnline') : t('sh_cmdOffline'),
           run: go('#/devices/' + encodeURIComponent(host.id)),
         })
 
     // Quick actions
+    const nextLang = lang === 'zh' ? 'en' : 'zh' // i18n-exempt: toggles active locale
     const actions: { id: string; title: string; alias: string; icon: IconName; hint?: string; run: () => void }[] = [
       {
         id: 'act:refresh',
-        title: '立即刷新监控数据',
+        title: t('sh_cmdActRefresh'),
         alias: 'refresh reload',
         icon: 'refresh',
         hint: 'R',
         run: () => {
           refresh()
-          toast.info('正在刷新数据')
+          toast.info(t('sh_cmdActRefreshing'))
         },
       },
       ...(setTheme
         ? [
             {
               id: 'act:theme',
-              title: theme === 'dark' ? '切换到浅色主题' : '切换到深色主题',
+              title: theme === 'dark' ? t('sh_cmdActThemeLight') : t('sh_cmdActThemeDark'),
               alias: 'theme dark light appearance',
               icon: 'settings' as IconName,
               run: () => setTheme(theme === 'dark' ? 'light' : 'dark'),
@@ -263,24 +274,24 @@ export function CommandPalette({
         : []),
       {
         id: 'act:lang',
-        title: lang === 'zh' ? 'Switch language to English' : '切换界面语言为简体中文',
+        title: t('sh_langSwitchTarget'),
         alias: 'language english chinese i18n',
         icon: 'globe',
-        run: () => setLang(lang === 'zh' ? 'en' : 'zh'),
+        run: () => setLang(nextLang),
       },
       ...(inLauncher()
         ? [
             {
               id: 'act:open-browser',
-              title: lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前网页',
-              alias: 'browser web external open tab 网页版',
+              title: t('sh_winOpenBrowserAlt'),
+              alias: 'browser web external open tab',
               icon: 'globe' as IconName,
               run: () => openCurrentInBrowser(),
             },
             {
               id: 'act:compact-window',
-              title: lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗',
-              alias: 'compact mini start overview window 小窗 概览',
+              title: t('sh_winCompactTitle'),
+              alias: 'compact mini start overview window',
               icon: 'board' as IconName,
               run: () => {
                 setHostWindowMode('compact')
@@ -293,21 +304,21 @@ export function CommandPalette({
         ? [
             {
               id: 'act:pause',
-              title: paused ? '恢复全部告警通知' : '暂停告警通知 1 小时（免打扰）',
+              title: paused ? t('sh_cmdActResumeNotif') : t('sh_cmdActPauseNotif'),
               alias: 'pause mute snooze resume notification',
               icon: 'bell' as IconName,
               run: () => {
                 void api
                   .request('/notifications/pause', {
                     method: paused ? 'DELETE' : 'PUT',
-                    ...(paused ? {} : { body: JSON.stringify({ for: '1h', reason: '命令面板快捷暂停' }) }),
+                    ...(paused ? {} : { body: JSON.stringify({ for: '1h', reason: t('sh_cmdActPauseReason') }) }),
                   })
                   .then(() => {
-                    toast.success(paused ? '已恢复告警通知' : '已暂停告警通知 1 小时')
+                    toast.success(paused ? t('sh_cmdActResumedToast') : t('sh_cmdActPausedToast'))
                     refresh()
                   })
                   .catch((err: unknown) =>
-                    toast.error('操作失败', err instanceof Error ? err.message : undefined),
+                    toast.error(t('sh_cmdActFailed'), err instanceof Error ? err.message : undefined),
                   )
               },
             },
@@ -317,7 +328,7 @@ export function CommandPalette({
         ? [
             {
               id: 'act:new-board',
-              title: '新建监控面板',
+              title: t('sh_cmdActNewBoard'),
               alias: 'new create board',
               icon: 'plus' as IconName,
               run: openNewBoard,
@@ -328,7 +339,7 @@ export function CommandPalette({
         ? [
             {
               id: 'act:rail',
-              title: '收起 / 展开侧边栏',
+              title: t('sh_cmdActToggleRail'),
               alias: 'sidebar rail fold toggle',
               icon: 'board' as IconName,
               hint: '[',
@@ -340,7 +351,7 @@ export function CommandPalette({
         ? [
             {
               id: 'act:shortcuts',
-              title: '查看键盘快捷键说明',
+              title: t('sh_cmdActShortcuts'),
               alias: 'shortcuts keyboard help',
               icon: 'settings' as IconName,
               hint: '?',
@@ -354,7 +365,7 @@ export function CommandPalette({
       if (match(act.title, act.alias)) {
         result.push({
           id: act.id,
-          group: '快捷操作',
+          group: t('sh_cmdGroupActions'),
           icon: act.icon,
           title: act.title,
           hint: act.hint,
@@ -366,7 +377,7 @@ export function CommandPalette({
     for (const item of remote)
       result.push({
         id: 'rem:' + item.kind + ':' + item.name + ':' + (item.port || ''),
-        group: item.kind === 'service' ? 'Windows 服务' : '端口',
+        group: item.kind === 'service' ? t('sh_cmdGroupWinServices') : t('sh_cmdGroupPorts'),
         icon: item.kind === 'service' ? 'layers' : 'globe',
         title:
           item.kind === 'service'
@@ -374,11 +385,11 @@ export function CommandPalette({
             : ':' + item.port + ' ' + (item.process || ''),
         secondary: item.kind === 'service' ? item.name : item.address,
         hint: item.monitoredBy
-          ? '已监控'
+          ? t('sh_cmdMonitored')
           : item.kind === 'service'
             ? item.state === 'running'
-              ? '运行中'
-              : '已停止'
+              ? t('sh_cmdRunning')
+              : t('sh_cmdStopped')
             : '',
         run: go(
           '#/explore?' +
@@ -394,8 +405,8 @@ export function CommandPalette({
         id: 'ai:ask',
         group: 'AI',
         icon: 'sparkles',
-        title: '问波西米亚：' + query.trim(),
-        secondary: '让助手查询并回答',
+        title: t('sh_cmdAskBohemia', { query: query.trim() }),
+        secondary: t('sh_cmdAskBohemiaSub'),
         run: () => {
           askAssistant()
           try {
@@ -422,6 +433,7 @@ export function CommandPalette({
     remote,
     theme,
     lang,
+    t,
     api,
     refresh,
     setTheme,
@@ -452,7 +464,7 @@ export function CommandPalette({
       className="palette-backdrop"
       onMouseDown={(event) => event.target === event.currentTarget && close()}
     >
-      <div className="palette" role="dialog" aria-modal="true" aria-label="命令面板与搜索">
+      <div className="palette" role="dialog" aria-modal="true" aria-label={t('sh_cmdDialogAria')}>
         <div className="palette-input">
           <Icon name="search" size={18} />
           <input
@@ -463,8 +475,8 @@ export function CommandPalette({
             aria-controls="palette-listbox"
             aria-activedescendant={activeOptionId}
             value={query}
-            placeholder="搜索服务、面板、设备、快捷操作、端口…"
-            aria-label="搜索"
+            placeholder={t('sh_cmdPlaceholder')}
+            aria-label={t('sh_topSearch')}
             onChange={(event) => setQuery(event.target.value)}
             onCompositionStart={ime.onCompositionStart}
             onCompositionEnd={ime.onCompositionEnd}
@@ -475,6 +487,7 @@ export function CommandPalette({
                 return
               }
               if (event.key === 'Escape') {
+                event.preventDefault()
                 event.stopPropagation()
                 close()
                 return
@@ -525,7 +538,7 @@ export function CommandPalette({
             })}
           </ul>
         ) : (
-          <div className="palette-empty">没有找到。按 Enter 也可以直接问波西米亚。</div>
+          <div className="palette-empty">{t('sh_cmdEmpty')}</div>
         )}
       </div>
     </div>

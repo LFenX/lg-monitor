@@ -427,12 +427,12 @@
 
 .st-steps li[data-active] .st-step-dot {
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 
 .st-steps li[data-done] .st-step-dot {
   background: var(--up);
-  color: #fff;
+  color: #0c3a1e;
 }
 
 .st-prog-meta {

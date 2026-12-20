@@ -82,7 +82,7 @@
   border: 0;
   border-radius: 4px;
   background: none;
-  color: var(--faint, var(--muted));
+  color: var(--muted);
   font: inherit;
   opacity: 0;
   cursor: pointer;
@@ -95,7 +95,7 @@
 }
 @media (hover: none) {
   .doc-anchor {
-    opacity: 0.55;
+    opacity: 1;
   }
 }
 .doc-body hr {
@@ -149,6 +149,11 @@
 .doc-code pre {
   margin: 0;
   padding: 14px 16px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  white-space: pre;
+  overflow-wrap: normal;
   overflow-x: auto;
   color: var(--text);
   font-family: var(--mono, ui-monospace, 'Cascadia Code', Consolas, monospace);
@@ -159,6 +164,7 @@
 /* Callouts: a tinted box with an icon, like the notes and warnings in product docs. */
 .doc-callout {
   --tone: var(--muted);
+  --tone-ink: var(--muted);
   display: flex;
   gap: 12px;
   margin: 0 0 18px;
@@ -171,29 +177,45 @@
 .doc-callout > .lm-glyph {
   flex: none;
   margin-top: 4px;
-  color: var(--tone);
+  color: var(--tone-ink, var(--tone));
 }
 .doc-callout > div > :last-child {
   margin-bottom: 0;
 }
 .doc-callout-title {
   margin: 0 0 4px !important;
-  color: var(--tone);
+  color: var(--tone-ink, var(--tone));
   font-size: 13.5px;
   font-weight: 600;
   line-height: 1.4;
 }
 .doc-callout[data-tone='note'] {
   --tone: #4f6ff0;
+  --tone-ink: #3451c7;
 }
 .doc-callout[data-tone='tip'] {
   --tone: #12a594;
+  --tone-ink: #0b7266;
 }
 .doc-callout[data-tone='warn'] {
   --tone: #d4900b;
+  --tone-ink: var(--pending-ink, #8a5800);
 }
 .doc-callout[data-tone='danger'] {
   --tone: var(--down);
+  --tone-ink: var(--down-ink, #be2535);
+}
+:root[data-theme='dark'] .doc-callout[data-tone='note'] {
+  --tone-ink: #96aeff;
+}
+:root[data-theme='dark'] .doc-callout[data-tone='tip'] {
+  --tone-ink: #4dd4c2;
+}
+:root[data-theme='dark'] .doc-callout[data-tone='warn'] {
+  --tone-ink: var(--pending-ink, #ffc35a);
+}
+:root[data-theme='dark'] .doc-callout[data-tone='danger'] {
+  --tone-ink: var(--down-ink, #ff8a8f);
 }
 .doc-callout[data-tone='quote'] {
   border-width: 0 0 0 3px;

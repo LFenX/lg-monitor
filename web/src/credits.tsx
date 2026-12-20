@@ -2,7 +2,7 @@
 
 import type { MouseEvent } from 'react'
 import type { API } from './api'
-import { useI18n } from './i18n'
+import { readActiveClientLocale, translateCached, useI18n } from './i18n'
 import { useApp } from './state'
 import './credits.css'
 
@@ -42,8 +42,9 @@ export function openMargin(event: MouseEvent, api: API) {
   if (tab) {
     tab.opener = null
     try {
-      tab.document.title = '留白'
-      tab.document.body.textContent = '正在打开留白…'
+      const loc = readActiveClientLocale()
+      tab.document.title = translateCached(loc, 'sh_marginTabTitle')
+      tab.document.body.textContent = translateCached(loc, 'sh_marginTabOpening')
     } catch {
       // The blank tab only waits for its address.
     }

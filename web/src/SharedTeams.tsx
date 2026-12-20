@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react'
 import { DashboardPanel } from './DashboardPanel'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import { teamPath, useTeamResource } from './team'
 import type { Joined, Shared, SharedData, TeamState } from './team'
@@ -10,24 +11,25 @@ import './teams.css'
 
 export function TeamDashboardGroup() {
   const { api } = useApp()
+  const { t } = useI18n()
   const state = useTeamResource((signal) => api.request<TeamState>('/teams/state', { signal }), [api])
   if (!state.value?.enabled) return null
   return (
     <section className="team-group">
       <div className="dashboard-heading">
         <div>
-          <h2>团队共享</h2>
-          <p className="muted">实时读取负责人分享给本设备的卡片。</p>
+          <h2>{t('vw_sharedTeamsTitle')}</h2>
+          <p className="muted">{t('vw_sharedTeamsLead')}</p>
         </div>
         <a className="button" href="#/teams">
-          团队与分享
+          {t('vw_sharedTeamsManageBtn')}
         </a>
       </div>
       {state.value.joined > 0 ? (
         <SharedTeamList />
       ) : (
-        <Panel title="团队已启用">
-          <p className="team-padding muted">可以在“团队与分享”中管理成员和分享范围。</p>
+        <Panel title={t('vw_sharedTeamsEnabledTitle')}>
+          <p className="team-padding muted">{t('vw_sharedTeamsEnabledBody')}</p>
         </Panel>
       )}
     </section>
@@ -36,6 +38,7 @@ export function TeamDashboardGroup() {
 
 function SharedOwner({ joined }: { joined: Joined }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const source = useTeamResource(
     (signal) => api.request<Shared[]>('/team-joins/' + teamPath(joined.id) + '/shares', { signal }),
     [api, joined.id],
@@ -45,7 +48,7 @@ function SharedOwner({ joined }: { joined: Joined }) {
       title={joined.ownerName + ' · ' + joined.teamName}
       extra={
         <button className="button small-button" disabled={source.loading} onClick={source.reload}>
-          刷新
+          {t('vw_refresh')}
         </button>
       }
     >
@@ -60,14 +63,14 @@ function SharedOwner({ joined }: { joined: Joined }) {
                 href={'#/teams/' + teamPath(joined.id) + '/' + teamPath(share.id)}
               >
                 <strong>{share.title}</strong>
-                <span>{share.panels.length} 张卡片 · 只读</span>
+                <span>{t('vw_sharedTeamsCardCountReadOnly', { count: share.panels.length })}</span>
                 <Icon name="arrow" size={16} />
               </a>
             ))}
           </div>
         ) : (
           !source.error && (
-            <Empty title={source.loading ? '正在读取共享面板' : '负责人尚未向本设备分享可用卡片'} />
+            <Empty title={source.loading ? t('vw_sharedTeamsLoading') : t('vw_sharedTeamsNoCards')} />
           )
         )}
       </div>
@@ -77,6 +80,7 @@ function SharedOwner({ joined }: { joined: Joined }) {
 
 export function SharedTeamList() {
   const { api } = useApp()
+  const { t } = useI18n()
   const source = useTeamResource((signal) => api.request<Joined[]>('/team-joins', { signal }), [api])
   return (
     <div className="team-owner-list">
@@ -84,13 +88,14 @@ export function SharedTeamList() {
       {source.value?.map((joined) => (
         <SharedOwner key={joined.id} joined={joined} />
       ))}
-      {source.value?.length === 0 && <Empty title="本机尚未加入团队" />}
+      {source.value?.length === 0 && <Empty title={t('vw_sharedTeamsNotJoined')} />}
     </div>
   )
 }
 
 export function SharedTeamView({ joined, share }: { joined: string; share: string }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const path = '/team-joins/' + teamPath(joined) + '/shares/' + teamPath(share)
   const source = useTeamResource((signal) => api.request<Shared>(path, { signal }), [api, path])
   const [range, setRange] = useState('')
@@ -106,57 +111,61 @@ export function SharedTeamView({ joined, share }: { joined: string; share: strin
       const start = new Date(from).getTime(),
         end = new Date(to).getTime()
       if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end)
-        return { error: '请选择有效起止时间，开始须早于结束。', query: '' }
+        return { error: t('vw_sharedTeamsInvalidRange'), query: '' }
       values.set('from', String(start))
       values.set('to', String(end))
     }
     if (collector) values.set('collector', collector)
     return { error: '', query: values.toString() }
-  }, [mode, from, to, range, collector, definition?.defaultRange])
+  }, [mode, from, to, range, collector, definition?.defaultRange, t])
   return (
     <div className="team-page">
       <div className="breadcrumbs">
-        <a href="#/boards">面板</a>
+        <a href="#/boards">{t('boards')}</a>
         <span>/</span>
-        <a href="#/teams">团队共享</a>
+        <a href="#/teams">{t('vw_sharedTeamsTitle')}</a>
       </div>
       <div className="page-heading">
         <div>
           <p className="eyebrow">SHARED DASHBOARD</p>
-          <h1>{definition?.title || '共享面板'}</h1>
+          <h1>{definition?.title || t('vw_sharedTeamsDefaultTitle')}</h1>
           <p className="muted">
-            {definition ? definition.ownerName + ' · ' + definition.teamName : '只读访问负责人分享的数据'}
+            {definition
+              ? definition.ownerName + ' · ' + definition.teamName
+              : t('vw_sharedTeamsReadOnlyLead')}
           </p>
         </div>
         <button className="button" disabled={source.loading} onClick={source.reload}>
           <Icon name="refresh" size={16} />
-          刷新共享面板
+          {t('vw_sharedTeamsRefreshBtn')}
         </button>
       </div>
       <ErrorNotice message={source.error} />
       {source.error && (
-        <Panel title="共享数据暂不可用">
-          <p className="team-padding">
-            已清空上次结果。请检查负责人连接、分享范围或本设备的成员身份，再重试。
-          </p>
+        <Panel title={t('vw_sharedTeamsUnavailableTitle')}>
+          <p className="team-padding">{t('vw_sharedTeamsUnavailableBody')}</p>
         </Panel>
       )}
-      {!definition && !source.error && <Empty title="正在读取授权范围" />}
+      {!definition && !source.error && <Empty title={t('vw_sharedTeamsLoadingScope')} />}
       {definition && (
         <>
           <div className="team-filters">
             <label>
-              时间方式
-              <select aria-label="时间方式" value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option value="relative">相对时间</option>
-                <option value="fixed">固定时间</option>
+              {t('vw_sharedTeamsTimeMode')}
+              <select
+                aria-label={t('vw_sharedTeamsTimeMode')}
+                value={mode}
+                onChange={(e) => setMode(e.target.value)}
+              >
+                <option value="relative">{t('vw_sharedTeamsTimeRelative')}</option>
+                <option value="fixed">{t('vw_sharedTeamsTimeFixed')}</option>
               </select>
             </label>
             {mode === 'relative' ? (
               <label>
-                时间范围
+                {t('vw_sharedTeamsTimeRange')}
                 <select
-                  aria-label="时间范围"
+                  aria-label={t('vw_sharedTeamsTimeRange')}
                   value={range || definition.defaultRange}
                   onChange={(e) => setRange(e.target.value)}
                 >
@@ -170,19 +179,23 @@ export function SharedTeamView({ joined, share }: { joined: string; share: strin
             ) : (
               <>
                 <label>
-                  开始时间
+                  {t('vw_sharedTeamsStartTime')}
                   <input type="datetime-local" value={from} onChange={(e) => setFrom(e.target.value)} />
                 </label>
                 <label>
-                  结束时间
+                  {t('vw_sharedTeamsEndTime')}
                   <input type="datetime-local" value={to} onChange={(e) => setTo(e.target.value)} />
                 </label>
               </>
             )}
             <label>
-              主机
-              <select aria-label="主机" value={collector} onChange={(e) => setCollector(e.target.value)}>
-                <option value="">分享范围内的全部主机</option>
+              {t('vw_sharedTeamsHost')}
+              <select
+                aria-label={t('vw_sharedTeamsHost')}
+                value={collector}
+                onChange={(e) => setCollector(e.target.value)}
+              >
+                <option value="">{t('vw_sharedTeamsAllHosts')}</option>
                 {definition.collectors.map((c) => (
                   <option value={c.id} key={c.id}>
                     {c.name} · {c.id}
@@ -191,7 +204,7 @@ export function SharedTeamView({ joined, share }: { joined: string; share: strin
               </select>
             </label>
           </div>
-          <p className="small muted">仅显示负责人授权的卡片；每张卡片最快十秒刷新，结果不写入本机数据库。</p>
+          <p className="small muted">{t('vw_sharedTeamsFooterNote')}</p>
           <ErrorNotice message={request.error} />
           {!request.error && (
             <div className="dashboard-grid">
@@ -206,7 +219,7 @@ export function SharedTeamView({ joined, share }: { joined: string; share: strin
               ))}
             </div>
           )}
-          {definition.panels.length === 0 && <Empty title="该分享目前没有可用卡片" />}
+          {definition.panels.length === 0 && <Empty title={t('vw_sharedTeamsEmptyPanels')} />}
         </>
       )}
     </div>

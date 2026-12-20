@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { safeTruncateTerminalTail } from './assistant-ansi'
+import { safeTruncateTerminalTail, translateAssistant } from './assistant-ansi'
+import { readActiveClientLocale } from './i18n'
 
 /*
  * Structured timeline & bespoke widget types for 波西米亚's Codex-powered Coding Agent UI.
@@ -205,7 +206,7 @@ export function normalizeTurn(raw: unknown): Turn | null {
       kind: 'tool',
       id: typeof step.id === 'string' ? step.id : 'legacy-' + idx,
       name: typeof step.name === 'string' ? step.name : 'tool',
-      label: typeof step.label === 'string' ? step.label : '工具调用',
+      label: typeof step.label === 'string' ? step.label : translateAssistant(readActiveClientLocale(), 'as_toolCall'),
       detail: typeof step.detail === 'string' ? step.detail : undefined,
       change: step.change === true,
       state: step.state === 'running' ? 'failed' : ((step.state as ToolItem['state']) || 'done'),

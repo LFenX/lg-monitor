@@ -1,13 +1,14 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { API, APIError } from './api'
 import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { getLocaleOption, useI18n } from './i18n'
 import { useCopy } from './kit'
 import type { License } from './license'
-import { isCoarsePointer, isIMEEvent, lockBodyScroll } from './viewport'
+import type { SettingsMessageKey } from './locales/zh-settings'
+import { isCoarsePointer, isIMEEvent, lockBodyScroll, useModalFocusTrap } from './viewport'
 
 const sessionKey = 'lgmon-license-admin'
 
@@ -24,19 +25,14 @@ type Key = {
   devices: Device[]
 }
 
-const when = (ms: number) =>
-  ms
-    ? new Date(ms).toLocaleString('zh-CN', {
-        month: 'numeric',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    : '不过期'
-
-const stateText: Record<Key['state'], string> = { active: '有效', revoked: '已收回', expired: '已过期' }
+const stateKeys: Record<Key['state'], SettingsMessageKey> = {
+  active: 'st_licStateActive',
+  revoked: 'st_licStateRevoked',
+  expired: 'st_licStateExpired',
+}
 
 function ThisComputer({ license, busy, adopt }: { license?: License; busy: boolean; adopt: () => void }) {
+  const { t } = useI18n()
   if (license?.admin)
     return (
       <div className="lm-admin-me" data-admin="">
@@ -44,8 +40,8 @@ function ThisComputer({ license, busy, adopt }: { license?: License; busy: boole
           <Glyph name="check" size={16} />
         </span>
         <span className="lm-admin-me-t">
-          <b>这台电脑是管理员设备</b>
-          <small>不用内测密钥。管理员设备可以有好几台，都列在下面。</small>
+          <b>{t('st_licThisIsAdminTitle')}</b>
+          <small>{t('st_licThisIsAdminHint')}</small>
         </span>
       </div>
     )
@@ -55,11 +51,11 @@ function ThisComputer({ license, busy, adopt }: { license?: License; busy: boole
         <Glyph name="computer" size={16} />
       </span>
       <span className="lm-admin-me-t">
-        <b>这台电脑还不是管理员设备</b>
-        <small>你自己的电脑设为管理员设备后不用内测密钥，可以设好几台。</small>
+        <b>{t('st_licThisNotAdminTitle')}</b>
+        <small>{t('st_licThisNotAdminHint')}</small>
       </span>
       <button className="lm-btn small primary" disabled={busy} onClick={adopt}>
-        设为管理员设备
+        {t('st_licSetAdminBtn')}
       </button>
     </div>
   )
@@ -95,8 +91,17 @@ export function LicenseConsole({
     [days, setDays] = useState(7),
     [devices, setDevices] = useState(1),
     [autoTried, setAutoTried] = useState(false)
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const { copied, copy } = useCopy()
+  const when = (ms: number) =>
+    ms
+      ? new Date(ms).toLocaleString(getLocaleOption(lang).intlLocale, {
+          month: 'numeric',
+          day: 'numeric',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : t('st_licNeverExpires')
   const admin = <T,>(body: Record<string, unknown>, what: string) => {
     setBusy(what)
     setError('')
@@ -111,7 +116,7 @@ export function LicenseConsole({
             // Nothing kept.
           }
         }
-        setError(err instanceof Error ? err.message : '操作失败')
+        setError(err instanceof Error ? err.message : t('st_licOpFailed'))
         throw err
       })
       .finally(() => setBusy(''))
@@ -157,9 +162,23 @@ export function LicenseConsole({
     void loadAdmins()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session])
+  const panelRef = useRef<HTMLDivElement>(null)
+  const passwordRef = useRef<HTMLInputElement>(null)
+  useModalFocusTrap(panelRef, true, '.lm-select-pop, dialog[open]')
+  useEffect(() => {
+    if (!session && !isCoarsePointer()) {
+      passwordRef.current?.focus({ preventScroll: true })
+    }
+  }, [session])
   useEffect(() => {
     const releaseScroll = lockBodyScroll()
-    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && close()
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      if (document.querySelector('dialog[open], .lm-select-pop')) return
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
     window.addEventListener('keydown', key)
     return () => {
       releaseScroll()
@@ -167,13 +186,13 @@ export function LicenseConsole({
     }
   }, [close])
   return (
-    <div className="lm-admin" role="dialog" aria-modal="true" aria-label="内测管理">
-      <div className="lm-admin-panel" data-step={session ? 'console' : 'login'}>
+    <div className="lm-admin" role="dialog" aria-modal="true" aria-label={t('st_licConsoleTitle')}>
+      <div ref={panelRef} tabIndex={-1} className="lm-admin-panel" data-step={session ? 'console' : 'login'}>
         <header>
           <span className="lm-admin-title">
             <BrandMark size={26} />
-            <b>内测管理</b>
-            {session && <small>已登录</small>}
+            <b>{t('st_licConsoleTitle')}</b>
+            {session && <small>{t('st_licSignedIn')}</small>}
           </span>
           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
             {session && (
@@ -189,7 +208,7 @@ export function LicenseConsole({
                 {t('growthOpenBtn')}
               </button>
             )}
-            <button className="lm-admin-close" onClick={close} aria-label="关闭">
+            <button className="lm-admin-close" onClick={close} aria-label={t('close')}>
               <Glyph name="close" size={16} />
             </button>
           </div>
@@ -197,7 +216,7 @@ export function LicenseConsole({
         {!session ? (
           busy === 'auto_login' ? (
             <div className="lm-admin-login">
-              <p>已识别白名单管理员账号，正在免密验证…</p>
+              <p>{t('st_licAutoLoginMsg')}</p>
             </div>
           ) : (
             <form
@@ -217,18 +236,18 @@ export function LicenseConsole({
                   .catch(() => undefined)
               }}
             >
-              <p>只有管理员可以进入。登录后可以生成内测密钥、收回访问，这一次登录在这个窗口里有效 12 小时。</p>
+              <p>{t('st_licLoginIntro')}</p>
               <input
+                ref={passwordRef}
                 className="lm-input"
                 type="password"
-                aria-label="管理员密码"
-                placeholder="管理员密码"
-                autoFocus={!isCoarsePointer()}
+                aria-label={t('st_licAdminPassword')}
+                placeholder={t('st_licAdminPassword')}
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
               />
               <button className="lm-btn primary" disabled={!!busy || !password}>
-                {busy === 'login' ? '正在登录…' : '登录'}
+                {busy === 'login' ? t('st_licSigningIn') : t('st_licSignInBtn')}
               </button>
             </form>
           )
@@ -246,8 +265,8 @@ export function LicenseConsole({
                   .catch(() => undefined)
               }
             />
-            <section className="lm-admin-new" aria-label="新建内测密钥">
-              <h2>新建内测密钥</h2>
+            <section className="lm-admin-new" aria-label={t('st_licNewKeyTitle')}>
+              <h2>{t('st_licNewKeyTitle')}</h2>
               <form
                 onSubmit={(event) => {
                   event.preventDefault()
@@ -261,17 +280,17 @@ export function LicenseConsole({
                 }}
               >
                 <label>
-                  发给谁
+                  {t('st_licRecipientLabel')}
                   <input
                     className="lm-input"
                     value={label}
                     maxLength={60}
-                    placeholder="例如：小王的笔记本"
+                    placeholder={t('st_licRecipientPlaceholder')}
                     onChange={(event) => setLabel(event.target.value)}
                   />
                 </label>
                 <label>
-                  有效期
+                  {t('st_licValidityLabel')}
                   <select
                     className="lm-input"
                     value={days}
@@ -279,14 +298,14 @@ export function LicenseConsole({
                   >
                     {[1, 3, 7, 14, 30, 90, 365].map((value) => (
                       <option key={value} value={value}>
-                        {value} 天
+                        {t('st_licDaysOption', { days: value })}
                       </option>
                     ))}
-                    <option value={0}>不过期</option>
+                    <option value={0}>{t('st_licNeverExpires')}</option>
                   </select>
                 </label>
                 <label>
-                  能用几台电脑
+                  {t('st_licMaxDevicesLabel')}
                   <select
                     className="lm-input"
                     value={devices}
@@ -294,56 +313,67 @@ export function LicenseConsole({
                   >
                     {[1, 2, 3, 5, 10].map((value) => (
                       <option key={value} value={value}>
-                        {value} 台
+                        {t('st_licDevicesOption', { count: value })}
                       </option>
                     ))}
-                    <option value={0}>不限</option>
+                    <option value={0}>{t('st_licUnlimited')}</option>
                   </select>
                 </label>
                 <button className="lm-btn primary" disabled={!!busy || !label.trim()}>
-                  {busy === 'create' ? '正在生成…' : '生成密钥'}
+                  {busy === 'create' ? t('st_licGenerating') : t('st_licGenerateBtn')}
                 </button>
               </form>
               {fresh && (
                 <div className="lm-admin-fresh" role="status">
                   <span>
-                    给「{fresh.label}」的密钥，<b>只显示这一次</b>：
+                    {t('st_licFreshKeyPrefix', { label: fresh.label })}
+                    <b>{t('st_licFreshKeyOnce')}</b>
+                    {t('st_licFreshKeyColon')}
                   </span>
                   <code>{fresh.key}</code>
                   <button className="lm-btn small" onClick={() => copy(fresh.key)}>
                     <Glyph name={copied ? 'check' : 'copy'} size={14} />
-                    {copied ? '已复制' : '复制'}
+                    {copied ? t('copied') : t('copy')}
                   </button>
                 </div>
               )}
             </section>
-            <section aria-label="内测密钥">
+            <section aria-label={t('st_licSectionKeysAria')}>
               <header className="lm-admin-list-head">
-                <h2>全部密钥{keys ? ' · ' + keys.length : ''}</h2>
+                <h2>
+                  {t('st_licAllKeysTitle')}
+                  {keys ? ' · ' + keys.length : ''}
+                </h2>
               </header>
               {!keys ? (
-                <p className="lm-muted lm-small">正在读取…</p>
+                <p className="lm-muted lm-small">{t('loading')}</p>
               ) : keys.length === 0 ? (
-                <p className="lm-muted lm-small">还没有密钥。</p>
+                <p className="lm-muted lm-small">{t('st_licNoKeys')}</p>
               ) : (
                 <ul className="lm-admin-keys">
                   {keys.map((item) => (
                     <li key={item.id} data-state={item.state}>
                       <div className="lm-admin-key">
-                        <span className="lm-admin-chip">{stateText[item.state]}</span>
+                        <span className="lm-admin-chip">{t(stateKeys[item.state])}</span>
                         <span className="lm-admin-key-t">
                           <b>{item.label}</b>
                           <small>
-                            {item.expiresAt ? '到期 ' + when(item.expiresAt) : '不过期'} · 电脑{' '}
-                            {item.devices.length}
-                            {item.maxDevices ? ' / ' + item.maxDevices : ''} · 创建于 {when(item.createdAt)}
+                            {item.expiresAt
+                              ? t('st_licExpiresPrefix', { time: when(item.expiresAt) })
+                              : t('st_licNeverExpires')}{' '}
+                            ·{' '}
+                            {t('st_licDevicesCount', {
+                              used: item.devices.length,
+                              max: item.maxDevices ? ' / ' + item.maxDevices : '',
+                            })}{' '}
+                            · {t('st_licCreatedAt', { time: when(item.createdAt) })}
                           </small>
                         </span>
                         <button
                           className="lm-btn small ghost"
                           onClick={() => setOpen(open === item.id ? '' : item.id)}
                         >
-                          {open === item.id ? '收起' : '电脑'}
+                          {open === item.id ? t('st_licCollapseBtn') : t('st_licDevicesBtn')}
                         </button>
                         <button
                           className="lm-btn small"
@@ -354,7 +384,7 @@ export function LicenseConsole({
                               .catch(() => undefined)
                           }
                         >
-                          延长 7 天
+                          {t('st_licExtend7d')}
                         </button>
                         <button
                           className={'lm-btn small' + (item.state === 'revoked' ? '' : ' danger')}
@@ -370,7 +400,7 @@ export function LicenseConsole({
                               .catch(() => undefined)
                           }
                         >
-                          {item.state === 'revoked' ? '恢复' : '收回'}
+                          {item.state === 'revoked' ? t('st_licRestoreBtn') : t('st_licRevokeBtn')}
                         </button>
                       </div>
                       {open === item.id && (
@@ -381,8 +411,8 @@ export function LicenseConsole({
                                 <span>
                                   <b>{device.name}</b>
                                   <small>
-                                    {device.version ? 'lgmon ' + device.version + ' · ' : ''}最近{' '}
-                                    {when(device.lastSeen)}
+                                    {device.version ? 'lgmon ' + device.version + ' · ' : ''}
+                                    {t('st_licLastSeen', { time: when(device.lastSeen) })}
                                   </small>
                                 </span>
                                 <button
@@ -397,12 +427,12 @@ export function LicenseConsole({
                                       .catch(() => undefined)
                                   }
                                 >
-                                  移除这台
+                                  {t('st_licRemoveThisDevice')}
                                 </button>
                               </li>
                             ))
                           ) : (
-                            <li className="lm-muted lm-small">还没有电脑用这个密钥。</li>
+                            <li className="lm-muted lm-small">{t('st_licNoKeyDevices')}</li>
                           )}
                         </ul>
                       )}
@@ -411,14 +441,17 @@ export function LicenseConsole({
                 </ul>
               )}
             </section>
-            <section aria-label="管理员设备">
+            <section aria-label={t('st_licAdminDevicesTitle')}>
               <header className="lm-admin-list-head">
-                <h2>管理员设备{admins ? ' · ' + admins.length : ''}</h2>
+                <h2>
+                  {t('st_licAdminDevicesTitle')}
+                  {admins ? ' · ' + admins.length : ''}
+                </h2>
               </header>
               {!admins ? (
-                <p className="lm-muted lm-small">正在读取…</p>
+                <p className="lm-muted lm-small">{t('loading')}</p>
               ) : admins.length === 0 ? (
-                <p className="lm-muted lm-small">还没有管理员设备。</p>
+                <p className="lm-muted lm-small">{t('st_licNoAdminDevices')}</p>
               ) : (
                 <ul className="lm-admin-admins">
                   {admins.map((device) => {
@@ -428,18 +461,20 @@ export function LicenseConsole({
                         <span className="lm-admin-key-t">
                           <b>
                             {device.name}
-                            {here && <em className="lm-admin-here">这台</em>}
+                            {here && <em className="lm-admin-here">{t('st_licHereTag')}</em>}
                           </b>
                           <small>
-                            {device.version ? 'lgmon ' + device.version + ' · ' : ''}设为管理员{' '}
-                            {when(device.createdAt)}
-                            {device.lastSeen ? ' · 最近 ' + when(device.lastSeen) : ''}
+                            {device.version ? 'lgmon ' + device.version + ' · ' : ''}
+                            {t('st_licAdoptedAt', { time: when(device.createdAt) })}
+                            {device.lastSeen
+                              ? ' · ' + t('st_licLastSeen', { time: when(device.lastSeen) })
+                              : ''}
                           </small>
                         </span>
                         <button
                           className="lm-btn small danger"
                           disabled={!!busy}
-                          title={here ? '移除后这台电脑要输入内测密钥才能继续用' : '它下一次核对时失效'}
+                          title={here ? t('st_licRemoveHereTitle') : t('st_licRemoveOtherTitle')}
                           onClick={() => {
                             if (removing !== device.id) return setRemoving(device.id)
                             setRemoving('')
@@ -451,7 +486,11 @@ export function LicenseConsole({
                               .catch(() => undefined)
                           }}
                         >
-                          {removing === device.id ? (here ? '确认移除这台' : '确认移除') : '移除'}
+                          {removing === device.id
+                            ? here
+                              ? t('st_licConfirmRemoveHere')
+                              : t('st_licConfirmRemove')
+                            : t('st_licRemoveBtn')}
                         </button>
                       </li>
                     )

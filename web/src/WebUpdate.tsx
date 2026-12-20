@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useCallback, useEffect, useState } from 'react'
-import type { API } from './api'
-import { useGate } from './access'
+import { APIError, type API } from './api'
+import { allows, useGate } from './access'
 import {
   isAndroidApp,
   startAndroidApkUpdate,
@@ -19,13 +19,16 @@ import type { SystemUpdateState } from './types'
 
 const WEB_AUTO_CHECK_MS = 20 * 60 * 1000
 const WEB_FOCUS_RECHECK_MS = 10 * 60 * 1000
+const MAX_POLL_FAILURES = 10
 
 type SharedUpdate = {
   update: SystemUpdateState | null
   actionError: string
   handoff: 'idle' | 'pending' | 'sent'
   lastCheck: number
-  listeners: Set<() => void>
+  seq: number
+  pollFailures: number
+  listeners: Map<() => void, boolean>
   autoTimer?: ReturnType<typeof setInterval>
   pollTimer?: ReturnType<typeof setInterval>
   onVisible?: () => void
@@ -37,14 +40,29 @@ const sharedUpdates = new WeakMap<API, SharedUpdate>()
 function getSharedUpdate(api: API): SharedUpdate {
   let entry = sharedUpdates.get(api)
   if (!entry) {
-    entry = { update: null, actionError: '', handoff: 'idle', lastCheck: 0, listeners: new Set() }
+    entry = {
+      update: null,
+      actionError: '',
+      handoff: 'idle',
+      lastCheck: 0,
+      seq: 0,
+      pollFailures: 0,
+      listeners: new Map(),
+    }
     sharedUpdates.set(api, entry)
   }
   return entry
 }
 
+function canSharedAutoCheck(entry: SharedUpdate): boolean {
+  for (const allowed of entry.listeners.values()) {
+    if (allowed) return true
+  }
+  return false
+}
+
 function emitUpdate(entry: SharedUpdate) {
-  for (const listener of entry.listeners) listener()
+  for (const listener of entry.listeners.keys()) listener()
 }
 
 function stopUpdatePoll(entry: SharedUpdate) {
@@ -67,18 +85,47 @@ function syncUpdatePoll(api: API, entry: SharedUpdate) {
 }
 
 async function refreshSharedUpdate(api: API, entry: SharedUpdate): Promise<SystemUpdateState | null> {
+  if (entry.handoff === 'pending') return null
   if (entry.inFlight) return entry.inFlight
-  const task = (async () => {
+  const seq = ++entry.seq
+  let task: Promise<SystemUpdateState | null> | undefined
+  task = (async () => {
     try {
       const next = await api.request<SystemUpdateState>('/system/update')
+      // Drop stale GET responses overtaken by a newer POST or GET request.
+      if (entry.seq !== seq) return null
+      entry.pollFailures = 0
+      if (next.state !== 'idle' && entry.lastCheck === 0) {
+        entry.lastCheck = Date.now()
+      }
+      if (next.state !== 'available' || next.version !== entry.update?.version) {
+        entry.handoff = 'idle'
+      }
       entry.update = next
       syncUpdatePoll(api, entry)
       emitUpdate(entry)
       return next
-    } catch {
+    } catch (err: unknown) {
+      if (entry.seq !== seq) return null
+      entry.pollFailures += 1
+      const isForbidden = err instanceof APIError && err.status === 403
+      if (isForbidden || entry.pollFailures >= MAX_POLL_FAILURES) {
+        stopUpdatePoll(entry)
+        if (entry.update?.state === 'checking') {
+          entry.update = {
+            ...entry.update,
+            state: 'error',
+            during: 'check',
+            message: err instanceof Error ? err.message : String(err),
+          }
+          emitUpdate(entry)
+        }
+      }
       return null
     } finally {
-      entry.inFlight = undefined
+      if (entry.inFlight === task) {
+        entry.inFlight = undefined
+      }
     }
   })()
   entry.inFlight = task
@@ -92,7 +139,11 @@ async function sendSharedAction(
   force = false,
 ): Promise<SystemUpdateState | null> {
   const isHandoff = action === 'refresh' || action === 'download' || action === 'apply'
+  // Never let a background auto-check preempt an in-flight handoff action.
+  if (!isHandoff && !force && entry.handoff === 'pending') return null
+  const seq = ++entry.seq
   if (isHandoff || force) entry.actionError = ''
+  if (force) entry.handoff = 'idle'
   if (isHandoff) entry.handoff = 'pending'
   if (isHandoff || force) emitUpdate(entry)
   try {
@@ -101,19 +152,27 @@ async function sendSharedAction(
       method: 'POST',
       body: JSON.stringify(body),
     })
+    if (entry.seq !== seq) return null
+    entry.pollFailures = 0
+    entry.actionError = ''
     if (next.state === 'window') {
       entry.handoff = 'sent'
     } else {
+      const keepHandoff =
+        !isHandoff && !force && next.state === 'available' && next.version === entry.update?.version
       entry.update = next
-      if (isHandoff) entry.handoff = 'idle'
+      if (!keepHandoff) entry.handoff = 'idle'
     }
     syncUpdatePoll(api, entry)
     emitUpdate(entry)
     return next
   } catch (err: unknown) {
-    if (isHandoff || force) {
+    if (entry.seq !== seq) return null
+    if (isHandoff || force || entry.handoff === 'pending') {
       entry.handoff = 'idle'
-      entry.actionError = err instanceof Error ? err.message : String(err)
+      if (isHandoff || force) {
+        entry.actionError = err instanceof Error ? err.message : String(err)
+      }
       emitUpdate(entry)
     }
     return null
@@ -145,7 +204,7 @@ function fmtVer(raw?: string): string {
   return v.startsWith('v') ? v : 'v' + v
 }
 
-export function useSystemUpdate(enabled = true) {
+export function useSystemUpdate(enabled = true, canAutoCheck = true) {
   const { api } = useApp()
   const entry = getSharedUpdate(api)
   const [, setTick] = useState(0)
@@ -153,19 +212,34 @@ export function useSystemUpdate(enabled = true) {
   useEffect(() => {
     if (!enabled) return
     const notify = () => setTick((v) => v + 1)
-    entry.listeners.add(notify)
-    if (entry.listeners.size === 1) {
-      const runCheck = (force: boolean) => {
-        const now = Date.now()
-        if (!force && now - entry.lastCheck < WEB_FOCUS_RECHECK_MS) return
-        entry.lastCheck = now
-        void sendSharedAction(api, entry, 'check')
+    const wasAllowed = canSharedAutoCheck(entry)
+    const isFirst = entry.listeners.size === 0
+    entry.listeners.set(notify, canAutoCheck)
+    const runCheck = (force: boolean) => {
+      if (!canSharedAutoCheck(entry)) return
+      if (entry.handoff === 'pending' || entry.update?.state === 'checking') return
+      const now = Date.now()
+      if (!force && now - entry.lastCheck < WEB_FOCUS_RECHECK_MS) return
+      entry.lastCheck = now
+      void sendSharedAction(api, entry, 'check')
+    }
+    if (isFirst) {
+      if (entry.handoff !== 'pending') {
+        const refreshTask = refreshSharedUpdate(api, entry)
+        const startSeq = entry.seq
+        void refreshTask.then((cur) => {
+          if (entry.seq !== startSeq) return
+          if (
+            canSharedAutoCheck(entry) &&
+            entry.listeners.size > 0 &&
+            (!cur || cur.state === 'idle' || cur.state === 'none' || cur.state === 'error')
+          ) {
+            runCheck(true)
+          }
+        })
+      } else if (entry.update) {
+        notify()
       }
-      void refreshSharedUpdate(api, entry).then((cur) => {
-        if (entry.listeners.size > 0 && (!cur || cur.state === 'idle' || cur.state === 'none' || cur.state === 'error')) {
-          runCheck(true)
-        }
-      })
       entry.autoTimer = setInterval(() => {
         if (!document.hidden) runCheck(true)
       }, WEB_AUTO_CHECK_MS)
@@ -174,8 +248,15 @@ export function useSystemUpdate(enabled = true) {
       }
       document.addEventListener('visibilitychange', entry.onVisible)
       syncUpdatePoll(api, entry)
-    } else if (entry.update) {
-      notify()
+    } else {
+      if (entry.update) notify()
+      // If bootstrap scope upgraded from read -> config, kick off an automatic check unless an initial GET is already in flight.
+      if (!wasAllowed && canAutoCheck && !entry.inFlight) {
+        const cur = entry.update
+        if (!cur || cur.state === 'idle' || cur.state === 'none' || cur.state === 'error') {
+          runCheck(true)
+        }
+      }
     }
     return () => {
       entry.listeners.delete(notify)
@@ -191,7 +272,7 @@ export function useSystemUpdate(enabled = true) {
         }
       }
     }
-  }, [api, entry, enabled])
+  }, [api, entry, enabled, canAutoCheck])
 
   const checkNow = useCallback(() => {
     if (enabled) void sendSharedAction(api, entry, 'check', true)
@@ -213,15 +294,15 @@ export function useSystemUpdate(enabled = true) {
 
 /* compact is the folded sidebar's version: one icon, there only while a new version waits. */
 export function WebUpdatePill({ compact }: { compact?: boolean }) {
-  const { guide, guest } = useApp()
-  const { lang, t } = useI18n()
+  const { guide, guest, scope } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const android = isAndroidApp()
   const [androidHost] = useAndroidHostInfo()
   const apkUpdate = useAndroidApkUpdate()
   const androidRemote = android && androidHost?.mode === 'remote'
   const enabled = !guest && !inLauncher() && !androidRemote && !!guide?.version && guide.version !== 'dev'
-  const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(enabled)
+  const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(enabled, allows(scope, 'config'))
   const [linuxNotice, setLinuxNotice] = useState('')
   if (!enabled) return null
 
@@ -237,6 +318,7 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
   const upToDate = update?.state === 'none'
   const failed = update?.state === 'error'
   const isLinux = update?.platform === 'linux'
+  const isRemoteAndroid = !android && update?.platform === 'android'
   const androidBusy =
     android && (apkUpdate.state === 'downloading' || apkUpdate.state === 'verifying')
 
@@ -259,12 +341,10 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
     ? isLinux
       ? `${currentVer} → ${latestVer} · sudo lgmon update -y`
       : android
-        ? lang === 'en'
-          ? `Download and install Android update (${currentVer} → ${latestVer})`
-          : `点击下载并安装 Android 新版本（${currentVer} → ${latestVer}）`
-        : lang === 'en'
-          ? `Update ${currentVer} → ${latestVer} automatically in the lgmon window`
-          : `点击弹出启动小窗并自动更新（${currentVer} → ${latestVer}）`
+        ? t('sh_webUpdateAndroidTitle', { current: currentVer, latest: latestVer })
+        : isRemoteAndroid
+          ? t('sh_webUpdateRemoteAndroidNotice')
+          : t('sh_webUpdateDesktopTitle', { current: currentVer, latest: latestVer })
     : upToDate && latestVer
       ? `${currentVer} (${t('updateUpToDate')}) · ${t('updateAutoHint')}`
       : t('updateAutoHint')
@@ -274,7 +354,11 @@ export function WebUpdatePill({ compact }: { compact?: boolean }) {
     if (available && isLinux) {
       const cmd = 'sudo lgmon update -y'
       void copyText(cmd)
-      setLinuxNotice(lang === 'en' ? `Run on Linux: ${cmd}` : `请在 Linux 终端运行：${cmd}`)
+      setLinuxNotice(t('sh_webUpdateLinuxNotice', { cmd }))
+      return
+    }
+    if (available && isRemoteAndroid) {
+      setLinuxNotice(t('sh_webUpdateRemoteAndroidNotice'))
       return
     }
     if (available && android) {

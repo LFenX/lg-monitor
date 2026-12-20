@@ -64,7 +64,6 @@ export function Welcome() {
   const [name, setName] = useState(() => t('defaultBoardName'))
   const { busy, error, create } = useCreateBoard()
   const setup = useAgentSetup()
-  const en = lang === 'en'
 
   if (android && androidHost?.mode !== 'remote' && !androidHost?.localMonitorEnabled) {
     const loggedIn = !!cloudStatus?.loggedIn
@@ -73,19 +72,13 @@ export function Welcome() {
       <div className="lm-page">
         <div className="lm-android-welcome">
           <BrandMark size={52} />
-          <h1>{en ? 'Welcome to lgmon' : '欢迎使用 lgmon'}</h1>
+          <h1>{t('sh_welcomeAndroidTitle')}</h1>
           <p className="lead">
             {loggedIn
-              ? en
-                ? syncedCount > 0
-                  ? 'Your account is connected, but no boards have been created on your synced PCs or servers yet.'
-                  : 'Your account is connected. Sign in to the same Cloud Sync account on your Windows or Linux computer to view its boards and run remote Bohemia here.'
-                : syncedCount > 0
-                  ? '云同步账号已连接，同步过来的电脑/服务器暂未创建监控面板。请先在电脑端创建面板，稍后会自动同步到这里。'
-                  : '云同步账号已登录。请在你常用的 Windows / Linux 电脑或服务器上登录同一个云同步账号，所有服务看板、资源监控和远端波西米亚会自动出现在这里。'
-              : en
-                ? 'Sign in to Cloud Sync to monitor all your PCs and servers from your phone, receive real-time alerts, and run remote Bohemia.'
-                : '登录云同步账号，在手机上随时查看你所有电脑与服务器的服务状态、接收实时告警，并远程指挥波西米亚排查问题。'}
+              ? syncedCount > 0
+                ? t('sh_welcomeAndroidSyncedNoBoards')
+                : t('sh_welcomeAndroidLoggedInNoDevices')
+              : t('sh_welcomeAndroidLoggedOut')}
           </p>
           <div className="lm-android-welcome-actions">
             {!loggedIn ? (
@@ -98,12 +91,12 @@ export function Welcome() {
                 }}
               >
                 <Glyph name="cloud" size={16} />
-                {en ? 'Sign in to Cloud Sync' : '登录云同步账号'}
+                {t('sh_welcomeAndroidSignIn')}
               </button>
             ) : (
               <a className="lm-btn primary" href="#/settings/account">
                 <Glyph name="cloud" size={16} />
-                {en ? 'Manage synced devices' : '查看已绑定设备'}
+                {t('sh_welcomeAndroidManageDevices')}
               </a>
             )}
             <button
@@ -115,13 +108,11 @@ export function Welcome() {
               }}
             >
               <Glyph name="computer" size={16} />
-              {en ? 'Connect LAN / Tailscale host' : '直连局域网 / Tailscale 主机'}
+              {t('sh_welcomeAndroidConnectHost')}
             </button>
           </div>
           <p className="lm-android-welcome-foot">
-            {en
-              ? 'Phones default to Companion Mode without an empty local board. '
-              : '手机端默认采用伴侣模式，不额外建立空的手机看板。'}
+            {t('sh_welcomeAndroidFoot')}
             <button
               type="button"
               className="lm-link-btn"
@@ -131,7 +122,7 @@ export function Welcome() {
                 refreshAndroidHost()
               }}
             >
-              {en ? 'Enable phone-local monitoring instead' : '如需在手机本机新建探测面板，点此开启'}
+              {t('sh_welcomeAndroidEnableLocal')}
             </button>
           </p>
         </div>

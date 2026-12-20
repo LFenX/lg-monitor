@@ -1,29 +1,30 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { CopyBox, useCopy } from './kit'
-import { useI18n } from './i18n'
+import { type MessageKey, useI18n } from './i18n'
 import { useApp } from './state'
 import { Icon } from './ui'
 import { AgentCard } from './AgentCard'
 import { agentSetup, firstPrompt } from './prompts'
 
-const prompts = [
-  ['看看这台电脑上有什么值得监控，把最重要的几个服务加进面板。', '从零开始'],
-  ['帮我监控 3000 端口上的博客，再把给它做穿透的 cloudflared 挂在它下面。', '服务和子服务'],
-  ['监控 https://example.com 这个网站，证书快到期也提醒我。', '监控网站'],
-  ['监控计划任务 \\Backup\\Nightly，失败了提醒我。', '监控计划任务'],
-  ['列出设为自动启动却停着的 Windows 服务，告诉我哪些需要关心。', '体检服务'],
-  ['为什么现在有告警？查一下原因和前后发生了什么。', '排查告警'],
-] as const
+const prompts: ReadonlyArray<readonly [MessageKey, MessageKey]> = [
+  ['vw_connectPrompt1Text', 'vw_connectPrompt1Label'],
+  ['vw_connectPrompt2Text', 'vw_connectPrompt2Label'],
+  ['vw_connectPrompt3Text', 'vw_connectPrompt3Label'],
+  ['vw_connectPrompt4Text', 'vw_connectPrompt4Label'],
+  ['vw_connectPrompt5Text', 'vw_connectPrompt5Label'],
+  ['vw_connectPrompt6Text', 'vw_connectPrompt6Label'],
+]
 
 function Prompt({ text, label, instruction }: { text: string; label: string; instruction: string }) {
   const { copied, copy } = useCopy()
+  const { t } = useI18n()
   return (
     <li>
       <button onClick={() => copy(instruction)}>
         <Icon name={copied ? 'check' : 'copy'} size={15} />
         <span>{text}</span>
-        <small>{copied ? '已复制' : label}</small>
+        <small>{copied ? t('copied') : label}</small>
       </button>
     </li>
   )
@@ -53,54 +54,60 @@ export function Connect() {
         <div>
           <AgentCard title={t('connectAgentTitle')} lead={t('connectAgentLead')} text={prompt} />
           <details className="step-card">
-            <summary>手动接入（可选）</summary>
+            <summary>{t('manualSetupOptional')}</summary>
             <section className="step-card">
               <h2>
-                <span className="num">1</span>在这台电脑上运行一条命令
+                <span className="num">1</span>
+                {t('vw_connectStep1Title')}
               </h2>
               <p>
-                打开 PowerShell，粘贴运行。它会生成一个专用的访问令牌，并打印好各种 Agent 可以直接用的配置。
+                {t('vw_connectStep1Desc')}
                 {install && !install.personal && (
                   <>
                     <br />
-                    <strong style={{ color: 'var(--amber)' }}>
-                      监控器以系统服务运行，请先右键“以管理员身份运行” PowerShell。
-                    </strong>
+                    <strong style={{ color: 'var(--amber)' }}>{t('vw_connectStep1Admin')}</strong>
                   </>
                 )}
               </p>
-              <CopyBox text={command} label="接入命令" />
+              <CopyBox text={command} label={t('vw_connectCommandLabel')} />
             </section>
             <section className="step-card">
               <h2>
-                <span className="num">2</span>按你用的 Agent 照做一项
+                <span className="num">2</span>
+                {t('vw_connectStep2Title')}
               </h2>
               <p>
-                命令输出里有四种写法：<strong>Claude Code</strong> 和 <strong>Codex</strong>{' '}
-                各是一条可以直接运行的命令；
-                <strong>Cursor、Cline、Windsurf、Gemini CLI</strong> 等把输出里的 JSON 合并进它的 MCP
-                配置；只支持 HTTP 的客户端用输出里的地址和请求头。 令牌只显示这一次，不要发到聊天里。
+                {t('vw_connectStep2Lead')}
+                <strong>Claude Code</strong>
+                {t('vw_connectStep2And')}
+                <strong>Codex</strong>
+                {t('vw_connectStep2Cmd')}
+                <strong>{t('vw_connectStep2McpTools')}</strong>
+                {t('vw_connectStep2Rest')}
               </p>
             </section>
           </details>
           <section className="step-card">
-            <h2>对 Agent 说一句话</h2>
-            <p>点一下就复制。Agent 会先调用 start_here 了解情况，然后自己完成剩下的事。</p>
+            <h2>{t('vw_connectSayTitle')}</h2>
+            <p>{t('vw_connectSayDesc')}</p>
             <ul className="prompt-list">
-              {prompts.map(([text, label]) => (
-                <Prompt
-                  key={text}
-                  text={text}
-                  label={label}
-                  instruction={firstPrompt(boardName, '', setup, text, lang)}
-                />
-              ))}
+              {prompts.map(([textKey, labelKey]) => {
+                const text = t(textKey)
+                return (
+                  <Prompt
+                    key={textKey}
+                    text={text}
+                    label={t(labelKey)}
+                    instruction={firstPrompt(boardName, '', setup, text, lang)}
+                  />
+                )
+              })}
             </ul>
           </section>
         </div>
         <aside>
           <section className="step-card">
-            <h2>Agent 能做什么</h2>
+            <h2>{t('vw_connectCanDoTitle')}</h2>
             {/* The same module map the agent reads when it connects. */}
             <ul className="viz-legend" style={{ marginTop: 10 }}>
               {(guide?.modules || []).map((module) => (
@@ -109,24 +116,24 @@ export function Connect() {
                     <strong>{module.name}</strong>
                     <span className="muted">
                       {' '}
-                      — {module.tools.slice(0, 3).join('、')}
-                      {module.tools.length > 3 ? ' 等 ' + module.tools.length + ' 个工具' : ''}
+                      — {module.tools.slice(0, 3).join(t('vw_listSep'))}
+                      {module.tools.length > 3
+                        ? t('vw_connectToolsMore', { count: module.tools.length })
+                        : ''}
                     </span>
                   </span>
                 </li>
               ))}
             </ul>
             <p style={{ marginTop: 12 }}>
-              默认提供全部 85 个工具，Agent 可以接管 lgmon 的每个模块：告警、飞书、图表、内网共享和助手。
-              能力较弱的 Agent 可以改用 <code>--tools essential</code>，只留 22 个常用工具。
+              {t('vw_connectToolsSummaryBefore')}
+              <code>--tools essential</code>
+              {t('vw_connectToolsSummaryAfter')}
             </p>
           </section>
           <section className="step-card">
-            <h2>安全边界</h2>
-            <p>
-              令牌默认是 config
-              权限：可以加监控、做面板、确认告警，但不能读密钥、不能改系统设置，也不会停止或重启任何已有的服务。不用了可以随时吊销：
-            </p>
+            <h2>{t('vw_connectSecurityTitle')}</h2>
+            <p>{t('vw_connectSecurityDesc')}</p>
             <CopyBox
               text={
                 (install ? '& ' + quote(install.executable) : 'lgmon') +

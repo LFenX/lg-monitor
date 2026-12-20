@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { quoteSQL } from './api'
+import { type MessageKey, readActiveClientLocale, type Translate, translate, useI18n } from './i18n'
 import { timestamp } from './model'
 import { useApp, useResource } from './state'
 import { Empty, ErrorNotice, Panel } from './ui'
@@ -25,20 +26,37 @@ type Task = {
   missedRuns: number
 }
 
-const errors: Record<string, string> = {
-  read_failed: '读取失败，保留上次数据',
-  source_unavailable: '来源暂不可读，保留上次数据',
-  limit_exceeded: '清单超出限额，保留上次数据',
-  unsupported: '采集器系统不支持',
+const errorKeys: Record<string, MessageKey> = {
+  read_failed: 'vw_invErrReadFailed',
+  source_unavailable: 'vw_invErrSourceUnavailable',
+  limit_exceeded: 'vw_invErrLimitExceeded',
+  unsupported: 'vw_invErrUnsupported',
 }
-export function taskResult(task: Task) {
-  if (!task.lastRun) return '从未运行'
+
+const taskStateKeys: Record<string, MessageKey> = {
+  unknown: 'vw_invTaskStateUnknown',
+  disabled: 'vw_invTaskStateDisabled',
+  queued: 'vw_invTaskStateQueued',
+  ready: 'vw_invTaskStateReady',
+  running: 'vw_invTaskStateRunning',
+}
+
+const changeKeys: Record<string, MessageKey> = {
+  added: 'vw_invChangeAdded',
+  changed: 'vw_invChangeChanged',
+  removed: 'vw_invChangeRemoved',
+}
+
+export function taskResult(task: Task, t?: Translate) {
+  const tr: Translate = t ?? ((key, params) => translate(readActiveClientLocale(), key, params))
+  if (!task.lastRun) return tr('vw_invNeverRun')
   const hex = '0x' + task.lastResult.toString(16).toUpperCase().padStart(8, '0')
-  return task.lastResult === 0 ? '成功 · ' + hex : hex
+  return task.lastResult === 0 ? tr('vw_invSuccessHex', { hex }) : hex
 }
 
 export function Inventory({ collector }: { collector: string }) {
   const { api, version } = useApp()
+  const { lang, t } = useI18n()
   const source = useResource(
     async (signal) => {
       const where = ' WHERE collector_id=' + quoteSQL(collector)
@@ -72,31 +90,37 @@ export function Inventory({ collector }: { collector: string }) {
   const tasks = entries.filter((entry) => entry.kind === 'tasks')
   const startup = entries.filter((entry) => entry.kind === 'startup')
   const problems = scopes.filter((scope) => scope.error_code)
+  const formatTaskState = (task: Task) =>
+    !task.enabled
+      ? t('vw_invTaskStateDisabled')
+      : taskStateKeys[task.state]
+        ? t(taskStateKeys[task.state])
+        : task.state
   return (
     <div className="inventory-section">
       <ErrorNotice message={source.error} />
-      <Panel title="启动项与计划任务" className="inventory-panel">
-        <p className="muted small">只读采集；启动项仅展示登记信息，任务结果保留系统原始代码。</p>
+      <Panel title={t('vw_invPanelTitle')} className="inventory-panel">
+        <p className="muted small">{t('vw_invPanelLead')}</p>
         {!scopes.length && (
-          <Empty title={source.loading ? '正在读取清单' : '尚未收到启动项或计划任务数据'}>
-            请使用支持此功能的采集器；没有数据不表示不存在启动项。
+          <Empty title={source.loading ? t('vw_invLoadingList') : t('vw_invEmptyTitle')}>
+            {t('vw_invEmptyBody')}
           </Empty>
         )}
         {!!problems.length && (
           <div className="notice notice-warning" role="status">
-            <span>{problems.length} 个来源读取失败，以下保留已知数据；请查看最近成功时间。</span>
+            <span>{t('vw_invProblemsNotice', { count: problems.length })}</span>
           </div>
         )}
         {!!scopes.length && (
           <details>
-            <summary>采集覆盖（{scopes.length} 个来源）</summary>
+            <summary>{t('vw_invCoverageSummary', { count: scopes.length })}</summary>
             <div className="table-scroll">
               <table>
                 <thead>
                   <tr>
-                    <th>类别 / 来源</th>
-                    <th>状态</th>
-                    <th>最近成功</th>
+                    <th>{t('vw_invColKindScope')}</th>
+                    <th>{t('vw_invColState')}</th>
+                    <th>{t('vw_invColLastSuccess')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -105,8 +129,14 @@ export function Inventory({ collector }: { collector: string }) {
                       <td className="mono small">
                         {scope.kind} / {scope.scope}
                       </td>
-                      <td>{errors[scope.error_code] || '最近一次读取成功'}</td>
-                      <td>{scope.last_success ? timestamp(scope.last_success) : '尚无成功记录'}</td>
+                      <td>
+                        {errorKeys[scope.error_code] ? t(errorKeys[scope.error_code]) : t('vw_invLastReadOk')}
+                      </td>
+                      <td>
+                        {scope.last_success
+                          ? timestamp(scope.last_success, lang, t)
+                          : t('vw_invNoSuccessYet')}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -114,44 +144,35 @@ export function Inventory({ collector }: { collector: string }) {
             </div>
           </details>
         )}
-        {(source.value?.entries.length || 0) > 1000 && (
-          <p className="notice">页面展示前 1000 项；完整清单可通过只读 SQL 查询。</p>
-        )}
-        <h3>计划任务（{tasks.length}）</h3>
+        {(source.value?.entries.length || 0) > 1000 && <p className="notice">{t('vw_invLimitNotice')}</p>}
+        <h3>{t('vw_invTasksHeading', { count: tasks.length })}</h3>
         {tasks.length ? (
           <div className="table-scroll inventory-task-table">
             <table>
               <thead>
                 <tr>
-                  <th>任务</th>
-                  <th>状态</th>
-                  <th>上次运行 / 结果</th>
-                  <th>下次运行</th>
-                  <th>遗漏次数</th>
+                  <th>{t('vw_invColTask')}</th>
+                  <th>{t('vw_invColState')}</th>
+                  <th>{t('vw_invColLastRunResult')}</th>
+                  <th>{t('vw_invColNextRun')}</th>
+                  <th>{t('vw_invColMissedRuns')}</th>
                 </tr>
               </thead>
               <tbody>
                 {tasks.map((entry) => {
                   const task = JSON.parse(entry.detail) as Task
-                  const states: Record<string, string> = {
-                    unknown: '未知',
-                    disabled: '已禁用',
-                    queued: '排队中',
-                    ready: '就绪',
-                    running: '运行中',
-                  }
                   return (
                     <tr key={entry.scope + entry.id}>
                       <td>
                         <strong>{entry.name}</strong>
                         <p className="mono small muted">{entry.id}</p>
                       </td>
-                      <td>{!task.enabled ? '已禁用' : states[task.state] || task.state}</td>
+                      <td>{formatTaskState(task)}</td>
                       <td>
-                        {task.lastRun ? timestamp(task.lastRun) : '—'}
-                        <p className="mono small">{taskResult(task)}</p>
+                        {task.lastRun ? timestamp(task.lastRun, lang, t) : '—'}
+                        <p className="mono small">{taskResult(task, t)}</p>
                       </td>
-                      <td>{task.nextRun ? timestamp(task.nextRun) : '未安排'}</td>
+                      <td>{task.nextRun ? timestamp(task.nextRun, lang, t) : t('vw_invUnscheduled')}</td>
                       <td>{task.missedRuns}</td>
                     </tr>
                   )
@@ -160,33 +181,26 @@ export function Inventory({ collector }: { collector: string }) {
             </table>
           </div>
         ) : (
-          <p className="muted">当前没有已采集的计划任务。</p>
+          <p className="muted">{t('vw_invNoTasks')}</p>
         )}
         {!!tasks.length && (
           <div className="inventory-task-cards">
             {tasks.map((entry) => {
               const task = JSON.parse(entry.detail) as Task
-              const states: Record<string, string> = {
-                unknown: '未知',
-                disabled: '已禁用',
-                queued: '排队中',
-                ready: '就绪',
-                running: '运行中',
-              }
               return (
                 <article key={entry.scope + entry.id}>
                   <strong>{entry.name}</strong>
                   <p className="mono small muted">{entry.id}</p>
                   <dl>
-                    <dt>状态</dt>
-                    <dd>{!task.enabled ? '已禁用' : states[task.state] || task.state}</dd>
-                    <dt>上次运行</dt>
-                    <dd>{task.lastRun ? timestamp(task.lastRun) : '—'}</dd>
-                    <dt>上次结果</dt>
-                    <dd className="mono">{taskResult(task)}</dd>
-                    <dt>下次运行</dt>
-                    <dd>{task.nextRun ? timestamp(task.nextRun) : '未安排'}</dd>
-                    <dt>遗漏次数</dt>
+                    <dt>{t('vw_invColState')}</dt>
+                    <dd>{formatTaskState(task)}</dd>
+                    <dt>{t('vw_invColLastRun')}</dt>
+                    <dd>{task.lastRun ? timestamp(task.lastRun, lang, t) : '—'}</dd>
+                    <dt>{t('vw_invColLastResult')}</dt>
+                    <dd className="mono">{taskResult(task, t)}</dd>
+                    <dt>{t('vw_invColNextRun')}</dt>
+                    <dd>{task.nextRun ? timestamp(task.nextRun, lang, t) : t('vw_invUnscheduled')}</dd>
+                    <dt>{t('vw_invColMissedRuns')}</dt>
                     <dd>{task.missedRuns}</dd>
                   </dl>
                 </article>
@@ -194,15 +208,15 @@ export function Inventory({ collector }: { collector: string }) {
             })}
           </div>
         )}
-        <h3>启动登记项（{startup.length}）</h3>
+        <h3>{t('vw_invStartupHeading', { count: startup.length })}</h3>
         {startup.length ? (
           <div className="table-scroll">
             <table>
               <thead>
                 <tr>
-                  <th>名称</th>
-                  <th>来源</th>
-                  <th>观测时间</th>
+                  <th>{t('vw_invColName')}</th>
+                  <th>{t('vw_invColSource')}</th>
+                  <th>{t('vw_invColObservedAt')}</th>
                 </tr>
               </thead>
               <tbody>
@@ -210,18 +224,18 @@ export function Inventory({ collector }: { collector: string }) {
                   <tr key={entry.scope + entry.id}>
                     <td>{entry.name}</td>
                     <td className="mono small">{entry.scope}</td>
-                    <td>{timestamp(entry.ts)}</td>
+                    <td>{timestamp(entry.ts, lang, t)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
         ) : (
-          <p className="muted">当前没有已采集的启动登记项。</p>
+          <p className="muted">{t('vw_invNoStartup')}</p>
         )}
       </Panel>
       <Panel
-        title="最近启动项变化"
+        title={t('vw_invChangesPanelTitle')}
         className="inventory-panel"
         extra={<span className="count">{source.value?.changes.length || 0}</span>}
       >
@@ -230,18 +244,16 @@ export function Inventory({ collector }: { collector: string }) {
             <table>
               <thead>
                 <tr>
-                  <th>时间</th>
-                  <th>变化</th>
-                  <th>名称 / 来源</th>
+                  <th>{t('vw_invColTime')}</th>
+                  <th>{t('vw_invColChange')}</th>
+                  <th>{t('vw_invColNameSource')}</th>
                 </tr>
               </thead>
               <tbody>
                 {source.value.changes.map((change, index) => (
                   <tr key={index}>
-                    <td>{timestamp(change.ts)}</td>
-                    <td>
-                      {{ added: '新增', changed: '修改', removed: '移除' }[change.change] || change.change}
-                    </td>
+                    <td>{timestamp(change.ts, lang, t)}</td>
+                    <td>{changeKeys[change.change] ? t(changeKeys[change.change]) : change.change}</td>
                     <td>
                       {change.name}
                       <p className="mono small muted">{change.scope}</p>
@@ -252,7 +264,7 @@ export function Inventory({ collector }: { collector: string }) {
             </table>
           </div>
         ) : (
-          <p className="muted">保留期内没有已记录的变化。首次读取只建立基线。</p>
+          <p className="muted">{t('vw_invNoChanges')}</p>
         )}
       </Panel>
     </div>

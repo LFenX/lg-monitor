@@ -1,12 +1,19 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useI18n } from './i18n'
+import { type MessageKey, useI18n } from './i18n'
 import { localizeReason } from './monitor-text'
 import { useApp } from './state'
 import { bytes, clockWarning, hostLink, percent, targetLink, timestamp, title } from './model'
 import { Badge, Empty, Icon, Panel } from './ui'
 import type { Alert, Collector } from './types'
 import { ServiceSwitchImport } from './ServiceSwitchImport'
+
+const configLabelKeys: Record<string, MessageKey> = {
+  applied: 'vw_compConfigApplied',
+  pending: 'vw_compConfigPending',
+  rejected: 'vw_compConfigRejected',
+  outdated: 'vw_compConfigOutdated',
+}
 
 export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }) {
   const { data } = useApp()
@@ -64,17 +71,17 @@ function Meter({ label, value }: { label: string; value?: number }) {
 export function HostCard({ host }: { host: Collector }) {
   const { data } = useApp(),
     summary = data?.summaries.find((row) => row.collector_id === host.id)
+  const { lang, t } = useI18n()
   const targets = data?.targets.filter((row) => row.collectorId === host.id) || [],
     healthy = targets.filter((row) => row.state === 'up').length
-  const warning = clockWarning(host.clockOffsetMs)
+  const warning = clockWarning(host.clockOffsetMs, lang, t)
   const configuration = host.config
   const cache = host.cache
-  const configLabels = {
-    applied: '已应用',
-    pending: '等待确认',
-    rejected: '被采集器拒收',
-    outdated: '采集器需要升级',
-  }
+  const configStateText = configuration
+    ? configLabelKeys[configuration.state]
+      ? t(configLabelKeys[configuration.state])
+      : configuration.state
+    : ''
   return (
     <article className="host-card">
       <div className="host-heading">
@@ -87,7 +94,9 @@ export function HostCard({ host }: { host: Collector }) {
           </h3>
           <span className="muted small mono">{host.id}</span>
         </div>
-        <Badge state={host.online ? 'online' : 'offline'}>{host.online ? '在线' : '离线'}</Badge>
+        <Badge state={host.online ? 'online' : 'offline'}>
+          {host.online ? t('vw_online') : t('vw_offline')}
+        </Badge>
       </div>
       {warning && (
         <div className="notice notice-warning" role="note">
@@ -96,44 +105,56 @@ export function HostCard({ host }: { host: Collector }) {
       )}
       {configuration && (
         <p className="muted small">
-          配置：{configLabels[configuration.state]}
-          {configuration.state !== 'applied' && <span>；{configuration.message}</span>}
+          {t('vw_compConfigStatus', { state: configStateText })}
+          {configuration.state !== 'applied' && (
+            <span>{t('vw_compConfigMsg', { message: configuration.message })}</span>
+          )}
         </p>
       )}
       {cache && (
         <div className="cache-summary">
           <span>
-            缓存用量：{(cache.bytes / 1000000).toFixed(1)} / {(cache.maxBytes / 1000000).toFixed(1)} MB
+            {t('vw_compCacheUsage', {
+              used: (cache.bytes / 1000000).toFixed(1),
+              max: (cache.maxBytes / 1000000).toFixed(1),
+            })}
           </span>
           <span>
-            写入速度：
-            {cache.bytesPerHour === null ? '估算中' : (cache.bytesPerHour / 1000000).toFixed(1) + ' MB/小时'}
+            {t('vw_compCacheWriteRate', {
+              rate:
+                cache.bytesPerHour === null
+                  ? t('vw_compEstimating')
+                  : t('vw_compMbPerHour', { value: (cache.bytesPerHour / 1000000).toFixed(1) }),
+            })}
           </span>
           <span>
-            预计可缓存：
-            {cache.projectedHours === null
-              ? '估算中（需至少 5 分钟采样）'
-              : cache.projectedHours.toFixed(1) + ' 小时'}
+            {t('vw_compCacheProjected', {
+              value:
+                cache.projectedHours === null
+                  ? t('vw_compEstimatingNeed5m')
+                  : t('vw_compHoursValue', { value: cache.projectedHours.toFixed(1) }),
+            })}
           </span>
         </div>
       )}
       {cache?.projectedHours !== null && cache?.projectedHours !== undefined && cache.projectedHours < 24 && (
         <div className="notice notice-warning" role="note">
-          按当前数据量，断网时只能缓存约 {cache.projectedHours.toFixed(1)} 小时。可以减少目标，或者调大
-          cache.maxSize。
+          {t('vw_compCacheShortNote', { hours: cache.projectedHours.toFixed(1) })}
         </div>
       )}
-      <Meter label="CPU 使用率" value={summary?.cpu} />
-      <Meter label="内存使用率" value={summary?.memory_percent} />
+      <Meter label={t('vw_overviewCpuUsage')} value={summary?.cpu} />
+      <Meter label={t('vw_overviewMemUsage')} value={summary?.memory_percent} />
       <div className="host-facts">
         <span>
-          内存{' '}
+          {t('vw_compMemory')}{' '}
           <strong>
-            {summary ? bytes(summary.memory_used) + ' / ' + bytes(summary.memory_total) : '暂无数据'}
+            {summary
+              ? bytes(summary.memory_used) + ' / ' + bytes(summary.memory_total)
+              : t('vw_overviewNoData')}
           </strong>
         </span>
         <span>
-          正常目标{' '}
+          {t('vw_overviewHealthyTargets')}{' '}
           <strong>
             <span className={healthy === targets.length && targets.length ? 'positive' : ''}>{healthy}</span>{' '}
             / {targets.length}
@@ -143,10 +164,14 @@ export function HostCard({ host }: { host: Collector }) {
       <div className="host-footer">
         <ServiceSwitchImport host={host} />
         <span className="muted small">
-          {summary ? (host.online ? '采样于 ' : '上次采样 ') + timestamp(summary.ts) : '尚未收到系统指标'}
+          {summary
+            ? t(host.online ? 'vw_overviewSampledAt' : 'vw_overviewLastSampledAt', {
+                time: timestamp(summary.ts, lang, t),
+              })
+            : t('vw_overviewNoSysMetrics')}
         </span>
         <a className="text-link" href={hostLink(host.id)}>
-          查看主机 <Icon name="arrow" size={16} />
+          {t('vw_overviewViewHost')} <Icon name="arrow" size={16} />
         </a>
       </div>
     </article>
@@ -155,6 +180,7 @@ export function HostCard({ host }: { host: Collector }) {
 
 export function Overview() {
   const { data } = useApp()
+  const { t } = useI18n()
   if (!data) return null
   const alerts = [...data.alerts].sort(
     (a, b) =>
@@ -170,30 +196,30 @@ export function Overview() {
         <a className="notice setup-banner" href="#/notifications/setup">
           <Icon name="bell" />
           <span>
-            <strong>还没有设置告警通知</strong>
-            <span>接入飞书，及时收到故障与恢复消息。</span>
+            <strong>{t('vw_overviewNoNotifiersTitle')}</strong>
+            <span>{t('vw_overviewNoNotifiersDesc')}</span>
           </span>
           <span className="setup-action">
-            接入飞书 <Icon name="arrow" size={16} />
+            {t('vw_overviewConnectFeishu')} <Icon name="arrow" size={16} />
           </span>
         </a>
       )}
       <div className="page-heading">
         <div>
           <p className="eyebrow">OVERVIEW</p>
-          <h1>运行概览</h1>
-          <p className="muted">主机、监控目标与告警，实时更新。</p>
+          <h1>{t('vw_overviewTitle')}</h1>
+          <p className="muted">{t('vw_overviewLead')}</p>
         </div>
         <span className="soft-label">
           <Icon name="server" size={16} />
-          {data.collectors.length} 台主机
+          {t('vw_overviewHostCount', { count: data.collectors.length })}
         </span>
       </div>
       <Panel
-        title="正在触发的告警"
+        title={t('vw_overviewActiveAlertsTitle')}
         extra={
           <a className="text-link" href="#/alerts">
-            查看全部 <Icon name="arrow" size={16} />
+            {t('vw_overviewViewAll')} <Icon name="arrow" size={16} />
           </a>
         }
         className={alerts.length ? 'active-alerts' : ''}
@@ -206,26 +232,43 @@ export function Overview() {
               <Icon name="check" />
             </span>
             <div>
-              <strong>当前没有触发中的告警</strong>
+              <strong>{t('vw_overviewAllClearTitle')}</strong>
               <p className="muted small">
-                {data.collectors.length ? '监控将继续检查已配置的规则。' : '连接采集器后开始监控。'}
+                {data.collectors.length ? t('vw_overviewAllClearWithHosts') : t('vw_overviewAllClearNoHosts')}
               </p>
             </div>
           </div>
         )}
       </Panel>
       <div className="stat-grid">
-        <Stat label="在线主机" value={online} total={data.collectors.length} icon="server" color="blue" />
-        <Stat label="正常目标" value={healthy} total={data.targets.length} icon="check" color="green" />
-        <Stat label="触发中告警" value={alerts.length} icon="alert" color={alerts.length ? 'red' : 'blue'} />
-        <Stat label="通知渠道" value={channels.length} icon="bell" color="violet" />
+        <Stat
+          label={t('vw_overviewStatOnlineHosts')}
+          value={online}
+          total={data.collectors.length}
+          icon="server"
+          color="blue"
+        />
+        <Stat
+          label={t('vw_overviewHealthyTargets')}
+          value={healthy}
+          total={data.targets.length}
+          icon="check"
+          color="green"
+        />
+        <Stat
+          label={t('vw_overviewStatFiringAlerts')}
+          value={alerts.length}
+          icon="alert"
+          color={alerts.length ? 'red' : 'blue'}
+        />
+        <Stat label={t('vw_overviewStatChannels')} value={channels.length} icon="bell" color="violet" />
       </div>
       <div className="section-heading">
         <h2>
-          监控主机 <span className="count">{data.collectors.length}</span>
+          {t('vw_overviewHostsHeading')} <span className="count">{data.collectors.length}</span>
         </h2>
         <span className="muted small">
-          {online} 台在线 · {data.collectors.length - online} 台离线
+          {t('vw_overviewOnlineOfflineCount', { online, offline: data.collectors.length - online })}
         </span>
       </div>
       {data.collectors.length ? (
@@ -235,10 +278,8 @@ export function Overview() {
           ))}
         </div>
       ) : (
-        <Panel title="等待采集器连接">
-          <Empty title="还没有连接的主机">
-            在被监控电脑运行 lgmon pair join 完成配对，连接后主机会出现在这里。
-          </Empty>
+        <Panel title={t('vw_overviewWaitCollectorTitle')}>
+          <Empty title={t('vw_overviewNoConnectedHosts')}>{t('vw_overviewPairJoinHint')}</Empty>
         </Panel>
       )}
     </>

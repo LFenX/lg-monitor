@@ -1,39 +1,28 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { translateCached } from './i18n'
 import type { Lang, Translate } from './i18n'
+import { getLocaleOption } from './locales/meta'
 import type { Metric, Period, Target } from './types'
 
 export function title(targets: Target[], id: string, lang: Lang = 'zh', t?: Translate) {
-  if (id === '@eventlog') return t ? t('detailEventLog') : lang === 'en' ? 'Event Log' : '事件日志'
-  return id
-    ? targets.find((item) => item.id === id)?.name || id
-    : t
-      ? t('detailHostAlert')
-      : lang === 'en'
-        ? 'Host Alert'
-        : '主机级告警'
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
+  if (id === '@eventlog') return tr('detailEventLog')
+  return id ? targets.find((item) => item.id === id)?.name || id : tr('detailHostAlert')
 }
 export function timestamp(value?: number, lang: Lang = 'zh', t?: Translate) {
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
   return value && value > 0
-    ? new Date(value).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', { hour12: false })
-    : t
-      ? t('noRecords')
-      : lang === 'en'
-        ? 'No records'
-        : '暂无记录'
+    ? new Date(value).toLocaleString(getLocaleOption(lang).intlLocale, { hour12: false })
+    : tr('noRecords')
 }
 export function percent(value?: number | null, lang: Lang = 'zh', t?: Translate) {
-  return typeof value === 'number' && Number.isFinite(value)
-    ? value.toFixed(1) + '%'
-    : t
-      ? t('noDataShort')
-      : lang === 'en'
-        ? 'No data'
-        : '暂无数据'
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(1) + '%' : tr('noDataShort')
 }
 export function bytes(value?: number | null, lang: Lang = 'zh', t?: Translate) {
-  if (typeof value !== 'number' || !Number.isFinite(value))
-    return t ? t('noDataShort') : lang === 'en' ? 'No data' : '暂无数据'
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
+  if (typeof value !== 'number' || !Number.isFinite(value)) return tr('noDataShort')
   const units = ['B', 'KB', 'MB', 'GB', 'TB']
   let index = 0
   while (Math.abs(value) >= 1024 && index < units.length - 1) {
@@ -56,55 +45,20 @@ export function targetLink(collector: string, target: string) {
   return hostLink(collector) + (target ? '/targets/' + encodeURIComponent(target) : '')
 }
 export function targetState(value: string, lang: Lang = 'zh', t?: Translate) {
-  if (t) {
-    const map: Record<string, Parameters<Translate>[0]> = {
-      up: 'up',
-      down: 'down',
-      unknown: 'unknown',
-      paused: 'healthPaused',
-      firing: 'alertsStateFiring',
-      resolved: 'alertsStateResolved',
-      pending: 'alertsStatePending',
-      critical: 'alertsSeverityCritical',
-      warning: 'alertsSeverityWarning',
-      info: 'alertsSeverityInfo',
-    }
-    return value in map ? t(map[value]) : value
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
+  const map: Record<string, Parameters<Translate>[0]> = {
+    up: 'up',
+    down: 'down',
+    unknown: 'unknown',
+    paused: 'healthPaused',
+    firing: 'alertsStateFiring',
+    resolved: 'alertsStateResolved',
+    pending: 'alertsStatePending',
+    critical: 'alertsSeverityCritical',
+    warning: 'alertsSeverityWarning',
+    info: 'alertsSeverityInfo',
   }
-  if (lang === 'en') {
-    return (
-      (
-        {
-          up: 'Up',
-          down: 'Down',
-          unknown: 'Unknown',
-          paused: 'Paused',
-          firing: 'Firing',
-          resolved: 'Resolved',
-          pending: 'Pending',
-          critical: 'Critical',
-          warning: 'Warning',
-          info: 'Info',
-        } as Record<string, string>
-      )[value] || value
-    )
-  }
-  return (
-    (
-      {
-        up: '正常',
-        down: '异常',
-        unknown: '未知',
-        paused: '已暂停',
-        firing: '触发中',
-        resolved: '已恢复',
-        pending: '待定',
-        critical: '严重',
-        warning: '警告',
-        info: '提示',
-      } as Record<string, string>
-    )[value] || value
-  )
+  return value in map ? tr(map[value]) : value
 }
 export function gapFor(step?: string) {
   return step === '1h' ? 3 * 3600000 : step === '1m' ? 180000 : 30000
@@ -133,15 +87,6 @@ export function insertGaps(points: [number, number | null][], gap: number) {
 export function clockWarning(offset?: number, lang: Lang = 'zh', t?: Translate) {
   if (offset == null || !Number.isFinite(offset) || Math.abs(offset) <= 10000) return ''
   const sec = Math.ceil(Math.abs(offset) / 1000)
-  if (t) return t(offset > 0 ? 'warnClockSlow' : 'warnClockFast', { sec })
-  if (lang === 'en') {
-    return (
-      'This computer clock is ' +
-      sec +
-      's ' +
-      (offset > 0 ? 'behind' : 'ahead of') +
-      ' the monitor; please sync time'
-    )
-  }
-  return '这台电脑的时钟比监控器' + (offset > 0 ? '慢' : '快') + ' ' + sec + ' 秒，请同步时间'
+  const tr: Translate = t ?? ((key, vars) => translateCached(lang, key, vars))
+  return tr(offset > 0 ? 'warnClockSlow' : 'warnClockFast', { sec })
 }

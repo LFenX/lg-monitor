@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -39,42 +38,14 @@ func systemProxy() *url.URL {
 		return nil
 	}
 	server, _, err := key.GetStringValue("ProxyServer")
-	if err != nil || strings.TrimSpace(server) == "" {
+	if err != nil {
 		return nil
 	}
-	// "https=host:port;http=host:port" names one per scheme; a plain "host:port" serves them all.
-	for _, part := range strings.Split(server, ";") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(part), "https="); ok {
-			server = value
-			break
-		}
-	}
-	if !strings.Contains(server, "://") {
-		server = "http://" + server
-	}
-	address, err := url.Parse(server)
-	if err != nil || address.Host == "" {
-		return nil
-	}
-	return address
+	return update.ParseWindowsProxyServer(server)
 }
 
 func updateClient() *http.Client {
-	fallback := systemProxy()
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = func(request *http.Request) (*url.URL, error) {
-		if address, err := http.ProxyFromEnvironment(request); address != nil || err != nil {
-			return address, err
-		}
-		// Like Windows' own "bypass for local addresses": this computer is never reached through a proxy.
-		host := request.URL.Hostname()
-		if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) || !strings.Contains(host, ".") {
-			return nil, nil
-		}
-		return fallback, nil
-	}
-	transport.ResponseHeaderTimeout = 30 * time.Second
-	return &http.Client{Transport: transport}
+	return update.NewSafeHTTPClient(systemProxy(), 30*time.Second, updateFeed())
 }
 
 func run(args []string, stderr io.Writer) int {
@@ -128,13 +99,13 @@ func run(args []string, stderr io.Writer) int {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	updates := &updater{current: version, feed: updateFeed(), dir: updateDir(), client: updateClient()}
-	// Prune user-session installers/temp files off-thread; WebView2 cache pruning runs after exit (gated
-	// to once per 24h) so cold start never blocks on recursive directory walks.
+	// Prune stale installers synchronously before webwindow.Run so no OnActivate/OnMessage rollback can
+	// race with it; background cleanup only removes stale .part/logs/temp dirs and never deletes .exe files.
+	if updates.dir != "" {
+		_, _ = update.PruneInstallersOlderThan(updates.dir, version, time.Now(), update.DefaultStaleTempAge)
+	}
 	go func() {
-		if updates.dir != "" {
-			_, _ = update.PruneInstallers(updates.dir, "", version)
-		}
-		_, _ = update.PruneUserSessionCaches(version, time.Now())
+		_, _ = update.PruneUserSessionCaches("", time.Now())
 	}()
 	launchInstaller := func(window *webwindow.Window, path string) {
 		cmd := exec.Command(path, "--update")
@@ -174,6 +145,10 @@ func run(args []string, stderr io.Writer) int {
 			saveWindowState(opts.data, current)
 		},
 		OnActivate: func(action string) {
+			if ver, ok := strings.CutPrefix(action, "rollback:"); ok {
+				go updates.rollback(ctx, ver, true)
+				return
+			}
 			go updates.checkForUpdate(ctx, true, action == "download" || action == "apply", action == "apply")
 		},
 		OnReady: func(window *webwindow.Window) {
@@ -201,14 +176,16 @@ func run(args []string, stderr io.Writer) int {
 		},
 		OnMessage: func(window *webwindow.Window, text string) {
 			var request struct {
-				Open   string `json:"open"`
-				Reveal string `json:"reveal"`
-				Type   string `json:"type"`
-				Theme  string `json:"theme"`
-				Title  string `json:"title"`
-				Mode   string `json:"mode"`
-				Edge   string `json:"edge"`
-				URL    string `json:"url"`
+				Open      string `json:"open"`
+				Reveal    string `json:"reveal"`
+				Type      string `json:"type"`
+				Theme     string `json:"theme"`
+				Title     string `json:"title"`
+				Mode      string `json:"mode"`
+				Edge      string `json:"edge"`
+				URL       string `json:"url"`
+				Version   string `json:"version"`
+				AutoApply bool   `json:"autoApply"`
 			}
 			if json.Unmarshal([]byte(text), &request) != nil {
 				return
@@ -282,7 +259,7 @@ func run(args []string, stderr io.Writer) int {
 				go updates.download(ctx)
 				return
 			case "update-notes":
-				if page := updates.page(); strings.HasPrefix(page, "https://") || strings.HasPrefix(page, "http://") {
+				if page := updates.page(); update.SafeURL(page, true) {
 					_ = desktop.ShellOpen(page)
 				}
 				return
@@ -290,6 +267,12 @@ func run(args []string, stderr io.Writer) int {
 				// The installer shows its own progress, updates the program this window runs from, and opens
 				// lgmon again; the window closes so nothing holds the old files.
 				go updates.apply(ctx)
+				return
+			case "update-rollback":
+				go updates.rollback(ctx, request.Version, request.AutoApply)
+				return
+			case "update-cancel":
+				updates.cancelRollback()
 				return
 			}
 			if request.Open == "" {

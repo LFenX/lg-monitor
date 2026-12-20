@@ -656,8 +656,8 @@ export function BoardPage({ id }: { id: string }) {
   const groups = useMemo(() => groupItems(board?.items || []), [board])
   const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
   const shown = useMemo(
-    () => filterAndSortGroups(groups, filterState, pins),
-    [groups, filterState, pins],
+    () => filterAndSortGroups(groups, filterState, pins, lang, t),
+    [groups, filterState, pins, lang, t],
   )
   const sections = useMemo(
     () => sectionizeGroups(shown, filterState.groupBy, lang, t),

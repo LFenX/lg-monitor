@@ -2,7 +2,7 @@
 
 import { useState } from 'react'
 import { Glyph } from './glyphs'
-import { type Lang, type MessageKey, type Translate, useI18n } from './i18n'
+import { getLocaleOption, type Lang, type MessageKey, readActiveClientLocale, type Translate, translate, useI18n } from './i18n'
 import { durationText } from './Incidents'
 import { ago } from './kit'
 import { localizeReason } from './monitor-text'
@@ -25,17 +25,6 @@ import type {
 } from './types'
 import './job.css'
 
-export const jobStatusName: Record<JobStatus, string> = {
-  pending: '待运行',
-  running: '运行中',
-  success: '成功',
-  partial: '部分失败',
-  failed: '失败',
-  missed: '漏跑',
-  unknown: '结果未知',
-  disabled: '未启用',
-}
-
 const jobStatusKey: Record<JobStatus, MessageKey> = {
   pending: 'jobStatusPending',
   running: 'jobStatusRunning',
@@ -47,8 +36,19 @@ const jobStatusKey: Record<JobStatus, MessageKey> = {
   disabled: 'jobStatusDisabled',
 }
 
+export const jobStatusName: Record<JobStatus, string> = {
+  pending: translate('zh', jobStatusKey.pending),
+  running: translate('zh', jobStatusKey.running),
+  success: translate('zh', jobStatusKey.success),
+  partial: translate('zh', jobStatusKey.partial),
+  failed: translate('zh', jobStatusKey.failed),
+  missed: translate('zh', jobStatusKey.missed),
+  unknown: translate('zh', jobStatusKey.unknown),
+  disabled: translate('zh', jobStatusKey.disabled),
+}
+
 export function jobStatusLabel(status: JobStatus, t?: Translate): string {
-  return t ? t(jobStatusKey[status]) : jobStatusName[status]
+  return t ? t(jobStatusKey[status]) : translate(readActiveClientLocale(), jobStatusKey[status])
 }
 
 /* Colour for a day or a run: only business evidence of success is green. */
@@ -81,9 +81,29 @@ const uploadKey: Record<string, MessageKey> = {
   unknown: 'unknown',
 }
 
-const weekday = ['日', '一', '二', '三', '四', '五', '六']
-const weekdayEn = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
-const monthEn = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+const weekdayKeys: MessageKey[] = [
+  'vw_jobWeekday0',
+  'vw_jobWeekday1',
+  'vw_jobWeekday2',
+  'vw_jobWeekday3',
+  'vw_jobWeekday4',
+  'vw_jobWeekday5',
+  'vw_jobWeekday6',
+]
+const monthKeys: MessageKey[] = [
+  'vw_jobMonth1',
+  'vw_jobMonth2',
+  'vw_jobMonth3',
+  'vw_jobMonth4',
+  'vw_jobMonth5',
+  'vw_jobMonth6',
+  'vw_jobMonth7',
+  'vw_jobMonth8',
+  'vw_jobMonth9',
+  'vw_jobMonth10',
+  'vw_jobMonth11',
+  'vw_jobMonth12',
+]
 
 export function JobStatusBadge({ status }: { status: JobStatus }) {
   const { t } = useI18n()
@@ -98,24 +118,28 @@ export function JobStatusBadge({ status }: { status: JobStatus }) {
 export function JobBriefText({ brief }: { brief?: JobBrief }) {
   const { t, lang } = useI18n()
   if (!brief) return <span className="wait">{t('jobBriefEmpty')}</span>
-  const text = shortDate(brief.date, lang) + ' ' + jobStatusLabel(brief.status, t) + ' · ' + brief.summary
+  const text = shortDate(brief.date, lang, t) + ' ' + jobStatusLabel(brief.status, t) + ' · ' + brief.summary
   const tone = jobTone(brief.status)
   return <span className={tone === 'down' ? 'issue' : tone === 'up' ? '' : 'wait'}>{text}</span>
 }
 
-function shortDate(date: string, lang: Lang = 'zh') {
+function shortDate(date: string, lang: Lang = 'zh', t?: Translate) {
   const [, month, day] = date.split('-')
   const m = Number(month)
   const d = Number(day)
-  if (lang === 'en') return `${monthEn[m - 1] || m} ${d}`
-  return m + '月' + d + '日'
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
+  const monthKey = monthKeys[m - 1]
+  return tr('vw_jobShortDate', { month: monthKey ? tr(monthKey) : String(m), day: d })
 }
 
-function dateLabel(date: string, lang: Lang = 'zh') {
+function dateLabel(date: string, lang: Lang = 'zh', t?: Translate) {
   const [year, month, day] = date.split('-').map(Number)
   const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay()
-  if (lang === 'en') return `${weekdayEn[dow]}, ${shortDate(date, 'en')}`
-  return shortDate(date, 'zh') + ' 周' + weekday[dow]
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
+  return tr('vw_jobDateLabel', {
+    date: shortDate(date, lang, tr),
+    weekday: tr(weekdayKeys[dow] ?? 'vw_jobWeekday0'),
+  })
 }
 
 /* Business dates and stage times are shown in Beijing time, the calendar the job is judged by. */
@@ -132,7 +156,7 @@ function timeText(ts?: number) {
 }
 
 function count(value: number | undefined, lang: Lang = 'zh') {
-  return value == null ? '—' : value.toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')
+  return value == null ? '—' : value.toLocaleString(getLocaleOption(lang).intlLocale)
 }
 
 function bytes(value?: number) {
@@ -187,11 +211,7 @@ function SourceLine({ job, now }: { job: JobInfo; now: number }) {
         <small>
           {file.state === 'error' ? '' : t('jobSourceLastProblem')}
           {localizeReason(file.problem, lang, t)}
-          {file.problemAt
-            ? lang === 'en'
-              ? ` (${ago(file.problemAt, now, lang, t)})`
-              : `（${ago(file.problemAt, now, lang, t)}）`
-            : ''}
+          {file.problemAt ? t('vw_jobProblemAgo', { ago: ago(file.problemAt, now, lang, t) }) : ''}
         </small>
       )}
     </div>
@@ -250,7 +270,7 @@ function DependencyVersusFetch({
         {down.map((item) => (
           <span key={item.id}>
             {item.name}
-            {lang === 'en' ? ': ' : '：'}
+            {t('vw_colonSep')}
             {item.issue ? localizeReason(item.issue, lang, t) : healthLabel(item.state, t)}
           </span>
         ))}
@@ -428,7 +448,7 @@ function DayRow({
         disabled={!day.attempts.length && !day.enabled}
       >
         <Glyph name="chevron" size={14} />
-        <span className="lm-job-date">{dateLabel(day.date, lang)}</span>
+        <span className="lm-job-date">{dateLabel(day.date, lang, t)}</span>
         <JobStatusBadge status={day.status} />
         <span className="lm-job-day-summary">{day.summary}</span>
         {day.attempts.length > 1 && <small>{t('jobAttemptsCount', { count: day.attempts.length })}</small>}
@@ -535,8 +555,8 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
               role="listitem"
               href={'#job-day-' + day.date}
               data-state={jobTone(day.status)}
-              title={dateLabel(day.date, lang) + ' ' + jobStatusLabel(day.status, t) + ' · ' + day.summary}
-              aria-label={dateLabel(day.date, lang) + ' ' + jobStatusLabel(day.status, t)}
+              title={dateLabel(day.date, lang, t) + ' ' + jobStatusLabel(day.status, t) + ' · ' + day.summary}
+              aria-label={dateLabel(day.date, lang, t) + ' ' + jobStatusLabel(day.status, t)}
               onClick={(event) => {
                 event.preventDefault()
                 setAll(all || value.days.indexOf(day) >= 14)
@@ -549,7 +569,7 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
           ))}
         </div>
         <div className="lm-axis">
-          <span>{value.days.length ? shortDate(value.days[value.days.length - 1].date, lang) : ''}</span>
+          <span>{value.days.length ? shortDate(value.days[value.days.length - 1].date, lang, t) : ''}</span>
           <span>{t('aiToday')}</span>
         </div>
         <SourceLine job={job} now={current} />
@@ -558,7 +578,7 @@ export function JobSection({ monitor }: { monitor: Monitor }) {
             'off' in item ? (
               <li key={item.off[0].date} className="lm-job-day lm-job-off" data-state="off">
                 <span>
-                  {shortDate(item.off[item.off.length - 1].date, lang)} – {shortDate(item.off[0].date, lang)}
+                  {shortDate(item.off[item.off.length - 1].date, lang, t)} – {shortDate(item.off[0].date, lang, t)}
                 </span>
                 <span className="lm-muted">{t('jobDisabledSpan', { count: item.off.length })}</span>
               </li>

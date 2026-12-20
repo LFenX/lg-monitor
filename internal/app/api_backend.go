@@ -148,6 +148,7 @@ type APIBackend struct {
 	outboxCompactMu  sync.Mutex
 	outboxCompact    func(context.Context) error
 	updater          systemUpdateManager
+	releaseHistory   releaseHistoryCache
 	updateClientOnce sync.Once
 	updateClient     *http.Client
 }
@@ -217,6 +218,10 @@ func (b *APIBackend) Actions() map[api.Operation]api.Action {
 				}
 				if route.ID == api.RestartService {
 					budget = 50 * time.Second
+				}
+				if route.ID == api.ListSystemReleases || route.ID == api.ActionSystemUpdate {
+					// Release history lookup (with Atom fallback) or rollback SHA256SUMS + cold desktop window startup.
+					budget = 45 * time.Second
 				}
 				if route.ID == api.AddMonitor || route.ID == api.CreateDashboard || route.ID == api.PutDashboard || route.ID == api.ConfigureAssistant || route.ID == api.CompactStorage {
 					// Saving a page runs every card query once to prove it works; compacting vacuums SQLite.
@@ -308,7 +313,7 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		return b.storageOperation(ctx, op, r)
 	case api.ListDevices, api.GetDeviceAlerts, api.PutDeviceAlerts, api.PutProgramName:
 		return b.deviceOperation(ctx, cfg, op, r)
-	case api.RestartSystem, api.GetSystemUpdate, api.ActionSystemUpdate:
+	case api.RestartSystem, api.GetSystemUpdate, api.ActionSystemUpdate, api.ListSystemReleases:
 		return b.systemOperation(ctx, op, r)
 	case api.GetCloudStatus, api.CloudRequestOTP, api.CloudVerifyOTP, api.CloudRegister, api.CloudLoginPassword, api.CloudSetPassword, api.CloudResetPassword, api.CloudLogout, api.UpdateCloudSettings, api.TriggerCloudSync, api.ListCloudDevices, api.ListExternalServices, api.RenameCloudDevice, api.MergeCloudDevice, api.UnbindCloudDevice, api.GetCloudDeviceBoard, api.GetCloudDeviceMonitor, api.GetCloudDeviceDoc, api.GetCloudDeviceJobDays, api.GetCloudDeviceJobDay, api.GetCloudDeviceSystem, api.ListCloudRelations:
 		return b.cloudOperation(ctx, op, r)

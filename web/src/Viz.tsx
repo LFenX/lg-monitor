@@ -3,7 +3,7 @@
 import { useId, useState } from 'react'
 import { display, level, parts } from './format'
 import type { Unit } from './format'
-import { useI18n } from './i18n'
+import { getLocaleOption, useI18n } from './i18n'
 
 const palette = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--muted)']
 
@@ -290,7 +290,7 @@ export function Timeline({
   const labels = [...new Set(sorted.map((row) => row[1]))].slice(0, 12)
   const clock = (ts: number) =>
     new Date(ts).toLocaleString(
-      lang === 'en' ? 'en-US' : 'zh-CN',
+      getLocaleOption(lang).intlLocale,
       to - from > 86400000
         ? { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }
         : { hour: '2-digit', minute: '2-digit', hour12: false },
@@ -356,7 +356,7 @@ export function Heatmap({
           const valid = typeof val === 'number' && Number.isFinite(val)
           const ratio = valid ? Math.max(0.12, Math.min(1, (val - min) / span)) : 0
           const timeText = Number.isFinite(new Date(ts).getTime())
-            ? new Date(ts).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
+            ? new Date(ts).toLocaleString(getLocaleOption(lang).intlLocale, {
                 month: 'numeric',
                 day: 'numeric',
                 hour: '2-digit',
@@ -435,7 +435,7 @@ export function UptimeBar({ rows }: { rows: [number, string, string][] }) {
                 <i
                   key={`${ts}-${idx}`}
                   data-state={st}
-                  title={`${new Date(ts).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN')} · ${stateNames[st] || st}`}
+                  title={`${new Date(ts).toLocaleString(getLocaleOption(lang).intlLocale)} · ${stateNames[st] || st}`}
                 />
               ))}
             </div>

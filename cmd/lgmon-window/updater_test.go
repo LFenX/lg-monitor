@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -294,5 +296,206 @@ func TestAFailedUpdateRetriesWithTheNewestVersion(t *testing.T) {
 	u.download(ctx)
 	if path, ok := u.ready(); !ok || !strings.HasSuffix(path, "lgmon-setup-0.10.0.exe") {
 		t.Fatalf("retry got %q, %v", path, u.snapshot())
+	}
+}
+
+func TestRollbackDownloadsPinnedVersionWithoutJumpingToLatest(t *testing.T) {
+	ctx := context.Background()
+	oldBytes := []byte("FAKE_ROLLBACK_0_44_1")
+	newBytes := []byte("FAKE_LATEST_0_46_0")
+	oldSum := sha256.Sum256(oldBytes)
+	newSum := sha256.Sum256(newBytes)
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"tag_name": "v0.46.0",
+					"html_url": server.URL + "/tag/v0.46.0",
+					"assets": []map[string]any{
+						{"name": "lgmon-setup-0.46.0.exe", "browser_download_url": server.URL + "/setup/0.46.0", "size": len(newBytes)},
+						{"name": "SHA256SUMS", "browser_download_url": server.URL + "/sums/0.46.0"},
+					},
+				},
+				{
+					"tag_name": "v0.44.1",
+					"html_url": server.URL + "/tag/v0.44.1",
+					"assets": []map[string]any{
+						{"name": "lgmon-setup-0.44.1.exe", "browser_download_url": server.URL + "/setup/0.44.1", "size": len(oldBytes)},
+						{"name": "SHA256SUMS", "browser_download_url": server.URL + "/sums/0.44.1"},
+					},
+				},
+			})
+		case "/sums/0.46.0":
+			_, _ = w.Write([]byte(hex.EncodeToString(newSum[:]) + "  lgmon-setup-0.46.0.exe\n"))
+		case "/sums/0.44.1":
+			_, _ = w.Write([]byte(hex.EncodeToString(oldSum[:]) + "  lgmon-setup-0.44.1.exe\n"))
+		case "/setup/0.46.0":
+			_, _ = w.Write(newBytes)
+		case "/setup/0.44.1":
+			_, _ = w.Write(oldBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	var applied []string
+	u := &updater{
+		current: "0.45.0",
+		feed:    server.URL + "/releases",
+		dir:     t.TempDir(),
+		client:  server.Client(),
+		onApply: func(path string) { applied = append(applied, path) },
+	}
+	u.rollback(ctx, "0.44.1", false)
+	path, ok := u.ready()
+	if !ok || !strings.HasSuffix(path, "lgmon-setup-0.44.1.exe") || u.snapshot()["mode"] != "rollback" {
+		t.Fatalf("rollback ready mismatch: path=%q snap=%v", path, u.snapshot())
+	}
+
+	// Background refresh / check must NOT supersede the ready rollback with v0.46.0.
+	u.check(ctx, true)
+	u.refresh(ctx)
+	if still, ok := u.ready(); !ok || !strings.HasSuffix(still, "lgmon-setup-0.44.1.exe") {
+		t.Fatalf("rollback was superseded during refresh: path=%q snap=%v", still, u.snapshot())
+	}
+
+	// Applying a ready rollback must install 0.44.1, never jumping to 0.46.0.
+	u.apply(ctx)
+	if len(applied) != 1 || !strings.HasSuffix(applied[0], "lgmon-setup-0.44.1.exe") || u.snapshot()["state"] != "applying" {
+		t.Fatalf("rollback apply installed wrong version: applied=%v snap=%v", applied, u.snapshot())
+	}
+
+	// Retrying a failed rollback via download() stays pinned to 0.44.1.
+	u.set(func() { u.state, u.during, u.message = "error", "download", "transient failure" })
+	u.download(ctx)
+	if retried, ok := u.ready(); !ok || !strings.HasSuffix(retried, "lgmon-setup-0.44.1.exe") {
+		t.Fatalf("rollback retry jumped version: path=%q snap=%v", retried, u.snapshot())
+	}
+}
+
+func TestRollbackConcurrentStress50Rounds(t *testing.T) {
+	ctx := context.Background()
+	oldBytes := []byte("STRESS_ROLLBACK_0_44_1")
+	oldSum := sha256.Sum256(oldBytes)
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/releases":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{
+					"tag_name": "v0.44.1",
+					"html_url": server.URL + "/tag/v0.44.1",
+					"assets": []map[string]any{
+						{"name": "lgmon-setup-0.44.1.exe", "browser_download_url": server.URL + "/setup/0.44.1", "size": len(oldBytes)},
+						{"name": "SHA256SUMS", "browser_download_url": server.URL + "/sums/0.44.1"},
+					},
+				},
+			})
+		case "/sums/0.44.1":
+			_, _ = w.Write([]byte(hex.EncodeToString(oldSum[:]) + "  lgmon-setup-0.44.1.exe\n"))
+		case "/setup/0.44.1":
+			_, _ = w.Write(oldBytes)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	u := &updater{current: "0.45.0", feed: server.URL + "/releases", dir: t.TempDir(), client: server.Client()}
+	var wg sync.WaitGroup
+	for i := 0; i < 50; i++ {
+		wg.Add(1)
+		go func(round int) {
+			defer wg.Done()
+			switch round % 4 {
+			case 0:
+				u.rollback(ctx, "0.44.1", false)
+			case 1:
+				u.refresh(ctx)
+			case 2:
+				_ = u.snapshot()
+			default:
+				_, _ = u.ready()
+			}
+		}(i)
+	}
+	wg.Wait()
+	if path, ok := u.ready(); !ok || !strings.HasSuffix(path, "lgmon-setup-0.44.1.exe") {
+		t.Fatalf("after 50 concurrent rounds, expected ready 0.44.1, got path=%q snap=%v", path, u.snapshot())
+	}
+}
+
+func TestFailedRollbackDoesNotHijackUpdateToLatestAndSupportsCancelAndGuards(t *testing.T) {
+	ctx := context.Background()
+	feed := movingFeed(t, "0.46.0")
+
+	// Dev build must reject rollback cleanly without downloading anything.
+	devU := &updater{current: "dev", feed: feed.URL + "/latest", dir: t.TempDir(), client: feed.Client()}
+	devU.rollback(ctx, "0.44.1", true)
+	if devU.snapshot()["state"] != "dev" {
+		t.Fatalf("expected dev state on dev rollback, got %v", devU.snapshot())
+	}
+
+	// Same-version rollback must report error without downloading.
+	sameU := &updater{current: "0.45.0", feed: feed.URL + "/latest", dir: t.TempDir(), client: feed.Client()}
+	sameU.rollback(ctx, "0.45.0", true)
+	if sameU.snapshot()["state"] != "error" || sameU.snapshot()["during"] != "check" {
+		t.Fatalf("expected error/check on same-version rollback, got %v", sameU.snapshot())
+	}
+
+	// Failed rollback followed by checkForUpdate("apply") must install latest 0.46.0, NEVER failed 0.44.1.
+	var applied []string
+	u := &updater{
+		current: "0.45.0",
+		feed:    feed.URL + "/latest",
+		dir:     t.TempDir(),
+		client:  feed.Client(),
+		onApply: func(path string) { applied = append(applied, path) },
+	}
+	u.rollback(ctx, "0.44.1", true)
+	if u.snapshot()["state"] != "error" || u.snapshot()["mode"] != "rollback" {
+		t.Fatalf("expected failed rollback state, got %v", u.snapshot())
+	}
+	u.checkForUpdate(ctx, true, true, true)
+	if len(applied) != 1 || !strings.HasSuffix(applied[0], "lgmon-setup-0.46.0.exe") || u.snapshot()["mode"] != "update" {
+		t.Fatalf("expected Update to Latest to install 0.46.0, got applied=%v snap=%v", applied, u.snapshot())
+	}
+
+	// cancelRollback exits ready/error rollback cleanly.
+	u2 := &updater{current: "0.45.0", feed: feed.URL + "/latest", dir: t.TempDir(), client: feed.Client()}
+	u2.set(func() {
+		u2.mode = "rollback"
+		u2.state = "ready"
+		u2.path = "fake.exe"
+	})
+	u2.cancelRollback()
+	if u2.snapshot()["mode"] != "update" || u2.snapshot()["state"] != "none" {
+		t.Fatalf("expected cancelRollback to reset updater, got %v", u2.snapshot())
+	}
+}
+
+func TestUpdaterPrunesSupersededInstallersOnlyForWinningAttempt(t *testing.T) {
+	ctx := context.Background()
+	feed := movingFeed(t, "0.46.0")
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "lgmon-setup-0.40.0.exe")
+	if err := os.WriteFile(stale, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	u := &updater{current: "0.45.0", feed: feed.URL + "/latest", dir: dir, client: feed.Client()}
+	u.checkForUpdate(ctx, true, true, false)
+	path, ok := u.ready()
+	if !ok || !strings.HasSuffix(path, "lgmon-setup-0.46.0.exe") {
+		t.Fatalf("expected ready 0.46.0, got path=%q snap=%v", path, u.snapshot())
+	}
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatalf("expected winning attempt to prune stale installer, err=%v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("expected winning installer present, err=%v", err)
 	}
 }

@@ -203,12 +203,12 @@
   opacity: 0.5;
   cursor: default;
 }
-.set-btn.primary {
+:root:not([data-btn-style]) .set-btn.primary {
   border-color: transparent;
   background: var(--ink);
   color: var(--on-ink);
 }
-.set-btn.primary:hover:not(:disabled) {
+:root:not([data-btn-style]) .set-btn.primary:hover:not(:disabled) {
   opacity: 0.88;
   border-color: transparent;
   background: var(--ink);
@@ -367,7 +367,7 @@
 }
 .set-fold-link:hover .set-fold-chev,
 .set-fold-link[aria-expanded='true'] .set-fold-chev {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .set-fold-link[aria-expanded='true'] .set-fold-chev {
   transform: rotate(90deg);
@@ -430,13 +430,13 @@
   }
   .set-nav a[aria-current='page'] {
     background: var(--card);
-    color: var(--accent);
+    color: var(--accent-ink, var(--accent));
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--accent) 40%, var(--line)),
       var(--s1);
   }
   .set-nav a[aria-current='page'] > svg {
-    color: var(--accent);
+    color: var(--accent-ink, var(--accent));
   }
   .set-row {
     flex-wrap: wrap;

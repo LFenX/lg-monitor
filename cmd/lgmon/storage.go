@@ -326,7 +326,7 @@ func newStorageCommand() *cobra.Command {
 				}
 				return nil
 			})
-			_, _ = update.PruneInstallers(filepath.Join(home, "updates"), "", version)
+			_, _ = update.PruneInstallersOlderThan(filepath.Join(home, "updates"), version, time.Now(), update.DefaultStaleTempAge)
 
 			var archivedRecords int
 			dbPath := filepath.Join(home, "data", "lgmon.db")

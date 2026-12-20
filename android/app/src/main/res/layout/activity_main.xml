@@ -105,7 +105,7 @@
                 android:layout_height="wrap_content"
                 android:backgroundTint="@color/lgmon_accent"
                 android:text="@string/action_retry"
-                android:textColor="#FFFFFF" />
+                android:textColor="@color/lgmon_on_accent" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btn_switch_local"

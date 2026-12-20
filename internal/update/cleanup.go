@@ -119,7 +119,8 @@ func PruneUserSessionCaches(currentVersion string, now time.Time) (int, int64) {
 	var freed int64
 	if cache, err := os.UserCacheDir(); err == nil && cache != "" {
 		base := filepath.Join(filepath.Clean(cache), "lg-monitor")
-		r, f := PruneInstallers(filepath.Join(base, "updates"), "", currentVersion)
+		// Keep recently downloaded or cache-hit rollback installers protected by DefaultStaleTempAge.
+		r, f := PruneInstallersOlderThan(filepath.Join(base, "updates"), currentVersion, now, DefaultStaleTempAge)
 		removed += r
 		freed += f
 		r, f = PruneOldLogs(filepath.Join(base, "setup"), DefaultKeepSetupLogs, DefaultStaleTempAge, now)
@@ -128,7 +129,7 @@ func PruneUserSessionCaches(currentVersion string, now time.Time) (int, int64) {
 	}
 	if tmp := strings.TrimSpace(os.TempDir()); tmp != "" {
 		cleanTmp := filepath.Clean(tmp)
-		r, f := PruneInstallers(filepath.Join(cleanTmp, "lgmon-updates"), "", currentVersion)
+		r, f := PruneInstallersOlderThan(filepath.Join(cleanTmp, "lgmon-updates"), currentVersion, now, DefaultStaleTempAge)
 		removed += r
 		freed += f
 		r, f = PruneStaleTempDirs(cleanTmp, now, DefaultStaleTempAge)

@@ -3,6 +3,7 @@
 import { ReadOnlyNote } from './access'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
+import { getLocaleOption, useI18n } from './i18n'
 import { useApp } from './state'
 import { copyTeamText, teamPath, useTeamResource } from './team'
 import type { Joined, Member, Share, Team } from './team'
@@ -10,7 +11,7 @@ import { SharedTeamList } from './SharedTeams'
 import { Empty, ErrorNotice, Panel } from './ui'
 import './teams.css'
 
-const messageOf = (err: unknown) => (err instanceof Error ? err.message : '团队操作失败，请重试')
+const messageOf = (err: unknown, fallback: string) => (err instanceof Error ? err.message : fallback)
 
 function sharePrefill() {
   return new URLSearchParams(window.location.hash.split('?')[1] || '').get('share') || ''
@@ -18,27 +19,28 @@ function sharePrefill() {
 
 export function Teams() {
   const { scope } = useApp()
+  const { t } = useI18n()
   const [prefill] = useState(sharePrefill)
   return (
     <div className="team-page">
       <div className="page-heading">
         <div>
           <p className="eyebrow">TEAMS</p>
-          <h1>团队与分享</h1>
-          <p className="muted">负责人限定分享范围，成员仅能查看获授权的卡片。</p>
+          <h1>{t('vw_sharedTeamsManageBtn')}</h1>
+          <p className="muted">{t('vw_teamsPageLead')}</p>
         </div>
         {scope === 'admin' && (
           <a className="button primary" href="#/teams/join">
-            粘贴邀请加入
+            {t('vw_teamsJoinInviteBtn')}
           </a>
         )}
       </div>
       {scope === 'admin' ? (
         <OwnerTeams prefill={prefill} />
       ) : (
-        <ReadOnlyNote need="admin" what="管理团队和加入团队" />
+        <ReadOnlyNote need="admin" what={t('vw_teamsReadOnlyManage')} />
       )}
-      <h2>团队共享</h2>
+      <h2>{t('vw_sharedTeamsTitle')}</h2>
       <SharedTeamList />
       {scope === 'admin' && <JoinedSettings />}
     </div>
@@ -47,11 +49,12 @@ export function Teams() {
 
 function OwnerTeams({ prefill }: { prefill: string }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const teams = useTeamResource((signal) => api.request<Team[]>('/teams', { signal }), [api])
   const [selected, setSelected] = useState('')
   const [create, setCreate] = useState(false)
   const [name, setName] = useState('')
-  const [owner, setOwner] = useState('负责人')
+  const [owner, setOwner] = useState(() => t('vw_teamsDefaultOwner'))
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const current = selected || teams.value?.[0]?.id || ''
@@ -69,7 +72,7 @@ function OwnerTeams({ prefill }: { prefill: string }) {
       setName('')
       teams.reload()
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -77,10 +80,10 @@ function OwnerTeams({ prefill }: { prefill: string }) {
   return (
     <>
       <Panel
-        title="我负责的团队"
+        title={t('vw_teamsOwnedTitle')}
         extra={
           <button className="button small-button" onClick={() => setCreate(!create)}>
-            新建团队
+            {t('vw_teamsNewTeamBtn')}
           </button>
         }
       >
@@ -88,8 +91,12 @@ function OwnerTeams({ prefill }: { prefill: string }) {
           <ErrorNotice message={teams.error || error} />
           {teams.value?.length ? (
             <label>
-              选择团队
-              <select aria-label="选择团队" value={current} onChange={(e) => setSelected(e.target.value)}>
+              {t('vw_teamsSelectTeam')}
+              <select
+                aria-label={t('vw_teamsSelectTeam')}
+                value={current}
+                onChange={(e) => setSelected(e.target.value)}
+              >
                 {teams.value.map((team) => (
                   <option key={team.id} value={team.id}>
                     {team.name} · {team.ownerName}
@@ -98,27 +105,27 @@ function OwnerTeams({ prefill }: { prefill: string }) {
               </select>
             </label>
           ) : (
-            <p className="muted">本机尚无自建团队。成员身份保存在本机，读取的数据来自负责人。</p>
+            <p className="muted">{t('vw_teamsNoOwnedHint')}</p>
           )}
           {create && (
             <form className="team-form" onSubmit={(e) => void save(e)}>
               <label>
-                团队名称
+                {t('vw_teamsFieldName')}
                 <input required maxLength={128} value={name} onChange={(e) => setName(e.target.value)} />
               </label>
               <label>
-                负责人显示名
+                {t('vw_teamsFieldOwnerName')}
                 <input required maxLength={128} value={owner} onChange={(e) => setOwner(e.target.value)} />
               </label>
               <button className="button primary" disabled={busy}>
-                建立团队
+                {t('vw_teamsCreateTeamBtn')}
               </button>
             </form>
           )}
         </div>
       </Panel>
       {prefill && !teams.value?.length && !teams.loading && (
-        <p className="notice">要分享面板 {prefill}，先在上面新建一个团队，再邀请成员设备加入。</p>
+        <p className="notice">{t('vw_teamsPrefillNotice', { board: prefill })}</p>
       )}
       {current && <OwnerTeam key={current} team={current} prefill={prefill} />}
     </>
@@ -127,6 +134,8 @@ function OwnerTeams({ prefill }: { prefill: string }) {
 
 function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
   const { api } = useApp()
+  const { lang, t } = useI18n()
+  const locale = getLocaleOption(lang).intlLocale
   const members = useTeamResource(
     (signal) => api.request<Member[]>('/teams/' + teamPath(team) + '/members', { signal }),
     [api, team],
@@ -152,7 +161,7 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
       members.reload()
       shares.reload()
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -171,7 +180,7 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
         }),
       )
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -179,11 +188,11 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
   return (
     <>
       <ErrorNotice message={error} />
-      <Panel title="邀请成员设备">
+      <Panel title={t('vw_teamsInvitePanelTitle')}>
         <div className="team-padding">
           <form className="team-form" onSubmit={(e) => void generate(e)}>
             <label>
-              成员设备显示名
+              {t('vw_teamsInviteDeviceName')}
               <input
                 required
                 value={inviteName}
@@ -192,57 +201,63 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
               />
             </label>
             <label>
-              邀请有效期
-              <select aria-label="邀请有效期" value={ttl} onChange={(e) => setTTL(e.target.value)}>
-                <option value="1h">1 小时</option>
-                <option value="24h">24 小时</option>
-                <option value="72h">3 天</option>
+              {t('vw_teamsInviteTtl')}
+              <select
+                aria-label={t('vw_teamsInviteTtl')}
+                value={ttl}
+                onChange={(e) => setTTL(e.target.value)}
+              >
+                <option value="1h">{t('vw_teamsTtl1h')}</option>
+                <option value="24h">{t('vw_teamsTtl24h')}</option>
+                <option value="72h">{t('vw_teamsTtl72h')}</option>
               </select>
             </label>
             <button className="button primary" disabled={busy}>
-              生成一次性邀请
+              {t('vw_teamsGenerateInviteBtn')}
             </button>
           </form>
           {invite && (
             <div className="team-form">
               <p>
-                CA 指纹：<strong className="mono">{invite.fingerprint}</strong>
+                {t('vw_teamsCaFingerprintLabel')}
+                <strong className="mono">{invite.fingerprint}</strong>
               </p>
               <p className="small muted">
-                请通过可信渠道交给对方核对。邀请只返回一次，有效至{' '}
-                {new Date(invite.expiresAt).toLocaleString()}。
+                {t('vw_teamsInviteHint', { time: new Date(invite.expiresAt).toLocaleString(locale) })}
               </p>
               <label>
-                完整邀请文字
-                <textarea aria-label="完整邀请文字" readOnly value={invite.invitation} />
+                {t('vw_teamsFullInviteLabel')}
+                <textarea aria-label={t('vw_teamsFullInviteLabel')} readOnly value={invite.invitation} />
               </label>
               <button
                 className="button"
                 onClick={() =>
                   void copyTeamText(invite.invitation)
-                    .then(() => setNotice('邀请已复制，请通过可信渠道发送给指定设备的使用者。'))
-                    .catch((err) => setNotice(messageOf(err)))
+                    .then(() => setNotice(t('vw_teamsInviteCopiedNotice')))
+                    .catch((err) => setNotice(messageOf(err, t('vw_teamsOpFailed'))))
                 }
               >
-                复制邀请
+                {t('vw_teamsCopyInviteBtn')}
               </button>
               {notice && <p role="status">{notice}</p>}
             </div>
           )}
         </div>
       </Panel>
-      <Panel title="成员与访问记录">
+      <Panel title={t('vw_teamsMembersPanelTitle')}>
         <div className="team-padding team-owner-list">
           <ErrorNotice message={members.error} />
           {members.value?.map((member) => (
             <article className="team-entry" key={member.id}>
               <strong>
-                {member.name} {member.revokedAt ? '· 已移除' : ''}
+                {member.name} {member.revokedAt ? t('vw_teamsMemberRevokedSuffix') : ''}
               </strong>
               <span className="mono">{member.id}</span>
               <p className="small muted">
-                {member.lastAccess ? '最近访问 ' + new Date(member.lastAccess).toLocaleString() : '尚未读取'}{' '}
-                · {member.accessCount} 次
+                {member.lastAccess
+                  ? t('vw_teamsMemberLastAccess', { time: new Date(member.lastAccess).toLocaleString(locale) })
+                  : t('vw_teamsMemberNeverAccessed')}{' '}
+                · {t('vw_teamsMemberAccessCount', { count: member.accessCount })}
               </p>
               {!member.revokedAt && (
                 <button
@@ -252,16 +267,16 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
                     void action('/teams/' + teamPath(team) + '/members/' + teamPath(member.id), 'DELETE')
                   }
                 >
-                  移除 {member.name}
+                  {t('vw_teamsRemoveMemberBtn', { name: member.name })}
                 </button>
               )}
             </article>
           ))}
-          {members.value?.length === 0 && <Empty title="尚未有设备加入" />}
+          {members.value?.length === 0 && <Empty title={t('vw_teamsNoMembers')} />}
         </div>
       </Panel>
       <Panel
-        title="面板分享"
+        title={t('vw_teamsSharesPanelTitle')}
         extra={
           <button
             className="button small-button"
@@ -270,7 +285,7 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
               setNewShare(true)
             }}
           >
-            新建分享
+            {t('vw_teamsNewShareBtn')}
           </button>
         }
       >
@@ -283,10 +298,21 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
                 <strong>{share.dashboardId}</strong>
                 <span className="mono">{share.id}</span>
                 <p className="small">
-                  {share.panels?.length ? '卡片：' + share.panels.join('、') : '整页面板'} ·{' '}
-                  {share.collectors ? '主机：' + share.collectors.join('、') : '全部主机'} ·{' '}
-                  {share.targets ? '目标：' + share.targets.join('、') : '全部目标'} ·{' '}
-                  {share.members ? '指定 ' + share.members.length + ' 个成员' : '团队全体成员'}
+                  {share.panels?.length
+                    ? t('vw_teamsSharePanelsSome', { names: share.panels.join(t('vw_listSep')) })
+                    : t('vw_teamsSharePanelsAll')}{' '}
+                  ·{' '}
+                  {share.collectors
+                    ? t('vw_teamsShareHostsSome', { names: share.collectors.join(t('vw_listSep')) })
+                    : t('vw_teamsShareHostsAll')}{' '}
+                  ·{' '}
+                  {share.targets
+                    ? t('vw_teamsShareTargetsSome', { names: share.targets.join(t('vw_listSep')) })
+                    : t('vw_teamsShareTargetsAll')}{' '}
+                  ·{' '}
+                  {share.members
+                    ? t('vw_teamsShareMembersSome', { count: share.members.length })
+                    : t('vw_teamsShareMembersAll')}
                 </p>
                 <div className="row-actions">
                   <button
@@ -296,19 +322,19 @@ function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
                       setNewShare(false)
                     }}
                   >
-                    修改分享
+                    {t('vw_teamsEditShareBtn')}
                   </button>
                   <button
                     className="button small-button"
                     disabled={busy}
                     onClick={() => void action('/shares/' + teamPath(share.id), 'DELETE')}
                   >
-                    撤销分享
+                    {t('vw_teamsRevokeShareBtn')}
                   </button>
                 </div>
               </article>
             ))}
-          {shares.value?.every((share) => !!share.revokedAt) && <Empty title="尚无有效分享" />}
+          {shares.value?.every((share) => !!share.revokedAt) && <Empty title={t('vw_teamsNoActiveShares')} />}
         </div>
       </Panel>
       {(editing || newShare) && (
@@ -348,12 +374,13 @@ function Selection({
   setSelected: (v: string[]) => void
   values: { id: string; name: string }[]
 }) {
+  const { t } = useI18n()
   return (
     <fieldset>
       <legend>{title}</legend>
       <label className="team-check">
         <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />
-        全部{title}
+        {t('vw_teamsSelectAllPrefix', { title })}
       </label>
       {!all && (
         <div className="team-choice-list">
@@ -371,7 +398,7 @@ function Selection({
               {item.name}
             </label>
           ))}
-          {values.length === 0 && <p className="muted">暂无可选项；请先准备数据或成员。</p>}
+          {values.length === 0 && <p className="muted">{t('vw_teamsNoChoicesHint')}</p>}
         </div>
       )}
     </fieldset>
@@ -394,6 +421,7 @@ function ShareEditor({
   onSave: () => void
 }) {
   const { api, data } = useApp()
+  const { t } = useI18n()
   const pages = useTeamResource(
     (signal) =>
       api.request<{ id: string; title: string; html?: boolean; error: string | null }[]>('/dashboards', {
@@ -433,7 +461,7 @@ function ShareEditor({
       (!allTargets && !targets.length) ||
       (!allMembers && !selectedMembers.length)
     ) {
-      setError('指定范围须至少选择一项；解除限制请明确勾选“全部”。')
+      setError(t('vw_teamsShareScopeRequiredErr'))
       return
     }
     setBusy(true)
@@ -453,26 +481,26 @@ function ShareEditor({
       })
       onSave()
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
   }
   return (
     <Panel
-      title={original ? '修改分享范围' : '新建面板分享'}
+      title={original ? t('vw_teamsEditShareTitle') : t('vw_teamsNewShareTitle')}
       extra={
         <button className="button small-button" onClick={onClose}>
-          取消编辑
+          {t('vw_teamsCancelEditBtn')}
         </button>
       }
     >
       <form className="team-padding team-form" onSubmit={(e) => void save(e)}>
         <ErrorNotice message={error || pages.error || definition.error || definition.value?.error || ''} />
         <label>
-          声明式面板
+          {t('vw_teamsDeclarativeBoard')}
           <select
-            aria-label="声明式面板"
+            aria-label={t('vw_teamsDeclarativeBoard')}
             required
             value={dashboard}
             onChange={(e) => {
@@ -480,19 +508,19 @@ function ShareEditor({
               setPanels([])
             }}
           >
-            <option value="">请选择面板</option>
+            <option value="">{t('vw_teamsChooseBoardPlaceholder')}</option>
             {pages.value
               ?.filter((page) => !page.html)
               .map((page) => (
                 <option value={page.id} key={page.id} disabled={!!page.error}>
                   {page.title}
-                  {page.error ? '（配置有错误）' : ''}
+                  {page.error ? t('vw_teamsBoardConfigErrSuffix') : ''}
                 </option>
               ))}
           </select>
         </label>
         <Selection
-          title="卡片"
+          title={t('vw_teamsScopeCards')}
           all={allPanels}
           setAll={setAllPanels}
           selected={panels}
@@ -500,7 +528,7 @@ function ShareEditor({
           values={definition.value?.panels.map((p) => ({ id: p.id, name: p.title })) || []}
         />
         <Selection
-          title="主机"
+          title={t('vw_sharedTeamsHost')}
           all={allCollectors}
           setAll={setAllCollectors}
           selected={collectors}
@@ -508,15 +536,15 @@ function ShareEditor({
           values={data?.collectors.map((c) => ({ id: c.id, name: c.hostname + ' · ' + c.id })) || []}
         />
         <Selection
-          title="目标"
+          title={t('vw_teamsScopeTargets')}
           all={allTargets}
           setAll={setAllTargets}
           selected={targets}
           setSelected={setTargets}
-          values={data?.definitions.map((t) => ({ id: t.id, name: t.name || t.id })) || []}
+          values={data?.definitions.map((item) => ({ id: item.id, name: item.name || item.id })) || []}
         />
         <Selection
-          title="成员"
+          title={t('vw_teamsScopeMembers')}
           all={allMembers}
           setAll={setAllMembers}
           selected={selectedMembers}
@@ -524,13 +552,23 @@ function ShareEditor({
           values={members.map((m) => ({ id: m.id, name: m.name }))}
         />
         <p className="notice small">
-          将分享{allPanels ? '整页面板' : panels.length + ' 张卡片'}，范围为
-          {allCollectors ? '全部主机' : collectors.length + ' 台主机'}、
-          {allTargets ? '全部目标' : targets.length + ' 个目标'}，对象为
-          {allMembers ? '团队全体成员（包括后续加入的成员）' : selectedMembers.length + ' 个指定成员'}。
+          {t('vw_teamsShareSummary', {
+            panels: allPanels
+              ? t('vw_teamsSharePanelsAll')
+              : t('vw_teamsSummaryCardsCount', { count: panels.length }),
+            hosts: allCollectors
+              ? t('vw_teamsShareHostsAll')
+              : t('vw_teamsSummaryHostsCount', { count: collectors.length }),
+            targets: allTargets
+              ? t('vw_teamsShareTargetsAll')
+              : t('vw_teamsSummaryTargetsCount', { count: targets.length }),
+            members: allMembers
+              ? t('vw_teamsSummaryAllMembers')
+              : t('vw_teamsSummarySelectedMembers', { count: selectedMembers.length }),
+          })}
         </p>
         <button className="button primary" disabled={busy || !dashboard || !!definition.value?.error}>
-          保存分享范围
+          {t('vw_teamsSaveShareBtn')}
         </button>
       </form>
     </Panel>
@@ -539,6 +577,7 @@ function ShareEditor({
 
 export function TeamJoin() {
   const { api, scope } = useApp()
+  const { t } = useI18n()
   const [invitation, setInvitation] = useState('')
   const [preview, setPreview] = useState<{ address: string; fingerprint: string; teamId: string }>()
   const [confirmed, setConfirmed] = useState(false)
@@ -555,7 +594,7 @@ export function TeamJoin() {
         await api.request('/team-joins/preview', { method: 'POST', body: JSON.stringify({ invitation }) }),
       )
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -572,7 +611,7 @@ export function TeamJoin() {
       setInvitation('')
       window.location.hash = '#/teams'
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -580,27 +619,27 @@ export function TeamJoin() {
   return (
     <div className="team-page">
       <div className="breadcrumbs">
-        <a href="#/boards">面板</a>
+        <a href="#/boards">{t('boards')}</a>
         <span>/</span>
-        <span>加入团队</span>
+        <span>{t('vw_teamsJoinBreadcrumb')}</span>
       </div>
       <div className="page-heading">
         <div>
           <p className="eyebrow">JOIN A TEAM</p>
-          <h1>粘贴邀请加入团队</h1>
-          <p className="muted">核对负责人的 CA 指纹后，为本设备建立独立的只读成员身份。</p>
+          <h1>{t('vw_teamsJoinHeading')}</h1>
+          <p className="muted">{t('vw_teamsJoinLead')}</p>
         </div>
       </div>
-      <Panel title="团队邀请">
+      <Panel title={t('vw_teamsJoinPanelTitle')}>
         <div className="team-padding">
           <ErrorNotice message={error} />
           {scope !== 'admin' ? (
-            <ReadOnlyNote need="admin" what="加入团队" />
+            <ReadOnlyNote need="admin" what={t('vw_teamsJoinBreadcrumb')} />
           ) : (
             <>
               <form className="team-form" onSubmit={(e) => void check(e)}>
                 <label>
-                  负责人提供的完整邀请文字
+                  {t('vw_teamsJoinInviteTextarea')}
                   <textarea
                     required
                     maxLength={16384}
@@ -613,16 +652,18 @@ export function TeamJoin() {
                   />
                 </label>
                 <button className="button" disabled={busy || !invitation.trim()}>
-                  检查地址与指纹
+                  {t('vw_teamsCheckInviteBtn')}
                 </button>
               </form>
               {preview && (
                 <div className="team-form">
                   <p>
-                    负责人地址：<span className="mono">{preview.address}</span>
+                    {t('vw_teamsOwnerAddrLabel')}
+                    <span className="mono">{preview.address}</span>
                   </p>
                   <p>
-                    CA 指纹：<strong className="mono">{preview.fingerprint}</strong>
+                    {t('vw_teamsCaFingerprintLabel')}
+                    <strong className="mono">{preview.fingerprint}</strong>
                   </p>
                   <label className="team-check">
                     <input
@@ -630,14 +671,14 @@ export function TeamJoin() {
                       checked={confirmed}
                       onChange={(e) => setConfirmed(e.target.checked)}
                     />
-                    已通过可信渠道与负责人核对以上 16 位指纹
+                    {t('vw_teamsConfirmFpLabel')}
                   </label>
                   <button
                     className="button primary"
                     disabled={busy || !confirmed}
                     onClick={() => void join()}
                   >
-                    确认指纹并加入
+                    {t('vw_teamsConfirmJoinBtn')}
                   </button>
                 </div>
               )}
@@ -651,21 +692,23 @@ export function TeamJoin() {
 
 function JoinedSettings() {
   const { api } = useApp()
+  const { t } = useI18n()
   const source = useTeamResource((signal) => api.request<Joined[]>('/team-joins', { signal }), [api])
   return (
-    <Panel title="本机加入记录">
+    <Panel title={t('vw_teamsJoinedPanelTitle')}>
       <div className="team-padding team-owner-list">
         <ErrorNotice message={source.error} />
         {source.value?.map((joined) => (
           <JoinedAddress key={joined.id} joined={joined} reload={source.reload} />
         ))}
-        {source.value?.length === 0 && <p className="muted">尚无本机成员身份。</p>}
+        {source.value?.length === 0 && <p className="muted">{t('vw_teamsNoLocalMembership')}</p>}
       </div>
     </Panel>
   )
 }
 function JoinedAddress({ joined, reload }: { joined: Joined; reload: () => void }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const [address, setAddress] = useState(joined.address),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false)
@@ -679,7 +722,7 @@ function JoinedAddress({ joined, reload }: { joined: Joined; reload: () => void 
       })
       reload()
     } catch (err) {
-      setError(messageOf(err))
+      setError(messageOf(err, t('vw_teamsOpFailed')))
     } finally {
       setBusy(false)
     }
@@ -689,25 +732,23 @@ function JoinedAddress({ joined, reload }: { joined: Joined; reload: () => void 
       <strong>
         {joined.ownerName} · {joined.teamName}
       </strong>
-      <span className="mono">本机身份 {joined.memberId}</span>
-      <p className="small muted">
-        更换地址会保留 CA 指纹和成员证书；离开只移除本机记录，负责人处移除成员才会吊销证书。
-      </p>
+      <span className="mono">{t('vw_teamsLocalMemberId', { id: joined.memberId })}</span>
+      <p className="small muted">{t('vw_teamsJoinedAddrHint')}</p>
       <ErrorNotice message={error} />
       <label>
-        负责人 HTTPS 地址
+        {t('vw_teamsOwnerHttpsAddr')}
         <input
-          aria-label={'负责人 HTTPS 地址 ' + joined.id}
+          aria-label={t('vw_teamsOwnerHttpsAddrAria', { id: joined.id })}
           value={address}
           onChange={(e) => setAddress(e.target.value)}
         />
       </label>
       <div className="row-actions">
         <button className="button small-button" disabled={busy} onClick={() => void action('PUT')}>
-          保存新地址
+          {t('vw_teamsSaveNewAddrBtn')}
         </button>
         <button className="button small-button" disabled={busy} onClick={() => void action('DELETE')}>
-          离开此团队
+          {t('vw_teamsLeaveTeamBtn')}
         </button>
       </div>
     </article>

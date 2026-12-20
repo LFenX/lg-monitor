@@ -3,8 +3,9 @@
     <color name="lgmon_bg">#FAF9F5</color>
     <color name="lgmon_surface">#FFFFFF</color>
     <color name="lgmon_text">#141413</color>
-    <color name="lgmon_text_muted">#6E6D66</color>
-    <color name="lgmon_accent">#C96442</color>
-    <color name="lgmon_accent_dark">#B25536</color>
+    <color name="lgmon_text_muted">#5E5D57</color>
+    <color name="lgmon_accent">#B85332</color>
+    <color name="lgmon_on_accent">#FFFFFF</color>
+    <color name="lgmon_accent_dark">#9D4528</color>
     <color name="lgmon_line">#E8E6DC</color>
 </resources>

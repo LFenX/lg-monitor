@@ -49,9 +49,10 @@ var reusableTopEntries = map[string]bool{
 }
 
 type storageState struct {
-	mu      sync.Mutex
-	current *api.StorageMigrationState
-	running bool
+	mu         sync.Mutex
+	current    *api.StorageMigrationState
+	running    bool
+	compacting bool
 }
 
 type migrationFile struct {
@@ -442,7 +443,17 @@ func (b *APIBackend) compactStorage(ctx context.Context) (api.StorageCompactResu
 		b.storage.mu.Unlock()
 		return api.StorageCompactResult{}, &api.Fault{Status: 409, Code: "migration_in_progress", Message: "正在执行数据迁移，请等待迁移完成后再执行瘦身"}
 	}
+	if b.storage.compacting {
+		b.storage.mu.Unlock()
+		return api.StorageCompactResult{}, &api.Fault{Status: 409, Code: "compaction_in_progress", Message: "正在执行存储瘦身或自动清理，请稍候再试"}
+	}
+	b.storage.compacting = true
 	b.storage.mu.Unlock()
+	defer func() {
+		b.storage.mu.Lock()
+		b.storage.compacting = false
+		b.storage.mu.Unlock()
+	}()
 
 	home := filepath.Clean(strings.TrimSpace(b.options.Home))
 	if home == "" {
@@ -475,14 +486,15 @@ func (b *APIBackend) compactStorage(ctx context.Context) (api.StorageCompactResu
 }
 
 func (b *APIBackend) compactHomeInPlace(ctx context.Context, home string) {
-	// 1. Trim oversized log files in-place to the latest 2 MiB of log lines and prune superseded installers.
+	// 1. Trim oversized log files in-place to the latest 2 MiB of log lines and prune stale superseded installers.
 	trimDirectoryLogs(filepath.Join(home, "logs"), logCompactKeepBytes)
+	now := b.options.Now()
 	for _, dir := range installerUpdateDirs(home) {
-		_, _ = update.PruneInstallers(dir, "", b.options.Version)
+		_, _ = update.PruneInstallersOlderThan(dir, b.options.Version, now, update.DefaultStaleTempAge)
 	}
 
 	// 2. Remove stale temporary files older than 1 hour so in-flight archive or durable writes are never deleted.
-	cutoff := b.options.Now().Add(-housekeepingTempMaxAge)
+	cutoff := now.Add(-housekeepingTempMaxAge)
 	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry == nil || entry.IsDir() {
 			return nil
@@ -601,6 +613,10 @@ func (b *APIBackend) startStorageMigration(ctx context.Context, rawTarget string
 	if b.storage.running {
 		b.storage.mu.Unlock()
 		return api.StorageStatus{}, &api.Fault{Status: 409, Code: "migration_in_progress", Message: "正在执行数据迁移，请等待当前迁移完成"}
+	}
+	if b.storage.compacting {
+		b.storage.mu.Unlock()
+		return api.StorageStatus{}, &api.Fault{Status: 409, Code: "compaction_in_progress", Message: "正在执行存储瘦身或自动清理，请稍候再开始迁移"}
 	}
 	b.storage.running = true
 	b.storage.current = &api.StorageMigrationState{

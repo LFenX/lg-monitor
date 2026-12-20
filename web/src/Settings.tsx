@@ -7,10 +7,11 @@ import {
   DENSITY_OPTIONS,
   applyAccent,
   applyDensity,
-  readAccent,
   readDensity,
 } from './appearance'
 import type { Accent, Density } from './appearance'
+import { UIDIY_ACCENT_KEY, UIDIY_DENSITY_KEY } from './uidiy-catalog'
+import { APPEARANCE_EVENT, openStyleStudio, readAppearance } from './uidiy-theme'
 import { AgentCard } from './AgentCard'
 import { AndroidSettingsSection } from './AndroidSettings'
 import { isAndroidApp, isAndroidCompanionMode, useAndroidHostInfo } from './android'
@@ -22,7 +23,9 @@ import { DesktopToastSettings, GlobalPauseBar } from './NotificationControls'
 import { Computers } from './Computers'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
+import type { MessageKey } from './i18n'
 import { useI18n } from './i18n'
+import { LanguageSwitcher } from './LanguageSwitcher'
 import { useAgentSetup } from './agent-setup'
 import { Dialog } from './parts'
 import { promptChoices, startPrompt } from './prompts'
@@ -35,7 +38,9 @@ import { StorageSettings } from './StorageSettings'
 import { forgetKeptToken, hasKeptToken } from './tokens'
 import { Credits } from './credits'
 import type { ThemeChoice } from './types'
-import { UpdateRow } from './launcher'
+import { UpdateRow, inLauncher } from './launcher'
+import { HostUpdateRow } from './update'
+import { VersionRollbackRow } from './VersionRollback'
 import './settings.css'
 
 /*
@@ -43,43 +48,24 @@ import './settings.css'
  * right, and every setting a row of "what it is, in a line" beside its control.
  */
 
-const channelText: Record<string, string> = {
-  toast: '本机 Windows 通知',
-  feishu_app: '飞书应用',
-  feishu_webhook: '飞书群机器人',
-  webhook: 'Webhook',
+const channelTextKey: Record<string, MessageKey> = {
+  toast: 'sh_setChanToast',
+  feishu_app: 'sh_setChanFeishuApp',
+  feishu_webhook: 'sh_setChanFeishuWebhook',
+  webhook: 'sh_setChanWebhook',
 }
 
 type PaneID =
   'general' | 'account' | 'storage' | 'notifications' | 'computers' | 'agent' | 'assistant' | 'access'
-const panes: { id: PaneID; label: string; glyph?: GlyphName; lead: string }[] = [
-  { id: 'general', label: '通用', glyph: 'settings', lead: '外观、版本和更新。' },
-  {
-    id: 'account',
-    label: '账号与同步',
-    glyph: 'cloud',
-    lead: '用邮箱登录并绑定多台设备，省流增量同步各设备的服务状态与活文档。',
-  },
-  {
-    id: 'storage',
-    label: '存储目录',
-    glyph: 'storage',
-    lead: '查看数据占用，或把数据目录从 C 盘安全迁移到其他磁盘。',
-  },
-  { id: 'notifications', label: '通知', glyph: 'bell', lead: '服务出问题时，lgmon 通知谁、怎么通知。' },
-  { id: 'computers', label: '电脑', glyph: 'computer', lead: '被监控的电脑、资源占用和离线缓存。' },
-  {
-    id: 'agent',
-    label: 'Agent',
-    glyph: 'agent',
-    lead: '让 Claude Code、Codex 等通过 MCP 替你加服务、查问题。',
-  },
-  {
-    id: 'assistant',
-    label: '波西米亚',
-    lead: '面板里的助手：回答服务状况和 lgmon 怎么用，也能改已有的服务；删除和对外发送之前先问你。',
-  },
-  { id: 'access', label: '访问权限', glyph: 'key', lead: '这个网页能做什么，以及怎么获得更多权限。' },
+const panes: { id: PaneID; glyph?: GlyphName }[] = [
+  { id: 'general', glyph: 'settings' },
+  { id: 'account', glyph: 'cloud' },
+  { id: 'storage', glyph: 'storage' },
+  { id: 'notifications', glyph: 'bell' },
+  { id: 'computers', glyph: 'computer' },
+  { id: 'agent', glyph: 'agent' },
+  { id: 'assistant' },
+  { id: 'access', glyph: 'key' },
 ]
 
 function readThemeChoice(): ThemeChoice {
@@ -99,7 +85,7 @@ function General({
   setTheme: (theme: ThemeChoice) => void
 }) {
   const { api, guide, boards, scope } = useApp()
-  const { lang, setLang, t } = useI18n()
+  const { t } = useI18n()
   const gate = useGate()
   const android = isAndroidApp()
   const [androidHost] = useAndroidHostInfo()
@@ -108,7 +94,15 @@ function General({
   const [confirmRestart, setConfirmRestart] = useState(false)
   const [localChoice, setLocalChoice] = useState<ThemeChoice>(readThemeChoice)
   const [density, setDensityState] = useState<Density>(readDensity)
-  const [accent, setAccentState] = useState<Accent>(readAccent)
+  const [accent, setAccentState] = useState<string>(() => readAppearance().accent)
+  useEffect(() => {
+    const sync = () => {
+      setDensityState(readDensity())
+      setAccentState(readAppearance().accent)
+    }
+    window.addEventListener(APPEARANCE_EVENT, sync)
+    return () => window.removeEventListener(APPEARANCE_EVENT, sync)
+  }, [])
   const choice = themeChoice ?? localChoice
   const pickTheme = (next: ThemeChoice) => {
     setLocalChoice(next)
@@ -143,60 +137,65 @@ function General({
         </Row>
         <Row
           title={t('languageLabel')}
-          hint={androidLocal ? (lang === 'en' ? 'Display language for this app.' : '界面显示语言。') : t('languageHint')}
+          hint={androidLocal ? t('sh_setLangLocalHint') : t('languageHint')}
         >
-          <div className="lm-seg" role="group" aria-label={t('languageLabel')}>
-            <button aria-pressed={lang === 'zh'} onClick={() => setLang('zh')}>
-              简体中文
-            </button>
-            <button aria-pressed={lang === 'en'} onClick={() => setLang('en')}>
-              English
-            </button>
-          </div>
+          <LanguageSwitcher variant="segmented" />
         </Row>
         <Row
-          title={lang === 'en' ? 'Interface density' : '界面密度'}
-          hint={lang === 'en' ? 'Adjust row spacing across lists and cards.' : '调整服务列表、卡片与表格的留白密度。'}
+          title={t('sh_setDensityTitle')}
+          hint={t('sh_setDensityHint')}
         >
-          <div className="lm-seg" role="group" aria-label={lang === 'en' ? 'Interface density' : '界面密度'}>
+          <div className="lm-seg" role="group" aria-label={t('sh_setDensityTitle')}>
             {DENSITY_OPTIONS.map((opt) => (
               <button key={opt.id} aria-pressed={density === opt.id} onClick={() => pickDensity(opt.id)}>
-                {lang === 'en' ? opt.en : opt.zh}
+                {t(UIDIY_DENSITY_KEY[opt.id])}
               </button>
             ))}
           </div>
         </Row>
         <Row
-          title={lang === 'en' ? 'Accent color' : '主题强调色'}
-          hint={lang === 'en' ? 'Applies to buttons, active navigation, and charts.' : '作用于主按钮、选中状态与图表主色，自动适配深浅色。'}
+          title={t('sh_setAccentTitle')}
+          hint={t('sh_setAccentHint')}
         >
-          <div className="lm-swatch-row" role="group" aria-label={lang === 'en' ? 'Accent color' : '主题强调色'}>
-            {ACCENT_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                className="lm-swatch"
-                aria-pressed={accent === preset.id}
-                title={lang === 'en' ? preset.en : preset.zh}
-                onClick={() => pickAccent(preset.id)}
-              >
-                <i style={{ background: preset.swatch }} aria-hidden="true" />
-                <span>{lang === 'en' ? preset.en : preset.zh}</span>
-              </button>
-            ))}
+          <div className="lm-swatch-row" role="group" aria-label={t('sh_setAccentTitle')}>
+            {ACCENT_PRESETS.map((preset) => {
+              const label = t(UIDIY_ACCENT_KEY[preset.id])
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="lm-swatch"
+                  aria-pressed={accent === preset.id}
+                  title={label}
+                  onClick={() => pickAccent(preset.id)}
+                >
+                  <i style={{ background: preset.swatch }} aria-hidden="true" />
+                  <span>{label}</span>
+                </button>
+              )
+            })}
           </div>
+        </Row>
+        <Row title={t('uidiySettingsRowTitle')} hint={t('uidiySettingsRowHint')}>
+          <button type="button" className="set-btn primary" onClick={() => openStyleStudio()}>
+            <Glyph name="sparkle" size={14} />
+            {t('uidiySettingsOpenBtn')}
+          </button>
         </Row>
       </Group>
       <AndroidSettingsSection version={guide?.version || ''} />
-      <Group title={lang === 'en' ? 'About lgmon' : '关于 lgmon'}>
+      <Group title={t('sh_setAboutGroup')}>
         {androidLocal ? (
           <Row
-            title={lang === 'en' ? 'Version' : '版本'}
-            hint={`lgmon ${guide?.version ? 'v' + guide.version.replace(/^v/, '') : ''} · Android`}
+            title={t('sh_versionLabel')}
+            hint={`lgmon ${!guide?.version ? '' : guide.version === 'dev' ? 'dev' : 'v' + guide.version.replace(/^v/, '')} · Android`}
           />
+        ) : inLauncher() ? (
+          <HostUpdateRow version={guide?.version || ''} />
         ) : (
           <UpdateRow version={guide?.version || ''} />
         )}
+        <VersionRollbackRow version={guide?.version || ''} />
         {!androidLocal && (
           <Row
             title={t('restartServiceTitle')}
@@ -214,49 +213,49 @@ function General({
           </Row>
         )}
         <Row
-          title={lang === 'en' ? 'Documentation' : '使用说明'}
-          hint={lang === 'en' ? 'Full guide for installation, monitors, alerts, and Agent MCP.' : '安装、添加服务、通知和 Agent 的完整说明'}
+          title={t('sh_setDocsTitle')}
+          hint={t('sh_setDocsHint')}
           href="https://github.com/LFenX/lg-monitor#readme"
           external
         />
-        <Row title={lang === 'en' ? 'Author' : '作者'} hint="LFen · 代码、个人网站和留白">
+        <Row title={t('sh_setAuthorTitle')} hint={t('sh_setAuthorHint')}>
           <Credits />
         </Row>
         <Row
-          title={lang === 'en' ? 'License' : '许可'}
-          hint="PolyForm Noncommercial 1.0.0：可以个人使用、学习和修改，非营利机构也可以用；不允许任何商业用途和营利行为"
+          title={t('sh_setLicenseTitle')}
+          hint={t('sh_setLicenseHint')}
           href="https://github.com/LFenX/lg-monitor/blob/main/LICENSE.md"
           external
         />
       </Group>
       {!androidLocal && (
-        <Group title="这个网页的权限">
+        <Group title={t('sh_setWebAccessGroup')}>
           <Row
-            title={scopeName(scope)}
+            title={scopeName(scope, t)}
             hint={
               hasKeptToken()
-                ? '这台电脑保存了一个长期令牌，新开的窗口自动有这个权限。'
-                : '粘贴令牌时选“这台电脑上一直用”，以后就不用再粘贴。'
+                ? t('sh_setKeptTokenHint')
+                : t('sh_setKeepTokenTip')
             }
           >
             {hasKeptToken() ? (
               <button className="set-btn" onClick={forgetKeptToken}>
-                忘掉长期令牌
+                {t('sh_setForgetTokenBtn')}
               </button>
             ) : (
               scope === 'read' && (
-                <button className="set-btn" onClick={() => askAccess('config', '修改')}>
-                  获得修改权限
+                <button className="set-btn" onClick={() => askAccess('config', t('sh_setGetConfigAction'))}>
+                  {t('sh_setGetConfigBtn')}
                 </button>
               )
             )}
           </Row>
         </Group>
       )}
-      <Group title="更多">
+      <Group title={t('sh_setMoreGroup')}>
         <Row
-          title="自定义视图"
-          hint={boards.length ? boards.length + ' 页 Agent 做的图表' : 'Agent 用 put_dashboard 做的图表页'}
+          title={t('sh_setViewsTitle')}
+          hint={boards.length ? t('sh_setViewsCountHint', { count: boards.length }) : t('sh_setViewsEmptyHint')}
           href="#/views"
         />
       </Group>
@@ -288,77 +287,89 @@ function General({
 
 function Notifications() {
   const { data } = useApp()
-  const android = isAndroidApp()
+  const { t } = useI18n()
+  const [androidHost] = useAndroidHostInfo()
+  const androidLocal = isAndroidApp() && androidHost?.mode !== 'remote'
   const channels = [...(data?.notifiers.notifiers || [])]
   const feishu = channels.some((channel) => channel.type.startsWith('feishu'))
   return (
     <>
-      <Group title="免打扰与暂停">
+      <Group title={t('sh_setNotifPauseGroup')}>
         <GlobalPauseBar frameless />
       </Group>
       <Group
-        title={android ? 'Android 系统通知' : 'Windows 桌面弹窗'}
-        note={
-          android
-            ? '突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，点击通知直达告警诊断页。'
-            : '突发告警默认在 4 秒窗口内合并为 1 条摘要，且 1 分钟内最多响铃一次，全屏模式自动静默。'
-        }
+        title={androidLocal ? t('sh_setNotifAndroidGroup') : t('sh_setNotifWinGroup')}
+        note={androidLocal ? t('sh_setNotifAndroidNote') : t('sh_setNotifWinNote')}
       >
         <div className="lm-nt-panel-body">
           <DesktopToastSettings compact />
         </div>
       </Group>
-      <Group title="通知渠道">
+      <Group title={t('sh_setNotifChannelsGroup')}>
         {channels.length ? (
           channels.map((channel) => {
             const on = channel.enabled !== false
+            const soundLabel =
+              channel.sound === 'silent'
+                ? t('sh_setSoundSilent')
+                : channel.sound === 'always'
+                  ? t('sh_setSoundAlways')
+                  : t('sh_setSoundSmart')
+            const titleKey = channelTextKey[channel.type]
             return (
               <Row
                 key={channel.id}
-                title={channel.type === 'toast' && android ? 'Android 系统通知' : channelText[channel.type] || channel.type}
+                title={
+                  channel.type === 'toast' && androidLocal
+                    ? t('sh_setNotifAndroidGroup')
+                    : titleKey
+                      ? t(titleKey)
+                      : channel.type
+                }
                 hint={
                   channel.chatName ||
                   (channel.type === 'toast'
-                    ? `合并 ${channel.batchWindow || '4s'} · 声音 ${channel.sound === 'silent' ? '静音' : channel.sound === 'always' ? '每次' : '智能'}（冷却 ${channel.soundCooldown || '1m'}）`
+                    ? t('sh_setToastHint', {
+                        window: channel.batchWindow || '4s',
+                        sound: soundLabel,
+                        cooldown: channel.soundCooldown || '1m',
+                      })
                     : channel.id)
                 }
               >
                 <span className="set-chip" data-tone={on ? 'up' : undefined}>
-                  {on ? '已启用' : '已停用'}
+                  {on ? t('sh_setChipEnabled') : t('sh_setChipDisabled')}
                 </span>
               </Row>
             )
           })
         ) : (
           <Row
-            title={<a href="#/notifications/setup">还没有设置告警通知</a>}
-            hint={
-              android
-                ? '保存上方系统通知设置，或接入飞书渠道后即可实时接收服务异常提醒。'
-                : '保存上方桌面弹窗设置，或加第一个服务时会自动启用本机 Windows 通知。'
-            }
+            title={<a href="#/notifications/setup">{t('sh_setNotifEmptyTitle')}</a>}
+            hint={androidLocal ? t('sh_setNotifEmptyAndroidHint') : t('sh_setNotifEmptyWinHint')}
           />
         )}
       </Group>
       <Group>
         <Row
-          title={android ? '管理全部通知与样式预览' : '管理全部通知与弹窗预览'}
-          hint={android ? '通知样式预览、静音规则、最近发送记录与渠道测试' : '桌面弹窗预览、静音规则、最近发送记录与渠道测试'}
+          title={androidLocal ? t('sh_setNotifManageAndroidTitle') : t('sh_setNotifManageWinTitle')}
+          hint={androidLocal ? t('sh_setNotifManageAndroidHint') : t('sh_setNotifManageWinHint')}
           href="#/notifications"
         />
-        {!feishu && <Row title="接入飞书" hint="把告警发到手机上的飞书群" href="#/notifications/setup" />}
-        <Row title="告警卡片模板" hint="飞书卡片的样式和字段" href="#/notifications" />
+        {!feishu && <Row title={t('sh_setNotifFeishuTitle')} hint={t('sh_setNotifFeishuHint')} href="#/notifications/setup" />}
+        <Row title={t('sh_setNotifTemplateTitle')} hint={t('sh_setNotifTemplateHint')} href="#/notifications" />
       </Group>
     </>
   )
 }
 
 function ComputersPane() {
+  const { t } = useI18n()
   return (
     <>
       <Computers />
       <Group>
-        <Row title="浏览这台电脑" hint="正在监听的端口、Windows 服务和进程" href="#/explore" />
+        <Row title={t('sh_setExploreTitle')} hint={t('sh_setExploreHint')} href="#/explore" />
       </Group>
     </>
   )
@@ -367,7 +378,7 @@ function ComputersPane() {
 /* Every agent that connected today: the connected ones first, each with its logo, token and how busy it was. */
 function AgentList() {
   const { now } = useApp()
-  const { t } = useI18n()
+  const { lang, t } = useI18n()
   const agents = useAgents()
   const note = t('settingsAgentListNote')
   if (!agents)
@@ -400,16 +411,18 @@ function AgentList() {
             </span>
           }
           hint={[
-            agent.token && '令牌 ' + agent.token,
-            agent.connected && '连上于 ' + ago(agent.since, now()),
-            agent.calls ? '调用工具 ' + agent.calls + ' 次' : '还没调用工具',
+            agent.token && t('sh_setAgentToken', { token: agent.token }),
+            agent.connected && t('sh_setAgentSince', { ago: ago(agent.since, now(), lang, t) }),
+            agent.calls ? t('sh_setAgentCalls', { count: agent.calls }) : t('sh_setAgentNoCalls'),
           ]
             .filter(Boolean)
             .join(' · ')}
         >
           <span className="set-agent-state" data-live={agent.connected || undefined}>
             <Signal live={agent.connected} />
-            {agent.connected ? '已连接' : ago(agent.lastSeenAt, now()) + '断开'}
+            {agent.connected
+              ? t('sh_setAgentConnected')
+              : t('sh_setAgentDisconnected', { ago: ago(agent.lastSeenAt, now(), lang, t) })}
           </span>
         </Row>
       ))}
@@ -444,7 +457,7 @@ function Access() {
   const { t } = useI18n()
   return (
     <Group title={t('settingsAccessTitle')} note={t('settingsAccessNote')}>
-      <Row title={t('settingsAccessCurrent')} hint={scopeName(scope)}>
+      <Row title={t('settingsAccessCurrent')} hint={scopeName(scope, t)}>
         {scope !== 'admin' && (
           <button className="set-btn" onClick={() => askAccess(scope === 'config' ? 'admin' : 'config')}>
             <Glyph name="key" size={15} />
@@ -468,7 +481,7 @@ export function Settings({
   openAssistant: () => void
 }) {
   const { boardList } = useApp()
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const [androidHost] = useAndroidHostInfo()
   const androidCompanion = isAndroidCompanionMode(androidHost, boardList.length)
   const visiblePanes = androidCompanion
@@ -483,11 +496,7 @@ export function Settings({
     agent: { label: t('paneAgent'), lead: t('paneAgentLead') },
     assistant: {
       label: t('paneAssistant'),
-      lead: androidCompanion
-        ? lang === 'en'
-          ? 'Connect over Cloud Sync to Codex CLI on your ready PCs or servers: inspect processes, ports, and logs remotely, then fix services after your approval.'
-          : '通过云同步连接已就绪电脑或服务器上的 Codex CLI：实时排查远端进程、端口与日志，确认后直接修复服务。'
-        : t('paneAssistantLead'),
+      lead: androidCompanion ? t('sh_setAssistantCompanionLead') : t('paneAssistantLead'),
     },
     access: { label: t('paneAccess'), lead: t('paneAccessLead') },
   }
@@ -505,7 +514,7 @@ export function Settings({
         </div>
       </header>
       <div className="set-layout">
-        <nav className="set-nav" ref={navRef} aria-label="设置分组">
+        <nav className="set-nav" ref={navRef} aria-label={t('sh_setNavAria')}>
           {visiblePanes.map((item) => (
             <a
               key={item.id}

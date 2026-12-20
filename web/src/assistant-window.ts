@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
+import { getVisualViewportRect } from './viewport'
 
 /*
  * Where 波西米亚's panel sits and how big it is, as in the owner's 留白 (margin.lfen.ink). It opens docked at the
@@ -20,6 +21,16 @@ const key = 'lgmon-ai-frame'
 const gap = 12
 export const minWidth = 360
 export const minHeight = 420
+
+function getTopGap(): number {
+  if (typeof document === 'undefined') return 56
+  const bar = document.querySelector<HTMLElement>('.lm-menubar')
+  if (bar) {
+    const bottom = Math.ceil(bar.getBoundingClientRect().bottom)
+    if (bottom > 0) return Math.max(56, bottom + 6)
+  }
+  return 56
+}
 
 function valid(value: unknown): Frame | null {
   const frame = value as Frame | null
@@ -45,23 +56,32 @@ function write(saved: Saved) {
 }
 
 export function docked(): Frame {
-  const w = Math.min(440, innerWidth - 2 * gap),
-    h = Math.min(740, innerHeight - 92)
-  return { x: innerWidth - w - 20, y: innerHeight - h - 20, w, h }
+  const vp = getVisualViewportRect()
+  const topGap = Math.max(vp.top + gap, getTopGap())
+  const w = Math.min(440, Math.max(240, vp.width - 2 * gap)),
+    h = Math.min(740, Math.max(240, vp.bottom - topGap - 20))
+  return { x: Math.round(vp.right - w - 20), y: Math.round(Math.max(topGap, vp.bottom - h - 20)), w: Math.round(w), h: Math.round(h) }
 }
 
 function expandedFrame(): Frame {
-  const w = Math.min(960, innerWidth - 48),
-    h = innerHeight - 48
-  return { x: innerWidth - w - 24, y: 24, w, h }
+  const vp = getVisualViewportRect()
+  const topGap = Math.max(vp.top + gap, getTopGap())
+  const w = Math.min(960, Math.max(240, vp.width - 48)),
+    h = Math.max(240, vp.bottom - topGap - 24)
+  return { x: Math.round(vp.right - w - 24), y: Math.round(topGap), w: Math.round(w), h: Math.round(h) }
 }
 
-/* Kept inside the window and no smaller than the minimum, unless the window itself is smaller. */
+/* Kept inside the visual viewport and below TopMenuBar/Android status bar/Win32 chrome, no smaller than the minimum unless the window is smaller. */
 export function clamp(frame: Frame): Frame {
-  const w = Math.max(Math.min(minWidth, innerWidth - 2 * gap), Math.min(frame.w, innerWidth - 2 * gap))
-  const h = Math.max(Math.min(minHeight, innerHeight - 2 * gap), Math.min(frame.h, innerHeight - 2 * gap))
-  const x = Math.min(Math.max(gap, frame.x), innerWidth - w - gap)
-  const y = Math.min(Math.max(gap, frame.y), innerHeight - h - gap)
+  const vp = getVisualViewportRect()
+  const topGap = Math.max(vp.top + gap, getTopGap())
+  const maxW = Math.max(200, vp.width - 2 * gap)
+  const maxH = Math.max(160, vp.bottom - topGap - gap)
+  const w = Math.max(Math.min(minWidth, maxW), Math.min(frame.w, maxW))
+  const h = Math.max(Math.min(minHeight, maxH), Math.min(frame.h, maxH))
+  const minX = vp.left + gap
+  const x = Math.min(Math.max(minX, frame.x), Math.max(minX, vp.right - w - gap))
+  const y = Math.min(Math.max(topGap, frame.y), Math.max(topGap, vp.bottom - h - gap))
   return { x: Math.round(x), y: Math.round(y), w: Math.round(w), h: Math.round(h) }
 }
 
@@ -83,12 +103,18 @@ export function useFrame() {
   // The window changed size: a docked panel follows by itself; a placed one is kept inside.
   useEffect(() => {
     const resize = () => {
+      // Let CSS `:root[data-kb='open'] .ai-panel` handle temporary soft-keyboard shrinkage without collapsing saved height.
+      if (typeof document !== 'undefined' && document.documentElement.dataset.kb === 'open') return
       const current = live.current
       if (current.custom) setSaved({ ...current, custom: clamp(current.custom) })
       setTick((n) => n + 1)
     }
     addEventListener('resize', resize)
-    return () => removeEventListener('resize', resize)
+    addEventListener('lgmon-vv', resize)
+    return () => {
+      removeEventListener('resize', resize)
+      removeEventListener('lgmon-vv', resize)
+    }
   }, [])
   const desk = typeof window !== 'undefined' && innerWidth > 820
   const frame = !desk
@@ -142,15 +168,18 @@ export function useFrame() {
             if (mode.includes('n')) y -= minHeight - h
             h = minHeight
           }
-          if (x < gap) {
-            w -= gap - x
-            x = gap
+          const vp = getVisualViewportRect()
+          const topGap = Math.max(vp.top + gap, getTopGap())
+          const minX = vp.left + gap
+          if (x < minX) {
+            w -= minX - x
+            x = minX
           }
-          if (y < gap) {
-            h -= gap - y
-            y = gap
+          if (y < topGap) {
+            h -= topGap - y
+            y = topGap
           }
-          next = clamp({ x, y, w: Math.min(w, innerWidth - x - gap), h: Math.min(h, innerHeight - y - gap) })
+          next = clamp({ x, y, w: Math.min(w, vp.right - x - gap), h: Math.min(h, vp.bottom - y - gap) })
         }
         setSaved((value) => ({ ...value, custom: next }))
       }

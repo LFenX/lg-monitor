@@ -39,7 +39,8 @@ import { PageAura } from './PageAura'
 import { scrollMainToTop } from './scrollbars'
 import { SelectEnhancer } from './SelectEnhancer'
 import { ToastProvider } from './toast'
-import { TopMenuBar, useIsMobile } from './TopMenuBar'
+import { StyleStudio } from './StyleStudio'
+import { TopMenuBar, TopResizeStrip, WindowControls, onChromeMouseDown, useIsMobile } from './TopMenuBar'
 import {
   closeHostWindow,
   hasCustomChrome,
@@ -58,7 +59,8 @@ import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { HTTPWarning } from './HTTPWarning'
 import { PortNotice } from './PortNotice'
-import { I18nProvider, useI18n } from './i18n'
+import { I18nProvider, readActiveClientLocale, translateCached, useI18n } from './i18n'
+import { getLocaleOption } from './locales/meta'
 import { OSBadge, formatOS } from './os'
 import { usePrefetchRemote } from './remote-cache'
 import {
@@ -191,9 +193,10 @@ function initialThemeChoice(): ThemeChoice {
 }
 function applyDocumentTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme
+  const bgColor = document.documentElement.style.getPropertyValue('--bg').trim()
   document
     .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', theme === 'dark' ? '#262624' : '#faf9f5')
+    ?.setAttribute('content', bgColor || (theme === 'dark' ? '#262624' : '#faf9f5'))
   syncHostTheme(theme)
 }
 
@@ -240,6 +243,7 @@ export function App() {
     setAuthError('')
   }
   useEffect(() => {
+    let active = true
     api.onScope = setScope
     api.onGuest = setGuest
     const expired = () => {
@@ -248,7 +252,7 @@ export function App() {
       setToken('')
       setScope('')
       setGuest(false)
-      setAuthError('访问令牌已失效，请重新连接监控器。')
+      setAuthError(translateCached(readActiveClientLocale(), 'sh_authExpired'))
     }
     api.onUnauthorized = () => {
       if (lanSession && token === lanSession) return leaveLAN()
@@ -256,6 +260,7 @@ export function App() {
       if (!token || token !== local.current) return expired()
       refreshing.current = token
       void freshBootstrap().then((fresh) => {
+        if (!active) return
         if (!fresh.token || fresh.token === token) return expired()
         local.current = fresh.token
         setToken(fresh.token)
@@ -264,6 +269,7 @@ export function App() {
       })
     }
     return () => {
+      active = false
       api.onScope = undefined
       api.onGuest = undefined
       api.onUnauthorized = undefined
@@ -272,7 +278,8 @@ export function App() {
   useEffect(() => onAccessRequest(setRequest), [])
   useEffect(() => installVisualViewportSync(), [])
   useLayoutEffect(() => {
-    initAppearance()
+    document.documentElement.dataset.theme = theme
+    initAppearance(theme === 'dark')
     applyDocumentTheme(theme)
   }, [theme])
   // Following the system keeps following it when Windows switches between light and dark.
@@ -282,6 +289,8 @@ export function App() {
     const follow = () => {
       if (themeChoice === 'system') {
         const next = systemTheme()
+        document.documentElement.dataset.theme = next
+        initAppearance(next === 'dark')
         applyDocumentTheme(next)
         setThemeState(next)
       }
@@ -293,6 +302,8 @@ export function App() {
     store('lgmon-theme', next === 'system' ? '' : next)
     setThemeChoice(next)
     const resolved = next === 'system' ? systemTheme() : next
+    document.documentElement.dataset.theme = resolved
+    initAppearance(resolved === 'dark')
     applyDocumentTheme(resolved)
     setThemeState(resolved)
   }
@@ -302,6 +313,7 @@ export function App() {
     if (keep) store(keptKey, value)
     setToken(value)
     setScope(role)
+    setGuest(false)
     setRequest(null)
     setAuthError('')
   }
@@ -309,29 +321,7 @@ export function App() {
     return (
       <I18nProvider>
         <SelectEnhancer />
-        <main className="login-screen">
-          <div className="login-card">
-            <HTTPWarning />
-            <Brand />
-            <h1>连接服务监控</h1>
-            <p className="muted">
-              你是从别的设备打开的 lgmon 网页，需要一个令牌证明是你。在这台监控电脑上直接打开时不需要。
-            </p>
-            <ErrorNotice message={authError} />
-            <TokenForm complete={login} submit="连接监控器" />
-            <details className="access-help">
-              <summary>令牌从哪里来？</summary>
-              <p>在运行 lgmon 的那台电脑上打开 PowerShell，运行：</p>
-              <pre>
-                <code>lgmon token create --scope read --name 手机</code>
-              </pre>
-              <p>
-                只想看状态用 read；要在网页里添加服务、确认告警，把 read 换成 config。lgmon 用了自定义目录时加上
-                --home 参数。令牌只显示一次。
-              </p>
-            </details>
-          </div>
-        </main>
+        <LoginScreen authError={authError} onLogin={login} />
       </I18nProvider>
     )
   return (
@@ -349,6 +339,7 @@ export function App() {
             <ToastProvider>
               <SelectEnhancer />
               <AlertWatcher />
+              <StyleStudio theme={theme} themeChoice={themeChoice} onSetTheme={setTheme} />
               <Shell
                 theme={theme}
                 themeChoice={themeChoice}
@@ -364,7 +355,7 @@ export function App() {
               request && (
                 <AccessDialog
                   request={request}
-                  local={!!initial.token && token === initial.token && !guest}
+                  local={!!local.current && token === local.current && !guest}
                   close={() => setRequest(null)}
                   login={login}
                 />
@@ -562,7 +553,9 @@ function Shell({
   }, [isMobile])
   useEffect(() => (drawer ? lockBodyScroll() : undefined), [drawer])
   useEffect(() => (assistant && isMobile ? lockBodyScroll() : undefined), [assistant, isMobile])
+  const isStartRoute = (parse(hash) || [])[0] === 'start'
   useEffect(() => {
+    if (isStartRoute) return
     const isTyping = (target: EventTarget | null) => {
       const el = target as HTMLElement | null
       if (!el) return false
@@ -576,21 +569,52 @@ function Shell({
     const key = (event: KeyboardEvent) => {
       if (isIMEEvent(event)) return
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        if (document.querySelector('.lm-admin, .lm-gate, dialog[open]')) return
         event.preventDefault()
         setPalette((value) => !value)
         return
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'j') {
+        if (document.querySelector('.lm-admin, .lm-gate, dialog[open], [role="dialog"][aria-modal="true"], .lm-wallboard')) {
+          return
+        }
         event.preventDefault()
+        setDrawer(false)
         toggleAssistant()
         return
       }
-      if (event.key === 'Escape' && drawer) {
+      if (
+        event.key === 'Escape' &&
+        drawer &&
+        !event.defaultPrevented &&
+        !document.querySelector(
+          '[role="dialog"], dialog[open], .palette-backdrop, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop, .lm-bdisp-pop, .lm-mb-menu, .lm-nc-panel, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+        ) &&
+        !(
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(max-width: 820px)').matches &&
+          document.querySelector('.ai-dock, .ai-panel')
+        )
+      ) {
+        event.preventDefault()
         setDrawer(false)
         return
       }
       if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return
-      if (document.querySelector('[role="dialog"]')) return
+      const mobileBohemia =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!document.querySelector('.ai-dock, .ai-panel')
+      if (
+        mobileBohemia ||
+        document.querySelector(
+          '[role="dialog"], dialog[open], .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-select-pop, .lm-menu-list, .lm-lang-popover, .lm-me-menu, .lm-nc-panel, .lm-bdisp-pop, .lm-mb-menu, .lm-app[data-drawer="open"], .el-studio, .ai-pop-menu, .ai-history, .ai-slash-pop, .ai-tel-pop',
+        )
+      ) {
+        return
+      }
       // Suspend left-pane keyboard navigation/refresh while Bohemia has active Computer-Use control.
       if (pageActivity.takeover && pageActivity.scenario === 'takeover' && !hash.startsWith('#/assistant')) {
         return
@@ -631,7 +655,7 @@ function Shell({
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [toggleAssistant, toggleRail, refresh, drawer, guest, pageActivity.takeover, pageActivity.scenario, hash])
+  }, [isStartRoute, toggleAssistant, toggleRail, refresh, drawer, guest, pageActivity.takeover, pageActivity.scenario, hash])
   const gate = useGate()
   usePrefetchRemote(remoteBoards)
   const departments = useDepartments(remoteBoards.length > 0)
@@ -723,22 +747,16 @@ function Shell({
     if (!isAndroidApp()) return
     const summary =
       totalOwnAndCloudDown > 0
-        ? lang === 'en'
-          ? `${totalOwnAndCloudDown} down · ${totalOwnAndCloudServices} services`
-          : `${totalOwnAndCloudDown} 项异常 · 共 ${totalOwnAndCloudServices} 个服务`
+        ? t('sh_androidHealthDown', { down: totalOwnAndCloudDown, total: totalOwnAndCloudServices })
         : totalOwnAndCloudServices > 0
-          ? lang === 'en'
-            ? `All healthy · ${totalOwnAndCloudServices} services`
-            : `全部正常 · 共 ${totalOwnAndCloudServices} 个服务`
-          : lang === 'en'
-            ? 'Monitoring active'
-            : '正在守护你的服务'
+          ? t('sh_androidHealthAllUp', { total: totalOwnAndCloudServices })
+          : t('sh_androidHealthActive')
     syncAndroidHealth(totalOwnAndCloudDown, totalOwnAndCloudServices, summary)
-  }, [totalOwnAndCloudDown, totalOwnAndCloudServices, lang])
+  }, [totalOwnAndCloudDown, totalOwnAndCloudServices, t])
 
   const bohemiaDocked = assistant && parts[0] !== 'assistant' && assistantPlacement === 'dock'
   const aiScenario = parts[0] !== 'assistant' && pageActivity.scenario !== 'none' ? pageActivity.scenario : undefined
-  const aiLocked = parts[0] !== 'assistant' && pageActivity.takeover && pageActivity.scenario === 'takeover'
+  const aiLocked = !isStart && parts[0] !== 'assistant' && pageActivity.takeover && pageActivity.scenario === 'takeover'
   const mainContentRef = useRef<HTMLElement>(null)
   useEffect(() => {
     const el = mainContentRef.current as (HTMLElement & { inert?: boolean }) | null
@@ -900,6 +918,7 @@ function Shell({
   )
 
   // The drawer of a narrow screen always shows the whole sidebar.
+  const nextLang = lang === 'zh' ? 'en' : 'zh' // i18n-exempt: toggles active locale
   const folded = rail && !drawer && !isMobile
   const drawerTools = (
     <>
@@ -917,12 +936,12 @@ function Shell({
       <NotificationBell placement="side" />
       <button
         className="lm-btn ghost small icon"
-        onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+        onClick={() => setLang(nextLang)}
         title={t('langSwitchTitle')}
         aria-label={t('langSwitchTitle')}
         style={{ fontSize: 11.5, fontWeight: 600, letterSpacing: '-0.02em' }}
       >
-        {lang === 'zh' ? 'EN' : '中'}
+        {t('sh_langToggleShort')}
       </button>
       <button
         className="lm-btn ghost small icon"
@@ -937,8 +956,8 @@ function Shell({
           type="button"
           className="lm-btn ghost small icon"
           onClick={() => openCurrentInBrowser()}
-          title={lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前页面'}
-          aria-label={lang === 'en' ? 'Open current page in browser' : '在浏览器中打开当前页面'}
+          title={t('sh_winOpenBrowserTitle')}
+          aria-label={t('sh_winOpenBrowserTitle')}
         >
           <Glyph name="external" size={15} />
         </button>
@@ -1002,7 +1021,7 @@ function Shell({
             className="lm-btn ghost small icon"
             onClick={refresh}
             aria-label={t('appRefreshAria')}
-            title={liveState + (lang === 'en' ? ', ' : '，') + liveTitle}
+            title={liveState + t('sh_commaSep') + liveTitle}
           >
             <Dot state={status === 'connected' ? 'up' : 'unknown'} />
           </button>
@@ -1025,7 +1044,7 @@ function Shell({
       style={bohemiaDocked ? ({ '--bohemia-dock-w': `${dockWidth}px` } as CSSProperties) : undefined}
     >
       <a className="lm-skip" href="#main-content">
-        {lang === 'en' ? 'Skip to content' : '跳到正文'}
+        {t('sh_skipToContent')}
       </a>
       <TopMenuBar
         isMobile={isMobile}
@@ -1082,7 +1101,7 @@ function Shell({
               }}
               title={androidHost.serverUrl}
             >
-              <span>{lang === 'en' ? 'Remote' : '远程'}</span>
+              <span>{t('sh_androidRemoteChip')}</span>
             </button>
           ) : undefined
         }
@@ -1098,7 +1117,7 @@ function Shell({
                 <button
                   type="button"
                   className="lm-btn ghost small icon"
-                  aria-label={lang === 'en' ? 'Close navigation' : '关闭导航'}
+                  aria-label={t('sh_closeNavAria')}
                   onClick={() => setDrawer(false)}
                 >
                   <Glyph name="close" size={16} />
@@ -1232,11 +1251,7 @@ function Shell({
                   ) : /* Companion Android phones without local boards hide their empty self card and spotlight synced hosts. */
                   companionMode && otherCloudDevices.length === 0 ? (
                     <div className="lm-dev-card lm-android-side-empty">
-                      <p>
-                        {lang === 'en'
-                          ? 'Sign in to Cloud Sync or connect a LAN/Tailscale host to view your boards.'
-                          : '登录云同步账号或直连局域网主机，查看你的电脑与服务器看板。'}
-                      </p>
+                      <p>{t('sh_androidSideEmpty')}</p>
                       <div className="lm-android-side-empty-acts">
                         <a
                           href="#/settings/account"
@@ -1244,7 +1259,7 @@ function Shell({
                           onClick={() => setDrawer(false)}
                         >
                           <Glyph name="cloud" size={14} />
-                          {lang === 'en' ? 'Cloud Sync' : '登录云同步'}
+                          {t('sh_androidSideCloudBtn')}
                         </a>
                         <button
                           type="button"
@@ -1255,7 +1270,7 @@ function Shell({
                           }}
                         >
                           <Glyph name="computer" size={14} />
-                          {lang === 'en' ? 'Direct Host' : '直连主机'}
+                          {t('sh_androidSideDirectBtn')}
                         </button>
                       </div>
                     </div>
@@ -1377,7 +1392,7 @@ function Shell({
                   <div
                     className="lm-desktop-bar"
                     role="group"
-                    aria-label={lang === 'en' ? 'Desktop window' : '桌面窗口操作'}
+                    aria-label={t('sh_winDesktopBarAria')}
                   >
                     <button
                       type="button"
@@ -1386,18 +1401,18 @@ function Shell({
                         setHostWindowMode('compact')
                         window.location.hash = '#/start'
                       }}
-                      title={lang === 'en' ? 'Switch to compact overview window' : '切换到迷你概览小窗'}
+                      title={t('sh_winCompactTitle')}
                     >
                       <Glyph name="minimize" size={13} />
-                      {lang === 'en' ? 'Compact' : '概览小窗'}
+                      {t('sh_winCompactLabel')}
                     </button>
                     <button
                       type="button"
                       onClick={() => openCurrentInBrowser()}
-                      title={lang === 'en' ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
+                      title={t('sh_winBrowserTitle')}
                     >
                       <Glyph name="external" size={13} />
-                      {lang === 'en' ? 'Browser' : '网页版'}
+                      {t('sh_winBrowserLabel')}
                     </button>
                   </div>
                 )}
@@ -1414,12 +1429,12 @@ function Shell({
                     <div className="lm-side-android-tools">
                       <button
                         className="lm-btn ghost small icon"
-                        onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
+                        onClick={() => setLang(nextLang)}
                         title={t('langSwitchTitle')}
                         aria-label={t('langSwitchTitle')}
                         style={{ fontSize: 11.5, fontWeight: 600, letterSpacing: '-0.02em' }}
                       >
-                        {lang === 'zh' ? 'EN' : '中'}
+                        {t('sh_langToggleShort')}
                       </button>
                       <button
                         className="lm-btn ghost small icon"
@@ -1812,6 +1827,59 @@ function RuleErrorWarnings() {
   )
 }
 
+function LoginScreen({
+  authError,
+  onLogin,
+}: {
+  authError: string
+  onLogin: (value: string, role: Scope, keep?: boolean) => void
+}) {
+  const { t } = useI18n()
+  const customChrome = hasCustomChrome()
+  const hostMaximized = useHostMaximized(customChrome)
+  return (
+    <main className={'login-screen' + (customChrome ? ' has-chrome' : '')}>
+      <TopResizeStrip enabled={customChrome && !hostMaximized} onResizeTop={startHostResizeTop} />
+      {customChrome && (
+        <div
+          className="lm-standalone-winbar"
+          onMouseDown={(event) =>
+            onChromeMouseDown(event, {
+              enabled: true,
+              onDragStart: startHostDrag,
+              onToggleMaximize: toggleHostMaximize,
+            })
+          }
+        >
+          <WindowControls
+            compact
+            maximized={hostMaximized}
+            onMinimize={minimizeHostWindow}
+            onToggleMaximize={toggleHostMaximize}
+            onClose={closeHostWindow}
+          />
+        </div>
+      )}
+      <div className="login-card">
+        <HTTPWarning />
+        <Brand />
+        <h1>{t('sh_loginTitle')}</h1>
+        <p className="muted">{t('sh_loginLead')}</p>
+        <ErrorNotice message={authError} />
+        <TokenForm complete={onLogin} submit={t('sh_loginSubmit')} />
+        <details className="access-help">
+          <summary>{t('sh_loginHelpSummary')}</summary>
+          <p>{t('sh_loginHelpStep')}</p>
+          <pre>
+            <code>{t('sh_loginHelpCmd')}</code>
+          </pre>
+          <p>{t('sh_loginHelpNote')}</p>
+        </details>
+      </div>
+    </main>
+  )
+}
+
 function NotificationPauseBanner() {
   const { api, data, scope, refresh } = useApp()
   const { lang, t } = useI18n()
@@ -1825,7 +1893,7 @@ function NotificationPauseBanner() {
     <div className="notice notice-warning" role="status" data-control="notification-pause">
       <span>
         {t('warnNotifPausedUntil', {
-          time: new Date(pause.until).toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
+          time: new Date(pause.until).toLocaleTimeString(getLocaleOption(lang).intlLocale, {
             hour: '2-digit',
             minute: '2-digit',
             hour12: false,
@@ -1864,7 +1932,7 @@ function NotificationPauseBanner() {
 
 /* The agents connected right now, at the foot of the side bar: their logos and a live signal. */
 function SideAgents() {
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   const connected = (useAgents() || []).filter((agent) => agent.connected)
   if (!connected.length) return null
   const groups = groupAgents(connected)
@@ -1877,7 +1945,7 @@ function SideAgents() {
       className="lm-side-agents"
       href="#/settings/agent"
       title={t('agentSignalConnectedTitle', {
-        name: groups.map((group) => group.name).join(lang === 'en' ? ', ' : '、'),
+        name: groups.map((group) => group.name).join(t('sh_listSep')),
       })}
     >
       <AgentStack list={connected} max={3} />

@@ -10,6 +10,7 @@ import {
   redactSensitiveCommand,
   stripAnsi,
   summarizeCommandRich,
+  translateAssistant,
 } from './assistant-ansi'
 import {
   diffStatBlocks,
@@ -18,6 +19,7 @@ import {
   splitFilePath,
 } from './assistant-diff'
 import { displayCodeLang, highlightCode } from './assistant-syntax'
+import { isIMEEvent } from './viewport'
 import {
   classifyApprovalRisk,
   extractToolErrorText,
@@ -29,6 +31,7 @@ import {
 import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
+import type { Lang } from './i18n'
 import { Icon } from './ui'
 import { AssistantWidget, resolveWidgetHref } from './AssistantWidgets'
 import type {
@@ -65,15 +68,15 @@ function formatMs(ms?: number): string {
   return s === 0 ? `${m}m` : `${m}m ${s}s`
 }
 
-export function formatWorkedDuration(ms: number | undefined, en: boolean): string {
-  if (!ms || ms <= 0) return en ? 'View process' : '查看执行过程'
-  if (ms < 1000) return en ? 'Worked for <1s' : '用时不到 1 秒'
+export function formatWorkedDuration(ms: number | undefined, langOrEn: Lang | boolean): string {
+  if (!ms || ms <= 0) return translateAssistant(langOrEn, 'as_tlViewProcess')
+  if (ms < 1000) return translateAssistant(langOrEn, 'as_tlWorkedSubSec')
   const totalSec = Math.round(ms / 1000)
-  if (totalSec < 60) return en ? `Worked for ${totalSec}s` : `用时 ${totalSec} 秒`
+  if (totalSec < 60) return translateAssistant(langOrEn, 'as_tlWorkedSec', { sec: totalSec })
   const min = Math.floor(totalSec / 60)
   const sec = totalSec % 60
-  if (sec === 0) return en ? `Worked for ${min}m` : `用时 ${min} 分`
-  return en ? `Worked for ${min}m ${sec}s` : `用时 ${min} 分 ${sec} 秒`
+  if (sec === 0) return translateAssistant(langOrEn, 'as_tlWorkedMin', { min })
+  return translateAssistant(langOrEn, 'as_tlWorkedMinSec', { min, sec })
 }
 
 function formatTokens(n: number): string {
@@ -279,8 +282,11 @@ export function extractLiveThought(rawText: string): string {
   return clipText(parsed.headline, 78)
 }
 
-export function summarizeCommand(cmd: string, en: boolean): { oneLine: string; lineCount: number; isMultiline: boolean } {
-  const rich = summarizeCommandRich(cmd, undefined, en)
+export function summarizeCommand(
+  cmd: string,
+  langOrEn: Lang | boolean,
+): { oneLine: string; lineCount: number; isMultiline: boolean } {
+  const rich = summarizeCommandRich(cmd, undefined, langOrEn)
   return { oneLine: rich.oneLine, lineCount: rich.lineCount, isMultiline: rich.isMultiline }
 }
 
@@ -297,15 +303,15 @@ export function deriveLiveThinkingState(
   runningCmd: CommandItem | undefined,
   runningTool: ToolItem | undefined,
   runningReason: ReasoningItem | undefined,
-  en: boolean,
+  langOrEn: Lang | boolean,
   waitingFallback: string,
 ): LiveThinkingState {
   if (waitingAsk) {
     const label = waitingAsk.label ? clipText(waitingAsk.label, 38) : ''
     return {
       kind: 'waiting',
-      tag: en ? 'Approval' : '待确认',
-      text: label ? (en ? `Waiting for approval: ${label}` : `等待确认：${label}`) : waitingFallback,
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagApproval'),
+      text: label ? translateAssistant(langOrEn, 'as_tlLiveWaitingLabel', { label }) : waitingFallback,
     }
   }
 
@@ -316,14 +322,11 @@ export function deriveLiveThinkingState(
     const count = runningFileChange.changes.length
     return {
       kind: 'action',
-      tag: en ? 'Patch' : '改文件',
-      text: count > 0
-        ? en
-          ? `Applying changes to ${count} file(s)…`
-          : `正在修改 ${count} 个文件…`
-        : en
-          ? 'Applying file changes…'
-          : '正在应用文件改动…',
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagPatch'),
+      text:
+        count > 0
+          ? translateAssistant(langOrEn, 'as_tlLivePatchCount', { count })
+          : translateAssistant(langOrEn, 'as_tlLivePatchGeneric'),
     }
   }
 
@@ -331,49 +334,46 @@ export function deriveLiveThinkingState(
   if (runningTools.length > 1) {
     return {
       kind: 'action',
-      tag: en ? 'Parallel' : '并行',
-      text: en
-        ? `Running ${runningTools.length} tools in parallel…`
-        : `正在并行执行 ${runningTools.length} 项监控工具…`,
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagParallel'),
+      text: translateAssistant(langOrEn, 'as_tlLiveParallelTools', { count: runningTools.length }),
     }
   }
 
   if (runningCmd) {
-    const rich = summarizeCommandRich(runningCmd.displayCommand || runningCmd.command, runningCmd.actionKind, en)
+    const rich = summarizeCommandRich(runningCmd.displayCommand || runningCmd.command, runningCmd.actionKind, langOrEn)
     return {
       kind: 'action',
-      tag: commandSemanticLabel(rich.semanticKind, en),
+      tag: commandSemanticLabel(rich.semanticKind, langOrEn),
       text: rich.oneLine
-        ? en
-          ? `Running: ${clipText(rich.oneLine, 48)}`
-          : `正在执行：${clipText(rich.oneLine, 42)}`
-        : en
-          ? 'Running command…'
-          : '正在执行命令…',
+        ? translateAssistant(langOrEn, 'as_tlLiveRunningCmd', { cmd: clipText(rich.oneLine, 44) })
+        : translateAssistant(langOrEn, 'as_tlLiveRunningCmdGeneric'),
     }
   }
 
   if (runningTool) {
-    const label = localizedToolLabel(runningTool.name, runningTool.label, en, runningTool.server)
-    const detail = runningTool.detail ? `「${clipText(runningTool.detail, 24)}」` : ''
+    const label = localizedToolLabel(runningTool.name, runningTool.label, langOrEn, runningTool.server)
+    const detail = runningTool.detail ? clipText(runningTool.detail, 24) : ''
+    const text = detail
+      ? translateAssistant(langOrEn, 'as_tlLiveRunningToolDetail', { label, detail })
+      : translateAssistant(langOrEn, 'as_tlLiveRunningTool', { label })
     if (runningTool.name === 'control_ui' || runningTool.name === 'open_page') {
       return {
         kind: 'action',
-        tag: en ? 'Control' : '操控',
-        text: en ? `${label}${detail ? ': ' + runningTool.detail : ''}…` : `正在${label}${detail}…`,
+        tag: translateAssistant(langOrEn, 'as_tlLiveTagControl'),
+        text,
       }
     }
     return {
       kind: 'action',
-      tag: en ? 'Tool' : '工具',
-      text: en ? `${label}${detail ? ': ' + runningTool.detail : ''}…` : `正在${label}${detail}…`,
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagTool'),
+      text,
     }
   }
 
   if (turn.answer.trim()) {
     return {
       kind: 'writing',
-      text: en ? 'Writing response…' : '正在输出回复…',
+      text: translateAssistant(langOrEn, 'as_tlLiveWriting'),
     }
   }
 
@@ -391,7 +391,7 @@ export function deriveLiveThinkingState(
     if (line) {
       return {
         kind: 'thinking',
-        tag: en ? 'Thinking' : '思考',
+        tag: translateAssistant(langOrEn, 'as_tlLiveTagThinking'),
         text: line,
         thoughtText: activeThoughtItem.text,
       }
@@ -400,24 +400,25 @@ export function deriveLiveThinkingState(
 
   const activePlan = [...turn.items].reverse().find((it): it is PlanItem => it.kind === 'plan')
   if (activePlan) {
-    const currentStep = activePlan.steps.find((s) =>
-      s.status === 'inProgress' || s.status === 'in_progress' || s.status === 'running' || s.status === 'active',
+    const currentStep = activePlan.steps.find(
+      (s) => s.status === 'inProgress' || s.status === 'in_progress' || s.status === 'running' || s.status === 'active',
     )
     if (currentStep?.step) {
       return {
         kind: 'status',
-        tag: en ? 'Plan' : '计划',
-        text: en ? `Step: ${clipText(currentStep.step, 46)}` : `当前步骤：${clipText(currentStep.step, 40)}`,
+        tag: translateAssistant(langOrEn, 'as_tlLiveTagPlan'),
+        text: translateAssistant(langOrEn, 'as_tlLivePlanStep', { step: clipText(currentStep.step, 42) }),
       }
     }
     const doneSteps = activePlan.steps.filter((s) => s.status === 'completed').length
     if (doneSteps > 0 && doneSteps < activePlan.steps.length) {
       return {
         kind: 'status',
-        tag: en ? 'Plan' : '计划',
-        text: en
-          ? `Completed ${doneSteps}/${activePlan.steps.length} steps — preparing next…`
-          : `已完成 ${doneSteps}/${activePlan.steps.length} 步，准备下一步…`,
+        tag: translateAssistant(langOrEn, 'as_tlLiveTagPlan'),
+        text: translateAssistant(langOrEn, 'as_tlLivePlanProgress', {
+          done: doneSteps,
+          total: activePlan.steps.length,
+        }),
       }
     }
   }
@@ -425,8 +426,8 @@ export function deriveLiveThinkingState(
   if (runningReason) {
     return {
       kind: 'thinking',
-      tag: en ? 'Thinking' : '思考',
-      text: en ? 'Reasoning through next step…' : '正在推演下一步分析方案…',
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagThinking'),
+      text: translateAssistant(langOrEn, 'as_tlLiveReasoningNext'),
     }
   }
 
@@ -437,57 +438,58 @@ export function deriveLiveThinkingState(
       if (failed) {
         return {
           kind: 'status',
-          text: en ? 'Analyzing error output & adjusting approach…' : '正在分析命令报错并调整方案…',
+          text: translateAssistant(langOrEn, 'as_tlLiveCmdErrAdjust'),
         }
       }
       const cmdCount = turn.items.filter((it) => it.kind === 'command').length
       return {
         kind: 'status',
-        text: en
-          ? cmdCount > 1
-            ? `Analyzed ${cmdCount} commands — synthesizing next step…`
-            : 'Analyzing command output…'
-          : cmdCount > 1
-            ? `已完成 ${cmdCount} 条命令，正在分析输出并规划下一步…`
-            : '已执行命令，正在分析输出结果…',
+        text:
+          cmdCount > 1
+            ? translateAssistant(langOrEn, 'as_tlLiveCmdsMulti', { count: cmdCount })
+            : translateAssistant(langOrEn, 'as_tlLiveCmdOne'),
       }
     }
     if (latestItem.kind === 'tool') {
       if (latestItem.state === 'failed') {
         return {
           kind: 'status',
-          text: en ? 'Adjusting after tool error…' : '工具返回异常，正在调整排查方案…',
+          text: translateAssistant(langOrEn, 'as_tlLiveToolErrAdjust'),
         }
       }
-      const label = localizedToolLabel(latestItem.name, latestItem.label, en, latestItem.server)
-      const detail = latestItem.detail ? `「${clipText(latestItem.detail, 20)}」` : ''
+      const label = localizedToolLabel(latestItem.name, latestItem.label, langOrEn, latestItem.server)
+      const detail = latestItem.detail ? clipText(latestItem.detail, 20) : ''
       if (latestItem.change) {
         return {
           kind: 'status',
-          text: en ? `Applied ${label}${detail} — verifying…` : `已完成${label}${detail}，正在核验结果…`,
+          text: detail
+            ? translateAssistant(langOrEn, 'as_tlLiveToolAppliedDetail', { label, detail })
+            : translateAssistant(langOrEn, 'as_tlLiveToolApplied', { label }),
         }
       }
       return {
         kind: 'status',
-        text: en ? `Reviewed ${label}${detail} — continuing…` : `已${label}${detail}，正在结合结果分析…`,
+        text: detail
+          ? translateAssistant(langOrEn, 'as_tlLiveToolReviewedDetail', { label, detail })
+          : translateAssistant(langOrEn, 'as_tlLiveToolReviewed', { label }),
       }
     }
     if (latestItem.kind === 'file_change') {
       return {
         kind: 'status',
-        text: en ? 'Applied file changes — verifying…' : '已完成文件变更，正在核验结果…',
+        text: translateAssistant(langOrEn, 'as_tlLiveFileChanged'),
       }
     }
     if (latestItem.kind === 'widget') {
       return {
         kind: 'status',
-        text: en ? 'Prepared live telemetry view — summarizing…' : '已整理实时数据视图，正在汇总结论…',
+        text: translateAssistant(langOrEn, 'as_tlLiveWidgetPrepared'),
       }
     }
     if (latestItem.kind === 'commentary') {
       return {
         kind: 'status',
-        text: en ? 'Advancing investigation…' : '正在推进当前排查步骤…',
+        text: translateAssistant(langOrEn, 'as_tlLiveAdvancing'),
       }
     }
   }
@@ -495,51 +497,60 @@ export function deriveLiveThinkingState(
   if (turn.meta?.remoteDeviceName) {
     return {
       kind: 'status',
-      text: en
-        ? `Connecting to ${turn.meta.remoteDeviceName}…`
-        : `正在连接「${turn.meta.remoteDeviceName}」并读取实时上下文…`,
+      text: translateAssistant(langOrEn, 'as_tlLiveConnectingRemote', { device: turn.meta.remoteDeviceName }),
     }
   }
   return {
     kind: 'status',
-    text: en ? 'Connecting to Codex & loading context…' : '正在连接本机 Codex 并加载实时上下文…',
+    text: translateAssistant(langOrEn, 'as_tlLiveConnectingLocal'),
   }
 }
 
 /* Extract a crisp bilingual stat pill from structured tool outputs when backend didn't supply one. */
-function extractToolStat(output: string | undefined, name: string, en: boolean): string {
+function extractToolStat(output: string | undefined, name: string, langOrEn: Lang | boolean): string {
   if (!output) return ''
   const trimmed = output.trim()
   if (!trimmed || (trimmed[0] !== '[' && trimmed[0] !== '{')) return ''
   try {
     const parsed = JSON.parse(trimmed) as unknown
     if (Array.isArray(parsed)) {
-      if (name === 'list_boards') return en ? `${parsed.length} boards` : `${parsed.length} 个面板`
-      if (name === 'list_alerts') return en ? `${parsed.length} alerts` : `${parsed.length} 条告警`
-      if (name === 'list_devices') return en ? `${parsed.length} hosts` : `${parsed.length} 台设备`
-      if (name === 'list_dashboards') return en ? `${parsed.length} views` : `${parsed.length} 个视图`
-      if (name === 'list_templates') return en ? `${parsed.length} templates` : `${parsed.length} 个模板`
-      if (name === 'list_job_days') return en ? `${parsed.length} days` : `${parsed.length} 天`
-      return en ? `${parsed.length} items` : `${parsed.length} 项`
+      const count = parsed.length
+      if (name === 'list_boards') return translateAssistant(langOrEn, 'as_tlStatBoards', { count })
+      if (name === 'list_alerts') return translateAssistant(langOrEn, 'as_tlStatAlerts', { count })
+      if (name === 'list_devices') return translateAssistant(langOrEn, 'as_tlStatHosts', { count })
+      if (name === 'list_dashboards') return translateAssistant(langOrEn, 'as_tlStatViews', { count })
+      if (name === 'list_templates') return translateAssistant(langOrEn, 'as_tlStatTemplates', { count })
+      if (name === 'list_job_days') return translateAssistant(langOrEn, 'as_tlStatDays', { count })
+      return translateAssistant(langOrEn, 'as_itemsCount', { count })
     }
     if (parsed && typeof parsed === 'object') {
       const obj = parsed as Record<string, unknown>
       if (name === 'get_target_history') {
-        if (Array.isArray(obj.probes) && obj.probes.length > 0) return en ? `${obj.probes.length} probes` : `${obj.probes.length} 条探测`
-        if (Array.isArray(obj.status) && obj.status.length > 0) return en ? `${obj.status.length} states` : `${obj.status.length} 条状态`
-        if (Array.isArray(obj.processes)) return en ? `${obj.processes.length} samples` : `${obj.processes.length} 条采样`
+        if (Array.isArray(obj.probes) && obj.probes.length > 0)
+          return translateAssistant(langOrEn, 'as_tlStatProbes', { count: obj.probes.length })
+        if (Array.isArray(obj.status) && obj.status.length > 0)
+          return translateAssistant(langOrEn, 'as_tlStatStates', { count: obj.status.length })
+        if (Array.isArray(obj.processes))
+          return translateAssistant(langOrEn, 'as_tlStatSamples', { count: obj.processes.length })
         return ''
       }
       if (name === 'get_storage' && typeof obj.totalBytes === 'number' && obj.totalBytes > 0) {
         return `${(obj.totalBytes / (1024 * 1024)).toFixed(1)} MB`
       }
-      if (Array.isArray(obj.passages)) return en ? `${obj.passages.length} hits` : `${obj.passages.length} 条命中`
-      if (Array.isArray(obj.rows)) return en ? `${obj.rows.length} rows` : `${obj.rows.length} 行`
-      if (Array.isArray(obj.items)) return en ? `${obj.items.length} items` : `${obj.items.length} 项`
-      if (Array.isArray(obj.archives)) return en ? `${obj.archives.length} archives` : `${obj.archives.length} 个归档`
-      if (Array.isArray(obj.tools)) return en ? `${obj.tools.length} tools` : `${obj.tools.length} 个工具`
-      if (Array.isArray(obj.processes)) return en ? `${obj.processes.length} procs` : `${obj.processes.length} 个进程`
-      if (Array.isArray(obj.collectors)) return en ? `${obj.collectors.length} hosts` : `${obj.collectors.length} 台采集器`
+      if (Array.isArray(obj.passages))
+        return translateAssistant(langOrEn, 'as_tlStatHits', { count: obj.passages.length })
+      if (Array.isArray(obj.rows))
+        return translateAssistant(langOrEn, 'as_tlStatRows', { count: obj.rows.length })
+      if (Array.isArray(obj.items))
+        return translateAssistant(langOrEn, 'as_itemsCount', { count: obj.items.length })
+      if (Array.isArray(obj.archives))
+        return translateAssistant(langOrEn, 'as_tlStatArchives', { count: obj.archives.length })
+      if (Array.isArray(obj.tools))
+        return translateAssistant(langOrEn, 'as_tlStatTools', { count: obj.tools.length })
+      if (Array.isArray(obj.processes))
+        return translateAssistant(langOrEn, 'as_tlStatProcs', { count: obj.processes.length })
+      if (Array.isArray(obj.collectors))
+        return translateAssistant(langOrEn, 'as_tlStatCollectors', { count: obj.collectors.length })
     }
   } catch {
     /* Non-JSON output. */
@@ -725,8 +736,7 @@ function ReasoningRow({
   deviceId?: string
   onNavigate?: () => void
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const detailId = useId()
   const [open, setOpen] = useState(false)
   const [tall, setTall] = useState(false)
@@ -743,16 +753,10 @@ function ReasoningRow({
   const label = parsed.headline
     ? parsed.headline
     : running
-      ? en
-        ? 'Thinking…'
-        : '正在思考…'
+      ? t('as_tlThinkingEllipsis')
       : dur
-        ? en
-          ? `Thought for ${dur}`
-          : `思考用时 ${dur}`
-        : en
-          ? 'Reasoned through problem'
-          : '已完成推理'
+        ? t('as_tlThoughtFor', { dur })
+        : t('as_tlReasonedDone')
 
   const expandable = parsed.hasDetail || item.text.trim().length > 0
 
@@ -780,11 +784,11 @@ function ReasoningRow({
           <span className={`ai-rail-ic is-reason${running ? ' is-spin' : ''}`} aria-hidden="true">
             <Glyph name="sparkle" size={12} />
           </span>
-          <span className="ai-rail-tag">{running ? (en ? 'Thinking' : '思考中') : en ? 'Thought' : '思考'}</span>
+          <span className="ai-rail-tag">{running ? t('as_tlTagThinking') : t('as_tlTagThought')}</span>
           <span className={`ai-rail-text${running ? ' ai-shimmer' : ''}`}>{label}</span>
           <span className="ai-rail-meta">
             {parsed.sections.length > 1 && (
-              <span>{en ? `${parsed.sections.length} notes` : `${parsed.sections.length} 段`}</span>
+              <span>{t('as_tlReasonSections', { count: parsed.sections.length })}</span>
             )}
             {dur && <span>{dur}</span>}
           </span>
@@ -794,8 +798,8 @@ function ReasoningRow({
           <button
             type="button"
             className="ai-ca-mini-btn"
-            title={copied ? (en ? 'Copied' : '已复制') : en ? 'Copy reasoning' : '复制思考过程'}
-            aria-label={en ? 'Copy reasoning' : '复制思考过程'}
+            title={copied ? t('as_copied') : t('as_tlCopyReasoning')}
+            aria-label={t('as_tlCopyReasoning')}
             onClick={copyReasoning}
           >
             <Glyph name={copied ? 'check' : 'copy'} size={11} />
@@ -820,7 +824,7 @@ function ReasoningRow({
           {item.text.length > 480 && (
             <div className="ai-rail-detail-acts">
               <button type="button" onClick={() => setTall((v) => !v)}>
-                {tall ? (en ? 'Compact' : '收窄高度') : en ? 'Full height' : '展开全高'}
+                {tall ? t('as_tlCompactHeight') : t('as_tlFullHeight')}
               </button>
             </div>
           )}
@@ -841,8 +845,7 @@ function PlanRow({
   deviceId?: string
   onNavigate?: () => void
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const done = item.steps.filter((s) => s.status === 'completed').length
   const failedCount = item.steps.filter((s) => s.status === 'failed').length
   const total = item.steps.length
@@ -881,7 +884,7 @@ function PlanRow({
     <div
       className={`ai-rail-item ai-rail-plan${open ? ' is-open' : ''}${allDone ? ' is-complete' : ''}${failedCount > 0 ? ' has-fail' : ''}`}
       role="region"
-      aria-label={en ? 'Execution plan' : '执行计划'}
+      aria-label={t('as_tlPlanAria')}
     >
       <div className="ai-rail-row-wrap">
         <button type="button" className="ai-rail-row" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
@@ -891,15 +894,13 @@ function PlanRow({
           >
             <Glyph name={allDone ? 'check' : 'list'} size={12} />
           </span>
-          <span className="ai-rail-tag">{en ? 'Plan' : '计划'}</span>
+          <span className="ai-rail-tag">{t('as_tlLiveTagPlan')}</span>
           <span className="ai-rail-text">
             {activeStep
               ? activeStep.step
               : allDone
-                ? en
-                  ? 'All steps completed'
-                  : '计划步骤已全部完成'
-                : item.explanation || (en ? 'Execution checklist' : '执行步骤')}
+                ? t('as_tlPlanAllDone')
+                : item.explanation || t('as_tlPlanDefault')}
           </span>
           <span
             className="ai-plan-prog"
@@ -907,7 +908,7 @@ function PlanRow({
             aria-valuenow={pct}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={en ? `${pct}% complete` : `已完成 ${pct}%`}
+            aria-label={t('as_tlPlanPctAria', { pct })}
           >
             <i style={{ width: `${pct}%` }} />
           </span>
@@ -919,8 +920,8 @@ function PlanRow({
         <button
           type="button"
           className="ai-ca-mini-btn"
-          title={copied ? (en ? 'Copied checklist' : '已复制清单') : en ? 'Copy plan as Markdown' : '复制计划清单'}
-          aria-label={en ? 'Copy plan' : '复制计划'}
+          title={copied ? t('as_tlPlanCopied') : t('as_tlPlanCopyTitle')}
+          aria-label={t('as_tlPlanCopyAria')}
           onClick={copyPlan}
         >
           <Glyph name={copied ? 'check' : 'copy'} size={11} />
@@ -955,7 +956,7 @@ function PlanRow({
                     <RichInlineText text={step.step} deviceId={deviceId} onNavigate={onNavigate} />
                   </span>
                   {normStatus === 'inProgress' && (
-                    <span className="ai-plan-step-live">{en ? 'Active' : '进行中'}</span>
+                    <span className="ai-plan-step-live">{t('as_tlPlanStepActive')}</span>
                   )}
                 </li>
               )
@@ -968,8 +969,7 @@ function PlanRow({
 }
 
 function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolean | null }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const running = item.state === 'running'
   const declined = item.state === 'declined'
   const stopped = item.state === 'stopped'
@@ -1000,8 +1000,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
 
   const rawCmd = redactSensitiveCommand(item.displayCommand || item.command)
   const cmdSummary = useMemo(
-    () => summarizeCommandRich(item.displayCommand || item.command, item.actionKind, en),
-    [item.displayCommand, item.command, item.actionKind, en],
+    () => summarizeCommandRich(item.displayCommand || item.command, item.actionKind, lang),
+    [item.displayCommand, item.command, item.actionKind, lang],
   )
   const parsedLines = useMemo(() => parseAnsiOutput(item.output || ''), [item.output])
   const filteredLines = useMemo(() => {
@@ -1010,6 +1010,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
     return parsedLines.filter((l) => l.plain.toLowerCase().includes(q))
   }, [parsedLines, filterText])
 
+  // i18n-exempt: matches Go backend terminal truncation sentinel string
   const isTruncatedByBackend = item.output?.includes('…（输出过长已截断）')
   const visibleLines = useMemo(() => {
     const src = filteredLines
@@ -1024,7 +1025,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
     () => (failed && !open && item.output ? extractLastMeaningfulLine(item.output) : ''),
     [failed, open, item.output],
   )
-  const exitHint = explainExitCode(item.exitCode, en)
+  const exitHint = explainExitCode(item.exitCode, lang)
 
   useEffect(() => {
     if (forceOpen !== undefined && forceOpen !== null) {
@@ -1070,7 +1071,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
     })
   }
 
-  const verbLabel = commandSemanticLabel(cmdSummary.semanticKind, en)
+  const verbLabel = commandSemanticLabel(cmdSummary.semanticKind, lang)
   const slowCmd = (item.durationMs || 0) >= 5000
 
   return (
@@ -1106,13 +1107,13 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
           </code>
           <span className="ai-rail-meta">
             {parsedLines.length > 0 && !running && (
-              <span>{en ? `${parsedLines.length}L` : `${parsedLines.length} 行`}</span>
+              <span>{t('as_tlLinesShort', { count: parsedLines.length })}</span>
             )}
             {item.durationMs ? (
               <span className={slowCmd ? 'is-slow' : undefined}>{formatMs(item.durationMs)}</span>
             ) : null}
-            {stopped && <span className="ai-rail-stopped-tag">{en ? 'Stopped' : '已中止'}</span>}
-            {declined && <span className="ai-rail-exit is-warn">{en ? 'Declined' : '已拒绝'}</span>}
+            {stopped && <span className="ai-rail-stopped-tag">{t('as_tlStopped')}</span>}
+            {declined && <span className="ai-rail-exit is-warn">{t('as_tlDeclined')}</span>}
             {!declined && !stopped && item.exitCode !== undefined && item.exitCode !== 0 && (
               <span className="ai-rail-exit is-err" title={exitHint || undefined}>
                 exit {item.exitCode}
@@ -1121,12 +1122,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
             {running && (
               <span className="ai-rail-live-tag">
                 {parsedLines.length > 0
-                  ? en
-                    ? `Running · ${parsedLines.length}L`
-                    : `执行中 · ${parsedLines.length} 行`
-                  : en
-                    ? 'Running'
-                    : '执行中'}
+                  ? t('as_tlRunningLines', { count: parsedLines.length })
+                  : t('as_tlRunning')}
               </span>
             )}
           </span>
@@ -1135,8 +1132,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
         <button
           type="button"
           className="ai-ca-mini-btn"
-          title={copied ? (en ? 'Copied' : '已复制') : en ? 'Copy command' : '复制命令'}
-          aria-label={en ? 'Copy command' : '复制命令'}
+          title={copied ? t('as_copied') : t('as_tlCopyCommand')}
+          aria-label={t('as_tlCopyCommand')}
           onClick={copyCmd}
         >
           <Glyph name={copied ? 'check' : 'copy'} size={11} />
@@ -1151,13 +1148,11 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
               <span>{verbLabel}</span>
             </span>
             <span className="ai-term-cwd" title={item.cwd || undefined}>
-              {compactCwd(item.cwd) || (en ? 'Shell output' : '终端输出')}
+              {compactCwd(item.cwd) || t('as_tlShellOutput')}
             </span>
             <div className="ai-term-bar-r">
               {parsedLines.length > 0 && (
-                <span className="ai-term-lines">
-                  {en ? `${parsedLines.length} lines` : `${parsedLines.length} 行`}
-                </span>
+                <span className="ai-term-lines">{t('as_tlLinesCount', { count: parsedLines.length })}</span>
               )}
               {item.exitCode !== undefined && (
                 <span
@@ -1173,7 +1168,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
                   <button
                     type="button"
                     className={`ai-term-ctl${showLineNums ? ' is-on' : ''}`}
-                    title={en ? 'Toggle line numbers' : '切换行号'}
+                    title={t('as_tlToggleLineNums')}
                     aria-pressed={showLineNums}
                     onClick={() => setShowLineNums((v) => !v)}
                   >
@@ -1182,36 +1177,36 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
                   <button
                     type="button"
                     className={`ai-term-ctl${wrap ? ' is-on' : ''}`}
-                    title={en ? 'Toggle word wrap' : '切换自动换行'}
+                    title={t('as_tlToggleWrap')}
                     aria-pressed={wrap}
                     onClick={() => setWrap((v) => !v)}
                   >
-                    {en ? 'Wrap' : '换行'}
+                    {t('as_wrap')}
                   </button>
                   {parsedLines.length > 10 && (
                     <button
                       type="button"
                       className={`ai-term-ctl${tall ? ' is-on' : ''}`}
-                      title={en ? 'Expand height' : '切换高度'}
+                      title={t('as_tlToggleHeight')}
                       aria-pressed={tall}
                       onClick={() => setTall((v) => !v)}
                     >
-                      {tall ? (en ? 'Compact' : '收窄') : en ? 'Expand' : '拉高'}
+                      {tall ? t('as_tlCompactShort') : t('as_tlExpandTall')}
                     </button>
                   )}
                   <button
                     type="button"
                     className="ai-term-copy"
-                    title={en ? 'Copy output' : '复制输出'}
+                    title={t('as_tlCopyOutput')}
                     onClick={copyOut('out')}
                   >
                     <Glyph name={copiedOut === 'out' ? 'check' : 'copy'} size={11} />
-                    <span>{copiedOut === 'out' ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}</span>
+                    <span>{copiedOut === 'out' ? t('as_copied') : t('as_copy')}</span>
                   </button>
                   <button
                     type="button"
                     className="ai-term-ctl"
-                    title={en ? 'Copy command + output as Markdown' : '复制命令与输出（Markdown）'}
+                    title={t('as_tlCopyCmdOutMd')}
                     onClick={copyOut('both')}
                   >
                     {copiedOut === 'both' ? '✓' : 'MD'}
@@ -1235,8 +1230,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
                 type="search"
                 value={filterText}
                 onChange={(e) => setFilterText(e.target.value)}
-                placeholder={en ? 'Filter output lines…' : '筛选输出关键字（如 ERROR、端口、PID）…'}
-                aria-label={en ? 'Filter terminal output' : '筛选终端输出'}
+                placeholder={t('as_tlFilterOutPlaceholder')}
+                aria-label={t('as_tlFilterOutAria')}
               />
               {filterText && (
                 <span className="ai-term-filter-cnt">
@@ -1268,13 +1263,11 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
                 <div className="ai-term-foot">
                   {hiddenCount > 0 && (
                     <button type="button" className="ai-term-more" onClick={() => setShowAllLines(true)}>
-                      {en ? `Show remaining ${hiddenCount} lines` : `展开剩余 ${hiddenCount} 行`}
+                      {t('as_tlShowRemainingLines', { count: hiddenCount })}
                     </button>
                   )}
                   {isTruncatedByBackend && (
-                    <span className="ai-term-trunc">
-                      {en ? 'Output truncated at 16KB limit' : '标准输出超过 16KB，末尾已自动截断'}
-                    </span>
+                    <span className="ai-term-trunc">{t('as_tlOutputTruncated16k')}</span>
                   )}
                 </div>
               )}
@@ -1282,20 +1275,12 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
           ) : (
             <div className="ai-ca-console-empty">
               {running
-                ? en
-                  ? 'Waiting for output…'
-                  : '等待输出…'
+                ? t('as_tlWaitingOutput')
                 : declined
-                  ? en
-                    ? 'Execution declined by user'
-                    : '用户已拒绝执行此命令'
+                  ? t('as_tlCmdDeclinedMsg')
                   : failed
-                    ? en
-                      ? 'Command failed with no stdout'
-                      : '命令执行失败（无标准输出）'
-                    : en
-                      ? 'Command succeeded (no stdout)'
-                      : '命令执行成功（无标准输出）'}
+                    ? t('as_tlCmdFailedNoStdout')
+                    : t('as_tlCmdOkNoStdout')}
             </div>
           )}
         </div>
@@ -1310,13 +1295,12 @@ const DIFF_INITIAL_LINE_CAP = 120
 
 function DiffViewer({
   fc,
-  en,
   onAskExplain,
 }: {
   fc: FileChangeEntry
-  en: boolean
   onAskExplain?: (prompt: string) => void
 }) {
+  const { lang, t } = useI18n()
   const [wrap, setWrap] = useState(false)
   const [changesOnly, setChangesOnly] = useState(false)
   const [showAll, setShowAll] = useState(false)
@@ -1339,13 +1323,7 @@ function DiffViewer({
   if (!fc.diff || parsed.isBinary) {
     return (
       <div className="ai-diff-empty">
-        {parsed.isBinary
-          ? en
-            ? 'Binary file changed — text diff unavailable'
-            : '二进制文件变更（无文本差异）'
-          : en
-            ? 'No textual diff payload'
-            : '无文本改动详情'}
+        {parsed.isBinary ? t('as_tlDiffBinary') : t('as_tlDiffNoPayload')}
       </div>
     )
   }
@@ -1353,11 +1331,9 @@ function DiffViewer({
   return (
     <div className="ai-diff-wrap">
       <div className="ai-diff-bar">
-        <span className="ai-diff-lang">{displayCodeLang(pathMeta.ext, en)}</span>
+        <span className="ai-diff-lang">{displayCodeLang(pathMeta.ext, lang)}</span>
         {parsed.hunks > 0 && (
-          <span className="ai-diff-hunks">
-            {en ? `${parsed.hunks} hunk${parsed.hunks > 1 ? 's' : ''}` : `${parsed.hunks} 处片段`}
-          </span>
+          <span className="ai-diff-hunks">{t('as_tlDiffHunks', { count: parsed.hunks })}</span>
         )}
         <div className="ai-diff-bar-r">
           <button
@@ -1366,7 +1342,7 @@ function DiffViewer({
             aria-pressed={changesOnly}
             onClick={() => setChangesOnly((v) => !v)}
           >
-            {en ? 'Changes only' : '仅看增删'}
+            {t('as_tlDiffChangesOnly')}
           </button>
           <button
             type="button"
@@ -1374,20 +1350,14 @@ function DiffViewer({
             aria-pressed={wrap}
             onClick={() => setWrap((v) => !v)}
           >
-            {en ? 'Wrap' : '换行'}
+            {t('as_wrap')}
           </button>
           {onAskExplain && (
             <button
               type="button"
-              onClick={() =>
-                onAskExplain(
-                  en
-                    ? `Explain the changes made to ${fc.path} in plain terms.`
-                    : `请简明解释你刚才对 ${fc.path} 所做的改动及影响。`,
-                )
-              }
+              onClick={() => onAskExplain(t('as_tlDiffExplainPrompt', { path: fc.path }))}
             >
-              {en ? 'Explain' : '解释改动'}
+              {t('as_tlDiffExplainBtn')}
             </button>
           )}
           <button
@@ -1401,11 +1371,11 @@ function DiffViewer({
               })
             }}
           >
-            {copiedDiff ? (en ? 'Copied' : '已复制') : en ? 'Copy diff' : '复制 Diff'}
+            {copiedDiff ? t('as_copied') : t('as_tlDiffCopyBtn')}
           </button>
         </div>
       </div>
-      <div className={`ai-diff-scroll${wrap ? ' is-wrap' : ''}`} role="region" aria-label={en ? 'File diff' : '文件差异'}>
+      <div className={`ai-diff-scroll${wrap ? ' is-wrap' : ''}`} role="region" aria-label={t('as_tlDiffRegionAria')}>
         <table className="ai-diff-table">
           <tbody>
             {visibleRows.map((row, idx) => {
@@ -1467,7 +1437,7 @@ function DiffViewer({
       </div>
       {hiddenRows > 0 && (
         <button type="button" className="ai-diff-more" onClick={() => setShowAll(true)}>
-          {en ? `Show remaining ${hiddenRows} lines` : `展开剩余 ${hiddenRows} 行差异`}
+          {t('as_tlDiffMoreLines', { count: hiddenRows })}
         </button>
       )}
     </div>
@@ -1483,8 +1453,7 @@ function FileChangeRow({
   forceOpen?: boolean | null
   onActionPrompt?: (prompt: string) => void
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
   const [showAllFiles, setShowAllFiles] = useState(false)
   const [copiedKey, setCopiedKey] = useState('')
@@ -1545,16 +1514,10 @@ function FileChangeRow({
   const hiddenFiles = Math.max(0, item.changes.length - visibleChanges.length)
   const count = item.changes.length
   const verb = totals.allAdd
-    ? en
-      ? `Created ${count} ${count === 1 ? 'file' : 'files'}`
-      : `新建 ${count} 个文件`
+    ? t('as_tlFilesCreated', { count })
     : totals.allDel
-      ? en
-        ? `Deleted ${count} ${count === 1 ? 'file' : 'files'}`
-        : `删除 ${count} 个文件`
-      : en
-        ? `Edited ${count} ${count === 1 ? 'file' : 'files'}`
-        : `修改 ${count} 个文件`
+      ? t('as_tlFilesDeleted', { count })
+      : t('as_tlFilesEdited', { count })
 
   return (
     <div className="ai-rail-item ai-rail-files" data-state={item.state}>
@@ -1574,25 +1537,25 @@ function FileChangeRow({
             </span>
           )}
           {item.state === 'running' && (
-            <span className="ai-rail-live-tag">{en ? 'Writing…' : '正在写入…'}</span>
+            <span className="ai-rail-live-tag">{t('as_tlFilesWriting')}</span>
           )}
           {item.state === 'stopped' && (
-            <span className="ai-rail-stopped-tag">{en ? 'Stopped' : '已中止'}</span>
+            <span className="ai-rail-stopped-tag">{t('as_tlStopped')}</span>
           )}
           {item.state === 'declined' && (
-            <span className="ai-rail-exit is-warn">{en ? 'Declined' : '已拒绝'}</span>
+            <span className="ai-rail-exit is-warn">{t('as_tlDeclined')}</span>
           )}
           {item.state === 'failed' && (
-            <span className="ai-rail-exit is-err">{en ? 'Failed' : '失败'}</span>
+            <span className="ai-rail-exit is-err">{t('as_tlFailedShort')}</span>
           )}
           <div className="ai-files-head-r">
             {item.changes.some((fc) => fc.diff) && (
               <button type="button" onClick={toggleAll}>
-                {anyOpen ? (en ? 'Collapse all' : '全部收起') : en ? 'Expand all' : '展开全部'}
+                {anyOpen ? t('as_tlCollapseAllFiles') : t('as_tlExpandAll')}
               </button>
             )}
             <button type="button" onClick={copyAllPatches}>
-              {copiedKey === 'all' ? (en ? 'Copied' : '已复制') : en ? 'Copy patch' : '复制补丁'}
+              {copiedKey === 'all' ? t('as_copied') : t('as_tlCopyPatch')}
             </button>
           </div>
         </div>
@@ -1628,7 +1591,7 @@ function FileChangeRow({
                   )}
                 </span>
                 {pathMeta.isLgmonConfig && (
-                  <span className="ai-file-cfg-tag">{en ? 'lgmon cfg' : 'lgmon 配置'}</span>
+                  <span className="ai-file-cfg-tag">{t('as_tlLgmonCfgTag')}</span>
                 )}
                 {(st.add > 0 || st.del > 0) && (
                   <span className="ai-ca-fstats">
@@ -1646,8 +1609,8 @@ function FileChangeRow({
               <button
                 type="button"
                 className="ai-ca-mini-btn"
-                title={copiedKey === fc.path ? (en ? 'Copied path' : '已复制路径') : en ? 'Copy file path' : '复制路径'}
-                aria-label={en ? 'Copy file path' : '复制路径'}
+                title={copiedKey === fc.path ? t('as_tlCopiedPath') : t('as_tlCopyPath')}
+                aria-label={t('as_tlCopyPath')}
                 onClick={(e) => {
                   e.stopPropagation()
                   void copyText(fc.movePath || fc.path).then((ok) => {
@@ -1661,13 +1624,13 @@ function FileChangeRow({
                 <Glyph name={copiedKey === fc.path ? 'check' : 'copy'} size={11} />
               </button>
             </div>
-            {isOpen && <DiffViewer fc={fc} en={en} onAskExplain={onActionPrompt} />}
+            {isOpen && <DiffViewer fc={fc} onAskExplain={onActionPrompt} />}
           </div>
         )
       })}
       {hiddenFiles > 0 && (
         <button type="button" className="ai-diff-more" onClick={() => setShowAllFiles(true)}>
-          {en ? `Show ${hiddenFiles} more changed file(s)` : `展开其余 ${hiddenFiles} 个文件`}
+          {t('as_tlShowMoreFiles', { count: hiddenFiles })}
         </button>
       )}
     </div>
@@ -1688,7 +1651,6 @@ function ToolRow({
   onNavigate?: () => void
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const [open, setOpen] = useState(false)
   const [showRawJson, setShowRawJson] = useState(false)
   const [copiedOut, setCopiedOut] = useState(false)
@@ -1700,18 +1662,18 @@ function ToolRow({
 
   const meta = useMemo(() => getToolMeta(item.name, item.server), [item.name, item.server])
   const label = useMemo(
-    () => localizedToolLabel(item.name, item.label, en, item.server),
-    [item.name, item.label, en, item.server],
+    () => localizedToolLabel(item.name, item.label, lang, item.server),
+    [item.name, item.label, lang, item.server],
   )
-  const parsedArgs = useMemo(() => parseToolArgs(item.name, item.args, en), [item.name, item.args, en])
+  const parsedArgs = useMemo(() => parseToolArgs(item.name, item.args, lang), [item.name, item.args, lang])
   const hasPayload = !!(item.args || item.output)
   const running = item.state === 'running'
   const failed = item.state === 'failed'
   const declined = item.state === 'declined'
   const stopped = item.state === 'stopped'
   const stat = useMemo(
-    () => (running ? '' : item.stat || extractToolStat(item.output, item.name, en)),
-    [item.stat, item.output, item.name, en, running],
+    () => (running ? '' : item.stat || extractToolStat(item.output, item.name, lang)),
+    [item.stat, item.output, item.name, lang, running],
   )
   const errSummary = useMemo(
     () => (failed ? extractToolErrorText(item.output) : ''),
@@ -1782,8 +1744,8 @@ function ToolRow({
           <a
             className="ai-ca-mini-btn ai-tool-jump"
             href={jumpHref}
-            title={en ? 'Open in workspace' : '在左侧查看'}
-            aria-label={en ? 'Open in workspace' : '在左侧查看'}
+            title={t('as_tlOpenInWorkspace')}
+            aria-label={t('as_tlOpenInWorkspace')}
             onClick={onNavigate}
           >
             <Icon name="arrow" size={11} />
@@ -1805,10 +1767,10 @@ function ToolRow({
           {item.args && (
             <div className="ai-ca-tool-sec">
               <div className="ai-ca-tool-sec-h">
-                <small>{en ? 'Parameters' : '调用参数'}</small>
+                <small>{t('as_tlToolParams')}</small>
                 {parsedArgs.chips.length > 0 && (
                   <button type="button" onClick={() => setShowRawJson((v) => !v)}>
-                    {showRawJson ? (en ? 'Structured' : '结构化') : 'JSON'}
+                    {showRawJson ? t('as_tlToolStructured') : 'JSON'}
                   </button>
                 )}
               </div>
@@ -1856,7 +1818,7 @@ function ToolRow({
           {item.output && (
             <div className="ai-ca-tool-sec">
               <div className="ai-ca-tool-sec-h">
-                <small>{en ? 'Result' : '返回结果'}</small>
+                <small>{t('as_tlToolResult')}</small>
                 <button
                   type="button"
                   onClick={() => {
@@ -1868,7 +1830,7 @@ function ToolRow({
                     })
                   }}
                 >
-                  {copiedOut ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}
+                  {copiedOut ? t('as_copied') : t('as_copy')}
                 </button>
               </div>
               <pre>{prettyOut}</pre>
@@ -1882,33 +1844,28 @@ function ToolRow({
 
 function AnsweredAskRow({ ask, forceOpen }: { ask: Ask; forceOpen?: boolean | null }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (forceOpen !== undefined && forceOpen !== null) setOpen(forceOpen)
   }, [forceOpen])
 
   const parsedArgs = useMemo(
-    () => (ask.arguments ? parseToolArgs(ask.toolName || '', JSON.stringify(ask.arguments), en) : null),
-    [ask.arguments, ask.toolName, en],
+    () => (ask.arguments ? parseToolArgs(ask.toolName || '', JSON.stringify(ask.arguments), lang) : null),
+    [ask.arguments, ask.toolName, lang],
   )
   const hasDetail = !!(ask.command || ask.consequence || ask.cwd || (parsedArgs && parsedArgs.chips.length > 0))
   const statusLabel =
     ask.state === 'approved'
       ? ask.scope === 'session'
-        ? en
-          ? 'Allowed (session)'
-          : '已允许（本次对话）'
-        : en
-          ? 'Allowed'
-          : '已允许'
+        ? t('as_tlAllowedSession')
+        : t('as_tlAllowed')
       : ask.state === 'declined'
         ? t('aiDeclined')
         : t('aiExpired')
   const summary =
     (ask.consequence && clipText(ask.consequence, 64)) ||
     (ask.subject && clipText(ask.subject, 64)) ||
-    (ask.command && summarizeCommand(ask.command, en).oneLine) ||
+    (ask.command && summarizeCommand(ask.command, lang).oneLine) ||
     ask.label
 
   return (
@@ -2142,7 +2099,7 @@ function shortCategoryName(label: string): string {
 
 export function summarizeStepCluster(
   entries: ClusterEntry[],
-  en: boolean,
+  langOrEn: Lang | boolean,
 ): { title: string; detail: string; totalMs: number; hasErr: boolean; running: boolean } {
   let tools = 0
   let cmds = 0
@@ -2168,12 +2125,12 @@ export function summarizeStepCluster(
       tools++
       if (item.durationMs) totalMs += item.durationMs
       if (item.state === 'failed') hasErr = true
-      const lbl = localizedToolLabel(item.name, item.label, en, item.server)
+      const lbl = localizedToolLabel(item.name, item.label, langOrEn, item.server)
       const cat = shortCategoryName(lbl)
       catCounts.set(cat, (catCounts.get(cat) || 0) + 1)
     } else if (item.kind === 'command') {
       cmds++
-      if (summarizeCommandRich(item.displayCommand || item.command, item.actionKind, en).isExploratory) {
+      if (summarizeCommandRich(item.displayCommand || item.command, item.actionKind, langOrEn).isExploratory) {
         exploreCmds++
       }
       if (item.durationMs) totalMs += item.durationMs
@@ -2190,32 +2147,34 @@ export function summarizeStepCluster(
   }
 
   const headParts: string[] = []
-  if (files > 0) headParts.push(en ? `Edited ${files} ${files === 1 ? 'file' : 'files'}` : `修改 ${files} 处文件`)
+  if (files > 0) headParts.push(translateAssistant(langOrEn, 'as_tlClusterEditedFiles', { count: files }))
   if (cmds > 0) {
     if (exploreCmds === cmds) {
-      headParts.push(en ? `Explored ${cmds} ${cmds === 1 ? 'check' : 'checks'}` : `已检索/读取 ${cmds} 项`)
+      headParts.push(translateAssistant(langOrEn, 'as_tlClusterExplored', { count: cmds }))
     } else {
-      headParts.push(en ? `Ran ${cmds} ${cmds === 1 ? 'command' : 'commands'}` : `运行 ${cmds} 条命令`)
+      headParts.push(translateAssistant(langOrEn, 'as_tlClusterRanCmds', { count: cmds }))
     }
   }
-  if (tools > 0) headParts.push(en ? `Checked ${tools} ${tools === 1 ? 'source' : 'sources'}` : `巡检 ${tools} 项数据`)
-  if (asks > 0 && headParts.length === 0) headParts.push(en ? `${asks} approval` : `${asks} 次确认`)
+  if (tools > 0) headParts.push(translateAssistant(langOrEn, 'as_tlClusterCheckedTools', { count: tools }))
+  if (asks > 0 && headParts.length === 0) {
+    headParts.push(translateAssistant(langOrEn, 'as_tlClusterApprovals', { count: asks }))
+  }
   if (headParts.length === 0 && latestThought) {
     return {
-      title: en ? `Thought: ${clipText(latestThought, 44)}` : `思考：${clipText(latestThought, 36)}`,
-      detail: thoughts > 1 ? (en ? `${thoughts} notes` : `共 ${thoughts} 段推理`) : '',
+      title: translateAssistant(langOrEn, 'as_tlClusterThought', { title: clipText(latestThought, 40) }),
+      detail: thoughts > 1 ? translateAssistant(langOrEn, 'as_tlClusterThoughtNotes', { count: thoughts }) : '',
       totalMs,
       hasErr,
       running,
     }
   }
-  const title = headParts.join(' · ') || (en ? `${entries.length} steps` : `${entries.length} 步操作`)
+  const title = headParts.join(' · ') || translateAssistant(langOrEn, 'as_tlClusterSteps', { count: entries.length })
 
   const topCats = Array.from(catCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 3)
     .map(([name, count]) => (count > 1 ? `${name} ×${count}` : name))
-  const detail = topCats.join(en ? ', ' : '、')
+  const detail = topCats.join(translateAssistant(langOrEn, 'as_listSep'))
 
   return { title, detail, totalMs, hasErr, running }
 }
@@ -2236,7 +2195,6 @@ function CoalescedToolGroupRow({
   onNavigate?: () => void
 }) {
   const { lang } = useI18n()
-  const en = lang === 'en'
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (forceOpen !== undefined && forceOpen !== null) setOpen(forceOpen)
@@ -2245,7 +2203,7 @@ function CoalescedToolGroupRow({
   const totalMs = items.reduce((sum, it) => sum + (it.durationMs || 0), 0)
   const hasErr = items.some((it) => it.state === 'failed' || it.state === 'declined')
   const meta = getToolMeta(items[0].name, items[0].server)
-  const localized = localizedToolLabel(items[0].name, label, en, items[0].server)
+  const localized = localizedToolLabel(items[0].name, label, lang, items[0].server)
 
   return (
     <div className={`ai-rail-item ai-rail-batch${open ? ' is-open' : ''}`}>
@@ -2279,8 +2237,7 @@ function CoalescedExploreCmdRow({
   items: CommandItem[]
   forceOpen?: boolean | null
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const [open, setOpen] = useState(false)
   useEffect(() => {
     if (forceOpen !== undefined && forceOpen !== null) setOpen(forceOpen)
@@ -2290,14 +2247,14 @@ function CoalescedExploreCmdRow({
   const breakdown = useMemo(() => {
     const counts = new Map<string, number>()
     for (const it of items) {
-      const k = summarizeCommandRich(it.displayCommand || it.command, it.actionKind, en).semanticKind
-      const lbl = commandSemanticLabel(k, en)
+      const k = summarizeCommandRich(it.displayCommand || it.command, it.actionKind, lang).semanticKind
+      const lbl = commandSemanticLabel(k, lang)
       counts.set(lbl, (counts.get(lbl) || 0) + 1)
     }
     return Array.from(counts.entries())
       .map(([lbl, c]) => (c > 1 ? `${lbl} ×${c}` : lbl))
-      .join(en ? ', ' : '、')
-  }, [items, en])
+      .join(t('as_listSep'))
+  }, [items, lang, t])
 
   return (
     <div className={`ai-rail-item ai-rail-batch${open ? ' is-open' : ''}`}>
@@ -2305,9 +2262,9 @@ function CoalescedExploreCmdRow({
         <span className="ai-rail-ic is-ok" aria-hidden="true">
           <Glyph name="search" size={12} />
         </span>
-        <span className="ai-rail-tag">{en ? 'Explored' : '已探索'}</span>
+        <span className="ai-rail-tag">{t('as_tlExploredTag')}</span>
         <span className="ai-rail-text">
-          {en ? `${items.length} local checks` : `${items.length} 项本机探测`}
+          {t('as_tlExploredLocalChecks', { count: items.length })}
           {breakdown && <q>{breakdown}</q>}
         </span>
         <span className="ai-rail-meta">{totalMs > 0 ? <span>{formatMs(totalMs)}</span> : null}</span>
@@ -2381,7 +2338,6 @@ function StepClusterBlock({
   onNavigate?: () => void
 }) {
   const { lang } = useI18n()
-  const en = lang === 'en'
   const [open, setOpen] = useState(!defaultCollapsed)
   const [userToggled, setUserToggled] = useState(false)
 
@@ -2410,7 +2366,7 @@ function StepClusterBlock({
     const settled = entries.filter((e) => !isEntryRunning(e))
     const active = entries.filter((e) => isEntryRunning(e))
     if (settled.length >= 2) {
-      const summary = summarizeStepCluster(settled, en)
+      const summary = summarizeStepCluster(settled, lang)
       const coalesced = coalesceClusterEntries(settled)
       return (
         <div className="ai-step-cluster-wrap">
@@ -2469,7 +2425,7 @@ function StepClusterBlock({
     )
   }
 
-  const summary = summarizeStepCluster(entries, en)
+  const summary = summarizeStepCluster(entries, lang)
   const coalesced = coalesceClusterEntries(entries)
   return (
     <div className={`ai-step-cluster${open ? ' is-open' : ''}${summary.hasErr ? ' has-err' : ''}`}>
@@ -2599,7 +2555,6 @@ export function AgentTimeline({
   onNavigate?: () => void
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const [expanded, setExpanded] = useState(false)
   const [forceOpen, setForceOpen] = useState<boolean | null>(null)
   const [copiedThink, setCopiedThink] = useState(false)
@@ -2726,24 +2681,18 @@ export function AgentTimeline({
   const foldLabel = useMemo(() => {
     if (foldMeta.onlySingleReason) {
       const dur = formatMs(foldMeta.onlySingleReason.durationMs || turn.ms)
-      return dur
-        ? en
-          ? `Thought for ${dur}`
-          : `思考用时 ${dur}`
-        : en
-          ? 'Thought'
-          : '查看思考过程'
+      return dur ? t('as_tlThoughtFor', { dur }) : t('as_tlViewThoughtProcess')
     }
-    return formatWorkedDuration(turn.ms, en)
-  }, [foldMeta.onlySingleReason, turn.ms, en])
+    return formatWorkedDuration(turn.ms, lang)
+  }, [foldMeta.onlySingleReason, turn.ms, lang, t])
 
   const foldStats = useMemo(() => {
     const parts: string[] = []
-    if (foldMeta.toolCount > 0) parts.push(en ? `${foldMeta.toolCount} tools` : `${foldMeta.toolCount} 工具`)
-    if (foldMeta.cmdCount > 0) parts.push(en ? `${foldMeta.cmdCount} cmds` : `${foldMeta.cmdCount} 命令`)
-    if (foldMeta.fileCount > 0) parts.push(en ? `${foldMeta.fileCount} files` : `${foldMeta.fileCount} 文件`)
+    if (foldMeta.toolCount > 0) parts.push(t('as_tlFoldTools', { count: foldMeta.toolCount }))
+    if (foldMeta.cmdCount > 0) parts.push(t('as_tlFoldCmds', { count: foldMeta.cmdCount }))
+    if (foldMeta.fileCount > 0) parts.push(t('as_tlFoldFiles', { count: foldMeta.fileCount }))
     return parts.join(' · ')
-  }, [foldMeta, en])
+  }, [foldMeta, t])
 
   const hasTrace = blocks.length > 0
 
@@ -2751,8 +2700,8 @@ export function AgentTimeline({
   const thinkDrawerRef = useRef<HTMLDivElement>(null)
 
   const liveState = useMemo(
-    () => deriveLiveThinkingState(turn, waitingAsk, runningCmd, runningTool, runningReason, en, t('aiWaitingConfirm')),
-    [turn, waitingAsk, runningCmd, runningTool, runningReason, en, t],
+    () => deriveLiveThinkingState(turn, waitingAsk, runningCmd, runningTool, runningReason, lang, t('aiWaitingConfirm')),
+    [turn, waitingAsk, runningCmd, runningTool, runningReason, lang, t],
   )
 
   useEffect(() => {
@@ -2800,7 +2749,7 @@ export function AgentTimeline({
                     type="button"
                     className="ai-live-think-btn"
                     aria-expanded={thinkOpen}
-                    title={en ? 'Toggle live thinking details' : '点击展开或收起实时思考内容'}
+                    title={t('as_tlToggleLiveThinkTitle')}
                     onClick={() => setThinkOpen((v) => !v)}
                   >
                     <span className="ai-ca-working-text ai-shimmer">{liveState.text}</span>
@@ -2821,7 +2770,7 @@ export function AgentTimeline({
                   <button
                     type="button"
                     className="ai-live-think-chev-btn"
-                    aria-label={thinkOpen ? (en ? 'Collapse thinking' : '收起思考') : en ? 'Expand thinking' : '展开思考'}
+                    aria-label={thinkOpen ? t('as_tlCollapseThinkingAria') : t('as_tlExpandThinkingAria')}
                     aria-expanded={thinkOpen}
                     onClick={() => setThinkOpen((v) => !v)}
                   >
@@ -2839,7 +2788,7 @@ export function AgentTimeline({
                   }}
                 >
                   <div className="ai-live-think-drawer-h">
-                    <span>{en ? 'Live reasoning' : '实时推理流'}</span>
+                    <span>{t('as_tlLiveReasoningHead')}</span>
                     <button
                       type="button"
                       onClick={() => {
@@ -2850,7 +2799,7 @@ export function AgentTimeline({
                         })
                       }}
                     >
-                      {copiedThink ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}
+                      {copiedThink ? t('as_copied') : t('as_copy')}
                     </button>
                   </div>
                   {parsedLiveThought && parsedLiveThought.sections.length > 0 && parsedLiveThought.sections.some((s) => s.title) ? (
@@ -2906,7 +2855,7 @@ export function AgentTimeline({
               )}
               {foldMeta.changeCount > 0 && (
                 <span className="ai-codex-fold-chg">
-                  {en ? `${foldMeta.changeCount} changed` : `改动 ${foldMeta.changeCount}`}
+                  {t('as_tlFoldChanged', { count: foldMeta.changeCount })}
                 </span>
               )}
               <Glyph name="chevron" size={10} className={`ai-ca-chev${expanded ? ' is-open' : ''}`} />
@@ -2918,7 +2867,7 @@ export function AgentTimeline({
                 className="ai-codex-expand-all"
                 onClick={() => setForceOpen((prev) => (prev === true ? false : true))}
               >
-                {forceOpen === true ? (en ? 'Collapse all' : '收起全部') : en ? 'Expand all' : '展开全部'}
+                {forceOpen === true ? t('as_tlCollapseAllSteps') : t('as_tlExpandAll')}
               </button>
             )}
           </div>
@@ -2982,7 +2931,6 @@ export function ApprovalCard({
   answer: (approve: boolean, scope?: 'once' | 'session') => void
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const waiting = ask.state === 'waiting'
   const sending = ask.state === 'sending'
   const [cmdExpanded, setCmdExpanded] = useState(false)
@@ -3010,27 +2958,19 @@ export function ApprovalCard({
   const risk = classifyApprovalRisk(ask)
   const riskLabel =
     risk === 'destructive'
-      ? en
-        ? 'Destructive'
-        : '高危破坏'
+      ? t('as_tlRiskDestructive')
       : risk === 'high'
-        ? en
-          ? 'High impact'
-          : '高风险'
+        ? t('as_tlRiskHigh')
         : risk === 'medium'
-          ? en
-            ? 'Action'
-            : '需确认'
-          : en
-            ? 'Check'
-            : '确认'
+          ? t('as_tlRiskMedium')
+          : t('as_tlRiskLow')
 
   const isCodexNative = ask.kind === 'command' || ask.kind === 'file_change' || ask.kind === 'permissions'
   const rawCmd = redactSensitiveCommand((ask.command || '').trim())
-  const cmdInfo = summarizeCommand(rawCmd, en)
+  const cmdInfo = summarizeCommand(rawCmd, lang)
   const isLongCmd = cmdInfo.lineCount > 3 || rawCmd.length > 220
 
-  const argPreview = ask.arguments ? parseToolArgs(ask.toolName || '', JSON.stringify(ask.arguments), en) : null
+  const argPreview = ask.arguments ? parseToolArgs(ask.toolName || '', JSON.stringify(ask.arguments), lang) : null
 
   const cleanSubject =
     ask.subject &&
@@ -3095,7 +3035,7 @@ export function ApprovalCard({
           )}
         </div>
         {countdownText && (
-          <span className="ai-ask-ttl" title={en ? 'Approval window remaining' : '审批剩余有效时间'}>
+          <span className="ai-ask-ttl" title={t('as_tlApprovalTtlTitle')}>
             <Icon name="clock" size={11} />
             {countdownText}
           </span>
@@ -3117,7 +3057,7 @@ export function ApprovalCard({
 
       {ask.files && ask.files.length > 0 && (
         <div className="ai-ask-files">
-          <small>{en ? `Affected files (${ask.files.length})` : `涉及文件（${ask.files.length}）`}</small>
+          <small>{t('as_tlAffectedFiles', { count: ask.files.length })}</small>
           <ul>
             {ask.files.slice(0, 6).map((f) => (
               <li key={f}>
@@ -3126,7 +3066,7 @@ export function ApprovalCard({
             ))}
             {ask.files.length > 6 && (
               <li className="ai-ask-files-more">
-                {en ? `+${ask.files.length - 6} more…` : `其余 ${ask.files.length - 6} 个文件…`}
+                {t('as_tlMoreFilesEllipsis', { count: ask.files.length - 6 })}
               </li>
             )}
           </ul>
@@ -3140,7 +3080,7 @@ export function ApprovalCard({
               <div className="ai-ask-cmd-bar">
                 {cmdExpanded ? (
                   <span className="ai-ask-cmd-label">
-                    {en ? `Full command (${cmdInfo.lineCount} lines)` : `完整命令（${cmdInfo.lineCount} 行）`}
+                    {t('as_tlFullCmdLines', { count: cmdInfo.lineCount })}
                   </span>
                 ) : (
                   <code className="ai-ask-cmd-preview">$ {cmdInfo.oneLine}</code>
@@ -3153,18 +3093,14 @@ export function ApprovalCard({
                     onClick={() => setCmdExpanded((v) => !v)}
                   >
                     {cmdExpanded
-                      ? en
-                        ? 'Collapse'
-                        : '收起命令'
-                      : en
-                        ? `Inspect (${cmdInfo.lineCount}L)`
-                        : `查看完整命令（${cmdInfo.lineCount} 行）`}
+                      ? t('as_tlCollapseCmd')
+                      : t('as_tlInspectCmdLines', { count: cmdInfo.lineCount })}
                   </button>
                   <button
                     type="button"
                     className="ai-ca-mini-btn"
-                    title={copied ? (en ? 'Copied' : '已复制') : en ? 'Copy command' : '复制命令'}
-                    aria-label={en ? 'Copy command' : '复制命令'}
+                    title={copied ? t('as_copied') : t('as_tlCopyCommand')}
+                    aria-label={t('as_tlCopyCommand')}
                     onClick={copyCommand}
                   >
                     <Glyph name={copied ? 'check' : 'copy'} size={11} />
@@ -3185,8 +3121,8 @@ export function ApprovalCard({
               <button
                 type="button"
                 className="ai-ca-mini-btn"
-                title={copied ? (en ? 'Copied' : '已复制') : en ? 'Copy command' : '复制命令'}
-                aria-label={en ? 'Copy command' : '复制命令'}
+                title={copied ? t('as_copied') : t('as_tlCopyCommand')}
+                aria-label={t('as_tlCopyCommand')}
                 onClick={copyCommand}
               >
                 <Glyph name={copied ? 'check' : 'copy'} size={11} />
@@ -3204,7 +3140,7 @@ export function ApprovalCard({
 
       <div className="ai-ask-b">
         <button type="button" className="ai-ask-no" disabled={sending} onClick={() => answer(false)}>
-          {isCodexNative ? (en ? 'Decline' : '拒绝') : t('cancel')}
+          {isCodexNative ? t('as_tlDeclineBtn') : t('cancel')}
         </button>
         {ask.allowSession && (
           <button
@@ -3213,7 +3149,7 @@ export function ApprovalCard({
             disabled={sending}
             onClick={() => answer(true, 'session')}
           >
-            {en ? 'Allow for session' : '本次对话允许'}
+            {t('as_tlAllowSessionBtn')}
           </button>
         )}
         <button
@@ -3223,11 +3159,7 @@ export function ApprovalCard({
           onClick={() => answer(true, 'once')}
         >
           {sending && <i className="ai-spin is-btn" aria-hidden="true" />}
-          {isCodexNative
-            ? en
-              ? 'Allow once'
-              : '允许本次'
-            : t('aiConfirmAction', { label: ask.label })}
+          {isCodexNative ? t('as_tlAllowOnceBtn') : t('aiConfirmAction', { label: ask.label })}
         </button>
       </div>
     </div>
@@ -3247,9 +3179,45 @@ export function UsageTelemetry({
   ms?: number
   ttftMs?: number
 }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const wrapRef = useRef<HTMLSpanElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+
+  useEffect(() => {
+    if (!open) return
+    const onOutside = (event: Event) => {
+      const target = event.target
+      if (target instanceof Node && wrapRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      const inMobileSheet =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!wrapRef.current?.closest('.ai-dock, .ai-panel')
+      const higherSelector = inMobileSheet
+        ? 'dialog[open], [role="dialog"][aria-modal="true"], .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop, .ai-pop-menu, .ai-history, .ai-slash-pop, .ai-workspace[data-side="open"]'
+        : 'dialog[open], [role="dialog"][aria-modal="true"], .el-studio, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-app[data-drawer="open"], .lm-nc-panel, .lm-bdisp-pop, .lm-mb-menu, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop, .ai-pop-menu, .ai-history, .ai-slash-pop, .ai-workspace[data-side="open"]'
+      if (document.querySelector(higherSelector)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setOpen(false)
+      triggerRef.current?.focus({ preventScroll: true })
+    }
+    document.addEventListener('pointerdown', onOutside)
+    document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusin', onOutside)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onOutside)
+      document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusin', onOutside)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [open])
 
   if (!usage && !meta?.model && !ms) return null
 
@@ -3277,8 +3245,9 @@ export function UsageTelemetry({
   const hasBreakdown = Boolean(usage || meta?.sandbox || meta?.model || ttftMs)
 
   return (
-    <span className="ai-ca-telemetry-wrap">
+    <span className="ai-ca-telemetry-wrap" ref={wrapRef}>
       <button
+        ref={triggerRef}
         type="button"
         className={`ai-ca-telemetry${open ? ' is-open' : ''}`}
         aria-expanded={hasBreakdown ? open : undefined}
@@ -3295,44 +3264,44 @@ export function UsageTelemetry({
         {metricParts.length > 0 && <span className="ai-ca-tel-stat">{metricParts.join(' · ')}</span>}
       </button>
       {open && hasBreakdown && (
-        <div className="ai-tel-pop" role="region" aria-label={en ? 'Turn telemetry' : '回合遥测详情'}>
+        <div className="ai-tel-pop" role="region" aria-label={t('as_tlTelemetryAria')}>
           <div className="ai-tel-pop-grid">
             {meta?.model && (
               <>
-                <span>{en ? 'Model' : '模型'}</span>
+                <span>{t('as_tlTelModel')}</span>
                 <b className="is-mono">{meta.model}</b>
               </>
             )}
             {meta?.effort && (
               <>
-                <span>{en ? 'Effort' : '思考强度'}</span>
+                <span>{t('as_tlTelEffort')}</span>
                 <b>{meta.effort}</b>
               </>
             )}
             {meta?.sandbox && (
               <>
-                <span>{en ? 'Sandbox' : '权限模式'}</span>
+                <span>{t('as_tlTelSandbox')}</span>
                 <b className="is-mono">{meta.sandbox}</b>
               </>
             )}
             {usage && (
               <>
-                <span>{en ? 'Input' : '输入'}</span>
+                <span>{t('as_tlTelInput')}</span>
                 <b className="is-mono">
                   {formatTokens(usage.inputTokens)}
-                  {cachePct > 0 ? ` (${en ? 'cached' : '缓存'} ${cachePct}%)` : ''}
+                  {cachePct > 0 ? ` (${t('as_tlTelCached', { pct: cachePct })})` : ''}
                 </b>
-                <span>{en ? 'Output' : '输出'}</span>
+                <span>{t('as_tlTelOutput')}</span>
                 <b className="is-mono">{formatTokens(usage.outputTokens)}</b>
                 {usage.reasoningTokens > 0 && (
                   <>
-                    <span>{en ? 'Reasoning' : '推理'}</span>
+                    <span>{t('as_tlTelReasoning')}</span>
                     <b className="is-mono">{formatTokens(usage.reasoningTokens)}</b>
                   </>
                 )}
                 {usage.contextWindow ? (
                   <>
-                    <span>{en ? 'Context' : '上下文'}</span>
+                    <span>{t('as_tlTelContext')}</span>
                     <b className="is-mono">
                       {formatTokens(usage.totalTokens)} / {formatTokens(usage.contextWindow)} ({pct}%)
                     </b>
@@ -3342,24 +3311,18 @@ export function UsageTelemetry({
             )}
             {ttftMs && ttftMs > 0 ? (
               <>
-                <span>{en ? 'First token' : '首字延迟'}</span>
+                <span>{t('as_tlTelFirstToken')}</span>
                 <b className="is-mono">{formatMs(ttftMs)}</b>
               </>
             ) : null}
             {ms && ms > 0 ? (
               <>
-                <span>{en ? 'Elapsed' : '总耗时'}</span>
+                <span>{t('as_tlTelElapsed')}</span>
                 <b className="is-mono">{formatMs(ms)}</b>
               </>
             ) : null}
           </div>
-          {pct !== undefined && pct >= 82 && (
-            <p className="ai-tel-warn">
-              {en
-                ? 'Context is nearly full — consider starting a new chat to keep replies sharp.'
-                : '上下文占用较高，建议开启新对话以获得更准确的响应。'}
-            </p>
-          )}
+          {pct !== undefined && pct >= 82 && <p className="ai-tel-warn">{t('as_tlTelCtxWarn')}</p>}
         </div>
       )}
     </span>

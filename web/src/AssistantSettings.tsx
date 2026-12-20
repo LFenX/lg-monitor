@@ -7,6 +7,7 @@ import { selectAssistantDevice } from './assistant-store'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import { copyText } from './export'
+import { useI18n } from './i18n'
 import { CopyBox } from './kit'
 import { KnowledgeSettings } from './assistant-library'
 import { useApp, useResource } from './state'
@@ -30,6 +31,7 @@ function State({ ready, text }: { ready: boolean; text: string }) {
 }
 
 function WorkspaceBehaviorCard() {
+  const { t } = useI18n()
   const [placement, setPlacement] = useState<'dock' | 'panel'>(() => {
     try {
       return localStorage.getItem('lgmon-assistant-placement') === 'panel' ? 'panel' : 'dock'
@@ -49,33 +51,33 @@ function WorkspaceBehaviorCard() {
   }
 
   return (
-    <div className="set-card set-model" aria-label="波西米亚窗口位置">
+    <div className="set-card set-model" aria-label={t('as_setPlacementAria')}>
       <div className="set-row set-row-head">
         <span className="set-row-t">
-          <b>默认打开位置</b>
-          <small>支持将波西米亚直接固定在任意页面的右侧单独一列，边看面板边实时交互，也可随时切换为悬浮窗或独立对话页</small>
+          <b>{t('as_setPlacementTitle')}</b>
+          <small>{t('as_setPlacementDesc')}</small>
         </span>
         <span className="set-chip" data-tone="up">
-          {placement === 'dock' ? '右侧分栏' : '悬浮窗'}
+          {placement === 'dock' ? t('as_setPlacementDock') : t('as_setPlacementPanel')}
         </span>
       </div>
 
       <div className="lm-field" style={{ padding: '14px 18px 16px', borderTop: '1px solid var(--line)' }}>
-        <span>窗口布局</span>
-        <div className="lm-seg" role="group" aria-label="波西米亚默认打开位置">
+        <span>{t('as_setPlacementLayout')}</span>
+        <div className="lm-seg" role="group" aria-label={t('as_setPlacementGroupAria')}>
           <button
             type="button"
             aria-pressed={placement === 'dock'}
             onClick={() => changePlacement('dock')}
           >
-            右侧分栏（推荐）
+            {t('as_setPlacementDockRec')}
           </button>
           <button
             type="button"
             aria-pressed={placement === 'panel'}
             onClick={() => changePlacement('panel')}
           >
-            悬浮窗
+            {t('as_setPlacementPanel')}
           </button>
         </div>
       </div>
@@ -85,6 +87,7 @@ function WorkspaceBehaviorCard() {
 
 export function AssistantSettings({ open }: { open: () => void }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const android = isAndroidApp()
   const [androidHost] = useAndroidHostInfo()
@@ -145,7 +148,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
     body: Record<string, unknown>,
     successText: (next: AssistantStatus) => string,
   ) =>
-    gate('config', '配置波西米亚', () => {
+    gate('config', t('as_setGateConfig'), () => {
       setBusy(kind)
       setResult(null)
       api
@@ -163,13 +166,13 @@ export function AssistantSettings({ open }: { open: () => void }) {
           status.reload()
         })
         .catch((err: unknown) =>
-          setResult({ part: 'codex', ok: false, text: err instanceof Error ? err.message : '保存失败' }),
+          setResult({ part: 'codex', ok: false, text: err instanceof Error ? err.message : t('as_saveFailed') }),
         )
         .finally(() => setBusy(''))
     })
 
   const saveBailian = () =>
-    gate('config', '配置百炼向量模型（选配）', () => {
+    gate('config', t('as_setGateBailian'), () => {
       const body: Record<string, unknown> = {
         region,
         embeddingModel: embedding.trim(),
@@ -182,17 +185,21 @@ export function AssistantSettings({ open }: { open: () => void }) {
         .request<AssistantStatus>('/assistant', { method: 'PUT', body: JSON.stringify(body) })
         .then(() => {
           setDashscopeKey('')
-          setResult({ part: 'dashscope', ok: true, text: '已连通阿里云百炼 · 向量语义检索与 Rerank 已启用' })
+          setResult({ part: 'dashscope', ok: true, text: t('as_setBailianConnected') })
           status.reload()
         })
         .catch((err: unknown) =>
-          setResult({ part: 'dashscope', ok: false, text: err instanceof Error ? err.message : '百炼验证失败' }),
+          setResult({
+            part: 'dashscope',
+            ok: false,
+            text: err instanceof Error ? err.message : t('as_setBailianVerifyFailed'),
+          }),
         )
         .finally(() => setBusy(''))
     })
 
   const clearBailian = () =>
-    gate('config', '清除百炼密钥', () => {
+    gate('config', t('as_setGateClearBailian'), () => {
       setBusy('clear_bl')
       setResult(null)
       api
@@ -202,11 +209,15 @@ export function AssistantSettings({ open }: { open: () => void }) {
         })
         .then(() => {
           setDashscopeKey('')
-          setResult({ part: 'dashscope', ok: true, text: '已清除百炼密钥，已切回内置关键词检索' })
+          setResult({ part: 'dashscope', ok: true, text: t('as_setBailianCleared') })
           status.reload()
         })
         .catch((err: unknown) =>
-          setResult({ part: 'dashscope', ok: false, text: err instanceof Error ? err.message : '清除失败' }),
+          setResult({
+            part: 'dashscope',
+            ok: false,
+            text: err instanceof Error ? err.message : t('as_setClearFailed'),
+          }),
         )
         .finally(() => setBusy(''))
     })
@@ -214,15 +225,14 @@ export function AssistantSettings({ open }: { open: () => void }) {
   if (!value) {
     return (
       <p className="lm-muted lm-small">
-        {status.error ||
-          (status.value ? '这个监控器版本还不支持本机 Codex 版波西米亚，请升级后再配置。' : '正在读取波西米亚的设置…')}
+        {status.error || (status.value ? t('as_setUnsupportedVersion') : t('as_setLoading'))}
       </p>
     )
   }
 
   const codex = value.codex
-  const remoteTargets = (value.targets || []).filter((t) => !t.local)
-  const readyRemoteTargets = remoteTargets.filter((t) => t.codexReady)
+  const remoteTargets = (value.targets || []).filter((item) => !item.local)
+  const readyRemoteTargets = remoteTargets.filter((item) => item.codexReady)
 
   if (android && androidHost?.mode !== 'remote' && !value.configured) {
     return (
@@ -233,13 +243,11 @@ export function AssistantSettings({ open }: { open: () => void }) {
             <div className="ai-set-hero-copy">
               <b>
                 {readyRemoteTargets.length > 0
-                  ? `已有 ${readyRemoteTargets.length} 台远端设备可运行波西米亚`
-                  : '在电脑端接入 Codex 后，手机即可远程对话'}
+                  ? t('as_setAndroidReadyTitle', { count: readyRemoteTargets.length })
+                  : t('as_setAndroidNotReadyTitle')}
               </b>
               <small>
-                {readyRemoteTargets.length > 0
-                  ? '手机端通过云同步直接指挥已就绪电脑/服务器上的 Codex CLI，随时排查与修复服务。'
-                  : '手机本机不运行 Codex CLI。请在你的 Windows / Linux 电脑上登录同一云同步账号并接入 Codex。'}
+                {readyRemoteTargets.length > 0 ? t('as_setAndroidReadyDesc') : t('as_setAndroidNotReadyDesc')}
               </small>
             </div>
           </div>
@@ -252,29 +260,29 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 open()
               }}
             >
-              打开波西米亚
+              {t('as_setOpenBohemia')}
             </button>
           </div>
         </div>
 
-        <div className="set-card" aria-label="远端可执行设备">
+        <div className="set-card" aria-label={t('as_setRemoteTargetsTitle')}>
           <div className="set-row set-row-head">
             <span className="set-row-t">
-              <b>远端可执行设备</b>
-              <small>点击已就绪设备可直接切换目标并开始对话</small>
+              <b>{t('as_setRemoteTargetsTitle')}</b>
+              <small>{t('as_setRemoteTargetsDesc')}</small>
             </span>
             <span className="set-chip" data-tone={readyRemoteTargets.length > 0 ? 'up' : undefined}>
-              {readyRemoteTargets.length} / {remoteTargets.length} 就绪
+              {t('as_setRemoteReadyRatio', { ready: readyRemoteTargets.length, total: remoteTargets.length })}
             </span>
           </div>
           {remoteTargets.length === 0 ? (
             <div className="set-row">
               <span className="set-row-t">
-                <b>尚未同步其他设备</b>
-                <small>请先在「账号与同步」登录你的账号。</small>
+                <b>{t('as_setNoSyncedDevices')}</b>
+                <small>{t('as_setNoSyncedDevicesHint')}</small>
               </span>
               <a className="set-btn" href="#/settings/account">
-                去登录
+                {t('as_setGoLogin')}
               </a>
             </div>
           ) : (
@@ -284,10 +292,10 @@ export function AssistantSettings({ open }: { open: () => void }) {
                   <b>{target.name}</b>
                   <small>
                     {target.codexReady
-                      ? `Codex 就绪${target.model ? ` · ${target.model}` : ''}`
+                      ? t('as_setTargetCodexReady', { model: target.model ? ` · ${target.model}` : '' })
                       : target.online
-                        ? target.problem || '该设备尚未接入 Codex'
-                        : '设备离线'}
+                        ? target.problem || t('as_setTargetNotConnected')
+                        : t('as_setTargetOffline')}
                   </small>
                 </span>
                 {target.codexReady ? (
@@ -300,10 +308,10 @@ export function AssistantSettings({ open }: { open: () => void }) {
                       open()
                     }}
                   >
-                    开始对话
+                    {t('as_setStartChat')}
                   </button>
                 ) : (
-                  <span className="set-chip">{target.online ? '待接入' : '离线'}</span>
+                  <span className="set-chip">{target.online ? t('as_setPendingConnect') : t('as_offline')}</span>
                 )}
               </div>
             ))
@@ -337,50 +345,56 @@ export function AssistantSettings({ open }: { open: () => void }) {
           <div className="ai-set-hero-copy">
             <b>
               {value.configured
-                ? `波西米亚已接入本机 Codex CLI${codex.version ? ' v' + codex.version : ''}`
-                : '将提示词粘贴给本机 Codex，即可一键接入波西米亚'}
+                ? t('as_setHeroConnected', { version: codex.version ? ' v' + codex.version : '' })
+                : t('as_setHeroDisconnected')}
             </b>
             <small>
               {value.configured
-                ? `${codex.account ? codex.account + ' · ' : ''}模型 ${value.model || 'Codex 默认'} · ${
-                    value.dashscopeKey
-                      ? `已开启百炼语义检索${value.docs > 0 ? `（${value.docs} 段说明）` : ''}`
-                      : '当前使用内置关键词检索（百炼为选配）'
-                  }`
-                : '直接复用本机 Codex 账号与完整本机进程访问能力，无需配置 DeepSeek API Key；百炼向量模型为选配项。'}
+                ? t('as_setHeroSubConnected', {
+                    account: codex.account ? codex.account + ' · ' : '',
+                    model: value.model || t('as_setCodexDefaultModel'),
+                    rag: value.dashscopeKey
+                      ? t('as_setHeroRagEnabled', {
+                          docs: value.docs > 0 ? t('as_setHeroRagDocs', { count: value.docs }) : '',
+                        })
+                      : t('as_setHeroRagKeyword'),
+                  })
+                : t('as_setHeroSubDisconnected')}
             </small>
           </div>
         </div>
         <div className="ai-set-hero-acts">
           <a className={'set-btn' + (value.configured ? ' primary' : '')} href="#/assistant">
             <Glyph name="sidebar" size={14} />
-            页面模式对话
+            {t('as_setPageModeChat')}
           </a>
           <button type="button" className="set-btn" onClick={open}>
-            打开浮窗
+            {t('as_setOpenPopup')}
           </button>
         </div>
       </div>
 
       {/* Primary Card: Local Codex CLI */}
-      <div className="set-card set-model" aria-label="本机 Codex CLI">
+      <div className="set-card set-model" aria-label={t('as_setLocalCodexTitle')}>
         <div className="set-row set-row-head">
           <span className="set-row-t">
             <b>
-              本机 Codex CLI <em className="ai-qs-tag is-req">核心引擎</em>
+              {t('as_setLocalCodexTitle')} <em className="ai-qs-tag is-req">{t('as_setCoreEngineTag')}</em>
             </b>
             <small>
-              通过本机 <code>codex app-server</code> 直接驱动，支持实时进程查看、终端命令、文件改动与 lgmon 交互卡片
+              {t('as_setLocalCodexDescPrefix')}
+              <code>codex app-server</code>
+              {t('as_setLocalCodexDescSuffix')}
             </small>
           </span>
           <State
             ready={value.configured}
             text={
               value.configured
-                ? `已连通${codex.version ? ' v' + codex.version : ''}`
+                ? t('as_setStateConnected', { version: codex.version ? ' v' + codex.version : '' })
                 : codex.installed
-                  ? '已检测到 · 待接入'
-                  : '未接入'
+                  ? t('as_setStateDetected')
+                  : t('as_setStateDisconnected')
             }
           />
         </div>
@@ -389,9 +403,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
           <div className="ai-set-codex-bar">
             <button type="button" className="set-btn primary" onClick={copyPrompt}>
               <Glyph name={copiedPrompt ? 'check' : 'copy'} size={14} />
-              <span>
-                {copiedPrompt ? '已复制提示词，去本机 Codex 粘贴即可' : '复制接入提示词，粘贴给本机 Codex'}
-              </span>
+              <span>{copiedPrompt ? t('as_setPromptCopied') : t('as_setPromptCopyBtn')}</span>
             </button>
             <button
               type="button"
@@ -402,14 +414,15 @@ export function AssistantSettings({ open }: { open: () => void }) {
                   'detect',
                   { action: 'auto_detect' },
                   (next) =>
-                    `已自动探测并连通本机 Codex CLI${next.codex.version ? ' v' + next.codex.version : ''}${
-                      next.codex.account ? ' · ' + next.codex.account : ''
-                    }`,
+                    t('as_setAutoDetectSuccess', {
+                      version: next.codex.version ? ' v' + next.codex.version : '',
+                      account: next.codex.account ? ' · ' + next.codex.account : '',
+                    }),
                 )
               }
             >
               <Glyph name="bolt" size={14} />
-              <span>{busy === 'detect' ? '正在探测本机 Codex…' : '一键自动检测并接入'}</span>
+              <span>{busy === 'detect' ? t('as_setDetecting') : t('as_setAutoDetectBtn')}</span>
             </button>
             <button
               type="button"
@@ -417,7 +430,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
               aria-expanded={showPrompt}
               onClick={() => setShowPrompt((v) => !v)}
             >
-              {showPrompt ? '收起提示词' : '预览提示词'}
+              {showPrompt ? t('as_setHidePrompt') : t('as_setPreviewPrompt')}
             </button>
           </div>
           {showPrompt && <pre className="ai-codex-prompt-box">{codex.connectPrompt}</pre>}
@@ -425,12 +438,14 @@ export function AssistantSettings({ open }: { open: () => void }) {
             <div className="ai-set-codex-facts">
               {codex.account && (
                 <span>
-                  账号：<b>{codex.account}</b>
+                  {t('as_setFactAccount')}
+                  <b>{codex.account}</b>
                 </span>
               )}
               {codex.path && (
                 <span title={codex.path}>
-                  程序：<code>{codex.path}</code>
+                  {t('as_setFactBinary')}
+                  <code>{codex.path}</code>
                 </span>
               )}
               {!value.configured && codex.problem && <span className="lm-error">{codex.problem}</span>}
@@ -455,14 +470,17 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 proxy: proxy.trim(),
               },
               (next) =>
-                `已验证并保存 Codex 配置 · 模型 ${next.model || 'Codex 默认'} · 权限 ${next.codex.sandbox}`,
+                t('as_setCodexSaved', {
+                  model: next.model || t('as_setCodexDefaultModel'),
+                  sandbox: next.codex.sandbox || '',
+                }),
             )
           }}
         >
           <label className="lm-field">
-            默认模型
+            {t('as_setDefaultModelLabel')}
             <select className="lm-input" value={model} onChange={(event) => setModel(event.target.value)}>
-              <option value="">跟随本机 Codex 默认模型</option>
+              <option value="">{t('as_setFollowCodexDefault')}</option>
               {catalog.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.displayName && item.displayName !== item.id
@@ -475,10 +493,10 @@ export function AssistantSettings({ open }: { open: () => void }) {
           </label>
 
           <div className="lm-field ai-set-field-full">
-            <span>推理强度（Reasoning Effort）</span>
-            <div className="ai-set-pills" role="group" aria-label="推理强度">
+            <span>{t('as_setEffortLabel')}</span>
+            <div className="ai-set-pills" role="group" aria-label={t('as_setEffortAria')}>
               <button type="button" aria-pressed={effort === ''} onClick={() => setEffort('')}>
-                默认
+                {t('as_default')}
               </button>
               {effortChoices.map((eff) => (
                 <button key={eff} type="button" aria-pressed={effort === eff} onClick={() => setEffort(eff)}>
@@ -489,55 +507,55 @@ export function AssistantSettings({ open }: { open: () => void }) {
           </div>
 
           <div className="lm-field ai-set-field-full">
-            <span>本机执行权限（Sandbox）</span>
-            <div className="ai-set-pills" role="group" aria-label="本机执行权限">
+            <span>{t('as_setSandboxLabel')}</span>
+            <div className="ai-set-pills" role="group" aria-label={t('as_setSandboxAria')}>
               <button
                 type="button"
                 aria-pressed={sandbox === 'read-only'}
                 onClick={() => setSandbox('read-only')}
               >
-                只读查看
+                {t('as_setSandboxReadOnly')}
               </button>
               <button
                 type="button"
                 aria-pressed={sandbox === 'workspace-write'}
                 onClick={() => setSandbox('workspace-write')}
               >
-                协作读写（推荐）
+                {t('as_setSandboxWorkspaceRec')}
               </button>
               <button
                 type="button"
                 aria-pressed={sandbox === 'danger-full-access'}
                 onClick={() => setSandbox('danger-full-access')}
               >
-                完全权限
+                {t('as_setSandboxFullAccess')}
               </button>
             </div>
           </div>
 
           <div className="lm-field ai-set-field-full">
-            <span>敏感命令确认策略（Approval）</span>
-            <div className="ai-set-pills" role="group" aria-label="敏感命令确认策略">
+            <span>{t('as_setApprovalLabel')}</span>
+            <div className="ai-set-pills" role="group" aria-label={t('as_setApprovalAria')}>
               <button
                 type="button"
                 aria-pressed={approval === 'on-request'}
                 onClick={() => setApproval('on-request')}
               >
-                按需确认（推荐）
+                {t('as_setApprovalOnRequest')}
               </button>
               <button
                 type="button"
                 aria-pressed={approval === 'untrusted'}
                 onClick={() => setApproval('untrusted')}
               >
-                非只读均确认
+                {t('as_setApprovalUntrusted')}
               </button>
               <button
                 type="button"
                 aria-pressed={approval === 'never'}
                 onClick={() => setApproval('never')}
               >
-                自动放行
+                {t('as_setApprovalNever')}
               </button>
             </div>
           </div>
@@ -548,44 +566,44 @@ export function AssistantSettings({ open }: { open: () => void }) {
             aria-expanded={showAdvanced}
             onClick={() => setShowAdvanced((v) => !v)}
           >
-            <span>{showAdvanced ? '收起高级路径与代理设置' : '高级路径与代理设置（一般自动探测即可）'}</span>
+            <span>{showAdvanced ? t('as_setHideAdvanced') : t('as_setShowAdvanced')}</span>
             <Glyph name="chevron" size={13} className="set-fold-chev" />
           </button>
 
           {showAdvanced && (
             <div className="set-model-extra">
               <label className="lm-field">
-                Codex 可执行文件路径（留空自动探测）
+                {t('as_setCodexPathLabel')}
                 <input
                   className="lm-input"
                   value={codexPath}
                   onChange={(event) => setCodexPath(event.target.value)}
-                  placeholder="留空自动优先匹配最新版 codex.exe / codex"
+                  placeholder={t('as_setCodexPathPlaceholder')}
                   spellCheck={false}
                 />
               </label>
               <label className="lm-field">
-                CODEX_HOME 目录（留空默认 ~/.codex）
+                {t('as_setCodexHomeLabel')}
                 <input
                   className="lm-input"
                   value={codexHome}
                   onChange={(event) => setCodexHome(event.target.value)}
-                  placeholder="例如 C:\Users\你的用户名\.codex"
+                  placeholder={t('as_setCodexHomePlaceholder')}
                   spellCheck={false}
                 />
               </label>
               <label className="lm-field">
-                默认工作目录
+                {t('as_setWorkDirLabel')}
                 <input
                   className="lm-input"
                   value={workDir}
                   onChange={(event) => setWorkDir(event.target.value)}
-                  placeholder="留空默认用户主目录"
+                  placeholder={t('as_setWorkDirPlaceholder')}
                   spellCheck={false}
                 />
               </label>
               <label className="lm-field">
-                代理地址（可选，留空继承环境变量 HTTPS_PROXY）
+                {t('as_setProxyLabel')}
                 <input
                   className="lm-input"
                   value={proxy}
@@ -604,16 +622,16 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 className="set-btn"
                 disabled={busy !== ''}
                 onClick={() =>
-                  runCodexAction('disconnect', { action: 'disconnect' }, () => '已断开本机 Codex 接入')
+                  runCodexAction('disconnect', { action: 'disconnect' }, () => t('as_setDisconnectedMsg'))
                 }
               >
-                {busy === 'disconnect' ? '正在断开…' : '断开接入'}
+                {busy === 'disconnect' ? t('as_setDisconnecting') : t('as_setDisconnectBtn')}
               </button>
             ) : (
-              <span className="lm-muted lm-small">测试通过后才会写入配置</span>
+              <span className="lm-muted lm-small">{t('as_setSaveAfterTestHint')}</span>
             )}
             <button className="set-btn primary" disabled={busy !== ''}>
-              {busy === 'codex' ? '正在验证并保存…' : '保存并测试连接'}
+              {busy === 'codex' ? t('as_setSavingAndTesting') : t('as_setSaveAndTestConn')}
             </button>
           </div>
           {result?.part === 'codex' && (
@@ -628,15 +646,18 @@ export function AssistantSettings({ open }: { open: () => void }) {
       <WorkspaceBehaviorCard />
 
       {/* Secondary Card: Strictly Optional Bailian Vector Model */}
-      <div className="set-card set-model" aria-label="阿里云百炼向量模型">
+      <div className="set-card set-model" aria-label={t('as_setBailianTitle')}>
         <div className="set-row set-row-head">
           <span className="set-row-t">
             <b>
-              阿里云百炼向量模型 <em className="ai-qs-tag">选配</em>
+              {t('as_setBailianTitle')} <em className="ai-qs-tag">{t('as_setOptionalTag')}</em>
             </b>
-            <small>可选增强：为服务文档与使用指南提供语义向量检索 + Rerank；不配置时自动使用内置关键词检索</small>
+            <small>{t('as_setBailianDesc')}</small>
           </span>
-          <State ready={value.dashscopeKey} text={value.dashscopeKey ? '密钥已保存' : '未配置（选配）'} />
+          <State
+            ready={value.dashscopeKey}
+            text={value.dashscopeKey ? t('as_setBailianKeySaved') : t('as_setBailianKeyUnset')}
+          />
         </div>
         <form
           onSubmit={(event) => {
@@ -645,7 +666,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
           }}
         >
           <div className="lm-field">
-            <label htmlFor="ai-set-bl-key">百炼 API Key（选配）</label>
+            <label htmlFor="ai-set-bl-key">{t('as_setBailianKeyLabel')}</label>
             <div className="ai-key-wrap">
               <input
                 id="ai-set-bl-key"
@@ -656,13 +677,13 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 value={dashscopeKey}
                 onChange={(event) => setDashscopeKey(event.target.value)}
                 placeholder={
-                  value.dashscopeKey ? '已保存；要更换时粘贴新的 Key' : '可留空；需要语义检索时粘贴百炼 API Key'
+                  value.dashscopeKey ? t('as_setBailianKeyPlaceholderSaved') : t('as_setBailianKeyPlaceholderEmpty')
                 }
               />
               <button
                 type="button"
                 className="ai-key-eye"
-                aria-label={showBL ? '隐藏百炼密钥' : '显示百炼密钥'}
+                aria-label={showBL ? t('as_setHideBailianKey') : t('as_setShowBailianKey')}
                 aria-pressed={showBL}
                 onClick={() => setShowBL((v) => !v)}
               >
@@ -671,17 +692,17 @@ export function AssistantSettings({ open }: { open: () => void }) {
             </div>
           </div>
           <div className="lm-field">
-            <span>地域</span>
-            <div className="lm-seg" role="group" aria-label="百炼地域">
+            <span>{t('as_setRegionLabel')}</span>
+            <div className="lm-seg" role="group" aria-label={t('as_setRegionAria')}>
               <button type="button" aria-pressed={region === 'beijing'} onClick={() => setRegion('beijing')}>
-                北京
+                {t('as_setRegionBeijing')}
               </button>
               <button
                 type="button"
                 aria-pressed={region === 'singapore'}
                 onClick={() => setRegion('singapore')}
               >
-                新加坡
+                {t('as_setRegionSingapore')}
               </button>
             </div>
           </div>
@@ -691,13 +712,13 @@ export function AssistantSettings({ open }: { open: () => void }) {
             aria-expanded={modelsShown}
             onClick={() => setModelsShown((v) => !v)}
           >
-            <span>{modelsShown ? '收起向量与 Rerank 模型名' : '查看或修改向量模型名（一般不用改）'}</span>
+            <span>{modelsShown ? t('as_setHideVectorModels') : t('as_setShowVectorModels')}</span>
             <Glyph name="chevron" size={13} className="set-fold-chev" />
           </button>
           {modelsShown && (
             <div className="set-model-extra">
               <label className="lm-field">
-                向量模型
+                {t('as_setEmbeddingModelLabel')}
                 <input
                   className="lm-input"
                   value={embedding}
@@ -706,7 +727,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 />
               </label>
               <label className="lm-field">
-                重排模型（Rerank）
+                {t('as_setRerankModelLabel')}
                 <input
                   className="lm-input"
                   value={rerank}
@@ -718,7 +739,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
           )}
           <div className="set-form-foot">
             <a href="https://bailian.console.aliyun.com/" target="_blank" rel="noreferrer">
-              阿里云百炼控制台 ↗
+              {t('as_setBailianConsoleLink')}
             </a>
             <div className="ai-set-bl-acts">
               {value.dashscopeKey && (
@@ -728,14 +749,14 @@ export function AssistantSettings({ open }: { open: () => void }) {
                   disabled={busy !== ''}
                   onClick={clearBailian}
                 >
-                  {busy === 'clear_bl' ? '清除中…' : '清除百炼密钥'}
+                  {busy === 'clear_bl' ? t('as_setClearing') : t('as_setClearBailianBtn')}
                 </button>
               )}
               <button
                 className="set-btn primary"
                 disabled={busy !== '' || (!value.dashscopeKey && !dashscopeKey.trim())}
               >
-                {busy === 'dashscope' ? '正在测试…' : '保存并测试'}
+                {busy === 'dashscope' ? t('as_setTesting') : t('as_setSaveAndTest')}
               </button>
             </div>
           </div>
@@ -750,12 +771,12 @@ export function AssistantSettings({ open }: { open: () => void }) {
       <KnowledgeSettings />
 
       <div className="set-group">
-        <h3>命令行接入</h3>
+        <h3>{t('as_setCliSectionTitle')}</h3>
         <div className="set-card">
           <div className="set-row">
             <span className="set-row-t">
-              <b>终端接入命令</b>
-              <small>也可以直接在本机终端运行下面这条命令，自动探测 Codex 路径、登录态与代理并写入配置</small>
+              <b>{t('as_setCliCmdTitle')}</b>
+              <small>{t('as_setCliCmdDesc')}</small>
             </span>
           </div>
           <div className="set-code-block">

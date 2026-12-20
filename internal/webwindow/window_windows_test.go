@@ -5,6 +5,7 @@
 package webwindow
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -272,5 +273,137 @@ func TestRunLiveWebViewMemoryUsageTargetLevel(t *testing.T) {
 	if initialLow || !setLowOK || !afterLow || !setNormOK || afterNorm {
 		t.Fatalf("unexpected memory target transitions: initialLow=%v setLowOK=%v afterLow=%v setNormOK=%v afterNorm=%v",
 			initialLow, setLowOK, afterLow, setNormOK, afterNorm)
+	}
+}
+
+func TestActivateRequestVersionPackStress150Rounds(t *testing.T) {
+	// Built-in actions must round-trip cleanly.
+	for _, act := range []string{"check", "download", "apply"} {
+		w, l, ok := encodeActivateRequest(act)
+		if !ok {
+			t.Fatalf("encode(%q) failed", act)
+		}
+		got, ok := decodeActivateRequest(w, l)
+		if !ok || got != act {
+			t.Fatalf("decode(%d, %d) = (%q, %v), want (%q, true)", w, l, got, ok, act)
+		}
+	}
+
+	// Boundary and 150-round deterministic version pack/unpack roundtrips.
+	cases := [][3]int{
+		{0, 0, 0},
+		{0, 44, 1},
+		{0, 45, 0},
+		{1, 0, 0},
+		{1023, 1023, 1023},
+		{1023, 0, 1023},
+		{0, 1023, 0},
+	}
+	for r := 0; r < 150; r++ {
+		maj := (r*37 + 1) % 1024
+		min := (r*131 + 17) % 1024
+		pat := (r*257 + 53) % 1024
+		cases = append(cases, [3]int{maj, min, pat})
+	}
+	for _, tc := range cases {
+		in := fmt.Sprintf("rollback:v%d.%d.%d", tc[0], tc[1], tc[2])
+		want := fmt.Sprintf("rollback:%d.%d.%d", tc[0], tc[1], tc[2])
+		w, l, ok := encodeActivateRequest(in)
+		if !ok || w != 3 {
+			t.Fatalf("encode(%q) = (%d, %d, %v), want w=3 ok=true", in, w, l, ok)
+		}
+		got, ok := decodeActivateRequest(w, l)
+		if !ok || got != want {
+			t.Fatalf("decode(%d, %d) = (%q, %v), want (%q, true)", w, l, got, ok, want)
+		}
+	}
+
+	// Out-of-range (>1023) and malformed strings must be rejected rather than silently truncating bits.
+	bad := []string{
+		"",
+		"unknown",
+		"rollback:",
+		"rollback:1024.0.0",
+		"rollback:0.1024.0",
+		"rollback:0.0.1024",
+		"rollback:1.2.3-rc1",
+		"rollback:../0.44.1",
+		"rollback:0.44.1;calc",
+	}
+	for _, act := range bad {
+		if _, _, ok := encodeActivateRequest(act); ok {
+			t.Fatalf("encode(%q) unexpectedly succeeded", act)
+		}
+	}
+	if _, ok := decodeActivateRequest(4, 0); ok {
+		t.Fatal("decode wParam=4 unexpectedly succeeded")
+	}
+	if _, ok := decodeActivateRequest(3, uintptr(1)<<30); ok {
+		t.Fatal("decode with overflow high bits unexpectedly succeeded")
+	}
+}
+
+func TestWebViewBrowserArgsAvoidGPUStarvationAndWhitespaceSplitting(t *testing.T) {
+	args := webViewBrowserArgs()
+	if len(args) == 0 {
+		t.Fatal("webViewBrowserArgs returned empty slice")
+	}
+	var hasDisableComponentUpdate, hasDiskCache, hasJSFlags bool
+	for _, arg := range args {
+		if strings.TrimSpace(arg) == "" {
+			t.Fatalf("unexpected blank browser arg in %q", args)
+		}
+		if strings.ContainsAny(arg, " \t\r\n") {
+			t.Fatalf("browser arg %q contains whitespace; go-webview2 joins args with spaces without quoting", arg)
+		}
+		if strings.HasPrefix(arg, "--force-gpu-mem-available-mb") {
+			t.Fatalf("unexpected GPU memory cap flag %q: capping GPU tile memory starves 4K/HiDPI compositing", arg)
+		}
+		if strings.HasPrefix(arg, "--num-raster-threads=1") {
+			t.Fatalf("unexpected single raster thread cap %q", arg)
+		}
+		if strings.Contains(arg, "--optimize-for-size") {
+			t.Fatalf("unexpected --optimize-for-size in %q", arg)
+		}
+		switch {
+		case arg == "--disable-component-update":
+			hasDisableComponentUpdate = true
+		case strings.HasPrefix(arg, "--disk-cache-size="):
+			hasDiskCache = true
+		case strings.HasPrefix(arg, "--js-flags=--max-old-space-size="):
+			hasJSFlags = true
+		}
+	}
+	if !hasDisableComponentUpdate || !hasDiskCache || !hasJSFlags {
+		t.Fatalf("missing expected baseline flags: componentUpdate=%v diskCache=%v jsFlags=%v",
+			hasDisableComponentUpdate, hasDiskCache, hasJSFlags)
+	}
+}
+
+func TestVisibleWindowDoesNotEnterLowMemoryOrTrimWebViewChildren(t *testing.T) {
+	winSrc, err := os.ReadFile("window_windows.go")
+	if err != nil {
+		t.Fatalf("read window_windows.go: %v", err)
+	}
+	winBody := string(winSrc)
+
+	// Guard against dropping visible unfocused windows into LOW memory mode on WM_ACTIVATE.
+	if strings.Contains(winBody, "idleMemoryTimerID") {
+		t.Fatal("window_windows.go must not use an unfocused idle timer to drop visible windows into LOW memory mode")
+	}
+	if count := strings.Count(winBody, "setWebViewMemoryUsageLow(window.view, true)"); count != 1 {
+		t.Fatalf("expected setWebViewMemoryUsageLow(window.view, true) only in the minimized branch, found %d occurrences", count)
+	}
+
+	memSrc, err := os.ReadFile("memory_windows.go")
+	if err != nil {
+		t.Fatalf("read memory_windows.go: %v", err)
+	}
+	memBody := string(memSrc)
+	// Guard against forcibly trimming working sets of WebView2 child GPU/renderer processes.
+	for _, forbidden := range []string{"CreateToolhelp32Snapshot", "OpenProcess", "trimWindowProcessTree"} {
+		if strings.Contains(memBody, forbidden) {
+			t.Fatalf("memory_windows.go must not trim WebView2 child process working sets (found %q)", forbidden)
+		}
 	}
 }

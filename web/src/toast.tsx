@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph } from './glyphs'
@@ -131,9 +131,73 @@ function ToastCard({ item, dismiss }: { item: ToastItem; dismiss: (id: number) =
   )
 }
 
+function resolveToastHost(): HTMLElement | null {
+  if (typeof document === 'undefined') return null
+  const openDialogs = document.querySelectorAll<HTMLElement>('dialog[open]')
+  if (openDialogs.length > 0) {
+    const top = openDialogs[openDialogs.length - 1]
+    if (top && top.isConnected) return top
+  }
+  if (document.fullscreenElement instanceof HTMLElement && document.fullscreenElement.isConnected) {
+    return document.fullscreenElement
+  }
+  return document.body
+}
+
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([])
+  const [, setHostTick] = useState(0)
   const seq = useRef(1)
+
+  const hasToasts = items.length > 0
+  const toastHost = hasToasts ? resolveToastHost() : null
+  const toastHostRef = useRef<HTMLElement | null>(null)
+  toastHostRef.current = toastHost
+
+  // Reconcile synchronously after commit so a toast created in the same batch that unmounts/closes a
+  // <dialog open> is never stranded inside a detached or closed dialog host.
+  useLayoutEffect(() => {
+    if (!hasToasts || !toastHost) return
+    const current = resolveToastHost()
+    if (!toastHost.isConnected || toastHost !== current) {
+      setHostTick((n) => (n + 1) % 1000000)
+    }
+  })
+
+  useEffect(() => {
+    if (!hasToasts || typeof document === 'undefined') return
+    const sync = () => setHostTick((n) => (n + 1) % 1000000)
+    // Also catch dialogs closed by child useEffect cleanups before the observer attached.
+    if (toastHostRef.current && (!toastHostRef.current.isConnected || toastHostRef.current !== resolveToastHost())) {
+      sync()
+    }
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver((records) => {
+            for (const rec of records) {
+              if (rec.type === 'attributes') {
+                if (rec.target instanceof HTMLElement && rec.target.tagName === 'DIALOG') {
+                  sync()
+                  return
+                }
+              } else {
+                for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
+                  if (node instanceof HTMLElement && (node.tagName === 'DIALOG' || node.querySelector?.('dialog'))) {
+                    sync()
+                    return
+                  }
+                }
+              }
+            }
+          })
+        : null
+    mo?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
+    document.addEventListener('fullscreenchange', sync)
+    return () => {
+      mo?.disconnect()
+      document.removeEventListener('fullscreenchange', sync)
+    }
+  }, [hasToasts])
 
   const dismiss = useCallback((id: number) => {
     setItems((prev) => prev.filter((item) => item.id !== id))
@@ -180,14 +244,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={api}>
       {children}
-      {items.length > 0 &&
+      {hasToasts &&
+        toastHost &&
         createPortal(
           <div className="lm-toast-stack" aria-live="polite" aria-relevant="additions text">
             {items.map((item) => (
               <ToastCard key={item.id} item={item} dismiss={dismiss} />
             ))}
           </div>,
-          document.body,
+          toastHost,
         )}
     </ToastContext.Provider>
   )

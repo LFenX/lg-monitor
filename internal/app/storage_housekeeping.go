@@ -83,11 +83,19 @@ func (b *APIBackend) runHousekeepingPass(ctx context.Context) {
 		return
 	}
 	b.storage.mu.Lock()
-	migrating := b.storage.running
+	busy := b.storage.running || b.storage.compacting
+	if !busy {
+		b.storage.compacting = true
+	}
 	b.storage.mu.Unlock()
-	if migrating {
+	if busy {
 		return
 	}
+	defer func() {
+		b.storage.mu.Lock()
+		b.storage.compacting = false
+		b.storage.mu.Unlock()
+	}()
 	now := b.options.Now()
 	removed, fileFreed := cleanupHomeHousekeeping(home, b.options.Version, now)
 	var dbFreed int64
@@ -194,9 +202,9 @@ func cleanupHomeHousekeeping(home, currentVersion string, now time.Time) (int, i
 		return nil
 	})
 
-	// 3. Remove superseded installer executables in <home>/updates, plus user cache & temp setup folders for real homes.
+	// 3. Remove stale superseded installer executables in <home>/updates, plus user cache & temp setup folders for real homes.
 	cleanHome := filepath.Clean(home)
-	r, f := update.PruneInstallers(filepath.Join(cleanHome, "updates"), "", currentVersion)
+	r, f := update.PruneInstallersOlderThan(filepath.Join(cleanHome, "updates"), currentVersion, now, update.DefaultStaleTempAge)
 	removed += r
 	freed += f
 	if !isTempFixtureHome(cleanHome) {

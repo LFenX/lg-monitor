@@ -11,7 +11,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "i18n:check": "node scripts/i18n-check.mjs"
   },
   "dependencies": {
     "echarts": "6.1.0",

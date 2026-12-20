@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import { createHTMLBridge } from './html-dashboard'
 import type { HTMLContext } from './html-dashboard'
@@ -24,6 +25,9 @@ export function HTMLDashboard({
   revision: number
 }) {
   const { api, theme, status, subscribeLive } = useApp()
+  const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const frame = useRef<HTMLIFrameElement>(null)
   const context = useRef<HTMLContext>({ title, theme, refresh, params })
   const currentStatus = useRef(status)
@@ -62,7 +66,7 @@ export function HTMLDashboard({
           if (!closed) channel.port1.postMessage(value)
         },
         subscribe: subscribeLive,
-        error: (message) => setError('HTML 面板脚本出错：' + message),
+        error: (message) => setError(tRef.current('vw_htmlDashScriptError', { message })),
       })
       connection.current = { bridge, port: channel.port1 }
       channel.port1.onmessage = (message) => bridge.receive(message.data)
@@ -92,7 +96,7 @@ export function HTMLDashboard({
         ref={frame}
         key={generation}
         className="html-dashboard-frame"
-        title={title + '（只读 HTML）'}
+        title={t('vw_htmlDashReadOnlyTitle', { title })}
         src="/lgmon-frame.html"
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
@@ -103,7 +107,7 @@ export function HTMLDashboard({
             connection.current?.bridge.close()
             connection.current?.port.close()
             connection.current = undefined
-            setError('HTML 面板已离开运行容器，请刷新面板重新加载')
+            setError(t('vw_htmlDashLeftContainer'))
           }
         }}
       />

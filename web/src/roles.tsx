@@ -2,7 +2,7 @@
 
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
-import { useI18n } from './i18n'
+import { readActiveClientLocale, translate, useI18n } from './i18n'
 import type { MessageKey, Translate } from './i18n'
 import type { Monitor, Relation, Role } from './types'
 import './roles.css'
@@ -11,23 +11,6 @@ import './roles.css'
  * The preset vocabulary of the dependency view: what a service is (its role, drawn as an icon on a tinted tile)
  * and how one service uses another (its relation, drawn as a line style). Agents set them; people read them.
  */
-
-export const roles: Record<Role, { name: string; glyph: GlyphName }> = {
-  web: { name: '网站', glyph: 'globe' },
-  api: { name: '接口', glyph: 'api' },
-  app: { name: '应用', glyph: 'app' },
-  database: { name: '数据库', glyph: 'database' },
-  cache: { name: '缓存', glyph: 'bolt' },
-  queue: { name: '消息队列', glyph: 'queue' },
-  storage: { name: '存储', glyph: 'storage' },
-  tunnel: { name: '隧道', glyph: 'tunnel' },
-  gateway: { name: '网关', glyph: 'gateway' },
-  worker: { name: '后台程序', glyph: 'worker' },
-  scheduler: { name: '定时任务', glyph: 'task' },
-  ai: { name: '模型服务', glyph: 'sparkle' },
-  mcp: { name: 'MCP 服务', glyph: 'plug' },
-  external: { name: '外部服务', glyph: 'external' },
-}
 
 const roleKey: Record<Role, MessageKey> = {
   web: 'roleWeb',
@@ -46,9 +29,26 @@ const roleKey: Record<Role, MessageKey> = {
   external: 'roleExternal',
 }
 
+export const roles: Record<Role, { name: string; glyph: GlyphName }> = {
+  web: { name: translate('zh', roleKey.web), glyph: 'globe' },
+  api: { name: translate('zh', roleKey.api), glyph: 'api' },
+  app: { name: translate('zh', roleKey.app), glyph: 'app' },
+  database: { name: translate('zh', roleKey.database), glyph: 'database' },
+  cache: { name: translate('zh', roleKey.cache), glyph: 'bolt' },
+  queue: { name: translate('zh', roleKey.queue), glyph: 'queue' },
+  storage: { name: translate('zh', roleKey.storage), glyph: 'storage' },
+  tunnel: { name: translate('zh', roleKey.tunnel), glyph: 'tunnel' },
+  gateway: { name: translate('zh', roleKey.gateway), glyph: 'gateway' },
+  worker: { name: translate('zh', roleKey.worker), glyph: 'worker' },
+  scheduler: { name: translate('zh', roleKey.scheduler), glyph: 'task' },
+  ai: { name: translate('zh', roleKey.ai), glyph: 'sparkle' },
+  mcp: { name: translate('zh', roleKey.mcp), glyph: 'plug' },
+  external: { name: translate('zh', roleKey.external), glyph: 'external' },
+}
+
 export function roleLabel(role: Role, t?: Translate): string {
   const key = roleKey[role] || roleKey.app
-  return t ? t(key) : (roles[role] || roles.app).name
+  return t ? t(key) : translate(readActiveClientLocale(), key)
 }
 
 /*
@@ -59,28 +59,6 @@ export function roleLabel(role: Role, t?: Translate): string {
  */
 export type Head = 'arrow' | 'open' | 'diamond' | 'circle' | 'square'
 export type Dash = 'solid' | 'dashed' | 'dotted'
-export const relations: Record<
-  Relation,
-  { name: string; verb: string; head: Head; dash: Dash; both?: boolean }
-> = {
-  uses: { name: '依赖', verb: '依赖', head: 'arrow', dash: 'solid' },
-  calls: { name: '调用接口', verb: '调用', head: 'arrow', dash: 'solid' },
-  data: { name: '读写数据', verb: '读写', head: 'diamond', dash: 'solid' },
-  reads: { name: '读取', verb: '读取', head: 'open', dash: 'solid' },
-  writes: { name: '写入', verb: '写入', head: 'diamond', dash: 'solid' },
-  via: { name: '经由', verb: '经由', head: 'arrow', dash: 'dashed' },
-  forwards: { name: '转发到', verb: '转发给', head: 'arrow', dash: 'solid' },
-  runs: { name: '触发', verb: '由它触发', head: 'arrow', dash: 'dotted' },
-  sends: { name: '发送消息', verb: '发消息给', head: 'open', dash: 'dashed' },
-  consumes: { name: '消费消息', verb: '消费', head: 'open', dash: 'dotted' },
-  auth: { name: '认证', verb: '登录走', head: 'circle', dash: 'solid' },
-  syncs: { name: '双向同步', verb: '同步', head: 'arrow', dash: 'solid', both: true },
-  replicates: { name: '复制到', verb: '复制到', head: 'square', dash: 'dashed' },
-  backup: { name: '备份到', verb: '备份到', head: 'square', dash: 'dotted' },
-  fallback: { name: '故障切换到', verb: '出故障时切换到', head: 'open', dash: 'dashed' },
-  monitors: { name: '监控', verb: '检查', head: 'circle', dash: 'dotted' },
-}
-
 const relationNameKey: Record<Relation, MessageKey> = {
   uses: 'relUses',
   calls: 'relCalls',
@@ -119,14 +97,36 @@ const relationVerbKey: Record<Relation, MessageKey> = {
   monitors: 'relVerbMonitors',
 }
 
+export const relations: Record<
+  Relation,
+  { name: string; verb: string; head: Head; dash: Dash; both?: boolean }
+> = {
+  uses: { name: translate('zh', relationNameKey.uses), verb: translate('zh', relationVerbKey.uses), head: 'arrow', dash: 'solid' },
+  calls: { name: translate('zh', relationNameKey.calls), verb: translate('zh', relationVerbKey.calls), head: 'arrow', dash: 'solid' },
+  data: { name: translate('zh', relationNameKey.data), verb: translate('zh', relationVerbKey.data), head: 'diamond', dash: 'solid' },
+  reads: { name: translate('zh', relationNameKey.reads), verb: translate('zh', relationVerbKey.reads), head: 'open', dash: 'solid' },
+  writes: { name: translate('zh', relationNameKey.writes), verb: translate('zh', relationVerbKey.writes), head: 'diamond', dash: 'solid' },
+  via: { name: translate('zh', relationNameKey.via), verb: translate('zh', relationVerbKey.via), head: 'arrow', dash: 'dashed' },
+  forwards: { name: translate('zh', relationNameKey.forwards), verb: translate('zh', relationVerbKey.forwards), head: 'arrow', dash: 'solid' },
+  runs: { name: translate('zh', relationNameKey.runs), verb: translate('zh', relationVerbKey.runs), head: 'arrow', dash: 'dotted' },
+  sends: { name: translate('zh', relationNameKey.sends), verb: translate('zh', relationVerbKey.sends), head: 'open', dash: 'dashed' },
+  consumes: { name: translate('zh', relationNameKey.consumes), verb: translate('zh', relationVerbKey.consumes), head: 'open', dash: 'dotted' },
+  auth: { name: translate('zh', relationNameKey.auth), verb: translate('zh', relationVerbKey.auth), head: 'circle', dash: 'solid' },
+  syncs: { name: translate('zh', relationNameKey.syncs), verb: translate('zh', relationVerbKey.syncs), head: 'arrow', dash: 'solid', both: true },
+  replicates: { name: translate('zh', relationNameKey.replicates), verb: translate('zh', relationVerbKey.replicates), head: 'square', dash: 'dashed' },
+  backup: { name: translate('zh', relationNameKey.backup), verb: translate('zh', relationVerbKey.backup), head: 'square', dash: 'dotted' },
+  fallback: { name: translate('zh', relationNameKey.fallback), verb: translate('zh', relationVerbKey.fallback), head: 'open', dash: 'dashed' },
+  monitors: { name: translate('zh', relationNameKey.monitors), verb: translate('zh', relationVerbKey.monitors), head: 'circle', dash: 'dotted' },
+}
+
 export function relationLabel(relation: Relation, t?: Translate): string {
   const key = relationNameKey[relation] || relationNameKey.uses
-  return t ? t(key) : (relations[relation] || relations.uses).name
+  return t ? t(key) : translate(readActiveClientLocale(), key)
 }
 
 export function relationVerb(relation: Relation, t?: Translate): string {
   const key = relationVerbKey[relation] || relationVerbKey.uses
-  return t ? t(key) : (relations[relation] || relations.uses).verb
+  return t ? t(key) : translate(readActiveClientLocale(), key)
 }
 
 /* The arrowhead's outline in a 10×10 box pointing right, its tip at (10, 5). */

@@ -9,14 +9,16 @@ import { Avatar, AvatarPicker } from './avatar'
 import { departmentTree, flatten, useDepartments } from './departments'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
+import { LanguageSwitcher } from './LanguageSwitcher'
 import { Dialog } from './parts'
+import { openStyleStudio } from './uidiy-theme'
 import { useSystemRestart } from './restart'
 import { useApp } from './state'
 import { forgetKeptToken, hasKeptToken } from './tokens'
 import type { Profile } from './types'
 import { getVisualViewportRect, isIMEEvent } from './viewport'
 
-type MenuPos = { left: number; top: number; maxHeight: number }
+type MenuPos = { left: number; top?: number; bottom?: number; maxHeight: number; flipUp?: boolean }
 
 function placeAccountMenu(anchor: HTMLElement, width = 244): MenuPos {
   const rect = anchor.getBoundingClientRect()
@@ -29,9 +31,9 @@ function placeAccountMenu(anchor: HTMLElement, width = 244): MenuPos {
   const spaceBelow = vp.bottom - rect.bottom - pad - 8
   const spaceAbove = rect.top - vp.top - pad - 8
   if (spaceBelow < 220 && spaceAbove > spaceBelow) {
-    const maxHeight = Math.max(180, Math.round(spaceAbove))
-    const top = Math.max(vp.top + pad, Math.round(rect.top - 8 - Math.min(340, maxHeight)))
-    return { left: Math.round(left), top, maxHeight }
+    const winH = window.innerHeight || document.documentElement.clientHeight || vp.bottom
+    const bottom = Math.max(pad, Math.round(winH - rect.top + 8))
+    return { left: Math.round(left), bottom, maxHeight: Math.max(180, Math.round(spaceAbove)), flipUp: true }
   }
   const top = Math.min(rect.bottom + 8, Math.max(vp.top + pad, vp.bottom - 180))
   return { left: Math.round(left), top: Math.round(top), maxHeight: Math.max(180, Math.round(vp.bottom - top - pad)) }
@@ -52,8 +54,7 @@ export function AccountMenu({
   linkProps?: (href: string, after?: () => void) => AnchorHTMLAttributes<HTMLAnchorElement>
 }) {
   const { api, data, lan, scope, guest, refresh, showProfile, cloudStatus, cloudDevices } = useApp()
-  const { lang, t } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const gate = useGate()
   const [picking, setPicking] = useState(false)
   const [open, setOpen] = useState(false)
@@ -71,6 +72,15 @@ export function AccountMenu({
     setMenuPos(placeAccountMenu(triggerRef.current))
   }, [open])
 
+  const hasMenuPos = menuPos !== null
+  useEffect(() => {
+    if (!open || !hasMenuPos) return
+    const first = popRef.current?.querySelector<HTMLElement>(
+      '[role="menuitem"]:not([disabled]), button:not([disabled]), a[href]',
+    )
+    first?.focus({ preventScroll: true })
+  }, [open, hasMenuPos])
+
   useEffect(() => {
     if (!open) return
     const onOutside = (event: Event) => {
@@ -80,11 +90,50 @@ export function AccountMenu({
       setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      if (
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"], .lm-lang-popover, .lm-menu-list',
+        )
+      ) {
+        setOpen(false)
+        return
+      }
       if (event.key === 'Escape') {
+        if (popRef.current?.querySelector('.lm-lang-radio-list')) return
         event.preventDefault()
+        event.stopPropagation()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (event.key === 'Tab') {
+        triggerRef.current?.focus({ preventScroll: true })
+        setOpen(false)
+        return
+      }
+      if (
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End'
+      ) {
+        // Defer arrow navigation when focus is inside the nested LanguageSwitcher submenu.
+        if (event.target instanceof Element && event.target.closest('.lm-lang-radio-list')) return
+        const items = popRef.current
+          ? Array.from(popRef.current.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')).filter(
+              (el) => !el.closest('.lm-lang-radio-list'),
+            )
+          : []
+        if (!items.length) return
+        const cur = items.indexOf(document.activeElement as HTMLElement)
+        let nextIdx = 0
+        if (event.key === 'ArrowDown') nextIdx = cur < 0 ? 0 : (cur + 1) % items.length
+        else if (event.key === 'ArrowUp') nextIdx = cur < 0 ? items.length - 1 : (cur - 1 + items.length) % items.length
+        else if (event.key === 'Home') nextIdx = 0
+        else if (event.key === 'End') nextIdx = items.length - 1
+        event.preventDefault()
+        items[nextIdx]?.focus({ preventScroll: true })
       }
     }
     const onHash = () => setOpen(false)
@@ -103,6 +152,7 @@ export function AccountMenu({
     }
     document.addEventListener('pointerdown', onOutside)
     document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusin', onOutside)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('hashchange', onHash)
     window.addEventListener('resize', sync, { passive: true })
@@ -112,6 +162,7 @@ export function AccountMenu({
       if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
       document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusin', onOutside)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('hashchange', onHash)
       window.removeEventListener('resize', sync)
@@ -228,19 +279,25 @@ export function AccountMenu({
             ref={popRef}
             className="lm-me-menu"
             role="menu"
-            aria-label={en ? 'My account' : '我的账户'}
-            style={{ left: menuPos.left, top: menuPos.top, maxHeight: menuPos.maxHeight }}
+            aria-label={t('sh_acctMenuAria')}
+            style={{
+              left: menuPos.left,
+              top: menuPos.top,
+              bottom: menuPos.bottom,
+              maxHeight: menuPos.maxHeight,
+              transformOrigin: menuPos.flipUp ? 'bottom right' : undefined,
+            }}
           >
             <div className="lm-me-card">
               <button
                 type="button"
                 className="lm-me-face"
                 data-busy={busy || undefined}
-                aria-label={en ? 'Change avatar' : '更换头像'}
-                title={en ? 'Change avatar' : '更换头像'}
+                aria-label={t('sh_acctChangeAvatar')}
+                title={t('sh_acctChangeAvatar')}
                 onClick={() => {
                   setOpen(false)
-                  gate('config', en ? 'Change avatar' : '换头像', () => setPicking(true))
+                  gate('config', t('sh_acctChangeAvatarShort'), () => setPicking(true))
                 }}
               >
                 <Avatar value={avatarValue} seed={avatarSeed} size={40} />
@@ -255,7 +312,7 @@ export function AccountMenu({
                 {lan &&
                   (departments.value ? (
                     mine.length ? (
-                      <span className="lm-me-depts" aria-label={en ? 'Departments' : '所在部门'}>
+                      <span className="lm-me-depts" aria-label={t('sh_acctDepartmentsAria')}>
                         {mine.map((item) => (
                           <span key={item.key} className="lm-me-dept" title={item.name}>
                             <Avatar value={item.avatar} seed={item.key} size={16} />
@@ -264,10 +321,10 @@ export function AccountMenu({
                         ))}
                       </span>
                     ) : (
-                      <small>{en ? 'No department' : '没有加入部门'}</small>
+                      <small>{t('sh_acctNoDepartment')}</small>
                     )
                   ) : (
-                    <small>{en ? 'Loading departments…' : '正在读取部门…'}</small>
+                    <small>{t('sh_acctLoadingDepts')}</small>
                   ))}
               </span>
             </div>
@@ -284,7 +341,7 @@ export function AccountMenu({
                 disabled={busy}
                 onClick={() => {
                   setOpen(false)
-                  gate('config', en ? 'Change avatar' : '换头像', () => setPicking(true))
+                  gate('config', t('sh_acctChangeAvatarShort'), () => setPicking(true))
                 }}
               >
                 <Glyph name="sparkle" size={15} />
@@ -297,14 +354,14 @@ export function AccountMenu({
                 onClick={() => {
                   if (!editable) {
                     setOpen(false)
-                    askAccess('config', en ? 'Change avatar' : '换头像')
+                    askAccess('config', t('sh_acctChangeAvatarShort'))
                     return
                   }
                   shuffle()
                 }}
               >
                 <Glyph name="refresh" size={15} />
-                {busy ? (en ? 'Shuffling…' : '正在换…') : t('startRandomAvatar')}
+                {busy ? t('sh_acctShuffling') : t('startRandomAvatar')}
               </button>
               <a role="menuitem" {...navAttrs('#/settings/account')}>
                 <Glyph name="cloud" size={15} />
@@ -315,6 +372,19 @@ export function AccountMenu({
                 {t('startLanDept')}
                 {(lan?.pending || 0) > 0 && <em>{lan!.pending}</em>}
               </a>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false)
+                  onNavigate?.()
+                  openStyleStudio()
+                }}
+              >
+                <Glyph name="sparkle" size={15} />
+                {t('uidiySettingsRowTitle')}
+              </button>
+              <LanguageSwitcher variant="menu" />
               <a role="menuitem" {...navAttrs('#/settings/general')}>
                 <Glyph name="settings" size={15} />
                 {t('settings')}
@@ -339,7 +409,7 @@ export function AccountMenu({
                   role="menuitem"
                   onClick={() => {
                     setOpen(false)
-                    askAccess('config', en ? 'Edit profile & settings' : '修改头像和配置')
+                    askAccess('config', t('sh_acctEditProfileScope'))
                   }}
                 >
                   <Glyph name="key" size={15} />

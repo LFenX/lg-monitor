@@ -4,7 +4,7 @@
 .lm-sign {
   align-self: flex-end;
   margin: 0 0 3px -4px;
-  color: var(--faint, var(--muted));
+  color: var(--muted);
   font:
     400 10.5px/1 Georgia,
     'Times New Roman',
@@ -59,7 +59,6 @@
   margin-top: 6px;
   padding: 4px 4px 6px 8px;
   color: var(--muted);
-  opacity: 0.85;
   font:
     400 11px/1 Georgia,
     'Times New Roman',

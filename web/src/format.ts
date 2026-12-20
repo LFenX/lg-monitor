@@ -2,12 +2,13 @@
 
 import type { Lang, Translate } from './i18n'
 import { translate } from './i18n'
+import { getLocaleOption } from './locales/meta'
 import { bytes } from './model'
 
 export type Unit = 'percent' | 'bytes' | 'bytes_per_sec' | 'ms' | 'seconds' | 'count' | '' | undefined
 
 function trim(value: number, digits: number, lang: Lang = 'zh') {
-  return Number(value.toFixed(digits)).toLocaleString(lang === 'en' ? 'en-US' : 'zh-CN', {
+  return Number(value.toFixed(digits)).toLocaleString(getLocaleOption(lang).intlLocale, {
     maximumFractionDigits: digits,
   })
 }

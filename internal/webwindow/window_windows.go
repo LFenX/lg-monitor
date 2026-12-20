@@ -11,10 +11,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 	"unsafe"
 
+	"github.com/LFenX/lg-monitor/internal/update"
 	"github.com/wailsapp/go-webview2/pkg/edge"
 	"github.com/wailsapp/go-webview2/webviewloader"
 	"golang.org/x/sys/windows"
@@ -101,8 +103,6 @@ const (
 	sizeRestored         = 0
 	sizeMinimized        = 1
 	sizeMaximized        = 2
-	idleMemoryTimerID    = 1
-	idleMemoryDelayMS    = 15000
 	settleMemoryTimerID  = 2
 	settleMemoryDelayMS  = 8000
 	minTrimTimerID       = 3
@@ -312,21 +312,60 @@ func ActivateExisting(className, action string) bool {
 	if action == "" {
 		return true
 	}
-	var request, acknowledged uintptr
-	switch action {
-	case "check":
-		request = 0
-	case "download":
-		request = 1
-	case "apply":
-		request = 2
-	default:
+	request, payload, ok := encodeActivateRequest(action)
+	if !ok {
 		return false
 	}
 	// A frame exists before WebView2 finishes embedding. Report success only when its update handler accepts the request.
 	const abortIfHung = 2
-	ok, _, _ := procSendMessageTimeoutW.Call(window, wmActivateRequest, request, 0, abortIfHung, 200, uintptr(unsafe.Pointer(&acknowledged)))
-	return ok != 0 && acknowledged == 1
+	var acknowledged uintptr
+	sent, _, _ := procSendMessageTimeoutW.Call(window, wmActivateRequest, request, payload, abortIfHung, 200, uintptr(unsafe.Pointer(&acknowledged)))
+	return sent != 0 && acknowledged == 1
+}
+
+// encodeActivateRequest packs an updater activation action into Win32 wParam/lParam values.
+// Rollback versions pack major/minor/patch into 10-bit segments (0..1023 each) to fit 32-bit lParam without loss.
+func encodeActivateRequest(action string) (wParam, lParam uintptr, ok bool) {
+	switch action {
+	case "check":
+		return 0, 0, true
+	case "download":
+		return 1, 0, true
+	case "apply":
+		return 2, 0, true
+	default:
+		ver, hasPrefix := strings.CutPrefix(action, "rollback:")
+		if !hasPrefix {
+			return 0, 0, false
+		}
+		maj, min, pat, _, valid := update.ParseStableVersion(ver)
+		if !valid || maj < 0 || maj > 0x3ff || min < 0 || min > 0x3ff || pat < 0 || pat > 0x3ff {
+			return 0, 0, false
+		}
+		return 3, uintptr((maj << 20) | (min << 10) | pat), true
+	}
+}
+
+// decodeActivateRequest unpacks a wmActivateRequest wParam/lParam pair back into a canonical action string.
+func decodeActivateRequest(wParam, lParam uintptr) (string, bool) {
+	switch wParam {
+	case 0:
+		return "check", true
+	case 1:
+		return "download", true
+	case 2:
+		return "apply", true
+	case 3:
+		if lParam>>30 != 0 {
+			return "", false
+		}
+		maj := (lParam >> 20) & 0x3ff
+		min := (lParam >> 10) & 0x3ff
+		pat := lParam & 0x3ff
+		return fmt.Sprintf("rollback:%d.%d.%d", maj, min, pat), true
+	default:
+		return "", false
+	}
 }
 
 // Dark reports whether Windows apps use the dark theme.
@@ -622,6 +661,29 @@ func initialShowCommand(opts Options) uintptr {
 	return swShow
 }
 
+// webViewBrowserArgs returns Chromium flags that suppress unused background components and cap
+// disk/V8 caches without starving GPU tile or raster budgets on 4K/HiDPI displays.
+// Each element must be a single token with no whitespace because go-webview2 joins them with spaces.
+func webViewBrowserArgs() []string {
+	return []string{
+		"--disable-component-update",
+		"--disable-background-networking",
+		"--disable-sync",
+		"--metrics-recording-only",
+		"--no-first-run",
+		"--disable-extensions",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-crash-reporter",
+		"--disable-breakpad",
+		"--disable-speech-api",
+		"--disable-print-preview",
+		"--disk-cache-size=8388608",
+		"--js-flags=--max-old-space-size=256",
+		"--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,OptimizationHints,Translate,BackForwardCache,Prerender2,msEdgeSidebarV2,msSmartScreenProtection,msEdgeCollections,msEdgeShopping",
+	}
+}
+
 // Run shows the window and returns when it is closed. It must be called from the main goroutine, which the
 // WebView2 library has already locked to the main thread.
 func Run(opts Options) error {
@@ -661,19 +723,18 @@ func Run(opts Options) error {
 				if wParam == sizeMinimized {
 					if !minimized {
 						minimized = true
-						procKillTimer.Call(handle, idleMemoryTimerID)
 						procKillTimer.Call(handle, settleMemoryTimerID)
 						// Hiding the controller stops Chromium's compositor/timers and releases GPU surfaces while minimized.
 						_ = window.view.Hide()
 						if !lowMemory {
 							lowMemory = true
 							window.Dispatch(func() {
-								if ready && lowMemory {
+								if ready && minimized && lowMemory {
 									setWebViewMemoryUsageLow(window.view, true)
 								}
 							})
 						}
-						go trimWindowProcessTree()
+						go trimProcessWorkingSet()
 						procSetTimer.Call(handle, minTrimTimerID, minTrimDelayMS, 0)
 					}
 					return 0
@@ -684,8 +745,9 @@ func Run(opts Options) error {
 					if lowMemory {
 						lowMemory = false
 						window.Dispatch(func() {
-							if ready && !lowMemory {
+							if ready && !minimized && !lowMemory {
 								setWebViewMemoryUsageLow(window.view, false)
+								window.view.Resize()
 							}
 						})
 					}
@@ -703,39 +765,29 @@ func Run(opts Options) error {
 			}
 			return 0
 		case wmActivate:
-			if ready {
-				if wParam&0xffff == 0 {
-					// After moving behind other apps, ask WebView2 to shed unused memory while keeping live SSE active.
-					if !minimized && !lowMemory {
-						procSetTimer.Call(handle, idleMemoryTimerID, idleMemoryDelayMS, 0)
+			if ready && wParam&0xffff != 0 && !minimized && lowMemory {
+				// Keep visible unfocused windows at NORMAL memory level so Chromium never evicts active tiles;
+				// this branch only restores NORMAL as defense-in-depth if a window activates while still marked low.
+				lowMemory = false
+				window.Dispatch(func() {
+					if ready && !minimized && !lowMemory {
+						setWebViewMemoryUsageLow(window.view, false)
+						window.view.Resize()
 					}
-				} else {
-					procKillTimer.Call(handle, idleMemoryTimerID)
-					if !minimized && lowMemory {
-						lowMemory = false
-						// Defer COM calls out of WM_ACTIVATE so STA message pumping cannot re-enter WndProc.
-						window.Dispatch(func() {
-							if ready && !lowMemory {
-								setWebViewMemoryUsageLow(window.view, false)
-							}
-						})
-					}
-				}
+				})
 			}
 		case wmTimer:
 			if ready {
 				switch wParam {
-				case idleMemoryTimerID:
-					procKillTimer.Call(handle, idleMemoryTimerID)
-					if !lowMemory {
-						lowMemory = true
-						setWebViewMemoryUsageLow(window.view, true)
-					}
-					go trimWindowProcessTree()
-					return 0
-				case settleMemoryTimerID, minTrimTimerID:
+				case settleMemoryTimerID:
 					procKillTimer.Call(handle, wParam)
-					go trimWindowProcessTree()
+					go trimProcessWorkingSet()
+					return 0
+				case minTrimTimerID:
+					procKillTimer.Call(handle, wParam)
+					if minimized {
+						go trimProcessWorkingSet()
+					}
 					return 0
 				}
 			}
@@ -748,16 +800,11 @@ func Run(opts Options) error {
 				window.view.Focus()
 			}
 		case wmActivateRequest:
-			if acceptActivation && opts.OnActivate != nil && wParam <= 2 {
-				action := "check"
-				switch wParam {
-				case 1:
-					action = "download"
-				case 2:
-					action = "apply"
+			if acceptActivation && opts.OnActivate != nil {
+				if action, ok := decodeActivateRequest(wParam, lParam); ok {
+					opts.OnActivate(action)
+					return 1
 				}
-				opts.OnActivate(action)
-				return 1
 			}
 			return 0
 		case wmDispatch:
@@ -780,7 +827,6 @@ func Run(opts Options) error {
 				uintptr(suggested.Right-suggested.Left), uintptr(suggested.Bottom-suggested.Top), swpNoZOrder|swpNoActivate|swpFrameChanged)
 			return 0
 		case wmClose:
-			procKillTimer.Call(handle, idleMemoryTimerID)
 			procKillTimer.Call(handle, settleMemoryTimerID)
 			procKillTimer.Call(handle, minTrimTimerID)
 			if opts.OnClose != nil {
@@ -789,7 +835,6 @@ func Run(opts Options) error {
 			}
 		case wmDestroy:
 			ready = false
-			procKillTimer.Call(handle, idleMemoryTimerID)
 			procKillTimer.Call(handle, settleMemoryTimerID)
 			procKillTimer.Call(handle, minTrimTimerID)
 			if window.view != nil {
@@ -852,26 +897,7 @@ func Run(opts Options) error {
 	view := edge.NewChromium()
 	window.view = view
 	view.DataPath = opts.DataDir
-	// Prevent WebView2 from downloading unused components and bound V8/GPU/raster/cache memory for a dashboard UI.
-	view.AdditionalBrowserArgs = []string{
-		"--disable-component-update",
-		"--disable-background-networking",
-		"--disable-sync",
-		"--metrics-recording-only",
-		"--no-first-run",
-		"--disable-extensions",
-		"--disable-default-apps",
-		"--disable-domain-reliability",
-		"--disable-crash-reporter",
-		"--disable-breakpad",
-		"--disable-speech-api",
-		"--disable-print-preview",
-		"--disk-cache-size=8388608",
-		"--num-raster-threads=1",
-		"--force-gpu-mem-available-mb=64",
-		"--js-flags=--max-old-space-size=128 --optimize-for-size",
-		"--disable-features=msWebOOUI,msPdfOOUI,MediaRouter,OptimizationHints,Translate,BackForwardCache,Prerender2,msEdgeSidebarV2,msSmartScreenProtection,msEdgeCollections,msEdgeShopping",
-	}
+	view.AdditionalBrowserArgs = webViewBrowserArgs()
 	view.MessageCallback = func(text string, _ *edge.ICoreWebView2, _ *edge.ICoreWebView2WebMessageReceivedEventArgs) {
 		if opts.OnMessage != nil {
 			opts.OnMessage(window, text)
@@ -904,7 +930,7 @@ func Run(opts Options) error {
 	} else {
 		view.Navigate(opts.URL)
 	}
-	// Shed cold one-time Chromium startup pages after the first page load settles.
+	// Shed cold one-time Go startup pages from the window host after the first page load settles.
 	procSetTimer.Call(handle, settleMemoryTimerID, settleMemoryDelayMS, 0)
 	if opts.OnReady != nil {
 		opts.OnReady(window)

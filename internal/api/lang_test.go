@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -95,10 +96,14 @@ func TestUILangSyncAndGuestReadOnly(t *testing.T) {
 		t.Fatal("timed out waiting for SSE lang broadcast")
 	}
 
-	// Persisted across reloads.
+	// Persisted across reloads (both plain-text v0.44.1-compatible data/ui-lang and monotonic version sidecar).
+	rawLang, err := os.ReadFile(langFile)
+	if err != nil || string(rawLang) != "en" {
+		t.Fatalf("expected plain-text \"en\" in data/ui-lang for v0.44.1 downgrade compatibility, got %q err=%v", string(rawLang), err)
+	}
 	reloaded := newUILangStore(langFile)
-	if reloaded.get() != "en" {
-		t.Fatalf("expected persisted lang en, got %q", reloaded.get())
+	if gotLang, gotVer := reloaded.get(); gotLang != "en" || gotVer <= 0 {
+		t.Fatalf("expected persisted lang en with version > 0, got %q ver=%d", gotLang, gotVer)
 	}
 
 	// LAN guest cannot mutate host UI language.

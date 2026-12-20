@@ -10,7 +10,7 @@ import { BoardMap, ServiceCards, ServiceList, Stats, groupItems } from './Board'
 import { Avatar, ProfileCard } from './avatar'
 import { DepartmentsSection } from './departments'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type MessageKey, useI18n } from './i18n'
 import { groupDirectoryBoardsByDevice, resolveBoardInfoDevice } from './lan-devices'
 import { OSBadge } from './os'
 import { useGate } from './access'
@@ -53,7 +53,7 @@ function Visibility({ state, refresh }: { state: LANState; refresh: () => void }
     api
       .request<LANState>('/lan', { method: 'PUT', body: JSON.stringify(body) })
       .then(refresh)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
       .finally(() => setBusy(false))
   }
   return (
@@ -80,7 +80,7 @@ function Visibility({ state, refresh }: { state: LANState; refresh: () => void }
       {state.visible && (
         <dl className="lm-kv" style={{ marginTop: 16 }}>
           <dt>{t('lanLocalAddresses')}</dt>
-          <dd>{state.addresses.length ? state.addresses.join('、') : '—'}</dd>
+          <dd>{state.addresses.length ? state.addresses.join(t('vw_listSep')) : '—'}</dd>
           <dt>{t('lanFingerprint')}</dt>
           <dd style={{ fontFamily: 'var(--mono)' }}>{state.fingerprint}</dd>
         </dl>
@@ -91,16 +91,14 @@ function Visibility({ state, refresh }: { state: LANState; refresh: () => void }
         </p>
       )}
       {state.visible && state.firewall === 'blocked' && state.firewallFix && (
-        <div className="lm-fix" aria-label="放行防火墙的命令">
+        <div className="lm-fix" aria-label={t('vw_lanFirewallFixAria')}>
           <pre>{state.firewallFix}</pre>
           <CopyButton text={state.firewallFix} label={t('lanCopyCommand')} />
         </div>
       )}
       {state.visible && (
         <p className="lm-muted lm-small" style={{ margin: '12px 0 0' }}>
-          {state.firewall === 'allowed'
-            ? '已在 Windows 防火墙放行成员端口 7445/TCP 和发现端口 7446/UDP，只接受内网和 Tailscale 地址；关闭内网可见时自动删除这条规则。'
-            : '打开内网可见时，lgmon 会在 Windows 防火墙为内网和 Tailscale 地址放行 7445/TCP 与 7446/UDP，关闭时删除；不会改动其他规则。'}
+          {state.firewall === 'allowed' ? t('vw_lanFirewallAllowedNote') : t('vw_lanFirewallWillAllowNote')}
         </p>
       )}
     </section>
@@ -121,7 +119,7 @@ function Incoming({ items, refresh }: { items: LANIncoming[]; refresh: () => voi
     api
       .request('/lan/requests/' + encodeURIComponent(id) + '/' + action, { method: 'POST' })
       .then(refresh)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '操作失败'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_deptActionFailed')))
       .finally(() => setBusy(''))
   }
   return (
@@ -138,11 +136,14 @@ function Incoming({ items, refresh }: { items: LANIncoming[]; refresh: () => voi
               <span>
                 <strong>{item.deviceName}</strong>
                 <small>
-                  「{item.boardName || item.boardId}」 · {item.address}
+                  {t('vw_lanIncomingBoardAddr', {
+                    board: item.boardName || item.boardId,
+                    address: item.address,
+                  })}
                 </small>
               </span>
             </span>
-            <span className="lm-code-big" aria-label={'配对码 ' + item.code}>
+            <span className="lm-code-big" aria-label={t('vw_lanPairingCodeAria', { code: item.code })}>
               {item.code}
             </span>
             <div className="lm-actions">
@@ -181,6 +182,7 @@ function BoardAction({
   refresh: () => void
 }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -194,14 +196,15 @@ function BoardAction({
   if (mine?.status === 'approved')
     return (
       <a className="lm-btn small" href={'#/lan/remote/' + encodeURIComponent(mine.id)}>
-        打开
+        {t('vw_lanOpenBtn')}
         <Glyph name="chevron" size={14} />
       </a>
     )
   if (mine?.status === 'pending')
     return (
-      <span className="lm-muted lm-small" aria-label={'等待对方同意，配对码 ' + mine.code}>
-        等待对方同意 · 配对码 <strong className="lm-code-inline">{mine.code}</strong>
+      <span className="lm-muted lm-small" aria-label={t('vw_lanWaitingCodeAria', { code: mine.code })}>
+        {t('vw_lanWaitingCodePrefix')}
+        <strong className="lm-code-inline">{mine.code}</strong>
       </span>
     )
   return (
@@ -211,7 +214,7 @@ function BoardAction({
         className="lm-btn small"
         disabled={busy}
         onClick={() =>
-          gate('config', '申请查看', () => {
+          gate('config', t('vw_lanRequestViewBtn'), () => {
             setBusy(true)
             setError('')
             api
@@ -224,18 +227,19 @@ function BoardAction({
                 }),
               })
               .then(refresh)
-              .catch((err: unknown) => setError(err instanceof Error ? err.message : '申请失败'))
+              .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanRequestFailed')))
               .finally(() => setBusy(false))
           })
         }
       >
-        申请查看
+        {t('vw_lanRequestViewBtn')}
       </button>
     </span>
   )
 }
 
 function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoing[]; refresh: () => void }) {
+  const { t } = useI18n()
   const ownerName = peer.directory?.name || peer.name || peer.address
   const deviceGroups = useMemo(
     () => (peer.directory?.boards?.length ? groupDirectoryBoardsByDevice(peer.directory.boards, ownerName) : []),
@@ -260,7 +264,8 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
           <span>
             <strong>{ownerName}</strong>
             <small>
-              {peer.address.replace('https://', '')} · 指纹 {short(peer.fingerprint).slice(0, 8)}…
+              {peer.address.replace('https://', '')}
+              {t('vw_lanFingerprintPrefix', { fp: short(peer.fingerprint).slice(0, 8) })}
             </small>
           </span>
         </span>
@@ -271,7 +276,7 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
         </p>
       )}
       {peer.directory && peer.directory.boards.length === 0 && (
-        <p className="lm-muted lm-small">对方还没有面板。</p>
+        <p className="lm-muted lm-small">{t('vw_lanPeerNoBoards')}</p>
       )}
       {peer.directory && peer.directory.boards.length > 0 && showDeviceGroups ? (
         <div className="lm-peer-devices">
@@ -289,7 +294,8 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
                       <strong>{label}</strong>
                       <span className="lm-muted lm-small">
                         {' '}
-                        {board.services} 个服务{board.children ? '、' + board.children + ' 个子服务' : ''}
+                        {t('vw_lanPeerBoardServices', { services: board.services })}
+                        {board.children ? t('vw_lanPeerBoardChildren', { children: board.children }) : ''}
                         {board.description ? ' · ' + board.description : ''}
                       </span>
                     </div>
@@ -308,7 +314,8 @@ function Peer({ peer, outgoing, refresh }: { peer: LANPeer; outgoing: LANOutgoin
                 <strong>{board.name}</strong>
                 <span className="lm-muted lm-small">
                   {' '}
-                  {board.services} 个服务{board.children ? '、' + board.children + ' 个子服务' : ''}
+                  {t('vw_lanPeerBoardServices', { services: board.services })}
+                  {board.children ? t('vw_lanPeerBoardChildren', { children: board.children }) : ''}
                   {board.description ? ' · ' + board.description : ''}
                 </span>
               </div>
@@ -334,6 +341,7 @@ function peerHost(value: string) {
 
 function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () => void }) {
   const { api, lan } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const peersSaved = lan?.peers || []
   const savePeers = (next: string[], label: string) =>
@@ -345,7 +353,7 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
           refresh()
           search()
         })
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+        .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
     })
   const [peers, setPeers] = useState<LANPeer[]>(),
     [searching, setSearching] = useState(false),
@@ -359,25 +367,23 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
     api
       .request<LANPeer[]>('/lan/discover', { method: 'POST' })
       .then(setPeers)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '搜索失败'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanSearchFailed')))
       .finally(() => setSearching(false))
   }
   useEffect(search, [api])
   return (
-    <section className="lm-section" aria-label="附近的电脑">
+    <section className="lm-section" aria-label={t('vw_lanNearbyTitle')}>
       <header>
-        <h2 className="lm-h2">附近的电脑</h2>
+        <h2 className="lm-h2">{t('vw_lanNearbyTitle')}</h2>
         <button className="lm-btn small" onClick={search} disabled={searching}>
           <Glyph name="refresh" size={14} />
-          {searching ? '正在搜索…' : '再搜一次'}
+          {searching ? t('vw_lanSearchingBtn') : t('vw_lanSearchAgainBtn')}
         </button>
       </header>
       {error && <p className="lm-error">{error}</p>}
       {peers && peers.length === 0 && !searching && (
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
-          没有找到打开了内网可见的 lgmon。对方需要在自己的“内网”页打开开关。发现靠广播，只能到达同一网段；
-          对方在办公网的其他网段或用 Tailscale
-          时，在下面输入对方地址，查看后点「记住」，以后每次搜索和部门都会直接问它。
+          {t('vw_lanNearbyEmpty')}
         </p>
       )}
       <div style={{ display: 'grid', gap: 12 }}>
@@ -388,30 +394,30 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
       </div>
       {manual && !peersSaved.includes(peerHost(manual.address)) && (
         <p className="lm-lan-remember">
-          <span>广播找不到它？记住这个地址，以后搜索附近的电脑和部门时会直接问它。</span>
+          <span>{t('vw_lanRememberHint')}</span>
           <button
             type="button"
             className="lm-btn small"
-            onClick={() => savePeers([...peersSaved, peerHost(manual.address)], '记住跨网段地址')}
+            onClick={() => savePeers([...peersSaved, peerHost(manual.address)], t('vw_lanRememberAction'))}
           >
-            记住 {peerHost(manual.address)}
+            {t('vw_lanRememberBtn', { host: peerHost(manual.address) })}
           </button>
         </p>
       )}
       {peersSaved.length > 0 && (
-        <div className="lm-lan-peers" aria-label="记住的跨网段地址">
-          <small>记住的跨网段地址</small>
+        <div className="lm-lan-peers" aria-label={t('vw_lanSavedPeersTitle')}>
+          <small>{t('vw_lanSavedPeersTitle')}</small>
           {peersSaved.map((host) => (
             <span key={host} className="lm-lan-peer">
               {host}
               <button
                 type="button"
-                aria-label={'不再记住 ' + host}
-                title="不再记住"
+                aria-label={t('vw_lanForgetPeerAria', { host })}
+                title={t('vw_lanForgetPeerTitle')}
                 onClick={() =>
                   savePeers(
                     peersSaved.filter((item) => item !== host),
-                    '移除跨网段地址',
+                    t('vw_lanRemovePeerAction'),
                   )
                 }
               >
@@ -440,20 +446,20 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
                 directory,
               })
             })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : '连接失败'))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanConnectFailed')))
             .finally(() => setLooking(false))
         }}
       >
         <input
           className="lm-input"
-          placeholder="搜不到？输入对方地址，例如 192.168.1.20 或 100.64.0.5"
+          placeholder={t('vw_lanManualAddrPlaceholder')}
           value={address}
           onChange={(event) => setAddress(event.target.value)}
-          aria-label="对方地址"
+          aria-label={t('vw_lanManualAddrAria')}
           required
         />
         <button className="lm-btn" disabled={looking}>
-          {looking ? '正在连接…' : '查看'}
+          {looking ? t('vw_lanConnectingBtn') : t('vw_lanLookupBtn')}
         </button>
       </form>
     </section>
@@ -462,17 +468,18 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
 
 function Grants({ grants, refresh }: { grants: LANGrant[]; refresh: () => void }) {
   const { api } = useApp()
+  const { lang, t } = useI18n()
   const gate = useGate()
   const [error, setError] = useState('')
   return (
-    <section className="lm-section" aria-label="谁能看我的面板">
+    <section className="lm-section" aria-label={t('vw_lanGrantsTitle')}>
       <header>
-        <h2 className="lm-h2">谁能看我的面板</h2>
-        <small>撤销后对方下一次刷新就看不到了</small>
+        <h2 className="lm-h2">{t('vw_lanGrantsTitle')}</h2>
+        <small>{t('vw_lanGrantsHint')}</small>
       </header>
       {grants.length === 0 ? (
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
-          还没有人。
+          {t('vw_lanGrantsEmpty')}
         </p>
       ) : (
         <ul className="lm-lan-list">
@@ -483,23 +490,28 @@ function Grants({ grants, refresh }: { grants: LANGrant[]; refresh: () => void }
                 <span>
                   <strong>{grant.deviceName}</strong>
                   <small>
-                    可以看「{grant.boardName || grant.boardId}」 · {dayText(grant.createdAt)}
-                    {grant.shared ? '直接授权' : '同意'}
+                    {t('vw_lanGrantCanView', {
+                      board: grant.boardName || grant.boardId,
+                      day: dayText(grant.createdAt, lang),
+                      how: grant.shared ? t('vw_lanGrantDirect') : t('vw_lanGrantApproved'),
+                    })}
                   </small>
                 </span>
               </span>
               <button
                 className="lm-btn small danger"
                 onClick={() =>
-                  gate('config', '撤销授权', () =>
+                  gate('config', t('vw_lanRevokeAction'), () =>
                     api
                       .request('/lan/grants/' + encodeURIComponent(grant.id), { method: 'DELETE' })
                       .then(refresh)
-                      .catch((err: unknown) => setError(err instanceof Error ? err.message : '撤销失败')),
+                      .catch((err: unknown) =>
+                        setError(err instanceof Error ? err.message : t('vw_lanRevokeFailed')),
+                      ),
                   )
                 }
               >
-                撤销
+                {t('vw_lanRevokeBtn')}
               </button>
             </li>
           ))}
@@ -510,22 +522,23 @@ function Grants({ grants, refresh }: { grants: LANGrant[]; refresh: () => void }
   )
 }
 
-const statusText: Record<string, string> = {
-  pending: '等待对方同意',
-  approved: '已同意',
-  denied: '对方拒绝了',
-  expired: '已过期',
-  revoked: '对方已撤销',
+const statusTextKeys: Record<string, MessageKey> = {
+  pending: 'vw_lanStatusPending',
+  approved: 'vw_lanStatusApproved',
+  denied: 'vw_lanStatusDenied',
+  expired: 'vw_lanStatusExpired',
+  revoked: 'vw_lanStatusRevoked',
 }
 
 function Sent({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () => void }) {
   const { api } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   if (!outgoing.length) return null
   return (
-    <section className="lm-section" aria-label="我发出的申请">
+    <section className="lm-section" aria-label={t('vw_lanSentTitle')}>
       <header>
-        <h2 className="lm-h2">我发出的申请</h2>
+        <h2 className="lm-h2">{t('vw_lanSentTitle')}</h2>
       </header>
       <ul className="lm-lan-list">
         {outgoing.map((item) => (
@@ -536,28 +549,32 @@ function Sent({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () => v
                 <strong>{item.boardName}</strong>
                 <small>
                   {item.ownerName} ·{' '}
-                  {item.status === 'approved' && !item.code ? '对方直接授权给你' : statusText[item.status]}
-                  {item.status === 'pending' ? ' · 配对码 ' + item.code : ''}
+                  {item.status === 'approved' && !item.code
+                    ? t('vw_lanSentDirectGrant')
+                    : statusTextKeys[item.status]
+                      ? t(statusTextKeys[item.status])
+                      : item.status}
+                  {item.status === 'pending' ? t('vw_lanSentCodeSuffix', { code: item.code }) : ''}
                 </small>
               </span>
             </span>
             <span className="lm-actions">
               {item.status === 'approved' && (
                 <a className="lm-btn small" href={'#/lan/remote/' + encodeURIComponent(item.id)}>
-                  打开
+                  {t('vw_lanOpenBtn')}
                 </a>
               )}
               <button
                 className="lm-btn small ghost"
                 onClick={() =>
-                  gate('config', '删除记录', () =>
+                  gate('config', t('vw_lanDeleteRecordBtn'), () =>
                     api
                       .request('/lan/requests/' + encodeURIComponent(item.id), { method: 'DELETE' })
                       .then(refresh),
                   )
                 }
               >
-                删除记录
+                {t('vw_lanDeleteRecordBtn')}
               </button>
             </span>
           </li>
@@ -594,18 +611,14 @@ function ScopeBoard({
   choose: (ids?: string[]) => void
   expanded?: () => void
 }) {
-  const { lang } = useI18n()
+  const { t } = useI18n()
   const [expanded, setExpanded] = useState(false)
   const count = services ? services.filter((s) => chosen?.includes(s.id)).length : chosen?.length || 0
   const note = !open
-    ? lang === 'en'
-      ? 'Not shared'
-      : '未开放'
+    ? t('vw_lanScopeNotShared')
     : chosen === undefined
-      ? lang === 'en'
-        ? 'All services'
-        : '全部服务'
-      : (lang === 'en' ? 'Selected services' : '已选服务') + ' · ' + count
+      ? t('vw_lanScopeAllServices')
+      : t('vw_lanScopeSelectedServices', { count })
   return (
     <div className="lm-scope-board" data-open={open || undefined}>
       <div className="lm-scope-board-row">
@@ -615,7 +628,7 @@ function ScopeBoard({
             checked={open}
             disabled={busy || fixed}
             onChange={toggle}
-            aria-label={(lang === 'en' ? 'Share ' : '开放 ') + name}
+            aria-label={t('vw_lanScopeToggleAria', { name })}
           />
           <strong>{name}</strong>
         </label>
@@ -625,7 +638,7 @@ function ScopeBoard({
             type="button"
             className="lm-scope-expand"
             aria-expanded={expanded}
-            aria-label={(lang === 'en' ? 'Choose services of ' : '选择服务：') + name}
+            aria-label={t('vw_lanScopeExpandAria', { name })}
             onClick={() => {
               if (!expanded) onExpand?.()
               setExpanded(!expanded)
@@ -644,11 +657,9 @@ function ScopeBoard({
               checked={chosen === undefined}
               onChange={() => choose(chosen === undefined ? [] : undefined)}
             />
-            {lang === 'en' ? 'Share all current and future services' : '开放此面板所有服务（含以后新增）'}
+            {t('vw_lanScopeAllFuture')}
           </label>
-          {loading && (
-            <p className="lm-muted lm-small">{lang === 'en' ? 'Loading services…' : '正在读取服务…'}</p>
-          )}
+          {loading && <p className="lm-muted lm-small">{t('vw_lanScopeLoadingServices')}</p>}
           {services?.map((s) => (
             <label key={s.id} style={{ paddingInlineStart: Math.min(s.depth, 5) * 14 }}>
               <input
@@ -889,7 +900,7 @@ function WebAccess({ state, refresh }: { state: LANState; refresh: () => void })
       })
       .catch((err: unknown) => {
         setSavedScope(null)
-        setError(err instanceof Error ? err.message : '保存失败')
+        setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed'))
       })
       .finally(() => setBusy(false))
   }
@@ -1143,7 +1154,7 @@ export function LanPage() {
           <LANAccessSettings tick={tick} />
         </>
       ) : (
-        <p className="lm-muted">正在读取内网状态…</p>
+        <p className="lm-muted">{t('vw_lanLoadingState')}</p>
       )}
       <DepartmentsSection />
       <Incoming items={requests.value?.incoming || []} refresh={refresh} />
@@ -1165,12 +1176,13 @@ function sharedOf(remote: LANRemoteBoard): Shared {
 }
 
 function RemoteMissing({ copy, label }: { copy: RemoteCopy; label: string }) {
+  const { t } = useI18n()
   if (!copy.gone && !copy.error) return <PageLoading label={label} />
   return (
     <div className="lm-note" data-tone="down">
       {copy.gone || copy.error}
       <a className="lm-btn small" href="#/lan">
-        回到内网
+        {t('vw_lanBackToLan')}
       </a>
     </div>
   )
@@ -1179,10 +1191,12 @@ function RemoteMissing({ copy, label }: { copy: RemoteCopy; label: string }) {
 /* How fresh the copy is; only a copy that has stopped updating for a while says so, and calmly. */
 function Freshness({ copy, pill }: { copy: RemoteCopy; pill?: boolean }) {
   const { now } = useApp()
+  const { lang, t } = useI18n()
   useTick(5000)
   const at = copy.board?.fetchedAt || 0
   if (!at) return null
   const stale = !!copy.error && now() - at > 60_000
+  const elapsed = ago(at, now(), lang, t)
   return (
     <span
       className={'lm-fresh' + (pill ? ' is-pill' : '')}
@@ -1190,7 +1204,7 @@ function Freshness({ copy, pill }: { copy: RemoteCopy; pill?: boolean }) {
       title={stale ? copy.error : undefined}
     >
       <i aria-hidden="true" />
-      {stale ? '对方暂时连不上，显示的是 ' + ago(at, now()) + '的状态' : ago(at, now()) + '更新'}
+      {stale ? t('vw_lanFreshStale', { ago: elapsed }) : t('vw_lanFreshUpdated', { ago: elapsed })}
     </span>
   )
 }
@@ -1209,7 +1223,7 @@ export function RemoteBoardPage({ id }: { id: string }) {
   if (!remote || !shared)
     return (
       <div className="lm-page">
-        <RemoteMissing copy={copy} label="正在向对方读取面板…" />
+        <RemoteMissing copy={copy} label={t('vw_lanRemoteLoadingBoard')} />
       </div>
     )
   const boardTitle = deviceMeta?.deviceName ? deviceMeta.boardLabel : remote.board.name
@@ -1236,18 +1250,18 @@ export function RemoteBoardPage({ id }: { id: string }) {
           </div>
           <div className="lm-actions lm-remote-actions">
             <Freshness copy={copy} pill />
-            <div className="lm-seg" role="group" aria-label="显示方式">
+            <div className="lm-seg" role="group" aria-label={t('boardDisplayMode')}>
               <button aria-pressed={layout === 'list'} onClick={() => setLayout('list')}>
                 <Glyph name="list" size={15} />
-                列表
+                {t('viewList')}
               </button>
               <button aria-pressed={layout === 'cards'} onClick={() => setLayout('cards')}>
                 <Glyph name="cards" size={15} />
-                卡片
+                {t('viewCards')}
               </button>
               <button aria-pressed={layout === 'map'} onClick={() => setLayout('map')}>
                 <Glyph name="graph" size={15} />
-                关系
+                {t('viewMap')}
               </button>
             </div>
           </div>
@@ -1267,12 +1281,13 @@ export function RemoteBoardPage({ id }: { id: string }) {
 
 /* One service of someone else's board, the way its owner sees it, read-only. */
 export function RemoteServicePage({ id, monitor }: { id: string; monitor: string }) {
+  const { t } = useI18n()
   const copy = useRemoteBoard(id)
   const shared = useMemo(() => copy.board && sharedOf(copy.board), [copy.board])
   if (!shared)
     return (
       <div className="lm-page">
-        <RemoteMissing copy={copy} label="正在向对方读取服务…" />
+        <RemoteMissing copy={copy} label={t('vw_lanRemoteLoadingService')} />
       </div>
     )
   return (
@@ -1280,7 +1295,7 @@ export function RemoteServicePage({ id, monitor }: { id: string; monitor: string
       <Suspense
         fallback={
           <div className="lm-page">
-            <PageLoading label="正在打开服务…" />
+            <PageLoading label={t('vw_lanRemoteOpeningService')} />
           </div>
         }
       >

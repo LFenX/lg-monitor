@@ -2,15 +2,17 @@
 
 import { useMonitorHref } from './shared'
 import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { downloadText, safeFilename } from './export'
 import { RelationLine, RoleIcon, headPath, relationLabel, relations, roleLabel, roleOf, roles } from './roles'
 import { healthLabel, latencyText, percentText } from './status'
 import { Glyph } from './glyphs'
 import { useCopy } from './kit'
-import { type Lang, type Translate, useI18n } from './i18n'
+import { type Lang, readActiveClientLocale, type Translate, translate, useI18n } from './i18n'
+import { localizeReason } from './monitor-text'
 import type { BoardGraphNode, Monitor, Relation } from './types'
 import { cloudMonitorHref } from './External'
-import { isIMEEvent, lockBodyScroll } from './viewport'
+import { isIMEEvent, lockBodyScroll, useModalFocusTrap } from './viewport'
 import './dependency-map.css'
 
 /*
@@ -348,66 +350,52 @@ export function relationsText(
   lang: Lang = 'zh',
   t?: Translate,
 ) {
-  const en = lang === 'en'
+  const tr: Translate = t ?? ((key, params) => translate(lang, key, params))
   const byID = new Map(monitors.map((monitor) => [monitor.id, monitor]))
   const shown = monitors.filter((monitor) => ids.has(monitor.id))
   const edges = mapEdges(monitors, ids)
   const name = (id: string) => byID.get(id)?.name || id
-  const role = (monitor: Monitor) => roleLabel(roleOf(monitor), t)
+  const role = (monitor: Monitor) => roleLabel(roleOf(monitor), tr)
+  const desc = (monitor: Monitor) =>
+    monitor.externalOf && monitor.description ? localizeReason(monitor.description, lang, tr) : monitor.description || ''
   const links = edges.filter((edge) => edge.relation !== 'part')
   const parts = new Map<string, string[]>()
   for (const edge of edges)
     if (edge.relation === 'part') parts.set(edge.from, [...(parts.get(edge.from) || []), name(edge.to)])
   const relationName = (edge: MapEdge) =>
-    edge.relation in relations ? relationLabel(edge.relation as Relation, t) : en ? 'Depends on' : '依赖'
+    edge.relation in relations ? relationLabel(edge.relation as Relation, tr) : tr('vw_depDefaultRelation')
   const cell = (text: string) => text.replace(/\|/g, '\\|').replace(/\n/g, ' ')
   if (format === 'text') {
-    const lines = [title, '', en ? 'Services:' : '服务：']
-    for (const monitor of shown)
+    const lines = [title, '', tr('vw_depTextServices')]
+    for (const monitor of shown) {
+      const text = desc(monitor)
       lines.push(
-        en
-          ? '- ' +
-              monitor.name +
-              ' (' +
-              role(monitor) +
-              ')' +
-              (monitor.description ? ': ' + monitor.description : '')
-          : '- ' +
-              monitor.name +
-              '（' +
-              role(monitor) +
-              '）' +
-              (monitor.description ? '：' + monitor.description : ''),
+        text
+          ? tr('vw_depTextServiceWithDesc', {
+              name: monitor.name,
+              role: role(monitor),
+              desc: text,
+            })
+          : tr('vw_depTextService', { name: monitor.name, role: role(monitor) }),
       )
-    lines.push('', en ? 'Dependencies (caller → target):' : '关系（使用方 → 被使用方）：')
-    if (!links.length) lines.push(en ? '- No dependencies recorded yet' : '- 还没有写依赖关系')
+    }
+    lines.push('', tr('vw_depTextDepsHeader'))
+    if (!links.length) lines.push(tr('vw_depTextNoLinks'))
     for (const edge of links)
       lines.push(
-        en
-          ? '- ' +
-              name(edge.from) +
-              ' → ' +
-              name(edge.to) +
-              ': ' +
-              relationName(edge) +
-              (edge.optional ? ' (optional)' : '') +
-              (edge.note ? ', ' + edge.note : '')
-          : '- ' +
-              name(edge.from) +
-              ' → ' +
-              name(edge.to) +
-              '：' +
-              relationName(edge) +
-              (edge.optional ? '（可选）' : '') +
-              (edge.note ? '，' + edge.note : ''),
+        tr('vw_depTextLink', {
+          from: name(edge.from),
+          to: name(edge.to),
+          relation: relationName(edge),
+          optional: edge.optional ? tr('vw_depTextOptional') : '',
+          note: edge.note ? tr('vw_depTextNote', { note: edge.note }) : '',
+        }),
       )
     if (parts.size) {
-      lines.push('', en ? 'Sub-services:' : '子服务：')
+      lines.push('', tr('vw_depTextPartsHeader'))
       for (const [parent, kids] of parts)
         lines.push(
-          en
-            ? '- ' + name(parent) + ' includes ' + kids.join(', ')
-            : '- ' + name(parent) + ' 包含 ' + kids.join('、'),
+          tr('vw_depTextPartLine', { parent: name(parent), kids: kids.join(tr('vw_listSep')) }),
         )
     }
     return lines.join('\n') + '\n'
@@ -415,14 +403,17 @@ export function relationsText(
   const lines = [
     '# ' + title,
     '',
-    en ? '## Services' : '## 服务',
+    tr('vw_depMdServicesHeading'),
     '',
-    en ? '| Service | ID | Role | State | Description |' : '| 服务 | ID | 角色 | 状态 | 说明 |',
+    tr('vw_depMdServicesTableHeader'),
     '|---|---|---|---|---|',
   ]
-  const stateText: Record<string, string> = en
-    ? { up: 'Up', down: 'Down', unknown: 'Unknown', pending: 'Pending' }
-    : { up: '正常', down: '异常', unknown: '未知', pending: '等待数据' }
+  const stateText: Record<string, string> = {
+    up: tr('up'),
+    down: tr('down'),
+    unknown: tr('unknown'),
+    pending: tr('vw_depStatePending'),
+  }
   for (const monitor of shown)
     lines.push(
       '| ' +
@@ -430,17 +421,14 @@ export function relationsText(
           cell(monitor.name),
           '`' + monitor.id + '`',
           role(monitor),
-          stateText[monitor.state] || (en ? 'Unknown' : '未知'),
-          cell(monitor.description || ''),
+          stateText[monitor.state] || tr('unknown'),
+          cell(desc(monitor)),
         ].join(' | ') +
         ' |',
     )
-  lines.push('', en ? '## Dependencies' : '## 关系', '')
+  lines.push('', tr('vw_depMdDepsHeading'), '')
   if (links.length) {
-    lines.push(
-      en ? '| Caller | Relation | Target | Optional | Note |' : '| 使用方 | 关系 | 被使用方 | 可选 | 说明 |',
-      '|---|---|---|---|---|',
-    )
+    lines.push(tr('vw_depMdDepsTableHeader'), '|---|---|---|---|---|')
     for (const edge of links)
       lines.push(
         '| ' +
@@ -448,16 +436,16 @@ export function relationsText(
             cell(name(edge.from)),
             relationName(edge),
             cell(name(edge.to)),
-            edge.optional ? (en ? 'Yes' : '是') : '',
+            edge.optional ? tr('vw_yes') : '',
             cell(edge.note || ''),
           ].join(' | ') +
           ' |',
       )
-  } else lines.push(en ? 'No dependencies recorded yet.' : '还没有写依赖关系。')
+  } else lines.push(tr('vw_depMdNoLinks'))
   if (parts.size) {
-    lines.push('', en ? '## Sub-services' : '## 子服务', '')
+    lines.push('', tr('vw_depMdPartsHeading'), '')
     for (const [parent, kids] of parts)
-      lines.push(en ? '- ' + name(parent) + ': ' + kids.join(', ') : '- ' + name(parent) + '：' + kids.join('、'))
+      lines.push(tr('vw_depMdPartLine', { parent: name(parent), kids: kids.join(tr('vw_listSep')) }))
   }
   const node = (id: string) => id.replace(/[^a-zA-Z0-9_]/g, '_') + '["' + name(id).replace(/"/g, "'") + '"]'
   lines.push('', '```mermaid', 'graph LR')
@@ -466,9 +454,7 @@ export function relationsText(
       '  ' +
         node(edge.from) +
         (edge.relation === 'part'
-          ? en
-            ? ' -.-|Sub-service| '
-            : ' -.-|子服务| '
+          ? tr('vw_depMermaidPartEdge')
           : edge.optional
             ? ' -.->|' + relationName(edge) + '| '
             : ' -->|' + relationName(edge) + '| ') +
@@ -555,10 +541,11 @@ export function boardScope(monitors: Monitor[], ids: string[]) {
 
 /* What a line says in words: its relation, whether the service can live without the other, and the note. */
 export function edgeText(edge: MapEdge, t?: Translate) {
-  if (edge.relation === 'part') return t ? t('depPart') : '子服务'
+  const tr: Translate = t ?? ((key, params) => translate(readActiveClientLocale(), key, params))
+  if (edge.relation === 'part') return tr('depPart')
   return (
-    relationLabel(edge.relation, t) +
-    (edge.optional ? (t ? t('depOptionalSuffix') : ' · 可选') : '') +
+    relationLabel(edge.relation, tr) +
+    (edge.optional ? tr('depOptionalSuffix') : '') +
     (edge.note ? ' · ' + edge.note : '')
   )
 }
@@ -678,10 +665,25 @@ export function DependencyMap({
   const anyOptional = edges.some((edge) => edge.optional)
   const anyExternal = map.nodes.some((node) => byID.get(node.id)?.externalOf)
   const markerPrefix = 'dm-head-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_') + '-'
+  const figureRef = useRef<HTMLElement>(null)
+  const fullscreenBtnRef = useRef<HTMLButtonElement>(null)
+  const wasWholeRef = useRef(false)
   const scroller = useRef<HTMLDivElement>(null)
   const dragState = useRef<{ x: number; y: number; left: number; top: number } | null>(null)
   const [dragging, setDragging] = useState(false)
   const [whole, setWhole] = useState(false)
+  useModalFocusTrap(
+    figureRef,
+    whole,
+    '.lm-select-pop, dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list',
+  )
+  // Switching inline <-> portal unmounts the inline trigger before useModalFocusTrap captures opener; restore explicitly.
+  useEffect(() => {
+    if (wasWholeRef.current && !whole) {
+      fullscreenBtnRef.current?.focus({ preventScroll: true })
+    }
+    wasWholeRef.current = whole
+  }, [whole])
   const [zoom, setZoom] = useState<number | null>(null)
   const [search, setSearch] = useState('')
   const { copied, copy } = useCopy()
@@ -697,11 +699,13 @@ export function DependencyMap({
   // Rebuild the layout only when column capacity changes. Smaller resizes only adjust the scale.
   useEffect(() => {
     const box = scroller.current
-    if (!box || typeof ResizeObserver === 'undefined') return
+    if (!box) return
+    setRoom(box.clientWidth)
+    if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => setRoom(box.clientWidth))
     observer.observe(box)
     return () => observer.disconnect()
-  }, [])
+  }, [whole])
   const fitScale = room > 0 ? Math.min(1, Math.max(0.55, room / map.width)) : 1
   const scale = zoom ?? fitScale
   const zoomBy = (delta: number) =>
@@ -719,16 +723,28 @@ export function DependencyMap({
     }
     box.addEventListener('wheel', onWheel, { passive: false })
     return () => box.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [whole])
   // A map still wider than its box opens centred, so the top service is in view on a phone.
   useEffect(() => {
     const box = scroller.current
     if (box && zoom === null) box.scrollLeft = Math.max(0, (box.scrollWidth - box.clientWidth) / 2)
-  }, [map.width, scale, zoom])
+  }, [map.width, scale, zoom, whole])
   useEffect(() => {
     if (!whole) return
     const releaseScroll = lockBodyScroll()
-    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && setWhole(false)
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      if (
+        document.querySelector(
+          'dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop',
+        )
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      setWhole(false)
+    }
     window.addEventListener('keydown', key)
     return () => {
       releaseScroll()
@@ -778,8 +794,16 @@ export function DependencyMap({
     const svg = `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="${map.width}" height="${map.height}" viewBox="0 0 ${map.width} ${map.height}">\n  <rect width="100%" height="100%" fill="#faf9f5" />\n  ${edgeLines}\n  ${labelNodes}\n  ${nodeBoxes}\n</svg>\n`
     downloadText(safeFilename(resolvedLabel || 'dependency-map', 'svg'), svg, 'image/svg+xml;charset=utf-8')
   }
-  return (
-    <figure className="dm" aria-label={resolvedLabel} data-whole={whole || undefined}>
+  const figure = (
+    <figure
+      ref={figureRef}
+      tabIndex={whole ? -1 : undefined}
+      className="dm"
+      aria-label={resolvedLabel}
+      data-whole={whole || undefined}
+      role={whole ? 'dialog' : undefined}
+      aria-modal={whole || undefined}
+    >
       <div className="dm-tools" role="toolbar" aria-label={t('depToolbarAria')}>
         {map.nodes.length >= 4 && (
           <input
@@ -829,7 +853,7 @@ export function DependencyMap({
           <Glyph name="download" size={13} />
           SVG
         </button>
-        <button type="button" onClick={() => setWhole((value) => !value)} aria-pressed={whole}>
+        <button ref={fullscreenBtnRef} type="button" onClick={() => setWhole((value) => !value)} aria-pressed={whole}>
           <Glyph name={whole ? 'minimize' : 'expand'} size={13} />
           {whole ? t('depExitFullscreen') : t('depFullscreen')}
         </button>
@@ -917,7 +941,7 @@ export function DependencyMap({
                       {(byID.get(edge.from)?.name || edge.from) +
                         ' → ' +
                         (byID.get(edge.to)?.name || edge.to) +
-                        (lang === 'en' ? ': ' : '：') +
+                        t('vw_colonSep') +
                         edgeText(edge, t)}
                     </title>
                     <path className="dm-hit" d={edge.path} />
@@ -988,7 +1012,10 @@ export function DependencyMap({
                     onMouseLeave={() => setActive(undefined)}
                     onFocus={() => setActive(node.id)}
                     onBlur={() => setActive(undefined)}
-                    title={monitor.description || monitor.name}
+                    title={
+                      (remote && monitor.description ? localizeReason(monitor.description, lang, t) : monitor.description) ||
+                      monitor.name
+                    }
                   >
                     <RoleIcon role={role} size={30} title="" />
                     <span className="dm-text">
@@ -1088,6 +1115,7 @@ export function DependencyMap({
       )}
     </figure>
   )
+  return whole && typeof document !== 'undefined' ? createPortal(figure, document.body) : figure
 }
 
 export function BoardDependencyMap({

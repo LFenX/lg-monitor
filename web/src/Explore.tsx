@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useState } from 'react'
+import { type MessageKey, useI18n } from './i18n'
 import { ago } from './kit'
 import { bytes } from './model'
 import { AddMonitorDialog } from './Monitors'
@@ -10,30 +11,26 @@ import type { ExploreItem, ExploreKind, ExploreResult } from './types'
 import { Badge, Empty, ErrorNotice, Icon } from './ui'
 
 const pageSize = 50
-const tabs: { id: ExploreKind; label: string; hint: string }[] = [
-  { id: 'ports', label: '监听端口', hint: '网站、API、数据库通常都在这里，最适合加监控。' },
-  {
-    id: 'services',
-    label: 'Windows 服务',
-    hint: '系统和软件注册的后台服务。“需要留意”是设为自动启动却停着的。',
-  },
-  { id: 'processes', label: '进程', hint: '按内存占用从高到低排列。' },
+const tabs: { id: ExploreKind; labelKey: MessageKey; hintKey: MessageKey }[] = [
+  { id: 'ports', labelKey: 'vw_exploreTabPorts', hintKey: 'vw_exploreTabPortsHint' },
+  { id: 'services', labelKey: 'vw_exploreTabServices', hintKey: 'vw_exploreTabServicesHint' },
+  { id: 'processes', labelKey: 'vw_exploreTabProcesses', hintKey: 'vw_exploreTabProcessesHint' },
 ]
-const serviceStates: Record<string, string> = {
-  running: '运行中',
-  stopped: '已停止',
-  start_pending: '正在启动',
-  stop_pending: '正在停止',
-  paused: '已暂停',
+const serviceStateKeys: Record<string, MessageKey> = {
+  running: 'vw_exploreSvcRunning',
+  stopped: 'vw_exploreSvcStopped',
+  start_pending: 'vw_exploreSvcStartPending',
+  stop_pending: 'vw_exploreSvcStopPending',
+  paused: 'vw_exploreSvcPaused',
 }
-const startTypes: Record<string, string> = {
-  automatic: '自动',
-  auto: '自动',
-  automatic_delayed: '自动（延迟）',
-  manual: '手动',
-  disabled: '已禁用',
-  boot: '引导',
-  system: '系统',
+const startTypeKeys: Record<string, MessageKey> = {
+  automatic: 'vw_exploreStartAuto',
+  auto: 'vw_exploreStartAuto',
+  automatic_delayed: 'vw_exploreStartAutoDelayed',
+  manual: 'vw_exploreStartManual',
+  disabled: 'vw_exploreStartDisabled',
+  boot: 'vw_exploreStartBoot',
+  system: 'vw_exploreStartSystem',
 }
 
 function hashParam(name: string) {
@@ -47,6 +44,7 @@ function initialTab(): ExploreKind {
 
 export function Explore() {
   const { api, data, version, now } = useApp()
+  const { lang, t } = useI18n()
   const [kind, setKind] = useState<ExploreKind>(initialTab),
     [input, setInput] = useState(() => hashParam('q')),
     [query, setQuery] = useState(() => hashParam('q').trim()),
@@ -97,10 +95,10 @@ export function Explore() {
   const chips: [string, string, number | undefined][] =
     kind === 'services'
       ? [
-          ['', '全部', value?.total],
-          ['running', '运行中', counts.running],
-          ['stopped', '已停止', counts.stopped],
-          ['attention', '需要留意', counts.attention],
+          ['', t('vw_exploreChipAll'), value?.total],
+          ['running', t('vw_exploreSvcRunning'), counts.running],
+          ['stopped', t('vw_exploreSvcStopped'), counts.stopped],
+          ['attention', t('vw_exploreChipAttention'), counts.attention],
         ]
       : []
   return (
@@ -108,13 +106,13 @@ export function Explore() {
       <div className="page-heading">
         <div>
           <p className="eyebrow">EXPLORE</p>
-          <h1>探索这台电脑</h1>
-          <p className="muted">看看上面在运行什么。找到想盯住的，点“监控”就加上。</p>
+          <h1>{t('vw_exploreTitle')}</h1>
+          <p className="muted">{t('vw_exploreLead')}</p>
         </div>
         {hosts.length > 1 && (
           <label className="range-control">
             <Icon name="server" size={16} />
-            <span className="sr-only">电脑</span>
+            <span className="sr-only">{t('vw_exploreHostSrLabel')}</span>
             <select
               value={host}
               onChange={(event) => {
@@ -125,14 +123,14 @@ export function Explore() {
               {hosts.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.hostname || item.id}
-                  {item.online ? '' : '（离线）'}
+                  {item.online ? '' : t('vw_exploreHostOfflineSuffix')}
                 </option>
               ))}
             </select>
           </label>
         )}
       </div>
-      <div className="explore-tabs" role="tablist" aria-label="类型">
+      <div className="explore-tabs" role="tablist" aria-label={t('vw_exploreKindTablistAria')}>
         {tabs.map((item) => (
           <button
             key={item.id}
@@ -144,23 +142,23 @@ export function Explore() {
               setOffset(0)
             }}
           >
-            {item.label}
+            {t(item.labelKey)}
           </button>
         ))}
       </div>
       <div className="explore-toolbar">
         <label className="search-field">
           <Icon name="search" size={16} />
-          <span className="sr-only">搜索</span>
+          <span className="sr-only">{t('search')}</span>
           <input
             value={input}
             onChange={(event) => setInput(event.target.value)}
             placeholder={
               kind === 'ports'
-                ? '端口号、程序名…'
+                ? t('vw_exploreSearchPortsPlaceholder')
                 : kind === 'services'
-                  ? '服务名或显示名，例如 sql、tailscale'
-                  : '进程名或路径'
+                  ? t('vw_exploreSearchServicesPlaceholder')
+                  : t('vw_exploreSearchProcessesPlaceholder')
             }
             type="search"
           />
@@ -184,16 +182,22 @@ export function Explore() {
         )}
         {kind === 'ports' && value && (
           <span className="muted small">
-            {counts.network || 0} 个对外开放 · {counts.localOnly || 0} 个仅本机
+            {t('vw_explorePortsExposureSummary', {
+              network: counts.network || 0,
+              local: counts.localOnly || 0,
+            })}
           </span>
         )}
       </div>
       <p className="muted small" style={{ margin: '0 0 12px' }}>
-        {tab.hint}
-        {value?.collectedAt ? ' 数据采集于 ' + ago(value.collectedAt, now()) + '。' : ''}
+        {t(tab.hintKey)}
+        {value?.collectedAt
+          ? t('vw_exploreCollectedAt', { ago: ago(value.collectedAt, now(), lang, t) })
+          : ''}
       </p>
       <ErrorNotice message={result.error} />
       {value?.notes
+        // i18n-exempt: filters backend-generated Chinese pagination note prefix
         ?.filter((note) => !note.startsWith('还有'))
         .map((note) => (
           <div className="notice notice-warning" key={note}>
@@ -207,27 +211,27 @@ export function Explore() {
               <thead>
                 {kind === 'ports' ? (
                   <tr>
-                    <th>端口</th>
-                    <th>程序</th>
-                    <th>监听地址</th>
-                    <th>内存</th>
-                    <th aria-label="操作" />
+                    <th>{t('vw_exploreColPort')}</th>
+                    <th>{t('vw_exploreColProgram')}</th>
+                    <th>{t('vw_exploreColListenAddr')}</th>
+                    <th>{t('vw_exploreColMemory')}</th>
+                    <th aria-label={t('vw_exploreColActionAria')} />
                   </tr>
                 ) : kind === 'services' ? (
                   <tr>
-                    <th>服务</th>
-                    <th>状态</th>
-                    <th>启动类型</th>
+                    <th>{t('vw_exploreColService')}</th>
+                    <th>{t('vw_invColState')}</th>
+                    <th>{t('vw_exploreColStartType')}</th>
                     <th>PID</th>
-                    <th aria-label="操作" />
+                    <th aria-label={t('vw_exploreColActionAria')} />
                   </tr>
                 ) : (
                   <tr>
-                    <th>进程</th>
-                    <th>内存</th>
+                    <th>{t('vw_exploreColProcess')}</th>
+                    <th>{t('vw_exploreColMemory')}</th>
                     <th>CPU</th>
-                    <th>端口</th>
-                    <th aria-label="操作" />
+                    <th>{t('vw_exploreColPort')}</th>
+                    <th aria-label={t('vw_exploreColActionAria')} />
                   </tr>
                 )}
               </thead>
@@ -245,9 +249,12 @@ export function Explore() {
           <div className="explore-foot">
             <span>
               {value.matched === value.total
-                ? '共 ' + value.total + ' 项'
-                : '找到 ' + value.matched + ' 项（共 ' + value.total + '）'}
-              ，显示第 {value.offset + 1}–{value.offset + value.items.length} 项
+                ? t('vw_exploreFootTotal', { total: value.total })
+                : t('vw_exploreFootMatched', { matched: value.matched, total: value.total })}
+              {t('vw_exploreFootShowing', {
+                from: value.offset + 1,
+                to: value.offset + value.items.length,
+              })}
             </span>
             <span className="row-actions">
               <button
@@ -255,21 +262,29 @@ export function Explore() {
                 disabled={offset === 0}
                 onClick={() => setOffset(Math.max(0, offset - pageSize))}
               >
-                上一页
+                {t('vw_explorePrevPage')}
               </button>
               <button
                 className="button small-button"
                 disabled={value.offset + value.items.length >= value.matched}
                 onClick={() => setOffset(offset + pageSize)}
               >
-                下一页
+                {t('vw_exploreNextPage')}
               </button>
             </span>
           </div>
         </div>
       ) : (
-        <Empty title={result.loading ? '正在读取' : query ? '没有找到“' + query + '”' : '这里还没有数据'}>
-          {query ? '换个关键词试试，或者问问左下角的波西米亚。' : !hosts.length ? '还没有电脑连接。' : ''}
+        <Empty
+          title={
+            result.loading
+              ? t('vw_exploreLoading')
+              : query
+                ? t('vw_exploreNoMatch', { query })
+                : t('vw_exploreEmptyTitle')
+          }
+        >
+          {query ? t('vw_exploreNoMatchHint') : !hosts.length ? t('vw_exploreNoHostsHint') : ''}
         </Empty>
       )}
       {adding && <AddMonitorDialog preset={adding} close={() => setAdding(undefined)} />}
@@ -278,19 +293,20 @@ export function Explore() {
 }
 
 function Row({ item, add }: { item: ExploreItem; add: (preset: MonitorPreset) => void }) {
+  const { t } = useI18n()
   const action = item.monitoredBy ? (
     <a
       className="badge badge-up"
       href={'#/monitors/' + encodeURIComponent(item.monitoredBy)}
-      title={'已由监控 ' + item.monitoredBy + ' 覆盖'}
+      title={t('vw_exploreCoveredByTitle', { name: item.monitoredBy })}
     >
       <span className="dot" />
-      已监控
+      {t('vw_exploreMonitored')}
     </a>
   ) : item.suggest ? (
     <button className="button small-button" onClick={() => add(item.suggest!)}>
       <Icon name="plus" size={14} />
-      监控
+      {t('vw_exploreMonitorBtn')}
     </button>
   ) : null
   if (item.kind === 'port') {
@@ -302,11 +318,13 @@ function Row({ item, add }: { item: ExploreItem; add: (preset: MonitorPreset) =>
           <div className="primary-line">{item.process}</div>
           <div className="secondary-line mono">
             {item.executable ||
-              (item.services?.length ? '服务：' + item.services.join('、') : 'PID ' + item.pid)}
+              (item.services?.length
+                ? t('vw_exploreServicesPrefix', { names: item.services.join(t('vw_listSep')) })
+                : 'PID ' + item.pid)}
           </div>
         </td>
         <td>
-          <span className="tag">{local ? '仅本机' : '对外'}</span>{' '}
+          <span className="tag">{local ? t('vw_exploreTagLocal') : t('vw_exploreTagExternal')}</span>{' '}
           <span className="mono small">{item.address}</span>
         </td>
         <td className="small">{bytes(item.rss)}</td>
@@ -325,10 +343,12 @@ function Row({ item, add }: { item: ExploreItem; add: (preset: MonitorPreset) =>
         </td>
         <td>
           <Badge state={item.state === 'running' ? 'up' : attention ? 'warning' : 'unknown'}>
-            {serviceStates[item.state || ''] || item.state}
+            {serviceStateKeys[item.state || ''] ? t(serviceStateKeys[item.state || '']) : item.state}
           </Badge>
         </td>
-        <td className="small">{startTypes[item.startType || ''] || item.startType}</td>
+        <td className="small">
+          {startTypeKeys[item.startType || ''] ? t(startTypeKeys[item.startType || '']) : item.startType}
+        </td>
         <td className="mono small">{item.pid || '—'}</td>
         <td>{action}</td>
       </tr>

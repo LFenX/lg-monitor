@@ -7,44 +7,45 @@ import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
 import { type Translate, useI18n } from './i18n'
 import { ago } from './kit'
+import type { SettingsMessageKey } from './locales/zh-settings'
+import { localizeNotificationError, localizeReason } from './monitor-text'
 import { minutesUntilTomorrowNine } from './NotificationBell'
 import { useApp, useResource } from './state'
 import { useToast } from './toast'
 import type { NotificationLogEntry, Notifier, Notifiers, QuietHours, Silence } from './types'
 import './notifications-ui.css'
 
-const BATCH_OPTIONS = [
-  { value: '0s', label: '不合并（立即逐条弹出）' },
-  { value: '4s', label: '4 秒（推荐 · 自动合并突发）' },
-  { value: '10s', label: '10 秒（合并短时波动）' },
-  { value: '30s', label: '30 秒（大幅减少弹窗）' },
-  { value: '1m', label: '1 分钟（安静摘要模式）' },
+const BATCH_OPTIONS: { value: string; labelKey: SettingsMessageKey }[] = [
+  { value: '0s', labelKey: 'st_ncBatch0s' },
+  { value: '4s', labelKey: 'st_ncBatch4s' },
+  { value: '10s', labelKey: 'st_ncBatch10s' },
+  { value: '30s', labelKey: 'st_ncBatch30s' },
+  { value: '1m', labelKey: 'st_ncBatch1m' },
 ]
 
-const COOLDOWN_OPTIONS = [
-  { value: '0s', label: '无冷却（每条都响）' },
-  { value: '30s', label: '30 秒内最多响一次' },
-  { value: '1m', label: '1 分钟内最多响一次（推荐）' },
-  { value: '3m', label: '3 分钟内最多响一次' },
-  { value: '5m', label: '5 分钟内最多响一次' },
-  { value: '10m', label: '10 分钟内最多响一次' },
+const COOLDOWN_OPTIONS: { value: string; labelKey: SettingsMessageKey }[] = [
+  { value: '0s', labelKey: 'st_ncCooldown0s' },
+  { value: '30s', labelKey: 'st_ncCooldown30s' },
+  { value: '1m', labelKey: 'st_ncCooldown1m' },
+  { value: '3m', labelKey: 'st_ncCooldown3m' },
+  { value: '5m', labelKey: 'st_ncCooldown5m' },
+  { value: '10m', labelKey: 'st_ncCooldown10m' },
 ]
 
-const SOUND_OPTIONS: { value: 'auto' | 'silent' | 'always'; label: string }[] = [
-  { value: 'auto', label: '智能（仅严重/警告响铃，恢复静音）' },
-  { value: 'silent', label: '始终静音（只显示卡片，不响铃）' },
-  { value: 'always', label: '每次响铃（仍受声音冷却保护）' },
+const SOUND_OPTIONS: { value: 'auto' | 'silent' | 'always'; labelKey: SettingsMessageKey }[] = [
+  { value: 'auto', labelKey: 'st_ncSoundAuto' },
+  { value: 'silent', labelKey: 'st_ncSoundSilent' },
+  { value: 'always', labelKey: 'st_ncSoundAlways' },
 ]
 
-function remainingText(until: number | null, nowMs: number, t?: Translate): string {
+function remainingText(until: number | null, nowMs: number, t: Translate): string {
   if (!until) return ''
   const diff = Math.max(0, until - nowMs)
   const mins = Math.ceil(diff / 60_000)
-  if (mins < 60) return t ? t('silencesRemainMins', { mins }) : `还剩 ${mins} 分钟`
+  if (mins < 60) return t('silencesRemainMins', { mins })
   const hours = Math.floor(mins / 60)
   const rem = mins % 60
-  if (t) return rem ? t('silencesRemainHoursMins', { hours, mins: rem }) : t('silencesRemainHours', { hours })
-  return rem ? `还剩 ${hours} 小时 ${rem} 分钟` : `还剩 ${hours} 小时`
+  return rem ? t('silencesRemainHoursMins', { hours, mins: rem }) : t('silencesRemainHours', { hours })
 }
 
 function clockHHMM(ts: number | null): string {
@@ -55,6 +56,7 @@ function clockHHMM(ts: number | null): string {
 
 export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = {}) {
   const { api, data, scope, guest, now, refresh } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const toast = useToast()
   const [busy, setBusy] = useState(false)
@@ -77,7 +79,7 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
   const startPause = (duration: string, label: string) => {
     const cleaned = duration.trim()
     if (!cleaned) return
-    gate('config', '暂停告警通知', () => {
+    gate('config', t('st_ncGatePause'), () => {
       setBusy(true)
       void api
         .request('/notifications/pause', {
@@ -85,28 +87,28 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
           body: JSON.stringify({ for: cleaned, reason: reason.trim() || undefined }),
         })
         .then(() => {
-          toast.success(`已全局暂停通知（${label}）`, '监控状态仍会正常记录')
+          toast.success(t('st_ncGlobalPausedToast', { label }), t('st_ncGlobalPausedSub'))
           setReason('')
           refresh()
         })
         .catch((err: unknown) =>
-          toast.error('暂停通知失败', err instanceof Error ? err.message : undefined),
+          toast.error(t('st_nbPauseFailed'), err instanceof Error ? err.message : undefined),
         )
         .finally(() => setBusy(false))
     })
   }
 
   const resume = () => {
-    gate('config', '恢复告警通知', () => {
+    gate('config', t('st_ncGateResume'), () => {
       setBusy(true)
       void api
         .request('/notifications/pause', { method: 'DELETE' })
         .then(() => {
-          toast.success('已恢复全部告警通知')
+          toast.success(t('st_ncGlobalResumedToast'))
           refresh()
         })
         .catch((err: unknown) =>
-          toast.error('恢复通知失败', err instanceof Error ? err.message : undefined),
+          toast.error(t('st_nbResumeFailed'), err instanceof Error ? err.message : undefined),
         )
         .finally(() => setBusy(false))
     })
@@ -122,20 +124,23 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
           <Glyph name={paused ? 'bellOff' : 'bell'} size={17} />
           <div>
             <strong style={{ display: 'block', fontSize: 13.5, color: 'var(--text)' }}>
-              {paused ? '全部告警通知已暂停（免打扰）' : '全局暂停 / 一键免打扰'}
+              {paused ? t('st_ncPausedTitle') : t('st_ncUnpausedTitle')}
             </strong>
             <span style={{ fontSize: 12, color: paused ? 'var(--pending-ink)' : 'var(--muted)' }}>
               {paused
-                ? `至 ${clockHHMM(pause?.until ?? null)} 自动恢复 · ${remainingText(pause?.until ?? null, currentNow)}` +
-                  (pause?.suppressed ? ` · 已暂缓 ${pause.suppressed} 条通知` : '') +
-                  (pause?.reason ? ` · 原因：${pause.reason}` : '')
-                : '临时维护、开会或专注工作时一键安静；监控检测和历史记录不受影响。'}
+                ? t('st_ncPausedSummary', {
+                    time: clockHHMM(pause?.until ?? null),
+                    remaining: remainingText(pause?.until ?? null, currentNow, t),
+                  }) +
+                  (pause?.suppressed ? t('st_ncPausedSuppressed', { count: pause.suppressed }) : '') +
+                  (pause?.reason ? t('st_ncPausedReason', { reason: pause.reason }) : '')
+                : t('st_ncUnpausedHint')}
             </span>
           </div>
         </div>
         {paused && canEdit && (
           <button type="button" className="lm-btn primary small" disabled={busy} onClick={resume}>
-            {busy ? '正在恢复…' : '立即恢复通知'}
+            {busy ? t('st_ncResumingBtn') : t('st_ncResumeNowBtn')}
           </button>
         )}
       </div>
@@ -144,10 +149,10 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
         <div style={{ display: 'grid', gap: 10 }}>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7, alignItems: 'center' }}>
             {[
-              ['15m', '15 分钟'],
-              ['1h', '1 小时'],
-              ['4h', '4 小时'],
-              [minutesUntilTomorrowNine(currentNow), '至今晚/明早 09:00'],
+              ['15m', t('st_nbDur15m')],
+              ['1h', t('st_nbDur1h')],
+              ['4h', t('st_nbDur4h')],
+              [minutesUntilTomorrowNine(currentNow), t('st_ncDurUntil9am')],
             ].map(([dur, label]) => (
               <button
                 key={label}
@@ -156,7 +161,7 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
                 disabled={busy}
                 onClick={() => startPause(dur, label)}
               >
-                暂停 {label}
+                {t('st_ncPauseDurBtn', { label })}
               </button>
             ))}
           </div>
@@ -170,14 +175,14 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
               borderTop: '1px solid var(--line)',
             }}
           >
-            <span style={{ fontSize: 12, color: 'var(--muted)', marginRight: 2 }}>自定义</span>
+            <span style={{ fontSize: 12, color: 'var(--muted)', marginRight: 2 }}>{t('st_ncCustomLabel')}</span>
             <input
               className="lm-input"
               style={{ width: 82, minHeight: 34, padding: '4px 9px' }}
               value={custom}
               onChange={(e) => setCustom(e.target.value)}
-              placeholder="如 2h"
-              aria-label="自定义暂停时长"
+              placeholder={t('st_ncCustomDurPlaceholder')}
+              aria-label={t('st_ncCustomDurAria')}
             />
             <input
               className="lm-input"
@@ -189,8 +194,8 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
               }}
               value={reason}
               onChange={(e) => setReason(e.target.value)}
-              placeholder="原因（选填）"
-              aria-label="暂停原因"
+              placeholder={t('st_ncPauseReasonPlaceholder')}
+              aria-label={t('st_ncPauseReasonAria')}
             />
             <button
               type="button"
@@ -198,7 +203,7 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
               disabled={busy || !custom.trim()}
               onClick={() => startPause(custom, custom)}
             >
-              暂停
+              {t('st_ncPauseBtn')}
             </button>
           </div>
         </div>
@@ -257,8 +262,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
   const { api, data, guest, refresh } = useApp()
   const gate = useGate()
   const toast = useToast()
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const android = isAndroidApp()
 
   const existing = useMemo(
@@ -284,10 +288,10 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 
   const save = () => {
     if (draft.quietEnabled && draft.quietStart === draft.quietEnd) {
-      toast.warn('免打扰开始与结束时间不能相同')
+      toast.warn(t('st_ncQuietSameTimeWarn'))
       return
     }
-    gate('config', android ? '保存系统通知设置' : '保存桌面弹窗设置', () => {
+    gate('config', android ? t('st_ncGateSaveAndroid') : t('st_ncGateSaveDesktop'), () => {
       setSaving(true)
       void api
         .request<Notifiers>('/config/notifiers')
@@ -325,23 +329,17 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         .then(() => {
           setDirty(false)
           toast.success(
-            en
-              ? android
-                ? 'Notification settings saved'
-                : 'Desktop popup settings saved'
-              : android
-                ? '系统通知设置已保存'
-                : '桌面弹窗设置已保存',
+            android ? t('st_ncSavedAndroid') : t('st_ncSavedDesktop'),
             draft.enabled
-              ? `合并窗口 ${draft.batchWindow} · 声音冷却 ${draft.soundCooldown}`
+              ? t('st_ncSavedSummary', { batch: draft.batchWindow, cooldown: draft.soundCooldown })
               : android
-                ? '已停用本机系统通知'
-                : '已停用本机桌面弹窗',
+                ? t('st_ncDisabledAndroid')
+                : t('st_ncDisabledDesktop'),
           )
           refresh()
         })
         .catch((err: unknown) =>
-          toast.error('保存失败', err instanceof Error ? err.message : undefined),
+          toast.error(t('st_ncSaveFailed'), err instanceof Error ? err.message : undefined),
         )
         .finally(() => setSaving(false))
     })
@@ -349,10 +347,10 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 
   const sendTest = () => {
     if (!existing) {
-      toast.info(android ? '请先点击“保存设置”启用本机系统通知渠道' : '请先点击“保存设置”启用本机桌面弹窗渠道')
+      toast.info(android ? t('st_ncSaveFirstAndroid') : t('st_ncSaveFirstDesktop'))
       return
     }
-    gate('config', android ? '发送测试通知' : '发送测试弹窗', () => {
+    gate('config', android ? t('st_notifTestAction') : t('st_ncGateTestDesktop'), () => {
       setTesting(true)
       void api
         .request('/notifiers/' + encodeURIComponent(existing.id) + '/test', {
@@ -361,12 +359,15 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         })
         .then(() =>
           toast.success(
-            android ? '测试通知已发出' : '测试弹窗已发出',
-            android ? '请留意手机顶部系统通知栏' : '请留意电脑右下角 Windows 通知',
+            android ? t('st_ncTestSentAndroid') : t('st_ncTestSentDesktop'),
+            android ? t('st_ncTestSentHintAndroid') : t('st_ncTestSentHintDesktop'),
           ),
         )
         .catch((err: unknown) =>
-          toast.error(android ? '发送测试通知失败' : '发送测试弹窗失败', err instanceof Error ? err.message : undefined),
+          toast.error(
+            android ? t('st_ncTestFailedAndroid') : t('st_ncTestFailedDesktop'),
+            err instanceof Error ? err.message : undefined,
+          ),
         )
         .finally(() => setTesting(false))
     })
@@ -376,51 +377,49 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
     if (sample === 'batch') {
       return {
         tone: 'warn' as const,
-        title: '4 条告警变更（2 严重 · 1 警告 · 1 恢复）',
-        line1: 'Web API · HTTP 探测超时 (5002ms)',
-        line2: 'PostgreSQL · 端口 5432 无响应 · 另外 2 条…',
-        attr: `${hostLabel} · 合并窗口 ${draft.batchWindow} · 14:32`,
-        action: '查看全部告警',
+        title: t('st_ncPrevBatchTitle'),
+        line1: t('st_ncPrevBatchLine1'),
+        line2: t('st_ncPrevBatchLine2'),
+        attr: t('st_ncPrevBatchAttr', { host: hostLabel, batch: draft.batchWindow }),
+        action: t('st_nbFootAllAlerts'),
         audible: draft.enabled && draft.sound !== 'silent',
       }
     }
     if (sample === 'resolved') {
       return {
         tone: 'up' as const,
-        title: '已恢复 · Web API',
-        line1: 'HTTP 200 OK · 响应 28ms',
-        line2: '本次异常持续 3 分钟 · 5 分钟后自动收起',
-        attr: `${hostLabel} · 静默通知 · 14:35`,
-        action: '查看详情',
+        title: t('st_ncPrevResolvedTitle'),
+        line1: t('st_ncPrevResolvedLine1'),
+        line2: t('st_ncPrevResolvedLine2'),
+        attr: t('st_ncPrevResolvedAttr', { host: hostLabel }),
+        action: t('st_ncPrevViewDetails'),
         audible: draft.enabled && draft.sound === 'always',
       }
     }
     return {
       tone: 'down' as const,
-      title: '严重 · Web API 无响应',
-      line1: 'HTTP 探测连续失败 3 次（当前超时 5002ms）',
-      line2: '目标地址 http://127.0.0.1:8080/health',
+      title: t('st_ncPrevCritTitle'),
+      line1: t('st_ncPrevCritLine1'),
+      line2: t('st_ncPrevCritLine2'),
       attr: `${hostLabel} · 14:32`,
-      action: '查看诊断',
+      action: t('st_ncPrevViewDiag'),
       audible: draft.enabled && draft.sound !== 'silent',
     }
-  }, [sample, hostLabel, draft.batchWindow, draft.enabled, draft.sound])
+  }, [sample, hostLabel, draft.batchWindow, draft.enabled, draft.sound, t])
 
   return (
     <div style={{ display: 'grid', gap: 14 }}>
       <div className="lm-nt-switch-row">
         <div>
-          <strong>{android ? '启用 Android 系统通知' : '启用本机 Windows 桌面弹窗'}</strong>
+          <strong>{android ? t('st_ncEnableAndroid') : t('st_ncEnableDesktop')}</strong>
           <small>
-            {android
-              ? '关闭后不再推送本机系统通知栏提醒，告警仍可在应用内通知中心查看。'
-              : '关闭后不再在本机右下角弹出，全屏游戏/演示模式下会自动静默收入通知中心。'}
-            {!existing && (android ? '（当前未配置通知渠道，保存后自动创建）' : '（当前未配置弹窗渠道，保存后自动创建）')}
+            {android ? t('st_ncEnableHintAndroid') : t('st_ncEnableHintDesktop')}
+            {!existing && (android ? t('st_ncNotConfiguredAndroid') : t('st_ncNotConfiguredDesktop'))}
           </small>
         </div>
         <input
           type="checkbox"
-          aria-label={android ? '启用 Android 系统通知' : '启用本机 Windows 桌面弹窗'}
+          aria-label={android ? t('st_ncEnableAndroid') : t('st_ncEnableDesktop')}
           checked={draft.enabled}
           disabled={guest}
           onChange={(e) => patch({ enabled: e.target.checked })}
@@ -429,7 +428,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 
       <div className="lm-nt-grid" style={{ opacity: draft.enabled ? 1 : 0.58 }}>
         <label className="lm-nt-field">
-          <span>提示音策略</span>
+          <span>{t('st_ncSoundPolicyLabel')}</span>
           <select
             className="lm-input"
             value={draft.sound}
@@ -438,15 +437,15 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           >
             {SOUND_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey)}
               </option>
             ))}
           </select>
-          <small>避免每次恢复或小波动都响铃打扰</small>
+          <small>{t('st_ncSoundPolicyHint')}</small>
         </label>
 
         <label className="lm-nt-field">
-          <span>突发合并窗口</span>
+          <span>{t('st_ncBatchLabel')}</span>
           <select
             className="lm-input"
             value={draft.batchWindow}
@@ -455,15 +454,15 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           >
             {BATCH_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey)}
               </option>
             ))}
           </select>
-          <small>窗口内多条告警自动合为 1 张摘要卡片；瞬时抖动自动抵消</small>
+          <small>{t('st_ncBatchHint')}</small>
         </label>
 
         <label className="lm-nt-field">
-          <span>提示音冷却时间</span>
+          <span>{t('st_ncCooldownLabel')}</span>
           <select
             className="lm-input"
             value={draft.soundCooldown}
@@ -472,28 +471,22 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           >
             {COOLDOWN_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
-                {opt.label}
+                {t(opt.labelKey)}
               </option>
             ))}
           </select>
-          <small>
-            {android ? '冷却期内后续通知自动静音，绝不连续叮咚轰炸' : '冷却期内后续弹窗自动静音，绝不连续叮咚轰炸'}
-          </small>
+          <small>{android ? t('st_ncCooldownHintAndroid') : t('st_ncCooldownHintDesktop')}</small>
         </label>
       </div>
 
       <div className="lm-nt-switch-row" style={{ opacity: draft.enabled ? 1 : 0.58 }}>
         <div>
-          <strong>{android ? '服务恢复时发送提醒' : '服务恢复时发送弹窗'}</strong>
-          <small>
-            {android
-              ? '默认静默推送并自动替换同告警的旧通知，避免恢复提醒频繁打扰。'
-              : '默认静默推送并在 5 分钟后自动从通知中心收起，同时替换同告警的旧弹窗。'}
-          </small>
+          <strong>{android ? t('st_ncResolvedAndroid') : t('st_ncResolvedDesktop')}</strong>
+          <small>{android ? t('st_ncResolvedHintAndroid') : t('st_ncResolvedHintDesktop')}</small>
         </div>
         <input
           type="checkbox"
-          aria-label={android ? '服务恢复时发送提醒' : '服务恢复时发送弹窗'}
+          aria-label={android ? t('st_ncResolvedAndroid') : t('st_ncResolvedDesktop')}
           checked={draft.notifyResolved}
           disabled={guest || !draft.enabled}
           onChange={(e) => patch({ notifyResolved: e.target.checked })}
@@ -506,14 +499,12 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, cursor: 'pointer' }}
         >
           <span>
-            <strong style={{ display: 'block', fontSize: 13 }}>夜间免打扰时段（Quiet Hours）</strong>
-            <small style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-              按本机 24 小时制时间生效，支持跨午夜（如 23:00 至 08:00）
-            </small>
+            <strong style={{ display: 'block', fontSize: 13 }}>{t('st_ncQuietTitle')}</strong>
+            <small style={{ fontSize: 11.5, color: 'var(--muted)' }}>{t('st_ncQuietHint')}</small>
           </span>
           <input
             type="checkbox"
-            aria-label="启用夜间免打扰时段"
+            aria-label={t('st_ncQuietToggleAria')}
             checked={draft.quietEnabled}
             disabled={guest || !draft.enabled}
             onChange={(e) => patch({ quietEnabled: e.target.checked })}
@@ -522,7 +513,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         {draft.quietEnabled && (
           <div className="lm-nt-grid">
             <label className="lm-nt-field">
-              <span>开始时间</span>
+              <span>{t('st_ncQuietStart')}</span>
               <select
                 className="lm-input"
                 value={draft.quietStart}
@@ -537,7 +528,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
               </select>
             </label>
             <label className="lm-nt-field">
-              <span>结束时间</span>
+              <span>{t('st_ncQuietEnd')}</span>
               <select
                 className="lm-input"
                 value={draft.quietEnd}
@@ -552,15 +543,15 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
               </select>
             </label>
             <label className="lm-nt-field">
-              <span>免打扰行为</span>
+              <span>{t('st_ncQuietBehavior')}</span>
               <select
                 className="lm-input"
                 value={draft.quietMode}
                 disabled={guest || !draft.enabled}
                 onChange={(e) => patch({ quietMode: e.target.value as 'silent' | 'suppress' })}
               >
-                <option value="silent">静默收入通知中心（不响铃）</option>
-                <option value="suppress">直接跳过（仅记入日志）</option>
+                <option value="silent">{t('st_ncQuietModeSilent')}</option>
+                <option value="suppress">{t('st_ncQuietModeSuppress')}</option>
               </select>
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 8, alignSelf: 'end', paddingBottom: 8, fontSize: 12.5 }}>
@@ -570,7 +561,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
                 disabled={guest || !draft.enabled}
                 onChange={(e) => patch({ quietAllowCritical: e.target.checked })}
               />
-              <span>严重（critical）告警例外提醒</span>
+              <span>{t('st_ncQuietAllowCritical')}</span>
             </label>
           </div>
         )}
@@ -580,17 +571,17 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
         <div className="lm-nt-preview-wrap">
           <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--text-2)' }}>
-              {android ? 'Android 通知卡片实时预览' : 'Windows 桌面弹窗实时预览'}
+              {android ? t('st_ncPreviewTitleAndroid') : t('st_ncPreviewTitleDesktop')}
             </span>
-            <div className="lm-seg" role="group" aria-label="弹窗预览样例">
+            <div className="lm-seg" role="group" aria-label={t('st_ncPreviewSampleAria')}>
               <button type="button" aria-pressed={sample === 'critical'} onClick={() => setSample('critical')}>
-                严重告警
+                {t('st_ncSampleCritical')}
               </button>
               <button type="button" aria-pressed={sample === 'batch'} onClick={() => setSample('batch')}>
-                合并摘要
+                {t('st_ncSampleBatch')}
               </button>
               <button type="button" aria-pressed={sample === 'resolved'} onClick={() => setSample('resolved')}>
-                恢复提醒
+                {t('st_ncSampleResolved')}
               </button>
             </div>
           </div>
@@ -602,14 +593,14 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
               <span>·</span>
               <span>
                 {!draft.enabled
-                  ? '已停用'
+                  ? t('st_notifDisabled')
                   : previewMeta.audible
-                    ? `轻响（冷却 ${draft.soundCooldown}）`
-                    : '静音卡片'}
+                    ? t('st_ncPreviewAudible', { cooldown: draft.soundCooldown })
+                    : t('st_ncPreviewSilentCard')}
               </span>
               {draft.quietEnabled && (
                 <span style={{ marginLeft: 'auto' }}>
-                  免打扰 {draft.quietStart}–{draft.quietEnd}
+                  {t('st_ncPreviewQuietBadge', { start: draft.quietStart, end: draft.quietEnd })}
                 </span>
               )}
             </div>
@@ -638,16 +629,16 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
             onClick={save}
           >
             {saving
-              ? '正在保存…'
+              ? t('st_caSaving')
               : existing
                 ? dirty
                   ? android
-                    ? '保存通知设置'
-                    : '保存弹窗设置'
-                  : '已保存'
+                    ? t('st_ncSaveBtnAndroid')
+                    : t('st_ncSaveBtnDesktop')
+                  : t('st_ncSavedBtn')
                 : android
-                  ? '启用并保存系统通知'
-                  : '启用并保存桌面弹窗'}
+                  ? t('st_ncEnableSaveAndroid')
+                  : t('st_ncEnableSaveDesktop')}
           </button>
           <button
             type="button"
@@ -656,7 +647,11 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
             onClick={sendTest}
           >
             <Glyph name="bell" size={15} />
-            {testing ? '发送中…' : android ? '发送测试通知' : '发送测试弹窗'}
+            {testing
+              ? t('st_notifSendingShort')
+              : android
+                ? t('st_ncTestBtnAndroid')
+                : t('st_ncTestBtnDesktop')}
           </button>
           {dirty && (
             <button
@@ -668,7 +663,7 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
                 setDirty(false)
               }}
             >
-              还原未保存修改
+              {t('st_ncRevertBtn')}
             </button>
           )}
         </div>
@@ -763,12 +758,10 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
                       .filter(Boolean)
                       .join(' · ') || t('all')}
                   </td>
-                  <td className="small">{item.reason || t('silencesManualReason')}</td>
+                  <td className="small">{localizeReason(item.reason, lang, t) || t('silencesManualReason')}</td>
                   <td className="small muted">
                     {clockHHMM(item.endsAt)}
-                    {lang === 'en'
-                      ? ` (${remainingText(item.endsAt, now(), t)})`
-                      : `（${remainingText(item.endsAt, now(), t)}）`}
+                    {t('st_ncParen', { text: remainingText(item.endsAt, now(), t) })}
                   </td>
                   {canEdit && (
                     <td>
@@ -826,30 +819,30 @@ export function NotificationHistoryPanel() {
         display: 'grid',
         gap: 10,
       }}
-      aria-label="通知发送记录"
+      aria-label={t('st_ncHistAria')}
     >
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <h3 style={{ margin: 0, fontSize: 14.5 }}>最近发送记录</h3>
+          <h3 style={{ margin: 0, fontSize: 14.5 }}>{t('st_ncHistTitle')}</h3>
           <span className="count">{visible.length}</span>
         </div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div className="lm-seg" role="group" aria-label="记录状态筛选">
+          <div className="lm-seg" role="group" aria-label={t('st_ncHistFilterAria')}>
             {(
               [
-                ['all', '全部'],
-                ['ok', '已送达'],
-                ['skip', '已跳过'],
-                ['fail', '失败'],
+                ['all', 'st_ncHistFilterAll'],
+                ['ok', 'st_nbStatusSent'],
+                ['skip', 'st_nbStatusSkipped'],
+                ['fail', 'st_nbStatusFailed'],
               ] as const
-            ).map(([value, label]) => (
+            ).map(([value, labelKey]) => (
               <button key={value} type="button" aria-pressed={filter === value} onClick={() => setFilter(value)}>
-                {label}
+                {t(labelKey)}
               </button>
             ))}
           </div>
           <button type="button" className="lm-btn ghost small" onClick={resource.reload}>
-            刷新
+            {t('refresh')}
           </button>
         </div>
       </div>
@@ -860,18 +853,18 @@ export function NotificationHistoryPanel() {
         </p>
       ) : visible.length === 0 ? (
         <p className="small muted" style={{ margin: 0 }}>
-          {resource.loading ? '正在读取发送记录…' : '暂无符合条件的通知发送记录。'}
+          {resource.loading ? t('st_nbHistoryLoading') : t('st_ncHistEmpty')}
         </p>
       ) : (
         <div className="table-scroll">
           <table>
             <thead>
               <tr>
-                <th>时间</th>
-                <th>告警</th>
-                <th>渠道</th>
-                <th>类型</th>
-                <th>结果</th>
+                <th>{t('st_storageArchiveColTime')}</th>
+                <th>{t('st_ncHistColAlert')}</th>
+                <th>{t('st_notifColChannel')}</th>
+                <th>{t('st_notifColType')}</th>
+                <th>{t('st_ncHistColResult')}</th>
               </tr>
             </thead>
             <tbody>
@@ -882,21 +875,29 @@ export function NotificationHistoryPanel() {
                   </td>
                   <td className="small">
                     <a href={'#/alerts/' + encodeURIComponent(entry.alertId) + '/diagnostics'}>
-                      {entry.summary || entry.ruleId || entry.alertId}
+                      {localizeReason(entry.summary, lang, t) || entry.ruleId || entry.alertId}
                     </a>
                   </td>
                   <td className="small mono">{entry.notifierId}</td>
-                  <td className="small muted">{entry.state === 'resolved' ? '恢复' : '触发'}</td>
+                  <td className="small muted">
+                    {entry.state === 'resolved' ? t('st_stateResolved') : t('st_stateFiring')}
+                  </td>
                   <td className="small">
                     <span
                       className="lm-nc-pill"
                       data-tone={entry.skipped ? 'skip' : entry.ok ? 'ok' : 'fail'}
                     >
-                      {entry.skipped ? '已跳过' : entry.ok ? '已送达' : '失败'}
+                      {entry.skipped
+                        ? t('st_nbStatusSkipped')
+                        : entry.ok
+                          ? t('st_nbStatusSent')
+                          : t('st_nbStatusFailed')}
                     </span>
                     {entry.statusCode ? <span className="muted"> HTTP {entry.statusCode}</span> : null}
                     {entry.error ? (
-                      <span style={{ color: 'var(--down-ink)', marginLeft: 6 }}>{entry.error}</span>
+                      <span style={{ color: 'var(--down-ink)', marginLeft: 6 }}>
+                        {localizeNotificationError(entry.error, lang, t)}
+                      </span>
                     ) : null}
                   </td>
                 </tr>

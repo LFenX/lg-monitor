@@ -241,7 +241,7 @@ func runMonitorNode(parent context.Context, opts LocalOptions, id, hostname stri
 	httpNode, err := NewHTTPNode(ctx, HTTPNodeOptions{Config: manager, Network: opts.HTTPNetwork, Tokens: api.TokenLookupFunc(func(ctx context.Context, hash [32]byte) (api.Principal, bool, error) {
 		row, found, err := authDB.Authenticate(ctx, hash[:])
 		return api.Principal{Name: row.Name, Scope: api.Scope(row.Scope)}, found, err
-	}), Version: opts.Version, Entropy: rand.Reader, Actions: backend.Actions(), Assistant: backend.AssistantChat, Broker: broker, Now: opts.Now, Logger: opts.Logger, Personal: secrets.Personal(), JobKeys: authDB, LANKeys: authDB, Home: opts.Home, LangFile: filepath.Join(opts.Home, "data", "ui-lang"), StatsFile: filepath.Join(opts.Home, "data", "github-stats.json"), Moved: func(configured string, actual net.Addr) {
+	}), Version: opts.Version, Entropy: rand.Reader, Actions: backend.Actions(), Assistant: backend.AssistantChat, Broker: broker, Now: opts.Now, Logger: opts.Logger, Personal: secrets.Personal(), JobKeys: authDB, LANKeys: authDB, Home: opts.Home, LangFile: filepath.Join(opts.Home, "data", "ui-lang"), AppearanceFile: filepath.Join(opts.Home, "data", "ui-appearance.json"), StatsFile: filepath.Join(opts.Home, "data", "github-stats.json"), Moved: func(configured string, actual net.Addr) {
 		moves.note(configured, actual, opts.Logger)
 		teams.panelPort.Store(int32(ports.Number(actual.String())))
 		teams.notify()

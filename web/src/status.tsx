@@ -3,6 +3,8 @@
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import type { Lang, Translate } from './i18n'
+import { getLocaleOption } from './locales/meta'
+import { zh } from './locales/zh'
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
@@ -10,11 +12,11 @@ import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
 import { getVisualViewportRect } from './viewport'
 
 export const healthText: Record<string, string> = {
-  up: '正常',
-  down: '异常',
-  unknown: '等待',
-  paused: '已暂停',
-  '': '无数据',
+  up: zh.healthUp,
+  down: zh.healthDown,
+  unknown: zh.healthUnknown,
+  paused: zh.healthPaused,
+  '': zh.healthEmpty,
 }
 
 export function healthLabel(state: string | undefined, t?: Translate): string {
@@ -62,10 +64,7 @@ function clockSeconds(ts: number) {
 
 export function dayText(ts: number, lang: Lang = 'zh') {
   const date = new Date(ts)
-  if (lang === 'en') {
-    return date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
-  }
-  return date.getMonth() + 1 + '月' + date.getDate() + '日'
+  return date.toLocaleDateString(getLocaleOption(lang).intlLocale, { month: 'short', day: 'numeric' })
 }
 
 export function moment(ts: number, now: number, lang: Lang = 'zh') {

@@ -986,6 +986,7 @@ export type SystemUpdateState = {
     | 'ready'
     | 'applying'
     | 'error'
+  mode?: 'update' | 'rollback' | ''
   during?: 'check' | 'download' | 'apply' | ''
   message?: string
   current?: string
@@ -1000,6 +1001,29 @@ export type SystemUpdateState = {
   done?: number
   total?: number
   checkedAt?: number
+}
+
+export type SystemReleaseItem = {
+  version: string
+  notes?: string
+  page?: string
+  published?: string
+  file?: string
+  downloadUrl?: string
+  size?: number
+  available: boolean
+  current: boolean
+  latest: boolean
+  older: boolean
+  newer: boolean
+  supportsRollback: boolean
+}
+
+export type SystemReleasesResult = {
+  current: string
+  platform: string
+  minRollbackVersion: string
+  releases: SystemReleaseItem[]
 }
 
 export type CloudSyncStats = {

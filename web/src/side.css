@@ -182,7 +182,7 @@
   font-weight: 600;
 }
 .lm-side-svcs li[data-state='paused'] a {
-  opacity: 0.68;
+  color: var(--muted);
 }
 /* Sub-services as a few quiet ticks; a long list ends in a count instead of a wall of colour. */
 .lm-side-kids {
@@ -190,7 +190,6 @@
   flex: none;
   align-items: center;
   gap: 1.5px;
-  opacity: 0.85;
 }
 .lm-side-kids i {
   width: 3px;
@@ -550,7 +549,7 @@
 }
 .lm-health-pill[data-tone='up'] {
   background: color-mix(in srgb, var(--up) 16%, transparent);
-  color: color-mix(in srgb, var(--up) 55%, var(--text));
+  color: var(--up-ink);
 }
 .lm-health-pill[data-tone='off'] {
   background: var(--fill-2);
@@ -645,7 +644,7 @@
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: 10px;
   font-weight: 600;
   line-height: 1.4;

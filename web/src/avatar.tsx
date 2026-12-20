@@ -4,6 +4,7 @@ import { useRef, useState } from 'react'
 import { Glyph } from './glyphs'
 import { useGate } from './access'
 import { critterKeys, critterSrc } from './critters'
+import { type MessageKey, readActiveClientLocale, translate, useI18n } from './i18n'
 import { Dialog } from './parts'
 import { useApp } from './state'
 import { isCoarsePointer } from './viewport'
@@ -31,12 +32,19 @@ const numbered = (prefix: string) =>
     .sort((a, b) => Number(a.slice(prefix.length)) - Number(b.slice(prefix.length)))
 const stills = numbered('fiora-')
 
+const avatarSetLabelKeys: Record<string, MessageKey> = {
+  critters: 'vw_avatarSetCritters',
+  lorelei: 'vw_avatarSetLorelei',
+  anime: 'vw_avatarSetAnime',
+  moving: 'vw_avatarSetMoving',
+}
+
 /* The sets as the picker shows them; every key here is one the server accepts. */
 export const avatarSets: { id: string; label: string; keys: string[] }[] = [
-  { id: 'critters', label: '小动物', keys: critterKeys },
-  { id: 'lorelei', label: '插画', keys: numbered('lorelei-') },
-  { id: 'anime', label: '动漫', keys: stills },
-  { id: 'moving', label: '会动的', keys: numbered('huaji-') },
+  { id: 'critters', label: translate('zh', avatarSetLabelKeys.critters), keys: critterKeys },
+  { id: 'lorelei', label: translate('zh', avatarSetLabelKeys.lorelei), keys: numbered('lorelei-') },
+  { id: 'anime', label: translate('zh', avatarSetLabelKeys.anime), keys: stills },
+  { id: 'moving', label: translate('zh', avatarSetLabelKeys.moving), keys: numbered('huaji-') },
 ]
 
 function hash(value: string) {
@@ -56,12 +64,12 @@ export function randomAvatar(current = '') {
 
 /*
  * Picking an avatar: the choice up top, large; below it every bundled one by set, or a picture of one's own.
- * Nothing is saved until "用这个".
+ * Nothing is saved until the confirm button is clicked.
  */
 export function AvatarPicker({
   value,
   seed,
-  title = '选择头像',
+  title,
   save,
   close,
 }: {
@@ -71,6 +79,7 @@ export function AvatarPicker({
   save: (avatar: string) => Promise<unknown>
   close: () => void
 }) {
+  const { t } = useI18n()
   const [chosen, setChosen] = useState(value || ''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -80,15 +89,18 @@ export function AvatarPicker({
     () => avatarSets.find((item) => item.keys.includes(value || ''))?.id || avatarSets[0].id,
   )
   const shown = avatarSets.find((item) => item.id === set) || avatarSets[0]
+  const setLabel = (id: string, fallback: string) =>
+    avatarSetLabelKeys[id] ? t(avatarSetLabelKeys[id]) : fallback
+  const shownLabel = setLabel(shown.id, shown.label)
   return (
     <Dialog
-      title={title}
+      title={title ?? t('vw_avatarPickerTitle')}
       close={close}
       footer={
         <>
           {error && <p className="lm-error">{error}</p>}
           <button className="lm-btn" onClick={close}>
-            取消
+            {t('cancel')}
           </button>
           <button
             className="lm-btn primary"
@@ -98,21 +110,27 @@ export function AvatarPicker({
               setError('')
               save(chosen)
                 .then(close)
-                .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+                .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
                 .finally(() => setBusy(false))
             }}
           >
-            {busy ? '正在保存…' : '用这个'}
+            {busy ? t('vw_avatarSaving') : t('vw_avatarUseThis')}
           </button>
         </>
       }
     >
       <div className="lm-avatar-picker">
         <div className="lm-avatar-picker-now">
-          <Avatar value={chosen} seed={seed} size={72} label="所选" />
+          <Avatar value={chosen} seed={seed} size={72} label={t('vw_avatarSelectedLabel')} />
           <div className="lm-avatar-picker-now-t">
-            <b>{custom ? '自己的图片' : chosen === value ? '现在的头像' : '换成这个'}</b>
-            <span>选择后可以先预览</span>
+            <b>
+              {custom
+                ? t('vw_avatarOwnPicture')
+                : chosen === value
+                  ? t('vw_avatarCurrent')
+                  : t('vw_avatarSwitchToThis')}
+            </b>
+            <span>{t('vw_avatarPreviewHint')}</span>
             <div className="lm-avatar-picker-now-acts">
               <button
                 type="button"
@@ -124,18 +142,18 @@ export function AvatarPicker({
                 }}
               >
                 <Glyph name="refresh" size={14} />
-                随机一个
+                {t('vw_avatarRandomOne')}
               </button>
               <button type="button" className="lm-btn small ghost" onClick={() => file.current?.click()}>
                 <Glyph name="upload" size={14} />
-                上传图片
+                {t('vw_avatarUploadImage')}
               </button>
               <input
                 ref={file}
                 type="file"
                 accept="image/png,image/jpeg,image/gif,image/webp"
                 hidden
-                aria-label="头像图片"
+                aria-label={t('vw_avatarImageInputAria')}
                 onChange={(event) => {
                   const picked = event.target.files?.[0]
                   event.target.value = ''
@@ -143,13 +161,15 @@ export function AvatarPicker({
                   setError('')
                   shrinkAvatar(picked)
                     .then(setChosen)
-                    .catch((err: unknown) => setError(err instanceof Error ? err.message : '这张图片用不了'))
+                    .catch((err: unknown) =>
+                      setError(err instanceof Error ? err.message : t('vw_avatarImageUnusable')),
+                    )
                 }}
               />
             </div>
           </div>
         </div>
-        <div className="lm-avatar-picker-tabs" role="tablist" aria-label="头像分类">
+        <div className="lm-avatar-picker-tabs" role="tablist" aria-label={t('vw_avatarCategoriesAria')}>
           {avatarSets.map((item) => (
             <button
               key={item.id}
@@ -157,18 +177,22 @@ export function AvatarPicker({
               aria-selected={item.id === shown.id}
               onClick={() => setSet(item.id)}
             >
-              {item.label}
+              {setLabel(item.id, item.label)}
               <small>{item.keys.length}</small>
             </button>
           ))}
         </div>
-        <div className="lm-avatar-picker-grid" role="listbox" aria-label={shown.label + '头像'}>
+        <div
+          className="lm-avatar-picker-grid"
+          role="listbox"
+          aria-label={t('vw_avatarSetGridAria', { label: shownLabel })}
+        >
           {shown.keys.map((key, index) => (
             <button
               key={key}
               role="option"
               aria-selected={key === chosen}
-              aria-label={shown.label + ' ' + (index + 1)}
+              aria-label={shownLabel + ' ' + (index + 1)}
               onClick={() => setChosen(key)}
             >
               <Avatar value={key} size={56} />
@@ -209,6 +233,7 @@ export function Avatar({
   size?: number
   label?: string
 }) {
+  const { t } = useI18n()
   const [broken, setBroken] = useState('')
   const src = avatarSrc(value, seed)
   if (!src || broken === src)
@@ -227,7 +252,7 @@ export function Avatar({
       src={src}
       width={size}
       height={size}
-      alt={label ? label + '的头像' : ''}
+      alt={label ? t('vw_avatarOf', { label }) : ''}
       aria-hidden={label ? undefined : true}
       draggable={false}
       loading="lazy"
@@ -243,7 +268,7 @@ function read(file: Blob) {
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(new Error('读取图片失败'))
+    reader.onerror = () => reject(new Error(translate(readActiveClientLocale(), 'vw_avatarReadFailed')))
     reader.readAsDataURL(file)
   })
 }
@@ -253,22 +278,23 @@ function read(file: Blob) {
  * A small GIF is kept as it is, which keeps it moving.
  */
 export async function shrinkAvatar(file: File): Promise<string> {
-  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error('请选择 PNG、JPEG、GIF 或 WebP 图片')
+  const tr = (key: MessageKey) => translate(readActiveClientLocale(), key)
+  if (!/^image\/(png|jpeg|gif|webp)$/.test(file.type)) throw new Error(tr('vw_avatarBadType'))
   if (file.type === 'image/gif' && file.size <= 44 * 1024) return read(file)
   const url = URL.createObjectURL(file)
   try {
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
       const element = new Image()
       element.onload = () => resolve(element)
-      element.onerror = () => reject(new Error('这张图片打不开，请换一张'))
+      element.onerror = () => reject(new Error(tr('vw_avatarCannotOpen')))
       element.src = url
     })
     const side = Math.min(image.naturalWidth, image.naturalHeight)
-    if (!side) throw new Error('这张图片打不开，请换一张')
+    if (!side) throw new Error(tr('vw_avatarCannotOpen'))
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 160
     const context = canvas.getContext('2d')
-    if (!context) throw new Error('这个窗口不能处理图片')
+    if (!context) throw new Error(tr('vw_avatarNoCanvas'))
     context.drawImage(
       image,
       (image.naturalWidth - side) / 2,
@@ -285,7 +311,7 @@ export async function shrinkAvatar(file: File): Promise<string> {
       if (!result.startsWith('data:image/webp')) result = canvas.toDataURL('image/jpeg', quality)
       if (result.length <= limit) return result
     }
-    throw new Error('图片压缩后还是太大，请换一张简单一点的')
+    throw new Error(tr('vw_avatarTooLarge'))
   } finally {
     URL.revokeObjectURL(url)
   }
@@ -294,6 +320,7 @@ export async function shrinkAvatar(file: File): Promise<string> {
 /* This computer's account: click the avatar for another one, upload a picture, or rename. */
 export function ProfileCard() {
   const { api, lan, refresh, showProfile } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -311,19 +338,19 @@ export function ProfileCard() {
     setError('')
     return put(body)
       .then(() => setEditing(false))
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '保存失败'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
       .finally(() => setBusy(''))
   }
-  const shuffle = () => gate('config', '换头像', () => void save('shuffle', { shuffle: true }))
-  const pick = () => gate('config', '换头像', () => setPicking(true))
+  const shuffle = () => gate('config', t('vw_avatarChangeAction'), () => void save('shuffle', { shuffle: true }))
+  const pick = () => gate('config', t('vw_avatarChangeAction'), () => setPicking(true))
   return (
-    <section className="lm-profile" aria-label="我的账户">
+    <section className="lm-profile" aria-label={t('vw_avatarMyAccountAria')}>
       <button
         className="lm-profile-face"
         onClick={pick}
         disabled={!!busy}
-        title="选一个头像"
-        aria-label="我的头像，点一下选择"
+        title={t('vw_avatarPickTitle')}
+        aria-label={t('vw_avatarMyAvatarAria')}
         data-busy={busy === 'shuffle' || undefined}
       >
         <Avatar value={lan?.avatar} seed={lan?.fingerprint} size={64} />
@@ -354,41 +381,39 @@ export function ProfileCard() {
               value={name}
               autoFocus={!isCoarsePointer()}
               onChange={(event) => setName(event.target.value)}
-              aria-label="昵称"
+              aria-label={t('vw_avatarNicknameAria')}
             />
             <button className="lm-btn small primary" disabled={!!busy || !name.trim()}>
-              保存
+              {t('save')}
             </button>
             <button type="button" className="lm-btn small ghost" onClick={() => setEditing(false)}>
-              取消
+              {t('cancel')}
             </button>
           </form>
         ) : (
           <strong className="lm-profile-name">{nickname || '…'}</strong>
         )}
-        <p className="lm-muted lm-small">
-          内网里的其他人看到这个昵称和头像，不会看到电脑名。账户跟着这台电脑。
-        </p>
+        <p className="lm-muted lm-small">{t('vw_avatarProfileHint')}</p>
         <div className="lm-profile-actions">
           {!editing && (
             <button
               className="lm-btn small"
               onClick={() =>
-                gate('config', '改昵称', () => {
+                gate('config', t('vw_avatarRenameAction'), () => {
                   setName(nickname)
                   setEditing(true)
                 })
               }
             >
-              改昵称
+              {t('vw_avatarRenameAction')}
             </button>
           )}
           <button className="lm-btn small" disabled={!!busy} onClick={pick}>
             <Glyph name="sparkle" size={14} />
-            选择头像
+            {t('vw_avatarPickerTitle')}
           </button>
           <button className="lm-btn small ghost" disabled={!!busy} onClick={shuffle}>
-            随机换一个
+            {t('vw_avatarShuffleAction')}
           </button>
         </div>
         {error && <p className="lm-error">{error}</p>}

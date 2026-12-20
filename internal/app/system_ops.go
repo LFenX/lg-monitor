@@ -5,9 +5,7 @@ package app
 import (
 	"context"
 	"errors"
-	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"runtime"
 	"strings"
@@ -19,7 +17,17 @@ import (
 	"github.com/LFenX/lg-monitor/internal/update"
 )
 
-const webUpdateRecheck = 20 * time.Minute
+const (
+	webUpdateRecheck      = 20 * time.Minute
+	releaseHistoryCacheTT = 5 * time.Minute
+)
+
+type releaseHistoryCache struct {
+	mu       sync.Mutex
+	key      string
+	releases []update.Release
+	fetched  time.Time
+}
 
 type systemUpdateManager struct {
 	mu      sync.Mutex
@@ -39,12 +47,15 @@ func (b *APIBackend) systemOperation(ctx context.Context, op api.Operation, r ap
 		return b.handleSystemRestart(ctx)
 	case api.GetSystemUpdate:
 		return b.systemUpdateSnapshot(), nil
+	case api.ListSystemReleases:
+		forceRefresh := r.Query != nil && r.Query.Get("refresh") == "1"
+		return b.handleListSystemReleases(ctx, forceRefresh)
 	case api.ActionSystemUpdate:
 		var input api.SystemUpdateActionInput
 		if err := api.DecodeBody(r.Body, &input); err != nil {
 			return nil, err
 		}
-		return b.handleSystemUpdateAction(ctx, input.Action, input.Force)
+		return b.handleSystemUpdateAction(ctx, input.Action, input.Force, input.Version)
 	default:
 		return nil, invalidAPI("不支持的系统操作")
 	}
@@ -70,20 +81,7 @@ func (b *APIBackend) updateHTTPClient() *http.Client {
 		return b.options.UpdateClient
 	}
 	b.updateClientOnce.Do(func() {
-		fallback := systemProxyURL()
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.Proxy = func(request *http.Request) (*url.URL, error) {
-			if address, err := http.ProxyFromEnvironment(request); address != nil || err != nil {
-				return address, err
-			}
-			host := request.URL.Hostname()
-			if ip := net.ParseIP(host); host == "localhost" || (ip != nil && ip.IsLoopback()) || !strings.Contains(host, ".") {
-				return nil, nil
-			}
-			return fallback, nil
-		}
-		transport.ResponseHeaderTimeout = 30 * time.Second
-		b.updateClient = &http.Client{Transport: transport}
+		b.updateClient = update.NewSafeHTTPClient(systemProxyURL(), 30*time.Second, b.updateFeedURL())
 	})
 	return b.updateClient
 }
@@ -132,7 +130,64 @@ func (b *APIBackend) systemUpdateSnapshot() api.SystemUpdateState {
 	}
 }
 
-func (b *APIBackend) handleSystemUpdateAction(ctx context.Context, action string, force bool) (api.SystemUpdateState, error) {
+func (b *APIBackend) handleListSystemReleases(ctx context.Context, forceRefresh bool) (api.SystemReleasesResult, error) {
+	platform := androidrt.Platform()
+	current := strings.TrimPrefix(strings.TrimSpace(b.options.Version), "v")
+	if current == "" {
+		current = "dev"
+	}
+	feedURL := b.updateFeedURL()
+	cacheKey := feedURL + "|" + platform + "|" + runtime.GOARCH
+	now := b.options.Now()
+	var releases []update.Release
+	if !forceRefresh {
+		b.releaseHistory.mu.Lock()
+		if b.releaseHistory.key == cacheKey && !b.releaseHistory.fetched.IsZero() && now.Sub(b.releaseHistory.fetched) < releaseHistoryCacheTT {
+			releases = append([]update.Release(nil), b.releaseHistory.releases...)
+		}
+		b.releaseHistory.mu.Unlock()
+	}
+	if releases == nil {
+		listCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		fetched, err := update.HistoryForPlatform(listCtx, b.updateHTTPClient(), feedURL, platform, runtime.GOARCH, 30)
+		if err != nil {
+			return api.SystemReleasesResult{}, &api.Fault{Status: 502, Code: "releases_fetch_failed", Message: err.Error(), Cause: err}
+		}
+		releases = fetched
+		b.releaseHistory.mu.Lock()
+		b.releaseHistory.key = cacheKey
+		b.releaseHistory.releases = append([]update.Release(nil), fetched...)
+		b.releaseHistory.fetched = b.options.Now()
+		b.releaseHistory.mu.Unlock()
+	}
+	items := make([]api.SystemReleaseItem, 0, len(releases))
+	for idx, rel := range releases {
+		items = append(items, api.SystemReleaseItem{
+			Version:          rel.Version,
+			Notes:            rel.Notes,
+			Page:             rel.Page,
+			Published:        rel.Published,
+			File:             rel.File,
+			DownloadURL:      rel.URL,
+			Size:             rel.Size,
+			Available:        rel.URL != "",
+			Current:          current != "dev" && rel.Version == current,
+			Latest:           idx == 0,
+			Older:            current != "dev" && update.Newer(current, rel.Version),
+			Newer:            current != "dev" && update.Newer(rel.Version, current),
+			SupportsRollback: update.SupportsRollback(rel.Version),
+		})
+	}
+	return api.SystemReleasesResult{
+		Current:            current,
+		Platform:           platform,
+		MinRollbackVersion: update.MinRollbackVersion,
+		Releases:           items,
+	}, nil
+}
+
+func (b *APIBackend) handleSystemUpdateAction(ctx context.Context, action string, force bool, targetVersion string) (api.SystemUpdateState, error) {
 	platform := androidrt.Platform()
 	current := strings.TrimPrefix(strings.TrimSpace(b.options.Version), "v")
 	if current == "" || current == "dev" {
@@ -153,9 +208,40 @@ func (b *APIBackend) handleSystemUpdateAction(ctx context.Context, action string
 		if err := b.options.OpenUpdateWindow(ctx, windowAction); err != nil {
 			return api.SystemUpdateState{}, &api.Fault{Status: 503, Code: "update_window_unavailable", Message: err.Error(), Cause: err}
 		}
-		return api.SystemUpdateState{State: "window", Current: current, Version: b.systemUpdateSnapshot().Version, Platform: platform}, nil
+		return api.SystemUpdateState{State: "window", Mode: "update", Current: current, Version: b.systemUpdateSnapshot().Version, Platform: platform}, nil
+	case "rollback":
+		_, _, _, clean, ok := update.ParseStableVersion(targetVersion)
+		if !ok {
+			return api.SystemUpdateState{}, invalidAPI("请提供有效的目标版本号（例如 0.44.1）")
+		}
+		if clean == current {
+			return api.SystemUpdateState{}, invalidAPI("当前已经在运行目标版本，无需切换")
+		}
+		verifyCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		rel, err := update.ReleaseForVersion(verifyCtx, b.updateHTTPClient(), b.updateFeedURL(), clean, platform, runtime.GOARCH)
+		if err != nil {
+			return api.SystemUpdateState{}, &api.Fault{Status: 400, Code: "rollback_target_unavailable", Message: err.Error(), Cause: err}
+		}
+		if b.options.OpenUpdateWindow == nil {
+			return api.SystemUpdateState{}, &api.Fault{Status: 503, Code: "update_window_unavailable", Message: "当前运行模式无法打开桌面窗口执行回滚"}
+		}
+		if err := b.options.OpenUpdateWindow(ctx, "rollback:"+rel.Version); err != nil {
+			return api.SystemUpdateState{}, &api.Fault{Status: 503, Code: "update_window_unavailable", Message: err.Error(), Cause: err}
+		}
+		return api.SystemUpdateState{
+			State:       "window",
+			Mode:        "rollback",
+			Current:     current,
+			Version:     rel.Version,
+			Platform:    platform,
+			File:        rel.File,
+			DownloadURL: rel.URL,
+			SHA256:      rel.SHA256,
+			Size:        rel.Size,
+		}, nil
 	default:
-		return api.SystemUpdateState{}, invalidAPI("不支持的更新操作，请使用 check、refresh、download 或 apply")
+		return api.SystemUpdateState{}, invalidAPI("不支持的更新操作，请使用 check、refresh、download、apply 或 rollback")
 	}
 }
 

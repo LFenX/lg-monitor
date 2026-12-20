@@ -219,7 +219,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font: 500 12.5px/1.4 var(--sans);
   cursor: pointer;
 }
@@ -340,7 +340,7 @@
 }
 .lm-cloud-tag.is-accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-cloud-tag.is-warn {
   background: var(--pending-soft);
@@ -656,7 +656,7 @@ html.lm-sorting * {
   line-height: 1;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: 10px;
   font-weight: 600;
   white-space: nowrap;

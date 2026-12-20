@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import type { MessageKey, Translate } from './i18n'
+import { zh } from './locales/zh'
 
 /* One line weight, one corner style: every glyph is drawn on a 20px grid with 1.5px strokes. */
 const paths = {
@@ -82,6 +83,8 @@ const paths = {
   pause: 'M7 5v10M13 5v10',
   play: 'M6.5 4.8l9 5.2-9 5.2z',
   keyboard: 'M3 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM5.5 9h.01M8.5 9h.01M11.5 9h.01M14.5 9h.01M7 11.5h6',
+  info: 'M10 16.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM10 9.5v3.5M10 7h.01',
+  alert: 'M10 3.5l7 12.5H3L10 3.5zM10 8.5v3.5M10 14h.01',
 } as const
 
 export type GlyphName = keyof typeof paths
@@ -125,13 +128,13 @@ export const kindGlyph: Record<string, GlyphName> = {
 }
 
 export const kindName: Record<string, string> = {
-  port: '端口',
-  url: '网址',
-  service: 'Windows 服务',
-  process: '进程',
-  task: '计划任务',
-  job: '批处理任务',
-  other: '自定义',
+  port: zh.kindPort,
+  url: zh.kindUrl,
+  service: zh.kindService,
+  process: zh.kindProcess,
+  task: zh.kindTask,
+  job: zh.kindJob,
+  other: zh.kindOther,
 }
 
 const kindKey: Record<string, MessageKey> = {

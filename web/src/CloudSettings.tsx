@@ -378,9 +378,7 @@ export function CloudSettings() {
                             </span>
                             <OSBadge os={dev.os} />
                             {isEmptyAndroidCompanionDevice(dev) && (
-                              <span className="lm-cloud-tag">
-                                {lang === 'en' ? 'Companion' : '手机伴侣'}
-                              </span>
+                              <span className="lm-cloud-tag">{t('st_cloudCompanionTag')}</span>
                             )}
                             {leftover(dev) && (
                               <span className="lm-cloud-tag is-warn">{t('cloudDeviceLeftover')}</span>
@@ -388,13 +386,11 @@ export function CloudSettings() {
                           </div>
                           <span className="lm-cloud-device-sub">
                             {isEmptyAndroidCompanionDevice(dev)
-                              ? lang === 'en'
-                                ? 'Mobile companion · views synced boards'
-                                : '移动伴侣端 · 查看同步设备与面板'
+                              ? t('st_cloudCompanionSub')
                               : `${t('sideBoardCount', { count: dev.boards.length })} · ${t('sideServiceCount', { count: dev.totalCount })}`}
                             {dev.downCount > 0 ? ` · ${t('sideDownCount', { count: dev.downCount })}` : ''}
                             {/* 304 pulls leave lastSeen as it was, so it only means something once offline. */}
-                            {!dev.online && dev.lastSeen ? ` · ${ago(dev.lastSeen, now())}` : ''}
+                            {!dev.online && dev.lastSeen ? ` · ${ago(dev.lastSeen, now(), lang, t)}` : ''}
                             {dev.version ? ` · v${dev.version.replace(/^v/i, '')}` : ''}
                           </span>
                         </div>
@@ -435,7 +431,7 @@ export function CloudSettings() {
       <Group title={t('cloudServerLabel')} note={t('cloudServerHint')}>
         <Row
           title={t('cloudLastSyncLabel')}
-          hint={lastSyncAt ? ago(lastSyncAt, now()) : t('cloudNeverSynced')}
+          hint={lastSyncAt ? ago(lastSyncAt, now(), lang, t) : t('cloudNeverSynced')}
         >
           {cloudStatus?.stats && (
             <span className="lm-cloud-stats-line">
@@ -525,7 +521,6 @@ export function CloudSettings() {
               maxLength={40}
               value={renameDraft}
               onChange={(e) => setRenameDraft(e.target.value)}
-              autoFocus
               required
             />
           </form>

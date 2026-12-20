@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { API } from './api'
 import { Glyph } from './glyphs'
-import { type Translate, useI18n } from './i18n'
+import { type MessageKey, type Translate, readActiveClientLocale, translate, useI18n } from './i18n'
 import { CopyButton, Dialog, quote } from './parts'
 import { useApp } from './state'
 import type { Scope } from './types'
@@ -43,18 +43,11 @@ export function useGate() {
   }
 }
 
-const scopeText: Record<string, string> = {
-  read: '只能查看',
-  config: '可以查看和修改',
-  admin: '可以修改一切',
-}
 export function scopeName(scope: Scope, t?: Translate) {
-  if (t) {
-    if (scope === 'config') return t('accessScopeConfig')
-    if (scope === 'admin') return t('accessScopeAdmin')
-    return t('accessScopeRead')
-  }
-  return scopeText[scope] || '只能查看'
+  const tr = t ?? ((key: MessageKey) => translate(readActiveClientLocale(), key))
+  if (scope === 'config') return tr('accessScopeConfig')
+  if (scope === 'admin') return tr('accessScopeAdmin')
+  return tr('accessScopeRead')
 }
 
 /*
@@ -139,13 +132,19 @@ export function TokenForm({
   )
 }
 
-export function tokenCommand(install: { executable: string; home: string } | undefined, need: Need) {
+export function tokenCommand(
+  install: { executable: string; home: string } | undefined,
+  need: Need,
+  t?: Translate,
+) {
   const program = install?.executable ? '& ' + quote(install.executable) : 'lgmon'
+  const webName = t ? t('st_accessTokenWebName') : translate(readActiveClientLocale(), 'st_accessTokenWebName')
   return (
     program +
     ' token create --scope ' +
     need +
-    ' --name 网页' +
+    ' --name ' +
+    webName +
     (install?.home ? ' --home ' + quote(install.home) : '')
   )
 }
@@ -184,51 +183,53 @@ export function AccessDialog({
   login: (token: string, scope: Scope, keep: boolean) => void
 }) {
   const { guide } = useApp()
+  const { t } = useI18n()
   const install = guide?.install
   const { need, what } = request
   const service = install ? !install.personal : false
   const settingsFile = install?.home ? install.home + '\\config\\settings.yaml' : 'settings.yaml'
   const why =
     need === 'admin'
-      ? '修改设置和保存密钥只接受管理员令牌，在本机打开的网页也一样。'
+      ? t('st_accessWhyAdmin')
       : !local
-        ? '你是从别的设备打开的这个网页，用的令牌只能查看。'
+        ? t('st_accessWhyRemote')
         : service
-          ? 'lgmon 以 Windows 服务运行，在本机打开的网页默认只能查看，免得这台电脑上的其他程序借网页改动监控。'
-          : 'settings.yaml 里把本机网页设成了只能查看（localAccess: read）。'
+          ? t('st_accessWhyService')
+          : t('st_accessWhyConfigRead')
+  const role = need === 'admin' ? t('accessRoleAdmin') : t('accessRoleConfig')
+  const cmd = tokenCommand(install, need, t)
   return (
     <TopLayer>
-      <Dialog inPlace title={need === 'admin' ? '需要管理员权限' : '需要修改权限'} close={close}>
+      <Dialog inPlace title={need === 'admin' ? t('st_accessTitleAdmin') : t('st_accessTitleConfig')} close={close}>
         <p style={{ margin: 0 }}>
-          {what ? <strong>{what}</strong> : '这个操作'}需要{need === 'admin' ? '管理员' : '修改'}
-          权限，这个网页现在只能查看。{why}
+          {what ? <strong>{what}</strong> : t('st_accessThisAction')}
+          {t('st_accessNeedsPermRest', { role, why })}
         </p>
         <ol className="lm-access-ways">
           {need === 'config' && local && (
             <li>
-              <strong>让本机网页可以修改</strong>
+              <strong>{t('st_accessLocalEditHeading')}</strong>
               <span>
-                在 <code>{settingsFile}</code> 里{service ? '加一行' : '改成'}{' '}
+                {t('st_accessLocalEditPrefix')}
+                <code>{settingsFile}</code>
+                {service ? t('st_accessLocalEditAdd') : t('st_accessLocalEditChange')}
                 <code>localAccess: config</code>
-                ，保存后刷新这个网页，不用重启。
+                {t('st_accessLocalEditSuffix')}
               </span>
             </li>
           )}
           <li>
-            <strong>{need === 'config' && local ? '或者用一个令牌' : '用一个令牌'}</strong>
-            <span>
-              在这台电脑的 PowerShell{service ? '（以管理员身份打开）' : ''}
-              里运行下面这行，把输出的令牌粘贴进来，再选它只在这个窗口用，还是在这台电脑上一直用。
-            </span>
+            <strong>{need === 'config' && local ? t('st_accessOrUseToken') : t('st_accessUseTokenHeading')}</strong>
+            <span>{service ? t('st_accessRunTokenCmdService') : t('st_accessRunTokenCmd')}</span>
             <div className="lm-code">
-              <code>{tokenCommand(install, need)}</code>
-              <CopyButton text={tokenCommand(install, need)} />
+              <code>{cmd}</code>
+              <CopyButton text={cmd} />
             </div>
             <TokenForm complete={login} />
           </li>
         </ol>
         <p className="lm-muted lm-small" style={{ margin: 0 }}>
-          <Glyph name="agent" size={14} /> 不想改权限也可以：让接入的 Agent 来做，它用自己的令牌。
+          <Glyph name="agent" size={14} /> {t('st_accessAgentAlternative')}
         </p>
       </Dialog>
     </TopLayer>

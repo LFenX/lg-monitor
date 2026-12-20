@@ -115,17 +115,17 @@
   font-size: 15px;
   font-weight: 700;
   padding: 13px 16px;
-  background: #3370ff;
+  background: #245bdb;
   color: #fff;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .card-color-carmine,
 .card-color-red {
-  background: #d83d63;
+  background: #c22d52;
 }
 .card-color-green {
-  background: #2b9570;
+  background: #1f7a5a;
 }
 .card-color-orange {
   background: #a9650b;
@@ -239,7 +239,7 @@
   cursor: default;
 }
 .card-button-primary {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   border-color: var(--blue-border);
   background: var(--blue-soft);
 }
@@ -253,7 +253,7 @@
 }
 .card-link,
 .card-mention {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .card-unsupported,
 .card-note {
@@ -424,7 +424,7 @@
 }
 .mode-tabs button.active {
   background: var(--surface);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   box-shadow: 0 1px 4px #0000000a;
 }
 .variable-help {
@@ -456,7 +456,7 @@
 .variable-token {
   border: 1px solid var(--border);
   background: var(--hover);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   padding: 5px;
   border-radius: 4px;
   cursor: pointer;

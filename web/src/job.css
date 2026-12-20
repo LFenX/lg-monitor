@@ -3,7 +3,7 @@
 /* Batch jobs: daily records, runs, stages and hourly partitions. */
 .lm-job-badge[data-state='running'] {
   background: var(--blue-soft);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   box-shadow: inset 0 0 0 1px var(--blue-border);
 }
 .lm-job-badge[data-state='waiting'],

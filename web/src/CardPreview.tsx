@@ -2,6 +2,7 @@
 
 import type { ReactNode } from 'react'
 import ReactMarkdown from 'react-markdown'
+import { useI18n } from './i18n'
 
 type Value = Record<string, unknown>
 const object = (value: unknown): Value =>
@@ -26,9 +27,12 @@ export function safeLink(value: unknown): string | undefined {
 }
 
 function Markdown({ value }: { value: unknown }) {
+  const { t } = useI18n()
   const source = text(value).replace(/<at\b[^>]*>.*?<\/at>/gis, (tag) => {
     const match = /\bid\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(tag)
-    return (match?.[1] || match?.[2] || match?.[3]) === 'all' ? '@所有人' : '@指定成员'
+    return (match?.[1] || match?.[2] || match?.[3]) === 'all'
+      ? t('st_cardPreviewAtAll')
+      : t('st_cardPreviewAtMember')
   })
   return (
     <div className="card-markdown">
@@ -36,11 +40,15 @@ function Markdown({ value }: { value: unknown }) {
         skipHtml
         components={{
           a: ({ children, href }) => (
-            <span className="card-link" title={safeLink(href) ? href : '无效链接'}>
+            <span className="card-link" title={safeLink(href) ? href : t('st_cardPreviewInvalidLink')}>
               {children}
             </span>
           ),
-          img: ({ alt }) => <span className="card-unsupported">[图片：{alt || '暂无预览'}]</span>,
+          img: ({ alt }) => (
+            <span className="card-unsupported">
+              {t('st_cardPreviewImage', { alt: alt || t('st_cardPreviewNoImage') })}
+            </span>
+          ),
         }}
       >
         {source.replaceAll('<', '&lt;')}
@@ -50,10 +58,11 @@ function Markdown({ value }: { value: unknown }) {
 }
 
 function Element({ value, depth = 0 }: { value: unknown; depth?: number }): ReactNode {
+  const { t } = useI18n()
   const element = object(value)
   const children = (items: unknown) =>
     list(items).map((item, index) => <Element value={item} depth={depth + 1} key={index} />)
-  if (depth > 12) return <p className="small muted">预览层级过深，请在飞书中查看。</p>
+  if (depth > 12) return <p className="small muted">{t('st_cardPreviewTooDeep')}</p>
   switch (element.tag) {
     case 'markdown':
     case 'lark_md':
@@ -86,9 +95,9 @@ function Element({ value, depth = 0 }: { value: unknown; depth?: number }): Reac
           type="button"
           className={'card-button ' + (element.type === 'primary' ? 'card-button-primary' : '')}
           disabled
-          title="预览中不执行按钮操作"
+          title={t('st_cardPreviewBtnDisabledTitle')}
         >
-          {text(element.text) || '按钮'}
+          {text(element.text) || t('st_cardPreviewBtnFallback')}
         </button>
       )
     case 'action':
@@ -98,14 +107,16 @@ function Element({ value, depth = 0 }: { value: unknown; depth?: number }): Reac
     case 'collapsible_panel':
       return (
         <details className="card-collapse" open={element.expanded === true}>
-          <summary>{text(object(element.header).title) || '展开内容'}</summary>
+          <summary>{text(object(element.header).title) || t('st_cardPreviewExpand')}</summary>
           {children(element.elements)}
         </details>
       )
     default:
       return (
         <div className="card-unsupported">
-          暂不预览此组件：{typeof element.tag === 'string' ? element.tag : '未知组件'}
+          {t('st_cardPreviewUnsupported', {
+            tag: typeof element.tag === 'string' ? element.tag : t('st_cardPreviewUnknownTag'),
+          })}
         </div>
       )
   }
@@ -126,6 +137,7 @@ const colors = new Set([
   'grey',
 ])
 export function CardPreview({ card, label }: { card: unknown; label: string }) {
+  const { t } = useI18n()
   const value = object(card),
     header = object(value.header)
   const color = typeof header.template === 'string' && colors.has(header.template) ? header.template : 'blue'
@@ -137,7 +149,7 @@ export function CardPreview({ card, label }: { card: unknown; label: string }) {
           <Element value={item} key={index} />
         ))}
       </div>
-      <p className="card-disclaimer">以飞书实际显示为准；预览中的按钮不执行操作。</p>
+      <p className="card-disclaimer">{t('st_cardPreviewDisclaimer')}</p>
     </div>
   )
 }

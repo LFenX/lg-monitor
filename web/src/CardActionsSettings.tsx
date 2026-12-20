@@ -1,25 +1,28 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from './i18n'
+import type { SettingsMessageKey } from './locales/zh-settings'
 import { useApp } from './state'
 import type { Notifier } from './types'
 import { Empty, ErrorNotice, Panel } from './ui'
 import { ReadOnlyNote } from './access'
 
 type Status = { notifier: string; app: string; enabled: boolean; state: string; updatedAt: number }
-const states: Record<string, string> = {
-  disabled: '未授权',
-  waiting: '等待监控器加载',
-  connecting: '正在连接',
-  connected: '已连接',
-  reconnecting: '正在重连',
-  error: '连接或签名密钥不可用，请检查应用和网络',
-  disconnected: '连接中断',
-  stopped: '已停止',
+const stateKeys: Record<string, SettingsMessageKey> = {
+  disabled: 'st_caStateDisabled',
+  waiting: 'st_caStateWaiting',
+  connecting: 'st_caStateConnecting',
+  connected: 'st_caStateConnected',
+  reconnecting: 'st_caStateReconnecting',
+  error: 'st_caStateError',
+  disconnected: 'st_caStateDisconnected',
+  stopped: 'st_caStateStopped',
 }
 
 export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
   const { api, scope, refresh } = useApp()
+  const { t } = useI18n()
   const available = channels.filter((channel) => channel.type === 'feishu_app' && !channel.openId)
   const [selected, setSelected] = useState(''),
     [revision, setRevision] = useState(0)
@@ -50,7 +53,7 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
           setError('')
         }
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '卡片动作状态读取失败')
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_caErrLoad'))
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => void load(), 5000)
       }
@@ -78,28 +81,22 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
         refresh()
       }
     } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '卡片动作授权保存失败')
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_caErrSave'))
     } finally {
       if (!controller.signal.aborted) setBusy(false)
     }
   }
   return (
-    <Panel title="飞书卡片操作">
+    <Panel title={t('st_caTitle')}>
       <div className="form-body">
-        <p>
-          启用后，此通知群原消息的收件人可以直接确认对应告警，或将同一主机、目标和规则实例静音 1
-          小时。其他告警组不受影响，确认后恢复仍会通知。
-        </p>
-        <p className="small muted">
-          先在自己的飞书应用后台将卡片回传交互配置为长连接接收，并订阅
-          card.action.trigger。同一应用只连接一台监控器；连接成功后产生的新触发卡片才带操作按钮。
-        </p>
+        <p>{t('st_caDesc')}</p>
+        <p className="small muted">{t('st_caSetupHint')}</p>
         {available.length ? (
           <>
             <label>
-              通知群
+              {t('st_caGroupLabel')}
               <select
-                aria-label="卡片操作通知群"
+                aria-label={t('st_caGroupAria')}
                 value={id}
                 disabled={busy}
                 onChange={(event) => setSelected(event.target.value)}
@@ -113,8 +110,9 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
             </label>
             <p role="status">
               {status?.notifier === id
-                ? (status.enabled ? '已授权 · ' : '') + (states[status.state] || '状态未知')
-                : '正在读取授权状态…'}
+                ? (status.enabled ? t('st_caAuthorizedPrefix') : '') +
+                  t(stateKeys[status.state] || 'st_caStateUnknown')
+                : t('st_caLoadingStatus')}
             </p>
             <ErrorNotice message={error} />
             <div className="actions">
@@ -123,16 +121,16 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
                 disabled={scope !== 'admin' || busy || !status || !!error}
                 onClick={() => void save()}
               >
-                {busy ? '正在保存…' : status?.enabled ? '撤销卡片操作' : '启用卡片操作'}
+                {busy ? t('st_caSaving') : status?.enabled ? t('st_caRevokeBtn') : t('st_caEnableBtn')}
               </button>
               <button className="button" disabled={busy} onClick={() => setRevision((value) => value + 1)}>
-                刷新连接状态
+                {t('st_caRefreshBtn')}
               </button>
             </div>
-            <ReadOnlyNote need="admin" what="开关卡片操作" />
+            <ReadOnlyNote need="admin" what={t('st_caReadOnlyWhat')} />
           </>
         ) : (
-          <Empty title="先接入飞书应用通知群" />
+          <Empty title={t('st_caEmptyTitle')} />
         )}
       </div>
     </Panel>

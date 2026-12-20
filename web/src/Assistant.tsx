@@ -14,7 +14,9 @@ import { isAndroidApp, triggerAndroidHaptic } from './android'
 import { BohemiaMark } from './bohemia'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
-import { useI18n } from './i18n'
+import { getLocaleOption, useI18n } from './i18n'
+import type { Lang, Translate } from './i18n'
+import type { AssistantMessageKey } from './locales/zh-assistant'
 import { copyText } from './export'
 import { CopyBox } from './kit'
 import { useApp, useResource } from './state'
@@ -60,10 +62,8 @@ type SlashCommand = {
   cmd: string
   glyph: GlyphName
   tone: 'sky' | 'mint' | 'green' | 'rose' | 'amber' | 'accent'
-  labelZh: string
-  labelEn: string
-  promptZh: string
-  promptEn: string
+  labelKey: AssistantMessageKey
+  promptKey: AssistantMessageKey
 }
 
 const SLASH_COMMANDS: SlashCommand[] = [
@@ -71,263 +71,207 @@ const SLASH_COMMANDS: SlashCommand[] = [
     cmd: '/ps',
     glyph: 'process',
     tone: 'sky',
-    labelZh: '实时高占用进程与端口（进程卡片）',
-    labelEn: 'Top live processes & ports widget',
-    promptZh: '查看这台电脑当前 CPU 和内存占用最高的前 12 个进程及监听端口，并输出进程可视化卡片。',
-    promptEn: 'Inspect the top 12 CPU/memory processes and listening ports on this machine and render a process widget.',
+    labelKey: 'as_slashPsLabel',
+    promptKey: 'as_slashPsPrompt',
   },
   {
     cmd: '/ports',
     glyph: 'plug',
     tone: 'mint',
-    labelZh: '扫描监听端口并识别未监控服务',
-    labelEn: 'Scan listening ports & unmonitored services',
-    promptZh: '扫描本机所有监听端口，找出还没有加入 lgmon 监控的服务并给出推荐监控项。',
-    promptEn: 'Scan all listening ports on this machine and highlight services not yet monitored in lgmon.',
+    labelKey: 'as_slashPortsLabel',
+    promptKey: 'as_slashPortsPrompt',
   },
   {
     cmd: '/health',
     glyph: 'activity',
     tone: 'green',
-    labelZh: '所有已监控服务健康体检',
-    labelEn: 'Health summary of all monitored services',
-    promptZh: '检查 lgmon 中所有已监控服务的实时健康状况、可用率与异常原因。',
-    promptEn: 'Check live health, uptime, and any issues across all monitored services.',
+    labelKey: 'as_slashHealthLabel',
+    promptKey: 'as_slashHealthPrompt',
   },
   {
     cmd: '/alerts',
     glyph: 'bell',
     tone: 'rose',
-    labelZh: '当前触发告警与快捷处置卡',
-    labelEn: 'Firing alerts with triage actions',
-    promptZh: '列出当前触发中的告警，分析可能根因，并提供快捷确认/静音处置卡片。',
-    promptEn: 'List firing alerts, analyze probable root causes, and show an alert triage widget.',
+    labelKey: 'as_slashAlertsLabel',
+    promptKey: 'as_slashAlertsPrompt',
   },
   {
     cmd: '/devices',
     glyph: 'computer',
     tone: 'amber',
-    labelZh: '设备 CPU / 内存 / 磁盘遥测',
-    labelEn: 'Device CPU / memory / disk telemetry',
-    promptZh: '查看本机及各采集设备的 CPU、内存、Swap 和磁盘使用率，检查是否存在瓶颈。',
-    promptEn: 'Inspect CPU, memory, swap, and disk telemetry across devices and flag bottlenecks.',
+    labelKey: 'as_slashDevicesLabel',
+    promptKey: 'as_slashDevicesPrompt',
   },
   {
     cmd: '/add',
     glyph: 'plus',
     tone: 'accent',
-    labelZh: '发现本机服务并添加监控',
-    labelEn: 'Discover local service and add monitor',
-    promptZh: '请先探索这台电脑上正在监听的端口和进程，列出尚未监控的服务，等我确认或帮你挑选后直接调用 add_monitor 添加监控。',
-    promptEn: 'Explore listening ports and processes on this computer, list unmonitored services, and help add them via add_monitor.',
+    labelKey: 'as_slashAddLabel',
+    promptKey: 'as_slashAddPrompt',
   },
   {
     cmd: '/optimize',
     glyph: 'sparkle',
     tone: 'accent',
-    labelZh: '接管并整理优化当前面板布局与分组',
-    labelEn: 'Take over and optimize current board layout',
-    promptZh: '请接管并直接优化我当前正在看的监控面板：检查服务归类、分组结构与布局，自动整理到位并说明改动。',
-    promptEn: 'Take over and directly optimize the board I am currently viewing: inspect groupings and layout, reorganize it, and summarize changes.',
+    labelKey: 'as_slashOptimizeLabel',
+    promptKey: 'as_slashOptimizePrompt',
   },
   {
     cmd: '/diag',
     glyph: 'search',
     tone: 'rose',
-    labelZh: '端到端根因诊断（服务 + 告警 + 日志）',
-    labelEn: 'End-to-end root cause diagnosis',
-    promptZh: '请对当前异常的服务与告警做端到端根因诊断：关联探测历史、本机进程/端口和系统日志，输出带证据的结论与修复步骤。',
-    promptEn: 'Run an end-to-end root cause diagnosis across firing alerts and down services, correlating probe history, processes/ports, and logs.',
+    labelKey: 'as_slashDiagLabel',
+    promptKey: 'as_slashDiagPrompt',
   },
   {
     cmd: '/sql',
     glyph: 'database',
     tone: 'sky',
-    labelZh: '只读 SQL 查询历史监控指标',
-    labelEn: 'Query historical metrics with read-only SQL',
-    promptZh: '请使用只读 SQL（query_metrics）查询最近 24 小时各服务的可用率、平均延迟和故障次数，并输出对比表格。',
-    promptEn: 'Use read-only SQL (query_metrics) to query 24h uptime, average latency, and outage counts across monitors and display a table.',
+    labelKey: 'as_slashSqlLabel',
+    promptKey: 'as_slashSqlPrompt',
   },
 ]
 
 const SANDBOX_OPTIONS: {
   id: 'read-only' | 'workspace-write' | 'danger-full-access'
-  zh: string
-  en: string
-  shortZh: string
-  shortEn: string
-  badgeZh?: string
-  badgeEn?: string
+  labelKey: AssistantMessageKey
+  shortKey: AssistantMessageKey
+  badgeKey?: AssistantMessageKey
   tone: 'sky' | 'mint' | 'amber'
-  hintZh: string
-  hintEn: string
+  hintKey: AssistantMessageKey
 }[] = [
   {
     id: 'read-only',
-    zh: '只读',
-    en: 'Read-only',
-    shortZh: '只读',
-    shortEn: 'Read-only',
+    labelKey: 'as_sbReadOnly',
+    shortKey: 'as_sbReadOnlyShort',
     tone: 'sky',
-    hintZh: '仅查看进程、文件与监控数据，不修改系统文件',
-    hintEn: 'Inspect processes, files, and monitors without editing files',
+    hintKey: 'as_sbReadOnlyHint',
   },
   {
     id: 'workspace-write',
-    zh: '协作读写',
-    en: 'Workspace',
-    shortZh: '协作',
-    shortEn: 'Workspace',
-    badgeZh: '推荐',
-    badgeEn: 'Default',
+    labelKey: 'as_sbWorkspace',
+    shortKey: 'as_sbWorkspaceShort',
+    badgeKey: 'as_sbRecommendedBadge',
     tone: 'mint',
-    hintZh: '可读进程与工作区读写，敏感命令先弹窗确认',
-    hintEn: 'Inspect processes and edit workspace with approvals',
+    hintKey: 'as_sbWorkspaceHint',
   },
   {
     id: 'danger-full-access',
-    zh: '完全权限',
-    en: 'Full access',
-    shortZh: '完全权限',
-    shortEn: 'Full access',
+    labelKey: 'as_sbFullAccess',
+    shortKey: 'as_sbFullAccessShort',
     tone: 'amber',
-    hintZh: '允许完整系统访问（高风险操作仍受确认策略保护）',
-    hintEn: 'Full system access (destructive operations still respect approval policy)',
+    hintKey: 'as_sbFullAccessHint',
   },
 ]
 
 type EffortTier = 'auto' | 'low' | 'mid' | 'high' | 'max'
 
-const EFFORT_META: Record<
-  string,
-  {
-    zh: string
-    en: string
-    shortZh: string
-    shortEn: string
-    hintZh: string
-    hintEn: string
-    level: number
-    tier: EffortTier
-    fillPct: number
-  }
-> = {
+type EffortMeta = {
+  labelKey?: AssistantMessageKey
+  shortKey?: AssistantMessageKey
+  fallback?: string
+  hintKey: AssistantMessageKey
+  level: number
+  tier: EffortTier
+  fillPct: number
+}
+
+const EFFORT_META: Record<string, EffortMeta> = {
   '': {
-    zh: '默认',
-    en: 'Auto',
-    shortZh: '默认',
-    shortEn: 'Auto',
-    hintZh: '跟随模型推荐的推理深度',
-    hintEn: 'Follow the model default depth',
+    labelKey: 'as_effAuto',
+    shortKey: 'as_effAutoShort',
+    hintKey: 'as_effAutoHint',
     level: 0,
     tier: 'auto',
     fillPct: 48,
   },
   minimal: {
-    zh: '极简',
-    en: 'Minimal',
-    shortZh: '极简',
-    shortEn: 'Min',
-    hintZh: '几乎零思考，秒级直接回复',
-    hintEn: 'Instant replies with minimal thought',
+    labelKey: 'as_effMinimal',
+    shortKey: 'as_effMinimalShort',
+    hintKey: 'as_effMinimalHint',
     level: 1,
     tier: 'low',
     fillPct: 18,
   },
   low: {
-    zh: '低 · 快速',
-    en: 'Low',
-    shortZh: '低',
-    shortEn: 'Low',
-    hintZh: '快速响应，适合轻量查询',
-    hintEn: 'Fast responses for simple lookups',
+    labelKey: 'as_effLow',
+    shortKey: 'as_effLowShort',
+    hintKey: 'as_effLowHint',
     level: 1,
     tier: 'low',
     fillPct: 34,
   },
   medium: {
-    zh: '中 · 均衡',
-    en: 'Medium',
-    shortZh: '中',
-    shortEn: 'Med',
-    hintZh: '兼顾速度与准确度，日常首选',
-    hintEn: 'Balanced speed and accuracy',
+    labelKey: 'as_effMedium',
+    shortKey: 'as_effMediumShort',
+    hintKey: 'as_effMediumHint',
     level: 2,
     tier: 'mid',
     fillPct: 58,
   },
   high: {
-    zh: '高 · 深度',
-    en: 'High',
-    shortZh: '高',
-    shortEn: 'High',
-    hintZh: '多步根因诊断与代码级排查',
-    hintEn: 'Deep multi-step diagnosis',
+    labelKey: 'as_effHigh',
+    shortKey: 'as_effHighShort',
+    hintKey: 'as_effHighHint',
     level: 3,
     tier: 'high',
     fillPct: 82,
   },
   xhigh: {
-    zh: '极高 · 详查',
-    en: 'XHigh',
-    shortZh: '极高',
-    shortEn: 'XHigh',
-    hintZh: '复杂跨服务异常深度分析',
-    hintEn: 'Thorough cross-service root-cause analysis',
+    labelKey: 'as_effXhigh',
+    shortKey: 'as_effXhighShort',
+    hintKey: 'as_effXhighHint',
     level: 4,
     tier: 'max',
     fillPct: 100,
   },
   max: {
-    zh: '满档 · Max',
-    en: 'Max',
-    shortZh: '满档',
-    shortEn: 'Max',
-    hintZh: '最大推理预算，攻克棘手故障',
-    hintEn: 'Maximum reasoning budget',
+    labelKey: 'as_effMax',
+    shortKey: 'as_effMaxShort',
+    hintKey: 'as_effMaxHint',
     level: 4,
     tier: 'max',
     fillPct: 100,
   },
   ultra: {
-    zh: '极致 · Ultra',
-    en: 'Ultra',
-    shortZh: '极致',
-    shortEn: 'Ultra',
-    hintZh: '超高深度连续推理',
-    hintEn: 'Ultra-deep sustained reasoning',
+    labelKey: 'as_effUltra',
+    shortKey: 'as_effUltraShort',
+    hintKey: 'as_effUltraHint',
     level: 4,
     tier: 'max',
     fillPct: 100,
   },
   persistent: {
-    zh: '持久 · Persistent',
-    en: 'Persistent',
-    shortZh: '持久',
-    shortEn: 'Persist',
-    hintZh: '持续深度思考直到彻底验证',
-    hintEn: 'Persistent verification until resolved',
+    labelKey: 'as_effPersistent',
+    shortKey: 'as_effPersistentShort',
+    hintKey: 'as_effPersistentHint',
     level: 4,
     tier: 'max',
     fillPct: 100,
   },
 }
 
-function effortMeta(effort: string) {
+function effortMeta(effort: string): EffortMeta {
   const key = effort.toLowerCase()
   return (
     EFFORT_META[key] || {
-      zh: effort || '默认',
-      en: effort || 'Auto',
-      shortZh: effort || '默认',
-      shortEn: effort || 'Auto',
-      hintZh: '自定义推理强度档位',
-      hintEn: 'Custom reasoning effort tier',
+      labelKey: effort ? undefined : 'as_effAuto',
+      shortKey: effort ? undefined : 'as_effAutoShort',
+      fallback: effort || undefined,
+      hintKey: 'as_effCustomHint',
       level: 3,
-      tier: 'high' as EffortTier,
+      tier: 'high',
       fillPct: 78,
     }
   )
+}
+
+function effortLabel(meta: EffortMeta, t: Translate): string {
+  return meta.labelKey ? t(meta.labelKey) : meta.fallback || t('as_effAuto')
+}
+
+function effortShortLabel(meta: EffortMeta, t: Translate): string {
+  return meta.shortKey ? t(meta.shortKey) : meta.fallback || t('as_effAutoShort')
 }
 
 /* Precision multi-tier energy meter icon for Reasoning Effort. */
@@ -455,8 +399,7 @@ function CodexConnectCard({
   onPoll: () => void
 }) {
   const { api, guest } = useApp()
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const gate = useGate()
   const [copiedPrompt, setCopiedPrompt] = useState(false)
   const [showPrompt, setShowPrompt] = useState(false)
@@ -485,9 +428,7 @@ function CodexConnectCard({
       setCopiedPrompt(true)
       setFeedback({
         ok: true,
-        text: en
-          ? 'Prompt copied! Paste it into your local Codex CLI — this page unlocks automatically once connected.'
-          : '接入提示词已复制！请直接粘贴发给本机 Codex，接入完成后本页会自动解锁。',
+        text: t('as_onboardPromptCopied'),
       })
       clearTimeout(copyTimerRef.current)
       copyTimerRef.current = setTimeout(() => setCopiedPrompt(false), 3500)
@@ -495,7 +436,7 @@ function CodexConnectCard({
   }
 
   const autoDetect = () =>
-    gate('config', '接入本机 Codex CLI', () => {
+    gate('config', t('as_onboardGateConnect'), () => {
       setDetecting(true)
       setFeedback(null)
       api
@@ -506,21 +447,16 @@ function CodexConnectCard({
         .then((next) => {
           setFeedback({
             ok: true,
-            text: en
-              ? `Connected local Codex ${next.codex?.version || ''} — ready to chat.`
-              : `已自动接入本机 Codex CLI${next.codex?.version ? ' v' + next.codex.version : ''}，可以开始对话了！`,
+            text: t('as_onboardAutoSuccess', {
+              version: next.codex?.version ? ' v' + next.codex.version : '',
+            }),
           })
           onSaved()
         })
         .catch((err: unknown) =>
           setFeedback({
             ok: false,
-            text:
-              err instanceof Error
-                ? err.message
-                : en
-                  ? 'Could not auto-detect Codex CLI. Paste the prompt to local Codex instead.'
-                  : '自动探测未就绪，建议直接复制上方提示词粘贴给本机 Codex 完成接入。',
+            text: err instanceof Error ? err.message : t('as_onboardAutoFail'),
           }),
         )
         .finally(() => setDetecting(false))
@@ -532,12 +468,8 @@ function CodexConnectCard({
         <span className="ai-hello-mark">
           <BohemiaMark size={48} />
         </span>
-        <h2>{en ? 'Owner-only Codex assistant' : '波西米亚仅限本机负责人使用'}</h2>
-        <p>
-          {en
-            ? 'Bohemia runs Codex CLI with process & shell access, so it is disabled for read-only LAN guests.'
-            : '波西米亚直接驱动 Codex CLI 并具备主机进程访问能力，为保障安全，内网只读访客无法调用。'}
-        </p>
+        <h2>{t('as_guestTitle')}</h2>
+        <p>{t('as_guestDesc')}</p>
       </div>
     )
   }
@@ -547,22 +479,14 @@ function CodexConnectCard({
       <span className="ai-hello-mark">
         <BohemiaMark size={46} />
       </span>
-      <h2>{en ? 'Connect Bohemia to your local Codex CLI' : '接入本机 Codex CLI，解锁完整编码助手'}</h2>
-      <p>
-        {en
-          ? 'Paste the prompt below into your local Codex CLI. Bohemia inherits your local Codex session, real process inspection, shell execution, and lgmon interactive tools.'
-          : '把下面这段接入提示词直接粘贴给本机 Codex，即可在 lgmon 里获得与本机 Codex 完全一致的进程访问、命令执行与交互式监控卡片体验。'}
-      </p>
+      <h2>{t('as_onboardTitle')}</h2>
+      <p>{t('as_onboardDesc')}</p>
 
       {remoteReadyTargets.length > 0 && (
-        <div className="ai-remote-banner" role="region" aria-label={en ? 'Remote ready devices' : '已就绪的远端设备'}>
+        <div className="ai-remote-banner" role="region" aria-label={t('as_onboardRemoteAria')}>
           <div className="ai-remote-banner-h">
             <i className="ai-w-dot is-up" aria-hidden="true" />
-            <span>
-              {en
-                ? `${remoteReadyTargets.length} remote device(s) in your account already have Codex ready:`
-                : `同账号下有 ${remoteReadyTargets.length} 台设备已接入 Codex，可直接远程运行：`}
-            </span>
+            <span>{t('as_onboardRemoteBanner', { count: remoteReadyTargets.length })}</span>
           </div>
           <div className="ai-remote-banner-list">
             {remoteReadyTargets.map((target) => (
@@ -582,46 +506,32 @@ function CodexConnectCard({
         </div>
       )}
 
-      <ol className="ai-codex-steps" aria-label={en ? 'Connection status' : '本机 Codex 检测进度'}>
+      <ol className="ai-codex-steps" aria-label={t('as_onboardStepsAria')}>
         <li data-done={codex?.installed || undefined}>
-          <b>{en ? 'Local Codex CLI' : '本机 Codex CLI'}</b>
+          <b>{t('as_setLocalCodexTitle')}</b>
           <span>
             {codex?.installed
-              ? `${en ? 'Detected' : '已检测到'}${codex.version ? ' v' + codex.version : ''}`
-              : en
-                ? 'Waiting for local Codex'
-                : '尚未自动发现（可由本机 Codex 自动上报）'}
+              ? t('as_onboardStepDetected', { version: codex.version ? ' v' + codex.version : '' })
+              : t('as_onboardStepWaitingCli')}
           </span>
         </li>
         <li data-done={codex?.loggedIn || undefined}>
-          <b>{en ? 'Codex Login' : 'Codex 账号登录'}</b>
+          <b>{t('as_onboardStepLoginTitle')}</b>
           <span>
-            {codex?.loggedIn
-              ? codex.account || (en ? 'Signed in' : '已登录')
-              : en
-                ? 'Run codex login if needed'
-                : '等待本机 Codex 登录态'}
+            {codex?.loggedIn ? codex.account || t('as_onboardStepSignedIn') : t('as_onboardStepWaitingLogin')}
           </span>
         </li>
         <li data-done={codex?.connected || undefined} data-waiting={!codex?.connected || undefined}>
-          <b>{en ? 'Bind to Bohemia' : '绑定到波西米亚'}</b>
-          <span>
-            {codex?.connected
-              ? en
-                ? 'Bound'
-                : '已绑定'
-              : en
-                ? 'Listening for connection…'
-                : '等待粘贴提示词或一键接入…'}
-          </span>
+          <b>{t('as_onboardStepBindTitle')}</b>
+          <span>{codex?.connected ? t('as_onboardStepBound') : t('as_onboardStepListening')}</span>
         </li>
       </ol>
 
-      <div className="ai-codex-hero" role="region" aria-label={en ? 'Paste prompt to Codex' : '粘贴提示词给本机 Codex'}>
+      <div className="ai-codex-hero" role="region" aria-label={t('as_onboardHeroAria')}>
         <div className="ai-codex-hero-head">
           <span className="ai-codex-badge">
             <Glyph name="sparkle" size={12} />
-            {en ? 'Recommended · 1-step setup' : '推荐方式 · 粘贴即接入'}
+            {t('as_onboardHeroBadge')}
           </span>
           <button
             type="button"
@@ -629,15 +539,11 @@ function CodexConnectCard({
             aria-expanded={showPrompt}
             onClick={() => setShowPrompt((v) => !v)}
           >
-            {showPrompt ? (en ? 'Hide prompt' : '收起提示词') : en ? 'Preview prompt' : '查看提示词'}
+            {showPrompt ? t('as_setHidePrompt') : t('as_onboardViewPrompt')}
           </button>
         </div>
 
-        <p className="ai-codex-hero-desc">
-          {en
-            ? 'Copy this prompt and send it to your local Codex CLI (terminal or Codex Desktop). It will detect your exact binary, CODEX_HOME, and bind lgmon automatically.'
-            : '点击复制后，直接粘贴发给你本机的 Codex（终端或桌面端）。它会自动定位当前生效的 Codex 路径与配置目录并完成绑定，无需手动填写任何 API Key。'}
-        </p>
+        <p className="ai-codex-hero-desc">{t('as_onboardHeroDesc')}</p>
 
         {showPrompt && (
           <pre className="ai-codex-prompt-box">{codex?.connectPrompt || status.setup}</pre>
@@ -646,15 +552,7 @@ function CodexConnectCard({
         <div className="ai-codex-actions">
           <button type="button" className="ai-qs-submit ai-codex-copy-btn" onClick={copyPrompt}>
             <Glyph name={copiedPrompt ? 'check' : 'copy'} size={15} />
-            <span>
-              {copiedPrompt
-                ? en
-                  ? 'Copied! Paste to your local Codex'
-                  : '已复制！去本机 Codex 粘贴发送即可'
-                : en
-                  ? 'Copy prompt for local Codex'
-                  : '复制接入提示词，粘贴给本机 Codex'}
-            </span>
+            <span>{copiedPrompt ? t('as_onboardCopiedBtn') : t('as_onboardCopyPromptBtn')}</span>
           </button>
 
           <button
@@ -664,15 +562,7 @@ function CodexConnectCard({
             onClick={autoDetect}
           >
             <Glyph name="bolt" size={14} />
-            <span>
-              {detecting
-                ? en
-                  ? 'Detecting local Codex…'
-                  : '正在探测本机 Codex…'
-                : en
-                  ? 'Or auto-detect & connect now'
-                  : '或直接一键自动检测并接入'}
-            </span>
+            <span>{detecting ? t('as_setDetecting') : t('as_onboardAutoBtn')}</span>
           </button>
         </div>
 
@@ -683,11 +573,7 @@ function CodexConnectCard({
         )}
       </div>
 
-      <p className="ai-codex-opt-note">
-        {en
-          ? 'No DeepSeek key required. Alibaba Bailian vector search is strictly optional (built-in keyword search works out of the box).'
-          : '已移除 DeepSeek 链路，无需云端 API Key；阿里云百炼向量模型为选配，不配置也能正常对话和访问本机进程。'}
-      </p>
+      <p className="ai-codex-opt-note">{t('as_onboardOptNote')}</p>
 
       <div className="ai-codex-more">
         <button
@@ -697,7 +583,7 @@ function CodexConnectCard({
           onClick={() => setShowManual((v) => !v)}
         >
           <Glyph name="chevron" size={12} />
-          <span>{en ? 'Manual terminal command & advanced settings' : '手动终端命令或高级路径设置'}</span>
+          <span>{t('as_onboardManualToggle')}</span>
         </button>
         {showManual && (
           <div className="ai-codex-manual">
@@ -705,9 +591,9 @@ function CodexConnectCard({
             <a className="ai-resume is-subtle" href="#/settings/assistant" onClick={close}>
               <Icon name="settings" size={15} />
               <span className="ai-resume-t">
-                <b>{en ? 'Open Bohemia Settings' : '前往设置 → 波西米亚'}</b>
+                <b>{t('as_onboardGoSettings')}</b>
               </span>
-              <small>{en ? 'Paths, sandbox & optional Bailian' : '路径、权限与选配百炼'}</small>
+              <small>{t('as_onboardGoSettingsHint')}</small>
             </a>
           </div>
         )}
@@ -716,8 +602,8 @@ function CodexConnectCard({
   )
 }
 
-function when(at: number, lang: 'zh' | 'en', t: ReturnType<typeof useI18n>['t']) {
-  const locale = lang === 'en' ? 'en-US' : 'zh-CN'
+function when(at: number, lang: Lang, t: Translate) {
+  const locale = getLocaleOption(lang).intlLocale
   const date = new Date(at),
     now = new Date()
   const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
@@ -739,7 +625,7 @@ function groupChatsByDevice(
   chats: SavedChat<Turn>[],
   targets: AssistantTarget[],
   activeDeviceId: string,
-  en: boolean,
+  t: Translate,
 ): ChatDeviceGroup[] {
   const byKey = new Map<string, ChatDeviceGroup>()
   const localTarget = targets.find((item) => item.local)
@@ -751,13 +637,13 @@ function groupChatsByDevice(
       if (!devId) {
         group = {
           key,
-          label: en ? 'This PC' : '本机',
+          label: t('as_thisPc'),
           isLocal: true,
           ready: !!localTarget?.codexReady,
           items: [],
         }
       } else {
-        const matched = targets.find((t) => t.id === devId)
+        const matched = targets.find((target) => target.id === devId)
         group = {
           key,
           label: matched?.name || item.deviceName || devId,
@@ -798,10 +684,9 @@ function History({
   close: () => void
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const groups = useMemo(
-    () => groupChatsByDevice(chats, targets, activeDeviceId, en),
-    [chats, targets, activeDeviceId, en],
+    () => groupChatsByDevice(chats, targets, activeDeviceId, t),
+    [chats, targets, activeDeviceId, t],
   )
   return (
     <div className="ai-history" role="dialog" aria-label={t('aiHistoryTitle')}>
@@ -865,8 +750,7 @@ function extractNodeText(node: ReactNode): string {
 const CODE_COLLAPSE_THRESHOLD = 24
 
 function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; code: string }) {
-  const { lang: uiLang } = useI18n()
-  const en = uiLang === 'en'
+  const { lang: uiLang, t } = useI18n()
   const clean = code.replace(/\n$/, '')
   const lines = useMemo(() => clean.split('\n'), [clean])
   const isTall = lines.length > CODE_COLLAPSE_THRESHOLD
@@ -896,14 +780,14 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
     <div className="ai-code-block">
       <div className="ai-code-head">
         <div className="ai-code-head-l">
-          <span className="ai-code-lang">{displayCodeLang(lang, en)}</span>
+          <span className="ai-code-lang">{displayCodeLang(lang, uiLang)}</span>
           {filename && (
             <span className="ai-code-file" title={filename}>
               {filename}
             </span>
           )}
           {lines.length > 1 && (
-            <span className="ai-code-lines">{en ? `${lines.length}L` : `${lines.length} 行`}</span>
+            <span className="ai-code-lines">{t('as_tlLinesShort', { count: lines.length })}</span>
           )}
         </div>
         <div className="ai-code-head-r">
@@ -912,7 +796,7 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
               type="button"
               className={`ai-code-ctl${showLineNums ? ' is-on' : ''}`}
               aria-pressed={showLineNums}
-              title={en ? 'Toggle line numbers' : '切换行号'}
+              title={t('as_tlToggleLineNums')}
               onClick={() => setShowLineNums((v) => !v)}
             >
               #
@@ -922,10 +806,10 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
             type="button"
             className={`ai-code-ctl${wrap ? ' is-on' : ''}`}
             aria-pressed={wrap}
-            title={en ? 'Toggle word wrap' : '切换自动换行'}
+            title={t('as_tlToggleWrap')}
             onClick={() => setWrap((v) => !v)}
           >
-            {en ? 'Wrap' : '换行'}
+            {t('as_wrap')}
           </button>
           {isTall && (
             <button
@@ -933,17 +817,17 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
               className="ai-code-ctl"
               onClick={() => setCollapsed((v) => !v)}
             >
-              {collapsed ? (en ? 'Expand' : '展开') : en ? 'Collapse' : '折叠'}
+              {collapsed ? t('as_expand') : t('as_collapse')}
             </button>
           )}
           <button
             type="button"
             className={`ai-code-copy${copied ? ' is-copied' : ''}`}
-            aria-label={en ? 'Copy code' : '复制代码'}
+            aria-label={t('as_codeCopyAria')}
             onClick={onCopy}
           >
             <Glyph name={copied ? 'check' : 'copy'} size={11} />
-            <span>{copied ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}</span>
+            <span>{copied ? t('as_copied') : t('as_copy')}</span>
           </button>
         </div>
       </div>
@@ -958,12 +842,12 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
               )}
               <span className="ai-code-line">
                 {rowTokens.length > 0
-                  ? rowTokens.map((t, ti) =>
-                      !t.type ? (
-                        <span key={ti}>{t.text}</span>
+                  ? rowTokens.map((tok, ti) =>
+                      !tok.type ? (
+                        <span key={ti}>{tok.text}</span>
                       ) : (
-                        <span key={ti} className={`ai-syn-${t.type}`}>
-                          {t.text}
+                        <span key={ti} className={`ai-syn-${tok.type}`}>
+                          {tok.text}
                         </span>
                       ),
                     )
@@ -976,7 +860,7 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
       </pre>
       {collapsed && (
         <button type="button" className="ai-code-more" onClick={() => setCollapsed(false)}>
-          {en ? `Show all ${lines.length} lines` : `展开全部 ${lines.length} 行`}
+          {t('as_codeShowAllLines', { count: lines.length })}
         </button>
       )}
     </div>
@@ -984,8 +868,7 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
 }
 
 function MarkdownTable({ children }: { children?: ReactNode }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const tableRef = useRef<HTMLTableElement>(null)
   const [copied, setCopied] = useState<'' | 'csv' | 'md'>('')
   const [meta, setMeta] = useState({ rows: 0, cols: 0 })
@@ -1028,17 +911,17 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
 
   return (
     <div className="ai-md-table-box">
-      <div className="ai-md-table-acts" aria-label={en ? 'Table export' : '导出表格'}>
+      <div className="ai-md-table-acts" aria-label={t('as_tableExportAria')}>
         {meta.rows > 0 && (
           <span className="ai-md-table-meta">
             {meta.rows}×{meta.cols || 1}
           </span>
         )}
         <button type="button" onClick={() => exportTable('csv')}>
-          {copied === 'csv' ? (en ? 'Copied' : '已复制') : 'CSV'}
+          {copied === 'csv' ? t('as_copied') : 'CSV'}
         </button>
         <button type="button" onClick={() => exportTable('md')}>
-          {copied === 'md' ? (en ? 'Copied' : '已复制') : 'MD'}
+          {copied === 'md' ? t('as_copied') : 'MD'}
         </button>
       </div>
       <div className="table-wrap">
@@ -1048,17 +931,16 @@ function MarkdownTable({ children }: { children?: ReactNode }) {
   )
 }
 
-const CALLOUT_LABELS: Record<string, { zh: string; en: string; glyph: GlyphName }> = {
-  note: { zh: '说明', en: 'Note', glyph: 'doc' },
-  tip: { zh: '提示', en: 'Tip', glyph: 'sparkle' },
-  important: { zh: '重要', en: 'Important', glyph: 'bolt' },
-  warning: { zh: '注意', en: 'Warning', glyph: 'bell' },
-  caution: { zh: '高危警告', en: 'Caution', glyph: 'lock' },
+const CALLOUT_LABELS: Record<string, { labelKey: AssistantMessageKey; glyph: GlyphName }> = {
+  note: { labelKey: 'as_calloutNote', glyph: 'doc' },
+  tip: { labelKey: 'as_calloutTip', glyph: 'sparkle' },
+  important: { labelKey: 'as_calloutImportant', glyph: 'bolt' },
+  warning: { labelKey: 'as_calloutWarning', glyph: 'bell' },
+  caution: { labelKey: 'as_calloutCaution', glyph: 'lock' },
 }
 
 function CalloutBlockquote({ children }: { children?: ReactNode }) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const raw = extractNodeText(children).trim()
   const match = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/i.exec(raw)
   if (!match) {
@@ -1071,14 +953,14 @@ function CalloutBlockquote({ children }: { children?: ReactNode }) {
     <div className={`ai-callout is-${kind}`} role="note">
       <div className="ai-callout-h">
         <Glyph name={meta.glyph} size={13} />
-        <b>{en ? meta.en : meta.zh}</b>
+        <b>{t(meta.labelKey)}</b>
       </div>
       {stripped && <p className="ai-callout-b">{stripped}</p>}
     </div>
   )
 }
 
-function makeMarkdownComponents(deviceId?: string, liveHash?: string, en = false): Components {
+function makeMarkdownComponents(deviceId?: string, liveHash?: string, lang: Lang = 'zh'): Components {
   return {
     a: ({ href, children }) => {
       const inside = typeof href === 'string' && href.startsWith('#/')
@@ -1086,7 +968,7 @@ function makeMarkdownComponents(deviceId?: string, liveHash?: string, en = false
       const resolved = inside ? resolveWidgetHref(href, deviceId) || href : href
       if (!safe) return <span>{children}</span>
       if (inside && resolved) {
-        const linkMeta = resolveInternalLinkMeta(resolved, en)
+        const linkMeta = resolveInternalLinkMeta(resolved, lang)
         const isCurrent = !!liveHash && resolved === liveHash
         return (
           <a
@@ -1144,10 +1026,9 @@ const Reply = memo(function Reply({
   liveHash?: string
 }) {
   const { lang } = useI18n()
-  const en = lang === 'en'
   const components = useMemo(
-    () => makeMarkdownComponents(deviceId, liveHash, en),
-    [deviceId, liveHash, en],
+    () => makeMarkdownComponents(deviceId, liveHash, lang),
+    [deviceId, liveHash, lang],
   )
   const content = useMemo(() => (live ? stabilizeStreamingMarkdown(text) : text), [text, live])
   return (
@@ -1157,9 +1038,9 @@ const Reply = memo(function Reply({
   )
 })
 
-function clock(at: number, lang: 'zh' | 'en') {
+function clock(at: number, lang: Lang) {
   if (!at) return ''
-  return new Date(at).toLocaleTimeString(lang === 'en' ? 'en-US' : 'zh-CN', {
+  return new Date(at).toLocaleTimeString(getLocaleOption(lang).intlLocale, {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
@@ -1236,7 +1117,6 @@ const TurnSection = memo(function TurnSection({
   onCopy: (index: number, text: string) => void
 }) {
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const turnDeviceId = turn.deviceId || turn.meta?.remoteDeviceId
   const remoteHostName = turn.meta?.remoteDeviceName || (turn.deviceId ? turn.deviceName : '')
 
@@ -1284,49 +1164,47 @@ const TurnSection = memo(function TurnSection({
     if (!turn.error) return null
     const kind = classifyTurnError(turn.error, t('aiStopped'))
     const map: Record<string, { title: string; hint?: string; showSettings?: boolean }> = {
-      stopped: { title: en ? 'Run stopped' : '已停止运行' },
+      stopped: { title: t('as_errStoppedTitle') },
       codex_host_missing: {
-        title: en ? 'Codex execution host missing' : 'Codex 执行环境组件缺失',
-        hint: en
-          ? 'Codex updated and pruned an older code-mode host. Re-detect Codex in Bohemia Settings or update Codex CLI.'
-          : 'Codex 更新后旧版执行组件已被清理。请前往「设置 → 波西米亚」重新自动检测 Codex，或重新安装/更新本机 Codex。',
+        title: t('as_errCodexHostTitle'),
+        hint: t('as_errCodexHostHint'),
         showSettings: true,
       },
       codex_login: {
-        title: en ? 'Codex login required' : '需要先登录 Codex CLI',
-        hint: en ? 'Run `codex login` in your terminal or reconnect in Bohemia Settings.' : '请在本机终端执行 codex login，或在波西米亚设置中重新检测。',
+        title: t('as_errCodexLoginTitle'),
+        hint: t('as_errCodexLoginHint'),
         showSettings: true,
       },
       codex_setup: {
-        title: en ? 'Codex CLI not connected' : '本机 Codex CLI 未接入',
-        hint: en ? 'Check binary path & status in Bohemia Settings.' : '请前往「设置 → 波西米亚」检查 Codex CLI 路径与接入状态。',
+        title: t('as_errCodexSetupTitle'),
+        hint: t('as_errCodexSetupHint'),
         showSettings: true,
       },
       guest: {
-        title: en ? 'Owner-only permission' : '需要本机负责人权限',
+        title: t('as_errGuestTitle'),
       },
       remote_offline: {
-        title: en ? 'Remote device offline' : '远端设备离线或不可达',
-        hint: en ? 'Verify Cloud Sync on the target machine or switch back to this PC.' : '请检查目标电脑的云同步连接状态，或切回本机继续对话。',
+        title: t('as_errRemoteOfflineTitle'),
+        hint: t('as_errRemoteOfflineHint'),
       },
       timeout: {
-        title: en ? 'Request timed out' : '执行超时',
-        hint: en ? 'You can retry or narrow down the query.' : '可直接重试，或缩小单次排查范围。',
+        title: t('as_errTimeoutTitle'),
+        hint: t('as_errTimeoutHint'),
       },
       rate_limit: {
-        title: en ? 'Model rate limited' : '模型触发限流或配额不足',
-        hint: en ? 'Wait a moment or switch to another Codex model.' : '请稍后重试，或在输入框下方切换其他 Codex 模型。',
+        title: t('as_errRateLimitTitle'),
+        hint: t('as_errRateLimitHint'),
       },
       network: {
-        title: en ? 'Connection interrupted' : '连接中断',
-        hint: en ? 'Check local network or proxy settings, then retry.' : '请检查本地网络/代理状态后重试。',
+        title: t('as_errNetworkTitle'),
+        hint: t('as_errNetworkHint'),
       },
       generic: {
-        title: en ? 'Bohemia encountered an error' : '波西米亚执行出错',
+        title: t('as_errGenericTitle'),
       },
     }
     return { kind, ...(map[kind] || map.generic) }
-  }, [turn.error, en, t])
+  }, [turn.error, t])
   const ttftMs = turn.firstTokenAt && turn.at && turn.firstTokenAt > turn.at ? turn.firstTokenAt - turn.at : undefined
 
   return (
@@ -1352,15 +1230,15 @@ const TurnSection = memo(function TurnSection({
               aria-expanded={promptExpanded}
               onClick={() => setPromptExpanded((v) => !v)}
             >
-              {promptExpanded ? (en ? 'Show less' : '收起') : en ? 'Show full prompt' : '展开全部'}
+              {promptExpanded ? t('as_promptShowLess') : t('as_promptShowFull')}
             </button>
           )}
-          <div className="ai-q-acts" aria-label={en ? 'Prompt actions' : '提问操作'}>
+          <div className="ai-q-acts" aria-label={t('as_promptActionsAria')}>
             <button
               type="button"
               className="ai-q-act"
-              title={copiedPrompt ? (en ? 'Copied' : '已复制') : en ? 'Copy prompt' : '复制提问'}
-              aria-label={en ? 'Copy prompt' : '复制提问'}
+              title={copiedPrompt ? t('as_copied') : t('as_copyPrompt')}
+              aria-label={t('as_copyPrompt')}
               onClick={() => {
                 void copyText(turn.question).then((ok) => {
                   if (!ok) return
@@ -1374,8 +1252,8 @@ const TurnSection = memo(function TurnSection({
             <button
               type="button"
               className="ai-q-act"
-              title={en ? 'Edit & resend' : '编辑并重发'}
-              aria-label={en ? 'Edit & resend' : '编辑并重发'}
+              title={t('as_editResend')}
+              aria-label={t('as_editResend')}
               onClick={() => onEditPrompt(turn.question)}
             >
               <Glyph name="edit" size={12} />
@@ -1411,26 +1289,18 @@ const TurnSection = memo(function TurnSection({
             !turn.answer ? (
               <div className="ai-continued-note">
                 <span className="ai-continued-rule" aria-hidden="true" />
-                <span>{en ? 'Continued with follow-up below' : '已由下方新指令接续'}</span>
+                <span>{t('as_continuedBelow')}</span>
                 <span className="ai-continued-rule" aria-hidden="true" />
               </div>
             ) : null
           ) : (
             <div className="ai-stopped-bar">
               <span className="ai-stopped-dot" aria-hidden="true" />
-              <span>
-                {turn.answer
-                  ? en
-                    ? 'Stopped early'
-                    : '已停止生成'
-                  : en
-                    ? 'Stopped'
-                    : '已停止'}
-              </span>
+              <span>{turn.answer ? t('as_stoppedEarly') : t('as_stoppedRun')}</span>
               {last && !busy && (
                 <div className="ai-stopped-acts">
                   <button type="button" onClick={onContinue}>
-                    {en ? 'Continue' : '继续'}
+                    {t('as_continue')}
                   </button>
                   <button type="button" onClick={() => onRetry(index, turn.question)}>
                     {t('aiRetry')}
@@ -1454,7 +1324,7 @@ const TurnSection = memo(function TurnSection({
             <div className="ai-error-acts">
               {classifiedErr.showSettings && (
                 <a className="ai-error-link" href="#/settings/assistant" onClick={onNavigate}>
-                  {en ? 'Settings' : '前往设置'}
+                  {t('as_settingsLink')}
                 </a>
               )}
               <button
@@ -1466,7 +1336,7 @@ const TurnSection = memo(function TurnSection({
                   })
                 }}
               >
-                {copiedMode === 'err' ? (en ? 'Copied' : '已复制') : en ? 'Copy' : '复制'}
+                {copiedMode === 'err' ? t('as_copied') : t('as_copy')}
               </button>
               {last && !busy && (
                 <button type="button" onClick={() => onRetry(index, turn.question)}>
@@ -1483,7 +1353,7 @@ const TurnSection = memo(function TurnSection({
                 <button
                   type="button"
                   className="icon-button"
-                  title={copied ? t('copied') : en ? 'Copy Markdown' : '复制 Markdown'}
+                  title={copied ? t('copied') : t('as_copyMarkdown')}
                   aria-label={t('aiCopyAnswer')}
                   onClick={() => onCopy(index, turn.answer)}
                 >
@@ -1492,26 +1362,26 @@ const TurnSection = memo(function TurnSection({
                 <button
                   type="button"
                   className="ai-act-pill"
-                  title={en ? 'Copy as plain text' : '复制纯文本'}
+                  title={t('as_copyPlainTitle')}
                   onClick={() => {
                     void copyText(stripMarkdownToPlainText(turn.answer)).then((ok) => {
                       if (ok) flashMode('plain')
                     })
                   }}
                 >
-                  {copiedMode === 'plain' ? (en ? 'Copied' : '已复制') : en ? 'Text' : '纯文本'}
+                  {copiedMode === 'plain' ? t('as_copied') : t('as_copyPlainLabel')}
                 </button>
                 <button
                   type="button"
                   className="ai-act-pill"
-                  title={en ? 'Copy full turn (Q&A + steps)' : '复制完整回合（问答与步骤）'}
+                  title={t('as_copyTurnTitle')}
                   onClick={() => {
-                    void copyText(formatTurnAsMarkdown(turn, en)).then((ok) => {
+                    void copyText(formatTurnAsMarkdown(turn, lang)).then((ok) => {
                       if (ok) flashMode('full')
                     })
                   }}
                 >
-                  {copiedMode === 'full' ? (en ? 'Copied' : '已复制') : en ? 'Turn MD' : '完整记录'}
+                  {copiedMode === 'full' ? t('as_copied') : t('as_copyTurnLabel')}
                 </button>
               </>
             )}
@@ -1564,7 +1434,6 @@ export function Assistant({
     guest,
   } = useApp()
   const { lang, t } = useI18n()
-  const en = lang === 'en'
   const isMobile = useIsMobile()
   const android = isAndroidApp()
   const frame = useFrame()
@@ -1621,6 +1490,7 @@ export function Assistant({
   const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'effort' | 'sandbox' | 'mobile_opts'>('')
   const [modelQuery, setModelQuery] = useState('')
   const [slashIdx, setSlashIdx] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState(false)
 
   const starters = useMemo(
     () => suggestions({ monitors, boardList, lan, remoteBoards, page: pageCtx.path, lang, guest }),
@@ -1688,21 +1558,36 @@ export function Assistant({
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (isIMEEvent(e)) return
+      if (isIMEEvent(e) || e.defaultPrevented) return
       if (e.key === 'Escape') {
+        const isMobileSheet =
+          !isPage &&
+          typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(max-width: 820px)').matches
+        const higherSelector = isMobileSheet
+          ? 'dialog[open], [role="dialog"][aria-modal="true"], .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop'
+          : 'dialog[open], [role="dialog"][aria-modal="true"], .el-studio, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-app[data-drawer="open"], .lm-nc-panel, .lm-bdisp-pop, .lm-mb-menu, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop'
+        if (document.querySelector(higherSelector)) {
+          return
+        }
+        e.preventDefault()
+        e.stopPropagation()
         setOpenMenu('')
         if (!isCoarsePointer()) field.current?.focus({ preventScroll: true })
       }
     }
     window.addEventListener('pointerdown', onDown)
     window.addEventListener('mousedown', onDown)
+    document.addEventListener('focusin', onDown)
     window.addEventListener('keydown', onKey)
     return () => {
       window.removeEventListener('pointerdown', onDown)
       window.removeEventListener('mousedown', onDown)
+      document.removeEventListener('focusin', onDown)
       window.removeEventListener('keydown', onKey)
     }
-  }, [openMenu])
+  }, [openMenu, isPage])
 
   // Build available target devices (local first + all cloud peers reported by backend).
   const targets: AssistantTarget[] = useMemo(() => {
@@ -1712,7 +1597,7 @@ export function Assistant({
     return [
       {
         id: '',
-        name: en ? 'This computer' : '本机',
+        name: t('as_thisComputer'),
         local: true,
         online: true,
         codexReady: !!val.configured,
@@ -1725,7 +1610,7 @@ export function Assistant({
         problem: val.problem,
       },
     ]
-  }, [status.value, en])
+  }, [status.value, t])
 
   const activeTarget = useMemo(() => {
     if (!targets.length) return undefined
@@ -1755,8 +1640,8 @@ export function Assistant({
   }, [android, guest, turns.length, busy, deviceId, localCodexReady, pageCtx.cloudDeviceId, remoteReadyTargets, api])
 
   const chatGroups = useMemo(
-    () => groupChatsByDevice(chats, targets, deviceId, en),
-    [chats, targets, deviceId, en],
+    () => groupChatsByDevice(chats, targets, deviceId, t),
+    [chats, targets, deviceId, t],
   )
   const canChat = !guest && !!activeTarget?.codexReady
 
@@ -1781,10 +1666,10 @@ export function Assistant({
     : ['low', 'medium', 'high', 'xhigh']
 
   const slashMatches = useMemo(() => {
-    if (!canChat || !input.startsWith('/') || /\s/.test(input)) return []
+    if (!canChat || openMenu || slashDismissed || !input.startsWith('/') || /\s/.test(input)) return []
     const needle = input.toLowerCase()
     return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(needle))
-  }, [canChat, input])
+  }, [canChat, openMenu, slashDismissed, input])
 
   useEffect(() => {
     setSlashIdx(0)
@@ -1831,21 +1716,54 @@ export function Assistant({
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
-      if (event.key !== 'Escape' || document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]')) return
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      const isMobileSheet =
+        !isPage &&
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches
+      const higherSelector = isMobileSheet
+        ? 'dialog[open], [role="dialog"][aria-modal="true"], .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop'
+        : 'dialog[open], [role="dialog"][aria-modal="true"], .el-studio, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim, .lm-overlay, .lm-admin, .lm-gate, .palette-backdrop, .lm-app[data-drawer="open"], .lm-nc-panel, .lm-bdisp-pop, .lm-mb-menu, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop'
+      if (document.querySelector(higherSelector)) {
+        return
+      }
       if (openMenu) {
+        event.preventDefault()
+        event.stopPropagation()
         setOpenMenu('')
         return
       }
+      if (slashMatches.length > 0) {
+        event.preventDefault()
+        event.stopPropagation()
+        setSlashDismissed(true)
+        return
+      }
       if (history) {
+        event.preventDefault()
+        event.stopPropagation()
         setHistory(false)
         return
       }
-      if (!isPage && !isDock && !busy) close()
+      if (wsSideOpen) {
+        event.preventDefault()
+        event.stopPropagation()
+        setWsSideOpen(false)
+        return
+      }
+      if (document.querySelector('.ai-tel-pop')) {
+        return
+      }
+      if (!isPage && (!isDock || isMobileSheet) && !busy) {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      }
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
-  }, [isPage, isDock, busy, openMenu, history, close])
+  }, [isPage, isDock, busy, slashMatches.length, openMenu, history, wsSideOpen, close])
 
   const beginDockResize = useCallback(
     (event: ReactPointerEvent<HTMLSpanElement>) => {
@@ -1931,19 +1849,21 @@ export function Assistant({
       if (!question) return
       const exactSlash = SLASH_COMMANDS.find((c) => c.cmd === question.toLowerCase())
       if (exactSlash) {
-        question = en ? exactSlash.promptEn : exactSlash.promptZh
+        question = t(exactSlash.promptKey)
       }
+      setSlashDismissed(false)
       setInput('')
       setOpenMenu('')
       void sendAssistantMessage(api, question, { ...sendOpts, earlier })
     },
-    [api, en, sendOpts],
+    [api, sendOpts, t],
   )
 
   const submit = (later: boolean) => {
     const text = input.trim()
     if (!text) return
     if (!busy) return send(text)
+    setSlashDismissed(false)
     setInput('')
     setOpenMenu('')
     if (later) {
@@ -1970,8 +1890,8 @@ export function Assistant({
   )
 
   const handleContinueTurn = useCallback(() => {
-    send(en ? 'Continue' : '继续')
-  }, [send, en])
+    send(t('as_continue'))
+  }, [send, t])
 
   const handleRetryTurn = useCallback(
     (idx: number, question: string) => {
@@ -1997,13 +1917,13 @@ export function Assistant({
   const exportConversation = useCallback(() => {
     if (!turns.length) return
     const title = turns[0]?.question?.slice(0, 60) || t('bohemia')
-    const md = formatConversationAsMarkdown(turns, title, en)
+    const md = formatConversationAsMarkdown(turns, title, lang)
     void copyText(md).then((ok) => {
       if (!ok) return
       setExportedChat(true)
       setTimeout(() => setExportedChat(false), 1600)
     })
-  }, [turns, t, en])
+  }, [turns, t, lang])
 
   const filteredTurns = useMemo(() => {
     const q = threadQuery.trim().toLowerCase()
@@ -2025,20 +1945,13 @@ export function Assistant({
   const remoteStarters = useMemo(() => {
     if (!isRemoteTarget || !activeTarget) return null
     const host = activeTarget.name
-    return en
-      ? [
-          { kind: 'Health', tone: 'sky', text: `Check all services on ${host} and highlight any outages or high latency.` },
-          { kind: 'Procs', tone: 'mint', text: `Inspect the top 10 CPU/memory processes and listening ports on ${host}.` },
-          { kind: 'Alerts', tone: 'rose', text: `List firing alerts on ${host}, diagnose root causes, and suggest fixes.` },
-          { kind: 'Devices', tone: 'yellow', text: `Inspect CPU, memory, and disk usage on ${host} for bottlenecks.` },
-        ]
-      : [
-          { kind: '现状', tone: 'sky', text: `检查「${host}」上所有服务的实时状态，重点列出异常和慢响应项。` },
-          { kind: '进程', tone: 'mint', text: `查看「${host}」当前 CPU 和内存占用最高的前 10 个进程及监听端口。` },
-          { kind: '排查', tone: 'rose', text: `排查「${host}」当前触发中的告警和异常服务，分析根因并给出修复方案。` },
-          { kind: '资源', tone: 'yellow', text: `检查「${host}」的 CPU、内存、Swap 和磁盘使用率，看看有没有瓶颈。` },
-        ]
-  }, [isRemoteTarget, activeTarget, en])
+    return [
+      { kind: t('as_remoteStarterHealthKind'), tone: 'sky', text: t('as_remoteStarterHealthText', { host }) },
+      { kind: t('as_remoteStarterProcsKind'), tone: 'mint', text: t('as_remoteStarterProcsText', { host }) },
+      { kind: t('as_remoteStarterAlertsKind'), tone: 'rose', text: t('as_remoteStarterAlertsText', { host }) },
+      { kind: t('as_remoteStarterDevicesKind'), tone: 'yellow', text: t('as_remoteStarterDevicesText', { host }) },
+    ]
+  }, [isRemoteTarget, activeTarget, t])
   const displayedStarters = remoteStarters || starters
 
   useEffect(() => {
@@ -2068,17 +1981,15 @@ export function Assistant({
   const subtitle = status.value
     ? canChat
       ? isRemoteTarget
-        ? `${en ? 'Remote' : '远端'} · ${activeTarget?.name}`
+        ? t('as_subRemote', { name: activeTarget?.name || '' })
         : isPage
-          ? `Codex${codexVerTag ? ' ' + codexVerTag : ''} · ${activeModel || (en ? 'default' : '默认模型')}`
+          ? `Codex${codexVerTag ? ' ' + codexVerTag : ''} · ${activeModel || t('as_subDefaultModel')}`
           : `Codex${codexVerTag ? ' ' + codexVerTag : ' CLI'}`
       : guest
         ? t('bohemiaReadOnly')
         : isRemoteTarget
-          ? `${activeTarget?.name} · ${activeTarget?.problem || (en ? 'Unavailable' : '不可用')}`
-          : en
-            ? 'Local Codex CLI · Not connected'
-            : '本机 Codex CLI · 待接入'
+          ? `${activeTarget?.name} · ${activeTarget?.problem || t('as_subUnavailable')}`
+          : t('as_subLocalNotConnected')
     : t('loading')
 
   const handleSelectDevice = (target: AssistantTarget) => {
@@ -2110,22 +2021,20 @@ export function Assistant({
     <div
       className={`ai-pop-menu ai-pop-device${placement === 'head' ? ' is-from-head' : ''}`}
       role="dialog"
-      aria-label={en ? 'Choose target device' : '选择执行设备'}
+      aria-label={t('as_chooseDeviceAria')}
     >
       <div className="ai-pop-head">
-        <b>{en ? 'Target Device' : '运行设备'}</b>
+        <b>{t('as_targetDeviceHead')}</b>
         <small>{selectableTargets.length}</small>
       </div>
       <div className="ai-pop-list">
         {selectableTargets.map((target) => {
           const selected = activeTarget?.id === target.id
           const stateText = target.codexReady
-            ? `${en ? 'Codex ready' : 'Codex 就绪'}${target.model ? ` · ${target.model}` : ''}`
+            ? t('as_setTargetCodexReady', { model: target.model ? ` · ${target.model}` : '' })
             : target.online
-              ? target.problem || (en ? 'Codex not connected' : '未接入 Codex')
-              : en
-                ? 'Offline'
-                : '离线'
+              ? target.problem || t('as_targetCodexNotConnected')
+              : t('as_offline')
           return (
             <button
               key={target.id || 'local'}
@@ -2145,7 +2054,7 @@ export function Assistant({
               <span className="ai-pop-copy">
                 <span className="ai-pop-line">
                   <b>{target.name}</b>
-                  {target.local && <em className="ai-pop-tag">{en ? 'This device' : '本机'}</em>}
+                  {target.local && <em className="ai-pop-tag">{t('as_thisDevice')}</em>}
                   {target.os && <small className="ai-pop-os">{target.os}</small>}
                 </span>
                 <span className="ai-pop-sub">{stateText}</span>
@@ -2170,7 +2079,7 @@ export function Assistant({
           className={`ai-head-device-btn${isRemoteTarget ? ' is-remote' : ''}`}
           aria-expanded={openMenu === 'device'}
           aria-haspopup="dialog"
-          title={en ? 'Choose target device' : '切换执行设备'}
+          title={t('as_switchDeviceTitle')}
           onClick={() => {
             triggerAndroidHaptic('tap')
             setHistory(false)
@@ -2182,11 +2091,7 @@ export function Assistant({
             aria-hidden="true"
           />
           <span>
-            {activeTarget?.local
-              ? en
-                ? 'Local'
-                : '本机'
-              : activeTarget?.name || (en ? 'Select device' : '选择设备')}
+            {activeTarget?.local ? t('as_localShort') : activeTarget?.name || t('as_selectDevice')}
           </span>
           <Glyph name="chevron" size={10} className="ai-dock-chev" />
         </button>
@@ -2197,13 +2102,13 @@ export function Assistant({
   const streamContent = (
     <>
       {threadSearchOpen && turns.length > 0 && (
-        <div className="ai-thread-search" role="search" aria-label={en ? 'Search conversation' : '搜索当前对话'}>
+        <div className="ai-thread-search" role="search" aria-label={t('as_searchConvAria')}>
           <Glyph name="search" size={12} />
           <input
             type="search"
             value={threadQuery}
             onChange={(e) => setThreadQuery(e.target.value)}
-            placeholder={en ? 'Search turns, commands, tools…' : '搜索问答、命令输出或工具…'}
+            placeholder={t('as_searchConvPlaceholder')}
             autoFocus={!isCoarsePointer()}
           />
           {threadQuery.trim() && (
@@ -2214,7 +2119,7 @@ export function Assistant({
           <button
             type="button"
             className="icon-button"
-            aria-label={en ? 'Close search' : '关闭搜索'}
+            aria-label={t('as_closeSearchAria')}
             onClick={() => {
               setThreadQuery('')
               setThreadSearchOpen(false)
@@ -2242,10 +2147,8 @@ export function Assistant({
                 <span className="ai-hello-mark">
                   <BohemiaMark size={46} />
                 </span>
-                <h2>
-                  {en ? `${activeTarget?.name} is not ready for remote Bohemia` : `「${activeTarget?.name}」当前无法执行远端波西米亚`}
-                </h2>
-                <p>{activeTarget?.problem || (en ? 'Connect Codex CLI on that computer first.' : '请先在该设备上接入本机 Codex CLI 并保持在线。')}</p>
+                <h2>{t('as_remoteNotReadyTitle', { name: activeTarget?.name || '' })}</h2>
+                <p>{activeTarget?.problem || t('as_remoteNotReadyDesc')}</p>
                 <div className="ai-remote-banner-list" style={{ marginTop: 14 }}>
                   <button
                     type="button"
@@ -2253,7 +2156,7 @@ export function Assistant({
                     onClick={() => handleSelectDevice(targets[0])}
                   >
                     <Glyph name="computer" size={13} />
-                    <b>{en ? 'Back to this computer' : '切回本机'}</b>
+                    <b>{t('as_backToThisPc')}</b>
                   </button>
                   {remoteReadyTargets.map((target) => (
                     <button
@@ -2274,12 +2177,8 @@ export function Assistant({
                 <span className="ai-hello-mark">
                   <BohemiaMark size={40} />
                 </span>
-                <h2>{en ? 'Connect a PC to run Bohemia' : '接入电脑端 Codex 后即可使用波西米亚'}</h2>
-                <p>
-                  {en
-                    ? 'Bohemia runs via Codex CLI on your Windows or Linux computers. Sign in to the same Cloud Sync account on your PC and connect Codex there to diagnose and fix services from your phone.'
-                    : '手机端波西米亚通过云同步远程驱动你电脑/服务器上的 Codex CLI。请在电脑端登录同一云同步账号并接入 Codex，随后即可在手机上实时排查和修复服务。'}
-                </p>
+                <h2>{t('as_androidConnectTitle')}</h2>
+                <p>{t('as_androidConnectDesc')}</p>
                 {remoteReadyTargets.length > 0 ? (
                   <div className="ai-remote-banner-list" style={{ marginTop: 12 }}>
                     {remoteReadyTargets.map((target) => (
@@ -2299,7 +2198,7 @@ export function Assistant({
                   <div className="ai-remote-banner-list" style={{ marginTop: 12 }}>
                     <a className="lm-btn primary small" href="#/settings/account" onClick={close}>
                       <Glyph name="cloud" size={14} />
-                      {en ? 'Cloud Sync settings' : '检查云同步账号'}
+                      {t('as_cloudSyncSettingsBtn')}
                     </a>
                   </div>
                 )}
@@ -2322,26 +2221,16 @@ export function Assistant({
               <h2>
                 {isRemoteTarget
                   ? isMobile
-                    ? en
-                      ? `Bohemia · ${activeTarget?.name}`
-                      : `连向「${activeTarget?.name}」`
-                    : en
-                      ? `Running Bohemia on ${activeTarget?.name}`
-                      : `正在连向「${activeTarget?.name}」的波西米亚`
+                    ? t('as_remoteHelloMobileTitle', { name: activeTarget?.name || '' })
+                    : t('as_remoteHelloTitle', { name: activeTarget?.name || '' })
                   : t('aiHelloTitle')}
               </h2>
               <p>
                 {isRemoteTarget
                   ? isMobile
-                    ? en
-                      ? `Runs on ${activeTarget?.name} via Codex CLI to inspect processes, logs, and fix services.`
-                      : `指令将由「${activeTarget?.name}」上的 Codex CLI 执行，可查进程、日志并修复服务。`
-                    : en
-                      ? `Prompts sent here execute on ${activeTarget?.name} via its local Codex CLI — inspect remote processes, diagnose outages, and repair services right from this screen.`
-                      : `在这里发出的指令将由「${activeTarget?.name}」上的 Codex CLI 执行：可实时排查那台机器的进程、端口和日志，经你确认后直接修复远端服务。`
-                  : en
-                    ? 'Powered by your local Codex CLI: inspect real processes & listening ports, run shell diagnostics, render interactive lgmon cards, and add or manage monitors directly.'
-                    : '由本机 Codex CLI 直接驱动：可实时查看本机进程与监听端口、执行诊断命令、在对话里渲染交互式监控卡片，并直接为你添加或管理服务。'}
+                    ? t('as_remoteHelloMobileDesc', { name: activeTarget?.name || '' })
+                    : t('as_remoteHelloDesc', { name: activeTarget?.name || '' })
+                  : t('as_localHelloDesc')}
               </p>
               {isMobile && (
                 <button
@@ -2351,7 +2240,7 @@ export function Assistant({
                   onClick={() => setMobileStartersOpen((value) => !value)}
                 >
                   <Glyph name="sparkle" size={13} />
-                  <span>{en ? 'Recommended prompts' : '推荐提问'}</span>
+                  <span>{t('as_recommendedPrompts')}</span>
                   <Glyph name="chevron" size={11} className="ai-mob-rec-chev" />
                 </button>
               )}
@@ -2398,20 +2287,14 @@ export function Assistant({
                   )}
                 </>
               )}
-              {!isMobile && (
-                <p className="ai-note">
-                  {en
-                    ? 'Tip: type / for quick commands — conversations keep running in the background while you browse.'
-                    : '小技巧：输入 / 唤起快捷命令；切页看看板时波西米亚会在后台持续运行。'}
-                </p>
-              )}
+              {!isMobile && <p className="ai-note">{t('as_composerTip')}</p>}
             </div>
           ) : filteredTurns.length === 0 ? (
             <div className="ai-thread-empty">
               <Glyph name="search" size={16} />
-              <span>{en ? 'No matching turns in this conversation' : '当前对话中没有匹配的记录'}</span>
+              <span>{t('as_searchEmpty')}</span>
               <button type="button" onClick={() => setThreadQuery('')}>
-                {en ? 'Clear search' : '清除筛选'}
+                {t('as_clearSearch')}
               </button>
             </div>
           ) : (
@@ -2458,22 +2341,22 @@ export function Assistant({
             }}
           >
             <Glyph name="chevron" size={11} className="ai-jump-chev" />
-            <span>{busy ? (en ? 'Follow live output' : '回到底部看实时输出') : en ? 'Jump to latest' : '回到最新'}</span>
+            <span>{busy ? t('as_jumpFollowLive') : t('as_jumpToLatest')}</span>
           </button>
         )}
         {queue.length > 0 && (
           <ul className="ai-queue" aria-label={t('aiQueueAria')}>
             {queue.map((item, index) => (
               <li key={index}>
-                <em className="ai-queue-tag">{en ? 'Queued' : '排队'}</em>
+                <em className="ai-queue-tag">{t('as_queueTag')}</em>
                 <span>{item}</span>
                 <button
                   type="button"
                   className="ai-queue-now"
-                  title={en ? 'Steer the active run immediately' : '立即发送并实时引导当前对话'}
+                  title={t('as_queueSteerTitle')}
                   onClick={() => interjectQueuedAssistantMessage(api, index, sendOpts)}
                 >
-                  {en ? 'Steer' : '立即引导'}
+                  {t('as_queueSteerBtn')}
                 </button>
                 <button
                   type="button"
@@ -2489,12 +2372,12 @@ export function Assistant({
 
         <div className="ai-compose-wrap" ref={controlsRef}>
           {slashMatches.length > 0 && (
-            <div className="ai-slash-pop" role="region" aria-label={en ? 'Slash commands' : '快捷命令'}>
+            <div className="ai-slash-pop" role="region" aria-label={t('as_slashMenuTitle')}>
               <div className="ai-slash-head">
-                <b>{en ? 'Quick Commands' : '快捷命令'}</b>
-                <small>{en ? '↑↓ Navigate · Enter Run · Tab Fill' : '↑↓ 选择 · Enter 发送 · Tab 填入'}</small>
+                <b>{t('as_slashMenuTitle')}</b>
+                <small>{t('as_slashMenuHint')}</small>
               </div>
-              <ul className="ai-slash-menu" role="listbox" aria-label={en ? 'Slash commands' : '快捷命令'}>
+              <ul className="ai-slash-menu" role="listbox" aria-label={t('as_slashMenuTitle')}>
                 {slashMatches.map((item, idx) => (
                   <li key={item.cmd} role="option" aria-selected={idx === slashIdx}>
                     <button
@@ -2502,16 +2385,13 @@ export function Assistant({
                       className={idx === slashIdx ? 'is-active' : undefined}
                       onPointerDown={(e) => e.preventDefault()}
                       onMouseEnter={() => setSlashIdx(idx)}
-                      onClick={() => {
-                        const expanded = en ? item.promptEn : item.promptZh
-                        send(expanded)
-                      }}
+                      onClick={() => send(t(item.promptKey))}
                     >
                       <span className={`ai-slash-ic is-${item.tone}`} aria-hidden="true">
                         <Glyph name={item.glyph} size={13} />
                       </span>
                       <code>{item.cmd}</code>
-                      <span>{en ? item.labelEn : item.labelZh}</span>
+                      <span>{t(item.labelKey)}</span>
                       <kbd className="ai-slash-ret" aria-hidden="true">↵</kbd>
                     </button>
                   </li>
@@ -2539,34 +2419,33 @@ export function Assistant({
                   canChat
                     ? busy
                       ? isAndroidApp() || isCoarsePointer()
-                        ? en
-                          ? 'Type to steer live or queue a follow-up…'
-                          : '输入内容可实时引导当前对话或排队追问…'
+                        ? t('as_placeholderMobileBusy')
                         : t('aiPlaceholderBusy')
                       : turns.length
                         ? t('aiPlaceholderFollow')
                         : isRemoteTarget
-                          ? en
-                            ? `Query or fix services on ${activeTarget?.name}, or type /…`
-                            : `向「${activeTarget?.name}」下达排查或修复指令，或输入 / …`
-                          : en
-                            ? 'Inspect local processes, debug services, or type /…'
-                            : '查进程/端口、排查服务，或输入 / 快捷命令…'
+                          ? t('as_placeholderRemoteFirst', { name: activeTarget?.name || '' })
+                          : t('as_placeholderLocalFirst')
                     : guest
-                      ? en
-                        ? 'Owner-only Codex mode'
-                        : '仅本机负责人可用'
-                      : en
-                        ? 'Connect Codex CLI above or switch to a ready device'
-                        : '先在上方接入 Codex CLI，或左下角切换至已就绪设备'
+                      ? t('as_placeholderGuestOnly')
+                      : t('as_placeholderConnectFirst')
                 }
                 aria-label={t('aiInputAria')}
-                onChange={(event) => setInput(event.target.value)}
+                onChange={(event) => {
+                  setSlashDismissed(false)
+                  setInput(event.target.value)
+                }}
                 onCompositionStart={ime.onCompositionStart}
                 onCompositionEnd={ime.onCompositionEnd}
                 onKeyDown={(event) => {
                   if (ime.isComposing(event)) return
                   if (slashMatches.length > 0) {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      event.nativeEvent.stopPropagation()
+                      setSlashDismissed(true)
+                      return
+                    }
                     if (event.key === 'ArrowDown') {
                       event.preventDefault()
                       setSlashIdx((i) => (i + 1) % slashMatches.length)
@@ -2581,7 +2460,7 @@ export function Assistant({
                       event.preventDefault()
                       const chosen = slashMatches[slashIdx] || slashMatches[0]
                       if (chosen) {
-                        const expanded = en ? chosen.promptEn : chosen.promptZh
+                        const expanded = t(chosen.promptKey)
                         if (event.key === 'Tab') {
                           setInput(expanded)
                         } else {
@@ -2608,11 +2487,12 @@ export function Assistant({
                         <button
                           type="button"
                           className="ai-dock-btn ai-dock-slash"
-                          title={en ? 'Quick commands (/)' : '快捷命令（/）'}
-                          aria-label={en ? 'Quick commands' : '快捷命令'}
+                          title={t('as_slashBtnTitle')}
+                          aria-label={t('as_slashMenuTitle')}
                           onClick={() => {
                             triggerAndroidHaptic('tap')
                             setOpenMenu('')
+                            setSlashDismissed(false)
                             setInput('/')
                             field.current?.focus({ preventScroll: true })
                           }}
@@ -2628,7 +2508,7 @@ export function Assistant({
                             className="ai-dock-btn ai-dock-model"
                             aria-expanded={openMenu === 'model'}
                             aria-haspopup="dialog"
-                            title={en ? 'Choose Codex model' : '选择 Codex 模型'}
+                            title={t('as_chooseModelTitle')}
                             onClick={() => {
                               triggerAndroidHaptic('tap')
                               setOpenMenu((m) => (m === 'model' ? '' : 'model'))
@@ -2636,15 +2516,15 @@ export function Assistant({
                           >
                             <ModelSparkIcon size={13} />
                             <span className="ai-dock-model-name">
-                              {activeModel || (en ? 'Default' : '默认模型')}
+                              {activeModel || t('as_mobileDefaultModel')}
                             </span>
                           </button>
                           {openMenu === 'model' && (
-                            <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={en ? 'Codex Model' : '选择 Codex 模型'}>
+                            <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={t('as_chooseModelTitle')}>
                               <div className="ai-pop-head">
                                 <span className="ai-pop-head-l">
                                   <ModelSparkIcon size={12} />
-                                  <b>{en ? 'Codex Model' : 'Codex 模型'}</b>
+                                  <b>{t('as_codexModelHead')}</b>
                                 </span>
                                 <small>{catalog.length || 1}</small>
                               </div>
@@ -2655,8 +2535,8 @@ export function Assistant({
                                     type="search"
                                     value={modelQuery}
                                     onChange={(e) => setModelQuery(e.target.value)}
-                                    placeholder={en ? 'Filter models…' : '搜索模型…'}
-                                    aria-label={en ? 'Filter models' : '搜索模型'}
+                                    placeholder={t('as_filterModelsPlaceholder')}
+                                    aria-label={t('as_filterModelsAria')}
                                   />
                                 </div>
                               )}
@@ -2676,8 +2556,8 @@ export function Assistant({
                                     </span>
                                     <span className="ai-pop-copy">
                                       <span className="ai-pop-line">
-                                        <b>{en ? 'Default' : '跟随默认'}</b>
-                                        <em className="ai-pop-tag">{en ? 'Auto' : '推荐'}</em>
+                                        <b>{t('as_followDefault')}</b>
+                                        <em className="ai-pop-tag">{t('as_autoRecommendedTag')}</em>
                                       </span>
                                       <span className="ai-pop-sub is-mono">
                                         {activeTarget?.model || status.value?.model || 'Codex default'}
@@ -2742,7 +2622,7 @@ export function Assistant({
                             className={`ai-dock-btn ai-dock-mob-opts${effortChoice || activeSandbox === 'danger-full-access' ? ' is-tuned' : ''}`}
                             aria-expanded={openMenu === 'mobile_opts'}
                             aria-haspopup="dialog"
-                            title={en ? 'Thinking & permission options' : '思考强度与执行权限'}
+                            title={t('as_mobileOptsTitle')}
                             onClick={() => {
                               triggerAndroidHaptic('tap')
                               setOpenMenu((m) => (m === 'mobile_opts' ? '' : 'mobile_opts'))
@@ -2750,33 +2630,31 @@ export function Assistant({
                           >
                             <EffortMeter effort={activeEffort} size={12} />
                             <span>
-                              {en ? effortMeta(activeEffort).shortEn : effortMeta(activeEffort).shortZh}
+                              {effortShortLabel(effortMeta(activeEffort), t)}
                               {' · '}
-                              {en ? currentSandboxInfo.shortEn : currentSandboxInfo.shortZh}
+                              {t(currentSandboxInfo.shortKey)}
                             </span>
                           </button>
                           {openMenu === 'mobile_opts' && (
                             <div
                               className="ai-pop-menu ai-pop-mobile-opts"
                               role="dialog"
-                              aria-label={en ? 'Chat options' : '对话选项'}
+                              aria-label={t('as_mobileOptsAria')}
                             >
                               <div className="ai-pop-head">
-                                <b>{en ? 'Session Options' : '对话参数'}</b>
+                                <b>{t('as_sessionOptionsHead')}</b>
                                 <button
                                   type="button"
                                   className="ai-pop-done-btn"
                                   onClick={() => setOpenMenu('')}
                                 >
-                                  {en ? 'Done' : '完成'}
+                                  {t('as_done')}
                                 </button>
                               </div>
                               <div className="ai-mob-sheet-body">
                                 <div className="ai-mob-sheet-sec">
-                                  <span className="ai-mob-sheet-lbl">
-                                    {en ? 'Reasoning Effort' : '思考强度'}
-                                  </span>
-                                  <div className="ai-mob-chip-grid" role="group" aria-label={en ? 'Reasoning Effort' : '思考强度'}>
+                                  <span className="ai-mob-sheet-lbl">{t('as_effortHeading')}</span>
+                                  <div className="ai-mob-chip-grid" role="group" aria-label={t('as_effortHeading')}>
                                     {['', ...availableEfforts].map((eff) => {
                                       const meta = effortMeta(eff)
                                       const selected = effortChoice === eff
@@ -2792,7 +2670,7 @@ export function Assistant({
                                           }}
                                         >
                                           <EffortMeter effort={eff} size={12} />
-                                          <span>{en ? meta.shortEn : meta.shortZh}</span>
+                                          <span>{effortShortLabel(meta, t)}</span>
                                         </button>
                                       )
                                     })}
@@ -2800,10 +2678,8 @@ export function Assistant({
                                 </div>
 
                                 <div className="ai-mob-sheet-sec">
-                                  <span className="ai-mob-sheet-lbl">
-                                    {en ? 'Execution Permission' : '执行权限'}
-                                  </span>
-                                  <div className="ai-mob-chip-grid" role="group" aria-label={en ? 'Execution Permission' : '执行权限'}>
+                                  <span className="ai-mob-sheet-lbl">{t('as_permissionHeading')}</span>
+                                  <div className="ai-mob-chip-grid" role="group" aria-label={t('as_permissionHeading')}>
                                     {SANDBOX_OPTIONS.map((opt) => {
                                       const selected = activeSandbox === opt.id
                                       return (
@@ -2818,21 +2694,17 @@ export function Assistant({
                                           }}
                                         >
                                           <SandboxGlyph mode={opt.id} size={12} />
-                                          <span>{en ? opt.shortEn : opt.shortZh}</span>
+                                          <span>{t(opt.shortKey)}</span>
                                         </button>
                                       )
                                     })}
                                   </div>
-                                  <small className="ai-mob-sheet-hint">
-                                    {en ? currentSandboxInfo.hintEn : currentSandboxInfo.hintZh}
-                                  </small>
+                                  <small className="ai-mob-sheet-hint">{t(currentSandboxInfo.hintKey)}</small>
                                 </div>
 
                                 {selectableTargets.length > 1 && (
                                   <div className="ai-mob-sheet-sec">
-                                    <span className="ai-mob-sheet-lbl">
-                                      {en ? 'Target Device' : '执行设备'}
-                                    </span>
+                                    <span className="ai-mob-sheet-lbl">{t('as_targetDeviceSec')}</span>
                                     <div className="ai-mob-chip-grid">
                                       {selectableTargets.map((target) => {
                                         const selected = activeTarget?.id === target.id
@@ -2874,7 +2746,7 @@ export function Assistant({
                             className={`ai-dock-btn ai-dock-device${isRemoteTarget ? ' is-remote' : ''}`}
                             aria-expanded={openMenu === 'device'}
                             aria-haspopup="dialog"
-                            title={en ? 'Choose target device' : '选择执行设备'}
+                            title={t('as_chooseDeviceAria')}
                             onClick={() => setOpenMenu((m) => (m === 'device' ? '' : 'device'))}
                           >
                             <i
@@ -2882,7 +2754,7 @@ export function Assistant({
                               aria-hidden="true"
                             />
                             <Glyph name="computer" size={12} />
-                            <span>{activeTarget?.local ? (en ? 'This PC' : '本机') : activeTarget?.name || (en ? 'This PC' : '本机')}</span>
+                            <span>{activeTarget?.local ? t('as_thisPc') : activeTarget?.name || t('as_thisPc')}</span>
                             <Glyph name="chevron" size={10} className="ai-dock-chev" />
                           </button>
                           {openMenu === 'device' && renderDevicePickerMenu('foot')}
@@ -2899,21 +2771,21 @@ export function Assistant({
                               className="ai-dock-btn ai-dock-model"
                               aria-expanded={openMenu === 'model'}
                               aria-haspopup="dialog"
-                              title={en ? 'Choose Codex model' : '选择 Codex 模型'}
+                              title={t('as_chooseModelTitle')}
                               onClick={() => setOpenMenu((m) => (m === 'model' ? '' : 'model'))}
                             >
                               <ModelSparkIcon size={13} />
                               <span className="ai-dock-model-name">
-                                {activeModel || (en ? 'Codex default' : 'Codex 默认')}
+                                {activeModel || t('as_setCodexDefaultModel')}
                               </span>
                               <Glyph name="chevron" size={10} className="ai-dock-chev" />
                             </button>
                             {openMenu === 'model' && (
-                              <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={en ? 'Codex Model' : '选择 Codex 模型'}>
+                              <div className="ai-pop-menu ai-pop-model" role="dialog" aria-label={t('as_chooseModelTitle')}>
                                 <div className="ai-pop-head">
                                   <span className="ai-pop-head-l">
                                     <ModelSparkIcon size={12} />
-                                    <b>{en ? 'Codex Model' : 'Codex 模型'}</b>
+                                    <b>{t('as_codexModelHead')}</b>
                                   </span>
                                   <small>{catalog.length || 1}</small>
                                 </div>
@@ -2924,8 +2796,8 @@ export function Assistant({
                                       type="search"
                                       value={modelQuery}
                                       onChange={(e) => setModelQuery(e.target.value)}
-                                      placeholder={en ? 'Filter models…' : '搜索模型…'}
-                                      aria-label={en ? 'Filter models' : '搜索模型'}
+                                      placeholder={t('as_filterModelsPlaceholder')}
+                                      aria-label={t('as_filterModelsAria')}
                                       autoFocus={!isCoarsePointer()}
                                     />
                                   </div>
@@ -2946,8 +2818,8 @@ export function Assistant({
                                       </span>
                                       <span className="ai-pop-copy">
                                         <span className="ai-pop-line">
-                                          <b>{en ? 'Default' : '跟随默认'}</b>
-                                          <em className="ai-pop-tag">{en ? 'Auto' : '推荐'}</em>
+                                          <b>{t('as_followDefault')}</b>
+                                          <em className="ai-pop-tag">{t('as_autoRecommendedTag')}</em>
                                         </span>
                                         <span className="ai-pop-sub is-mono">
                                           {activeTarget?.model || status.value?.model || 'Codex default'}
@@ -2989,7 +2861,9 @@ export function Assistant({
                                             <span className="ai-pop-line">
                                               <b>{m.displayName || m.id}</b>
                                               {m.efforts && m.efforts.length > 0 && (
-                                                <em className="ai-pop-tag">{m.efforts.length} {en ? 'tiers' : '档思考'}</em>
+                                                <em className="ai-pop-tag">
+                                                  {t('as_modelEffortTiers', { count: m.efforts.length })}
+                                                </em>
                                               )}
                                             </span>
                                             <span className="ai-pop-sub is-mono">{m.id}</span>
@@ -3014,21 +2888,21 @@ export function Assistant({
                               data-tier={effortMeta(activeEffort).tier}
                               aria-expanded={openMenu === 'effort'}
                               aria-haspopup="dialog"
-                              title={en ? 'Reasoning Effort' : '思考强度（Reasoning Effort）'}
+                              title={t('as_effortTitleFull')}
                               onClick={() => setOpenMenu((m) => (m === 'effort' ? '' : 'effort'))}
                             >
                               <EffortMeter effort={activeEffort} size={13} />
-                              <span>{en ? effortMeta(activeEffort).shortEn : effortMeta(activeEffort).shortZh}</span>
+                              <span>{effortShortLabel(effortMeta(activeEffort), t)}</span>
                               <Glyph name="chevron" size={10} className="ai-dock-chev" />
                             </button>
                             {openMenu === 'effort' && (
-                              <div className="ai-pop-menu ai-pop-effort" role="dialog" aria-label={en ? 'Reasoning Effort' : '选择思考强度'}>
+                              <div className="ai-pop-menu ai-pop-effort" role="dialog" aria-label={t('as_chooseEffortAria')}>
                                 <div className="ai-pop-head">
                                   <span className="ai-pop-head-l">
                                     <EffortMeter effort={activeEffort} size={13} />
-                                    <b>{en ? 'Reasoning Effort' : '思考强度'}</b>
+                                    <b>{t('as_effortHeading')}</b>
                                   </span>
-                                  <small>{en ? 'Depth' : '深度'}</small>
+                                  <small>{t('as_effortDepthLabel')}</small>
                                 </div>
                                 <div className="ai-pop-list">
                                   {['', ...availableEfforts].map((eff) => {
@@ -3051,10 +2925,10 @@ export function Assistant({
                                         </span>
                                         <span className="ai-pop-copy">
                                           <span className="ai-pop-line">
-                                            <b>{en ? meta.en : meta.zh}</b>
+                                            <b>{effortLabel(meta, t)}</b>
                                             {eff && <code className="ai-pop-code">{eff}</code>}
                                           </span>
-                                          <span className="ai-pop-sub">{en ? meta.hintEn : meta.hintZh}</span>
+                                          <span className="ai-pop-sub">{t(meta.hintKey)}</span>
                                           <span className={`ai-pop-gauge is-tier-${meta.tier}`} aria-hidden="true">
                                             <i style={{ width: `${meta.fillPct}%` }} />
                                           </span>
@@ -3080,19 +2954,19 @@ export function Assistant({
                               className={`ai-dock-btn ai-dock-sandbox is-${currentSandboxInfo.tone}`}
                               aria-expanded={openMenu === 'sandbox'}
                               aria-haspopup="dialog"
-                              title={en ? `Execution permission: ${currentSandboxInfo.en}` : `执行权限：${currentSandboxInfo.zh}`}
+                              title={t('as_sandboxTitle', { label: t(currentSandboxInfo.labelKey) })}
                               onClick={() => setOpenMenu((m) => (m === 'sandbox' ? '' : 'sandbox'))}
                             >
                               <SandboxGlyph mode={activeSandbox} size={12} />
-                              <span>{en ? currentSandboxInfo.shortEn : currentSandboxInfo.shortZh}</span>
+                              <span>{t(currentSandboxInfo.shortKey)}</span>
                               <Glyph name="chevron" size={10} className="ai-dock-chev" />
                             </button>
                             {openMenu === 'sandbox' && (
-                              <div className="ai-pop-menu ai-pop-sandbox" role="dialog" aria-label={en ? 'Sandbox mode' : '权限与沙箱档位'}>
+                              <div className="ai-pop-menu ai-pop-sandbox" role="dialog" aria-label={t('as_sandboxMenuAria')}>
                                 <div className="ai-pop-head">
                                   <span className="ai-pop-head-l">
                                     <SandboxGlyph mode={activeSandbox} size={12} />
-                                    <b>{en ? 'Execution Permission' : '执行权限'}</b>
+                                    <b>{t('as_permissionHeading')}</b>
                                   </span>
                                   <small>Sandbox</small>
                                 </div>
@@ -3115,12 +2989,12 @@ export function Assistant({
                                         </span>
                                         <span className="ai-pop-copy">
                                           <span className="ai-pop-line">
-                                            <b>{en ? opt.en : opt.zh}</b>
-                                            {(en ? opt.badgeEn : opt.badgeZh) && (
-                                              <em className="ai-pop-tag is-mint">{en ? opt.badgeEn : opt.badgeZh}</em>
+                                            <b>{t(opt.labelKey)}</b>
+                                            {opt.badgeKey && (
+                                              <em className="ai-pop-tag is-mint">{t(opt.badgeKey)}</em>
                                             )}
                                           </span>
-                                          <span className="ai-pop-sub">{en ? opt.hintEn : opt.hintZh}</span>
+                                          <span className="ai-pop-sub">{t(opt.hintKey)}</span>
                                         </span>
                                         {selected && (
                                           <span className="ai-pop-check-pill" aria-hidden="true">
@@ -3138,10 +3012,11 @@ export function Assistant({
                           <button
                             type="button"
                             className="ai-dock-btn ai-dock-slash"
-                            title={en ? 'Quick commands (/)' : '快捷命令（/）'}
-                            aria-label={en ? 'Quick commands' : '快捷命令'}
+                            title={t('as_slashBtnTitle')}
+                            aria-label={t('as_slashMenuTitle')}
                             onClick={() => {
                               setOpenMenu('')
+                              setSlashDismissed(false)
                               setInput('/')
                               field.current?.focus({ preventScroll: true })
                             }}
@@ -3159,10 +3034,10 @@ export function Assistant({
                 {threadId && (
                   <span
                     className="ai-ctrl-thread"
-                    title={en ? `Codex thread linked (${threadId})` : `Codex 上下文已续接 (${threadId})`}
+                    title={t('as_threadLinkedTitle', { id: threadId })}
                   >
                     <i aria-hidden="true" />
-                    <span>{en ? 'Linked' : '已续接'}</span>
+                    <span>{t('as_threadLinkedLabel')}</span>
                   </span>
                 )}
                 {busy && !input.trim() ? (
@@ -3190,7 +3065,7 @@ export function Assistant({
                     )}
                     <button
                       className={`ai-send${busy ? ' is-steer' : ''}`}
-                      aria-label={busy ? (en ? 'Steer conversation' : '实时引导') : t('aiSend')}
+                      aria-label={busy ? t('as_steerConvAria') : t('aiSend')}
                       title={busy ? t('aiSendTitleBusy') : t('aiSendTitleIdle')}
                       disabled={!canChat || !input.trim()}
                       onPointerDown={(event) => {
@@ -3211,13 +3086,7 @@ export function Assistant({
   )
 
   if (isPage) {
-    const ragHint = status.value?.dashscopeKey
-      ? en
-        ? 'Semantic vector search'
-        : '百炼向量已开'
-      : en
-        ? 'Keyword search'
-        : '内置关键词检索'
+    const ragHint = status.value?.dashscopeKey ? t('as_ragVectorEnabled') : t('as_ragKeywordBuiltIn')
     return (
       <section
         className="ai-workspace"
@@ -3274,8 +3143,8 @@ export function Assistant({
                           <button
                             type="button"
                             className="icon-button ai-ws-drop"
-                            aria-label={en ? 'Delete conversation' : '删除对话'}
-                            title={en ? 'Delete conversation' : '删除对话'}
+                            aria-label={t('as_deleteConvAria')}
+                            title={t('as_deleteConvAria')}
                             onClick={() => dropSavedChat(item.id)}
                           >
                             <Icon name="trash" size={13} />
@@ -3306,18 +3175,14 @@ export function Assistant({
                       ? `${activeTarget?.name}`
                       : canChat
                         ? activeModel || `Codex ${status.value?.codex?.version || 'CLI'}`
-                        : en
-                          ? 'Connect local Codex'
-                          : '待接入本机 Codex'}
+                        : t('as_connectLocalCodexShort')}
                   </b>
                   <small>
                     {isRemoteTarget
-                      ? `${en ? 'Remote Codex' : '远端 Codex'} · ${activeModel || 'default'}`
+                      ? `${t('as_remoteCodexLabel')} · ${activeModel || 'default'}`
                       : canChat
                         ? `Codex ${status.value?.codex?.version ? 'v' + status.value.codex.version : 'CLI'} · ${ragHint}`
-                        : en
-                          ? 'Paste prompt to local Codex'
-                          : '粘贴提示词给本机 Codex'}
+                        : t('as_pastePromptShort')}
                   </small>
                 </span>
                 <Icon name="settings" size={14} />
@@ -3335,7 +3200,7 @@ export function Assistant({
                     }}
                   >
                     <Glyph name="panelRight" size={14} />
-                    <span>{en ? 'Dock right' : '右侧分栏'}</span>
+                    <span>{t('as_dockRightBtn')}</span>
                   </button>
                 )}
                 {onSwitchToPanel && (
@@ -3348,7 +3213,7 @@ export function Assistant({
                     }}
                   >
                     <Glyph name="floatWin" size={14} />
-                    <span>{en ? 'Floating' : '浮窗模式'}</span>
+                    <span>{t('as_floatModeBtn')}</span>
                   </button>
                 )}
               </div>
@@ -3395,8 +3260,8 @@ export function Assistant({
                   <button
                     type="button"
                     className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
-                    title={en ? 'Search conversation' : '搜索当前对话'}
-                    aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                    title={t('as_searchConvAria')}
+                    aria-label={t('as_searchConvAria')}
                     aria-pressed={threadSearchOpen}
                     onClick={() => {
                       setThreadSearchOpen((v) => {
@@ -3410,8 +3275,8 @@ export function Assistant({
                   <button
                     type="button"
                     className="icon-button"
-                    title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
-                    aria-label={en ? 'Export conversation' : '导出对话'}
+                    title={exportedChat ? t('as_copiedMarkdown') : t('as_exportMarkdownTitle')}
+                    aria-label={t('as_exportConvAria')}
                     onClick={exportConversation}
                   >
                     <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
@@ -3433,30 +3298,30 @@ export function Assistant({
                 <button
                   type="button"
                   className="ai-ws-pill-btn"
-                  title={en ? 'Pin Bohemia as a right-side column beside any page' : '固定到页面右侧单独一列，边看页面边对话'}
-                  aria-label={en ? 'Right column mode' : '右侧分栏'}
+                  title={t('as_dockRightTitle')}
+                  aria-label={t('as_setPlacementDock')}
                   onClick={() => {
                     flushAssistantSession()
                     onSwitchToDock()
                   }}
                 >
                   <Glyph name="panelRight" size={14} />
-                  <span>{en ? 'Right column' : '右侧分栏'}</span>
+                  <span>{t('as_setPlacementDock')}</span>
                 </button>
               )}
               {!isMobile && onSwitchToPanel && (
                 <button
                   type="button"
                   className="ai-ws-pill-btn"
-                  title={en ? 'Return to board with floating popup' : '收起为右下角浮窗'}
-                  aria-label={en ? 'Floating mode' : '收为浮窗'}
+                  title={t('as_popupModeTitle')}
+                  aria-label={t('as_popupModeBtn')}
                   onClick={() => {
                     flushAssistantSession()
                     onSwitchToPanel()
                   }}
                 >
                   <Glyph name="floatWin" size={14} />
-                  <span>{en ? 'Popup' : '收为浮窗'}</span>
+                  <span>{t('as_popupModeBtn')}</span>
                 </button>
               )}
               {!isMobile && !guest && (
@@ -3486,19 +3351,19 @@ export function Assistant({
   const scenarioBadgeText = (() => {
     switch (pageActivity.scenario) {
       case 'takeover':
-        return en ? 'AI Control' : 'AI 接管中'
+        return t('as_ctxBadgeTakeover')
       case 'inspect':
-        return en ? 'Inspecting' : '巡检中'
+        return t('as_ctxBadgeInspect')
       case 'diagnose':
-        return en ? 'Diagnosing' : '排查中'
+        return t('as_ctxBadgeDiagnose')
       case 'navigate':
-        return en ? 'Navigating' : '切换中'
+        return t('as_ctxBadgeNavigate')
       case 'mutate':
-        return en ? 'Updating' : '更新中'
+        return t('as_ctxBadgeMutate')
       case 'approval':
-        return en ? 'Approval' : '待确认'
+        return t('as_ctxBadgeApproval')
       case 'completed':
-        return en ? 'Updated' : '已完成'
+        return t('as_ctxBadgeCompleted')
       default:
         return ''
     }
@@ -3509,7 +3374,7 @@ export function Assistant({
       className={`ai-page-ctx${pageCtx.issueCount > 0 ? ' has-issue' : ''}${pageActivity.scenario !== 'none' ? ' is-editing' : ''}`}
       data-phase={pageActivity.phase}
       data-scenario={pageActivity.scenario}
-      aria-label={en ? 'Current page context' : '当前页面感知'}
+      aria-label={t('as_pageCtxAria')}
     >
       <span className="ai-page-ctx-ic" aria-hidden="true">
         <Glyph name={pageActivity.takeover ? 'lock' : 'compass'} size={13} />
@@ -3533,14 +3398,10 @@ export function Assistant({
           <button
             type="button"
             className="ai-page-ctx-btn is-remote"
-            title={
-              en
-                ? `Run Bohemia directly on ${matchingCloudTarget.name}`
-                : `将执行设备切换到「${matchingCloudTarget.name}」`
-            }
+            title={t('as_switchTargetDeviceTitle', { name: matchingCloudTarget.name })}
             onClick={() => handleSelectDevice(matchingCloudTarget)}
           >
-            {en ? `Run on ${matchingCloudTarget.name}` : `切到 ${matchingCloudTarget.name}`}
+            {t('as_switchTargetDeviceBtn', { name: matchingCloudTarget.name })}
           </button>
         ) : canChat && !busy ? (
           pageCtx.issueCount > 0 && pageCtx.quickPrompt ? (
@@ -3585,8 +3446,8 @@ export function Assistant({
             className="ai-dock-rz"
             role="separator"
             aria-orientation="vertical"
-            aria-label={en ? 'Resize Bohemia column' : '拖拽调整波西米亚栏宽'}
-            title={en ? 'Drag to resize · Double-click to reset' : '拖拽调整栏宽 · 双击恢复默认'}
+            aria-label={t('as_dockResizeAria')}
+            title={t('as_dockResizeTitle')}
             onPointerDown={beginDockResize}
             onDoubleClick={() => onResizeDock(420)}
           />
@@ -3655,8 +3516,8 @@ export function Assistant({
                       <button
                         type="button"
                         className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
-                        title={en ? 'Search conversation' : '搜索当前对话'}
-                        aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                        title={t('as_searchConvAria')}
+                        aria-label={t('as_searchConvAria')}
                         aria-pressed={threadSearchOpen}
                         onClick={() => {
                           setThreadSearchOpen((v) => {
@@ -3670,8 +3531,8 @@ export function Assistant({
                       <button
                         type="button"
                         className="icon-button"
-                        title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
-                        aria-label={en ? 'Export conversation' : '导出对话'}
+                        title={exportedChat ? t('as_copiedMarkdown') : t('as_exportMarkdownTitle')}
+                        aria-label={t('as_exportConvAria')}
                         onClick={exportConversation}
                       >
                         <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
@@ -3704,8 +3565,8 @@ export function Assistant({
                     <button
                       type="button"
                       className="icon-button"
-                      title={en ? 'Switch to floating popup' : '切换为悬浮窗模式'}
-                      aria-label={en ? 'Switch to floating popup' : '切换为浮窗'}
+                      title={t('as_switchToPopupTitle')}
+                      aria-label={t('as_switchToPopupAria')}
                       onClick={() => {
                         flushAssistantSession()
                         onSwitchPlacement('panel')
@@ -3717,8 +3578,8 @@ export function Assistant({
                   <a
                     className="icon-button"
                     href="#/assistant"
-                    title={en ? 'Open full-page chat workspace' : '切换为独立对话页面'}
-                    aria-label={en ? 'Page mode' : '页面模式'}
+                    title={t('as_openPageModeTitle')}
+                    aria-label={t('as_pageModeAria')}
                     onClick={() => {
                       flushAssistantSession()
                       close()
@@ -3739,7 +3600,7 @@ export function Assistant({
                   <button
                     type="button"
                     className="icon-button"
-                    title={en ? 'Hide right column (Ctrl+J)' : '收起右侧波西米亚栏 (Ctrl+J)'}
+                    title={t('as_hideDockTitle')}
                     aria-label={t('aiCloseAria')}
                     onClick={close}
                   >
@@ -3859,8 +3720,8 @@ export function Assistant({
                     <button
                       type="button"
                       className={`icon-button${threadSearchOpen ? ' is-active' : ''}`}
-                      title={en ? 'Search conversation' : '搜索当前对话'}
-                      aria-label={en ? 'Search conversation' : '搜索当前对话'}
+                      title={t('as_searchConvAria')}
+                      aria-label={t('as_searchConvAria')}
                       aria-pressed={threadSearchOpen}
                       onClick={() => {
                         setThreadSearchOpen((v) => {
@@ -3874,8 +3735,8 @@ export function Assistant({
                     <button
                       type="button"
                       className="icon-button"
-                      title={exportedChat ? (en ? 'Copied Markdown' : '已复制 Markdown') : en ? 'Export conversation as Markdown' : '导出对话为 Markdown'}
-                      aria-label={en ? 'Export conversation' : '导出对话'}
+                      title={exportedChat ? t('as_copiedMarkdown') : t('as_exportMarkdownTitle')}
+                      aria-label={t('as_exportConvAria')}
                       onClick={exportConversation}
                     >
                       <Glyph name={exportedChat ? 'check' : 'download'} size={15} />
@@ -3906,8 +3767,8 @@ export function Assistant({
                   <button
                     type="button"
                     className="icon-button"
-                    title={en ? 'Dock Bohemia as a right-side column' : '固定到页面右侧单独一列'}
-                    aria-label={en ? 'Dock to right column' : '固定到右侧分栏'}
+                    title={t('as_dockColumnTitle')}
+                    aria-label={t('as_dockColumnAria')}
                     onClick={() => {
                       flushAssistantSession()
                       onSwitchPlacement('dock')
@@ -3919,8 +3780,8 @@ export function Assistant({
                 <a
                   className="icon-button"
                   href="#/assistant"
-                  title={en ? 'Open full-page chat workspace' : '切换为页面对话模式'}
-                  aria-label={en ? 'Page mode' : '页面模式'}
+                  title={t('as_openPageModePanelTitle')}
+                  aria-label={t('as_pageModeAria')}
                   onClick={() => {
                     flushAssistantSession()
                     close()

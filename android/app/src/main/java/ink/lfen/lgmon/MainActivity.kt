@@ -43,6 +43,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.util.Locale
 import com.google.android.material.button.MaterialButton
 import org.json.JSONArray
 import org.json.JSONObject
@@ -250,7 +251,7 @@ class MainActivity : AppCompatActivity() {
             if (view.paddingBottom != bottomPad) {
                 view.setPadding(0, 0, 0, bottomPad)
             }
-            val insetKey = "%.1f|%.1f|%.1f|%.1f|%s".format(nextTop, nextBottom, nextLeft, nextRight, nextImeVisible)
+            val insetKey = String.format(Locale.US, "%.1f|%.1f|%.1f|%.1f|%s", nextTop, nextBottom, nextLeft, nextRight, nextImeVisible)
             if (insetKey != lastPushedInsetsKey) {
                 lastPushedInsetsKey = insetKey
                 if (::webView.isInitialized) {
@@ -263,10 +264,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildInsetScript(): String {
-        val top = "%.2fpx".format(insetTopDp)
-        val bottom = "%.2fpx".format(insetBottomDp)
-        val left = "%.2fpx".format(insetLeftDp)
-        val right = "%.2fpx".format(insetRightDp)
+        val top = String.format(Locale.US, "%.2fpx", insetTopDp)
+        val bottom = String.format(Locale.US, "%.2fpx", insetBottomDp)
+        val left = String.format(Locale.US, "%.2fpx", insetLeftDp)
+        val right = String.format(Locale.US, "%.2fpx", insetRightDp)
         return """
             (function(){
               var r = document.documentElement;
@@ -292,10 +293,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             "''"
         }
-        val top = "%.2fpx".format(insetTopDp)
-        val bottom = "%.2fpx".format(insetBottomDp)
-        val left = "%.2fpx".format(insetLeftDp)
-        val right = "%.2fpx".format(insetRightDp)
+        val top = String.format(Locale.US, "%.2fpx", insetTopDp)
+        val bottom = String.format(Locale.US, "%.2fpx", insetBottomDp)
+        val left = String.format(Locale.US, "%.2fpx", insetLeftDp)
+        val right = String.format(Locale.US, "%.2fpx", insetRightDp)
         return """
             (function(){
               window.lgmonAndroid = true;

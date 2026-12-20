@@ -9,6 +9,9 @@ import { BrandMark } from './brand'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
+import type { MessageKey } from './i18n'
+import { LanguageSwitcher } from './LanguageSwitcher'
+import { StyleStudioTrigger } from './StyleStudio'
 import { openCurrentInBrowser, setHostWindowMode } from './launcher'
 import type { TopResizeEdge } from './launcher'
 import { NotificationBell } from './NotificationBell'
@@ -41,6 +44,8 @@ export function onChromeMouseDown(
   },
 ) {
   if (!handlers.enabled || event.button !== 0) return
+  // Ignore React synthetic events bubbling out of createPortal popovers/dialogs mounted outside the header DOM.
+  if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return
   if (event.target instanceof Element && event.target.closest(INTERACTIVE_SEL)) return
   const now = Date.now()
   // ReleaseCapture during a native Win32 drag can reset Chromium's event.detail back to 1; also match
@@ -86,7 +91,6 @@ export function TopResizeStrip({
 }
 
 export function WindowControls({
-  en,
   compact = false,
   maximized = false,
   showMaximize = true,
@@ -94,7 +98,7 @@ export function WindowControls({
   onToggleMaximize,
   onClose,
 }: {
-  en: boolean
+  en?: boolean
   compact?: boolean
   maximized?: boolean
   showMaximize?: boolean
@@ -102,11 +106,12 @@ export function WindowControls({
   onToggleMaximize?: () => void
   onClose?: () => void
 }) {
-  const minLabel = en ? 'Minimize' : '最小化'
-  const maxLabel = maximized ? (en ? 'Restore' : '向下还原') : en ? 'Maximize' : '最大化'
-  const closeLabel = en ? 'Close' : '关闭'
+  const { t } = useI18n()
+  const minLabel = t('sh_winMinimize')
+  const maxLabel = maximized ? t('sh_winRestore') : t('sh_winMaximize')
+  const closeLabel = t('sh_winClose')
   return (
-    <div className={'lm-win-ctrls' + (compact ? ' is-compact' : '')} role="group" aria-label={en ? 'Window controls' : '窗口控制'}>
+    <div className={'lm-win-ctrls' + (compact ? ' is-compact' : '')} role="group" aria-label={t('sh_winControlsAria')}>
       <button
         type="button"
         className="lm-win-btn"
@@ -234,8 +239,7 @@ type QuickItem = {
   href: string
   glyph?: GlyphName
   bohemia?: boolean
-  zh: string
-  en: string
+  labelKey: MessageKey
   match: (hash: string) => boolean
 }
 
@@ -243,57 +247,49 @@ const SETTINGS_ITEMS: QuickItem[] = [
   {
     href: '#/settings',
     glyph: 'settings',
-    zh: '通用与外观',
-    en: 'General & Appearance',
+    labelKey: 'sh_topSetGeneral',
     match: (h) => h === '#/settings' || h === '#/settings/' || h === '#/settings/general',
   },
   {
     href: '#/settings/notifications',
     glyph: 'bell',
-    zh: '通知与弹窗',
-    en: 'Notifications & Toasts',
+    labelKey: 'sh_topSetNotifications',
     match: (h) => h.startsWith('#/settings/notifications'),
   },
   {
     href: '#/settings/account',
     glyph: 'cloud',
-    zh: '账号与云同步',
-    en: 'Account & Cloud Sync',
+    labelKey: 'sh_topSetAccount',
     match: (h) => h.startsWith('#/settings/account'),
   },
   {
     href: '#/settings/storage',
     glyph: 'storage',
-    zh: '存储与自动瘦身',
-    en: 'Storage & Auto-Clean',
+    labelKey: 'sh_topSetStorage',
     match: (h) => h.startsWith('#/settings/storage'),
   },
   {
     href: '#/settings/computers',
     glyph: 'computer',
-    zh: '电脑与采集器',
-    en: 'Computers & Collectors',
+    labelKey: 'sh_topSetComputers',
     match: (h) => h.startsWith('#/settings/computers') || h.startsWith('#/hosts'),
   },
   {
     href: '#/settings/agent',
     glyph: 'agent',
-    zh: '接入 Agent (MCP)',
-    en: 'Connect Agent (MCP)',
+    labelKey: 'sh_topSetAgent',
     match: (h) => h.startsWith('#/settings/agent') || h.startsWith('#/connect'),
   },
   {
     href: '#/settings/assistant',
     bohemia: true,
-    zh: '波西米亚助手',
-    en: 'Bohemia Assistant',
+    labelKey: 'sh_topSetAssistant',
     match: (h) => h.startsWith('#/settings/assistant'),
   },
   {
     href: '#/settings/access',
     glyph: 'key',
-    zh: '访问权限与令牌',
-    en: 'Access & Tokens',
+    labelKey: 'sh_topSetAccess',
     match: (h) => h.startsWith('#/settings/access'),
   },
 ]
@@ -302,29 +298,25 @@ const TOOL_ITEMS: QuickItem[] = [
   {
     href: '#/assistant',
     bohemia: true,
-    zh: '波西米亚对话页',
-    en: 'Bohemia Chat Page',
+    labelKey: 'sh_topToolAssistant',
     match: (h) => h === '#/assistant' || h.startsWith('#/assistant/'),
   },
   {
     href: '#/notifications',
     glyph: 'mail',
-    zh: '通知渠道与记录',
-    en: 'Channels & History',
+    labelKey: 'sh_topToolNotifications',
     match: (h) => h.startsWith('#/notifications'),
   },
   {
     href: '#/views',
     glyph: 'cards',
-    zh: '自定义视图',
-    en: 'Custom Views',
+    labelKey: 'sh_topToolViews',
     match: (h) => h.startsWith('#/views'),
   },
   {
     href: '#/explore',
     glyph: 'table',
-    zh: '探索端口与进程',
-    en: 'Explore Host',
+    labelKey: 'sh_topToolExplore',
     match: (h) => h.startsWith('#/explore'),
   },
 ]
@@ -412,8 +404,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   onCloseWindow?: () => void
   androidRemoteNode?: ReactNode
 }) {
-  const { lang, setLang, t } = useI18n()
-  const en = lang === 'en'
+  const { lang, t } = useI18n()
   const aiIndicator = useAssistantIndicator()
   const [menuOpen, setMenuOpen] = useState(false)
   const [menuPos, setMenuPos] = useState<MenuPos | null>(null)
@@ -495,20 +486,67 @@ export const TopMenuBar = memo(function TopMenuBar({
     setMenuPos(placeMenu(groupRef.current))
   }, [menuOpen])
 
+  const hasMenuPos = menuPos !== null
+  useEffect(() => {
+    if (!menuOpen || !hasMenuPos) return
+    const first = popRef.current?.querySelector<HTMLElement>('a[href], button:not([disabled])')
+    first?.focus({ preventScroll: true })
+  }, [menuOpen, hasMenuPos])
+
   useEffect(() => {
     if (!menuOpen) return
     const onOutside = (event: Event) => {
       const target = event.target
-      if (!(target instanceof Element)) return
+      if (!(target instanceof Node)) return
       if (groupRef.current?.contains(target) || popRef.current?.contains(target)) return
       setMenuOpen(false)
     }
+    const closeMenu = () => setMenuOpen(false)
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      const mobileBohemia =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(max-width: 820px)').matches &&
+        !!document.querySelector('.ai-dock, .ai-panel')
+      if (
+        mobileBohemia ||
+        document.querySelector(
+          'dialog[open], [role="dialog"][aria-modal="true"], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-select-pop, .lm-lang-popover, .lm-me-menu, .lm-menu-list, .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
+        )
+      ) {
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
+        event.stopPropagation()
         setMenuOpen(false)
         caretRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (event.key === 'Tab') {
+        caretRef.current?.focus({ preventScroll: true })
+        setMenuOpen(false)
+        return
+      }
+      if (
+        event.key === 'ArrowDown' ||
+        event.key === 'ArrowUp' ||
+        event.key === 'Home' ||
+        event.key === 'End'
+      ) {
+        const items = popRef.current
+          ? Array.from(popRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled])'))
+          : []
+        if (!items.length) return
+        const cur = items.indexOf(document.activeElement as HTMLElement)
+        let nextIdx = 0
+        if (event.key === 'ArrowDown') nextIdx = cur < 0 ? 0 : (cur + 1) % items.length
+        else if (event.key === 'ArrowUp') nextIdx = cur < 0 ? items.length - 1 : (cur - 1 + items.length) % items.length
+        else if (event.key === 'Home') nextIdx = 0
+        else if (event.key === 'End') nextIdx = items.length - 1
+        event.preventDefault()
+        items[nextIdx]?.focus({ preventScroll: true })
       }
     }
     let syncRaf = 0
@@ -526,6 +564,8 @@ export const TopMenuBar = memo(function TopMenuBar({
     }
     document.addEventListener('pointerdown', onOutside)
     document.addEventListener('mousedown', onOutside)
+    document.addEventListener('focusin', onOutside)
+    window.addEventListener('hashchange', closeMenu)
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', sync, { passive: true })
     window.addEventListener('lgmon-vv', sync)
@@ -534,6 +574,8 @@ export const TopMenuBar = memo(function TopMenuBar({
       if (syncRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(syncRaf)
       document.removeEventListener('pointerdown', onOutside)
       document.removeEventListener('mousedown', onOutside)
+      document.removeEventListener('focusin', onOutside)
+      window.removeEventListener('hashchange', closeMenu)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', sync)
       window.removeEventListener('lgmon-vv', sync)
@@ -545,7 +587,7 @@ export const TopMenuBar = memo(function TopMenuBar({
     return (
       <header
         className={'lm-menubar is-mobile' + (customChrome ? ' has-chrome' : '')}
-        aria-label={en ? 'Top menu bar' : '顶部菜单栏'}
+        aria-label={t('sh_topBarAria')}
         onMouseDown={(event) =>
           onChromeMouseDown(event, { enabled: customChrome, onDragStart, onToggleMaximize })
         }
@@ -577,13 +619,9 @@ export const TopMenuBar = memo(function TopMenuBar({
             onClick={onToggleAssistant}
             title={
               aiIndicator.pendingApprovalCount > 0
-                ? en
-                  ? 'Bohemia is waiting for your approval'
-                  : '波西米亚正在等待你的确认'
+                ? t('sh_topBohemiaWaiting')
                 : aiIndicator.busy
-                  ? en
-                    ? 'Bohemia is running in the background'
-                    : '波西米亚正在后台执行中'
+                  ? t('sh_topBohemiaBusy')
                   : t('bohemiaTitle')
             }
             aria-label={t('bohemia')}
@@ -599,7 +637,6 @@ export const TopMenuBar = memo(function TopMenuBar({
         </div>
         {customChrome && (
           <WindowControls
-            en={en}
             maximized={maximized}
             onMinimize={onMinimize}
             onToggleMaximize={onToggleMaximize}
@@ -623,7 +660,7 @@ export const TopMenuBar = memo(function TopMenuBar({
       ref={barRef}
       className={'lm-menubar' + (customChrome ? ' has-chrome' : '')}
       data-compact={String(compactLevel)}
-      aria-label={en ? 'Top menu bar' : '顶部菜单栏'}
+      aria-label={t('sh_topBarAria')}
       onMouseDown={(event) =>
         onChromeMouseDown(event, { enabled: customChrome, onDragStart, onToggleMaximize })
       }
@@ -639,7 +676,7 @@ export const TopMenuBar = memo(function TopMenuBar({
       <nav className="lm-mb-nav" aria-label={t('appMainNavAria')}>
         <a href="#/" className="lm-mb-item" aria-current={boardsActive ? 'page' : undefined}>
           <Glyph name="board" size={15} />
-          <span>{en ? 'Boards' : '看板'}</span>
+          <span>{t('sh_topBoards')}</span>
         </a>
         {pages.map((page) => {
           if (page.href === '#/settings') {
@@ -662,10 +699,10 @@ export const TopMenuBar = memo(function TopMenuBar({
                   ref={caretRef}
                   type="button"
                   className="lm-mb-set-caret"
-                  aria-label={en ? 'Settings quick menu' : '设置快捷菜单'}
+                  aria-label={t('sh_topSettingsMenuAria')}
                   aria-expanded={menuOpen}
                   aria-haspopup="menu"
-                  title={en ? 'Jump to settings section' : '快速跳转设置项'}
+                  title={t('sh_topSettingsJumpTitle')}
                   onClick={() => setMenuOpen((prev) => !prev)}
                 >
                   <Glyph name="chevron" size={12} />
@@ -676,13 +713,9 @@ export const TopMenuBar = memo(function TopMenuBar({
           const bohemiaBusy = page.bohemia && (aiIndicator.busy || aiIndicator.pendingApprovalCount > 0)
           const bohemiaTitle = page.bohemia
             ? aiIndicator.pendingApprovalCount > 0
-              ? en
-                ? `Bohemia needs ${aiIndicator.pendingApprovalCount} confirmation(s)`
-                : `波西米亚有 ${aiIndicator.pendingApprovalCount} 项操作待确认`
+              ? t('sh_topBohemiaWaitingCount', { count: aiIndicator.pendingApprovalCount })
               : aiIndicator.busy
-                ? en
-                  ? 'Bohemia is running in the background'
-                  : '波西米亚正在后台处理中…'
+                ? t('sh_topBohemiaBusyEllipsis')
                 : undefined
             : undefined
           return (
@@ -719,7 +752,7 @@ export const TopMenuBar = memo(function TopMenuBar({
           aria-label={t('search')}
         >
           <Glyph name="search" size={14} />
-          <span className="lm-mb-search-text">{en ? 'Search' : '搜索'}</span>
+          <span className="lm-mb-search-text">{t('sh_topSearch')}</span>
           <kbd>Ctrl K</kbd>
         </button>
 
@@ -751,15 +784,8 @@ export const TopMenuBar = memo(function TopMenuBar({
 
         <div className="lm-mb-icons">
           <NotificationBell placement="top" />
-          <button
-            type="button"
-            className="lm-btn ghost small icon lm-mb-lang"
-            onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}
-            title={t('langSwitchTitle')}
-            aria-label={t('langSwitchTitle')}
-          >
-            {lang === 'zh' ? 'EN' : '中'}
-          </button>
+          <StyleStudioTrigger />
+          <LanguageSwitcher variant="pill" className="lm-mb-lang" />
           <button
             type="button"
             className="lm-btn ghost small icon"
@@ -779,8 +805,8 @@ export const TopMenuBar = memo(function TopMenuBar({
                   setHostWindowMode('compact')
                   window.location.hash = '#/start'
                 }}
-                title={en ? 'Switch to compact overview window' : '切换到迷你概览小窗'}
-                aria-label={en ? 'Compact window' : '概览小窗'}
+                title={t('sh_winCompactTitle')}
+                aria-label={t('sh_winCompactLabel')}
               >
                 <Glyph name="minimize" size={15} />
               </button>
@@ -791,8 +817,8 @@ export const TopMenuBar = memo(function TopMenuBar({
                   blurOnMouseClick(event)
                   openCurrentInBrowser()
                 }}
-                title={en ? 'Open current page in default browser' : '在系统浏览器中打开当前页面'}
-                aria-label={en ? 'Open in browser' : '网页版'}
+                title={t('sh_winBrowserTitle')}
+                aria-label={t('sh_winBrowserLabel')}
               >
                 <Glyph name="external" size={14} />
               </button>
@@ -807,13 +833,9 @@ export const TopMenuBar = memo(function TopMenuBar({
             onClick={onToggleAssistant}
             title={
               aiIndicator.pendingApprovalCount > 0
-                ? en
-                  ? 'Bohemia is waiting for your approval'
-                  : '波西米亚正在等待你的确认'
+                ? t('sh_topBohemiaWaiting')
                 : aiIndicator.busy
-                  ? en
-                    ? 'Bohemia is running in the background'
-                    : '波西米亚正在后台执行中'
+                  ? t('sh_topBohemiaBusy')
                   : t('bohemiaTitle')
             }
             aria-label={t('bohemia')}
@@ -830,7 +852,6 @@ export const TopMenuBar = memo(function TopMenuBar({
 
       {customChrome && (
         <WindowControls
-          en={en}
           maximized={maximized}
           onMinimize={onMinimize}
           onToggleMaximize={onToggleMaximize}
@@ -846,10 +867,10 @@ export const TopMenuBar = memo(function TopMenuBar({
             ref={popRef}
             className="lm-mb-menu"
             role="menu"
-            aria-label={en ? 'Settings quick menu' : '设置快捷菜单'}
+            aria-label={t('sh_topSettingsMenuAria')}
             style={{ left: menuPos.left, top: menuPos.top, maxHeight: menuPos.maxHeight }}
           >
-            <div className="lm-mb-menu-head">{en ? 'Settings' : '系统设置'}</div>
+            <div className="lm-mb-menu-head">{t('sh_topSettingsHead')}</div>
             {SETTINGS_ITEMS.map((item) => {
               const active = item.match(normalizedHash)
               return (
@@ -866,13 +887,13 @@ export const TopMenuBar = memo(function TopMenuBar({
                   ) : (
                     item.glyph && <Glyph name={item.glyph} size={15} />
                   )}
-                  <span>{en ? item.en : item.zh}</span>
+                  <span>{t(item.labelKey)}</span>
                   {active && <Glyph name="check" size={13} className="lm-mb-menu-check" />}
                 </a>
               )
             })}
             <hr />
-            <div className="lm-mb-menu-head">{en ? 'Tools' : '高级工具'}</div>
+            <div className="lm-mb-menu-head">{t('sh_topToolsHead')}</div>
             {TOOL_ITEMS.map((item) => {
               const active = item.match(normalizedHash)
               return (
@@ -889,7 +910,7 @@ export const TopMenuBar = memo(function TopMenuBar({
                   ) : (
                     item.glyph && <Glyph name={item.glyph} size={15} />
                   )}
-                  <span>{en ? item.en : item.zh}</span>
+                  <span>{t(item.labelKey)}</span>
                   {active && <Glyph name="check" size={13} className="lm-mb-menu-check" />}
                 </a>
               )
@@ -905,7 +926,7 @@ export const TopMenuBar = memo(function TopMenuBar({
               }}
             >
               <Glyph name="keyboard" size={15} />
-              <span>{en ? 'Keyboard shortcuts' : '键盘快捷键'}</span>
+              <span>{t('sh_topShortcuts')}</span>
               <kbd>?</kbd>
             </button>
           </div>,

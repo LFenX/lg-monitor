@@ -7,8 +7,11 @@
  *   - Also classifies approval risk levels, turn errors, and internal lgmon deep-link badges.
  */
 
+import { resolveAssistantLang, translateAssistant } from './assistant-ansi'
 import type { Ask } from './assistant-types'
 import type { GlyphName } from './glyphs'
+import type { Lang } from './locales/meta'
+import type { AssistantMessageKey } from './locales/zh-assistant'
 
 export type ToolCategory =
   | 'monitor'
@@ -33,115 +36,114 @@ export type ToolMeta = {
   category: ToolCategory
   glyph: GlyphName
   tone: ToolTone
-  labelZh: string
-  labelEn: string
+  labelKey?: AssistantMessageKey
   mutates?: boolean
   risk: RiskLevel
 }
 
 const TOOL_CATALOG: Record<string, ToolMeta> = {
   // Boards & Services
-  list_boards: { category: 'monitor', glyph: 'board', tone: 'sky', labelZh: '查看面板列表', labelEn: 'List boards', risk: 'low' },
-  get_board: { category: 'monitor', glyph: 'board', tone: 'sky', labelZh: '查看面板详情', labelEn: 'Inspect board', risk: 'low' },
-  create_board: { category: 'monitor', glyph: 'board', tone: 'accent', labelZh: '新建面板', labelEn: 'Create board', mutates: true, risk: 'medium' },
-  update_board: { category: 'monitor', glyph: 'board', tone: 'accent', labelZh: '调整面板', labelEn: 'Update board', mutates: true, risk: 'medium' },
-  delete_board: { category: 'monitor', glyph: 'board', tone: 'rose', labelZh: '删除面板', labelEn: 'Delete board', mutates: true, risk: 'destructive' },
-  list_monitors: { category: 'monitor', glyph: 'service', tone: 'sky', labelZh: '查看服务列表', labelEn: 'List services', risk: 'low' },
-  get_monitor: { category: 'monitor', glyph: 'service', tone: 'sky', labelZh: '查看服务详情', labelEn: 'Inspect service', risk: 'low' },
-  add_monitor: { category: 'monitor', glyph: 'plus', tone: 'mint', labelZh: '添加服务监控', labelEn: 'Add monitor', mutates: true, risk: 'medium' },
-  edit_monitor: { category: 'monitor', glyph: 'edit', tone: 'accent', labelZh: '更新服务信息', labelEn: 'Edit service', mutates: true, risk: 'medium' },
-  remove_monitor: { category: 'monitor', glyph: 'trash', tone: 'rose', labelZh: '删除服务监控', labelEn: 'Remove monitor', mutates: true, risk: 'destructive' },
-  delete_monitor: { category: 'monitor', glyph: 'trash', tone: 'rose', labelZh: '删除服务监控', labelEn: 'Delete monitor', mutates: true, risk: 'destructive' },
-  get_monitor_doc: { category: 'monitor', glyph: 'doc', tone: 'sky', labelZh: '读取服务文档', labelEn: 'Read service doc', risk: 'low' },
-  put_monitor_doc: { category: 'monitor', glyph: 'doc', tone: 'accent', labelZh: '更新服务文档', labelEn: 'Update service doc', mutates: true, risk: 'medium' },
-  list_external_services: { category: 'monitor', glyph: 'cloud', tone: 'sky', labelZh: '查看跨设备服务', labelEn: 'List external services', risk: 'low' },
+  list_boards: { category: 'monitor', glyph: 'board', tone: 'sky', labelKey: 'as_tool_list_boards', risk: 'low' },
+  get_board: { category: 'monitor', glyph: 'board', tone: 'sky', labelKey: 'as_tool_get_board', risk: 'low' },
+  create_board: { category: 'monitor', glyph: 'board', tone: 'accent', labelKey: 'as_tool_create_board', mutates: true, risk: 'medium' },
+  update_board: { category: 'monitor', glyph: 'board', tone: 'accent', labelKey: 'as_tool_update_board', mutates: true, risk: 'medium' },
+  delete_board: { category: 'monitor', glyph: 'board', tone: 'rose', labelKey: 'as_tool_delete_board', mutates: true, risk: 'destructive' },
+  list_monitors: { category: 'monitor', glyph: 'service', tone: 'sky', labelKey: 'as_tool_list_monitors', risk: 'low' },
+  get_monitor: { category: 'monitor', glyph: 'service', tone: 'sky', labelKey: 'as_tool_get_monitor', risk: 'low' },
+  add_monitor: { category: 'monitor', glyph: 'plus', tone: 'mint', labelKey: 'as_tool_add_monitor', mutates: true, risk: 'medium' },
+  edit_monitor: { category: 'monitor', glyph: 'edit', tone: 'accent', labelKey: 'as_tool_edit_monitor', mutates: true, risk: 'medium' },
+  remove_monitor: { category: 'monitor', glyph: 'trash', tone: 'rose', labelKey: 'as_tool_remove_monitor', mutates: true, risk: 'destructive' },
+  delete_monitor: { category: 'monitor', glyph: 'trash', tone: 'rose', labelKey: 'as_tool_delete_monitor', mutates: true, risk: 'destructive' },
+  get_monitor_doc: { category: 'monitor', glyph: 'doc', tone: 'sky', labelKey: 'as_tool_get_monitor_doc', risk: 'low' },
+  put_monitor_doc: { category: 'monitor', glyph: 'doc', tone: 'accent', labelKey: 'as_tool_put_monitor_doc', mutates: true, risk: 'medium' },
+  list_external_services: { category: 'monitor', glyph: 'cloud', tone: 'sky', labelKey: 'as_tool_list_external_services', risk: 'low' },
 
   // Batch Jobs
-  put_job_monitor: { category: 'job', glyph: 'task', tone: 'accent', labelZh: '配置批处理任务', labelEn: 'Configure job monitor', mutates: true, risk: 'medium' },
-  list_job_days: { category: 'job', glyph: 'task', tone: 'sky', labelZh: '查看任务日报列表', labelEn: 'List job days', risk: 'low' },
-  get_job_day: { category: 'job', glyph: 'task', tone: 'sky', labelZh: '查看任务当日明细', labelEn: 'Inspect job day', risk: 'low' },
+  put_job_monitor: { category: 'job', glyph: 'task', tone: 'accent', labelKey: 'as_tool_put_job_monitor', mutates: true, risk: 'medium' },
+  list_job_days: { category: 'job', glyph: 'task', tone: 'sky', labelKey: 'as_tool_list_job_days', risk: 'low' },
+  get_job_day: { category: 'job', glyph: 'task', tone: 'sky', labelKey: 'as_tool_get_job_day', risk: 'low' },
 
   // Host Exploration & Processes
-  explore: { category: 'host', glyph: 'compass', tone: 'mint', labelZh: '探测本机端口/进程', labelEn: 'Explore host resources', risk: 'low' },
-  list_collectors: { category: 'host', glyph: 'computer', tone: 'amber', labelZh: '查看采集器', labelEn: 'List collectors', risk: 'low' },
-  list_targets: { category: 'host', glyph: 'service', tone: 'sky', labelZh: '查看监控目标', labelEn: 'List targets', risk: 'low' },
-  get_target_history: { category: 'host', glyph: 'activity', tone: 'sky', labelZh: '查看探测历史', labelEn: 'Read probe history', risk: 'low' },
-  list_processes: { category: 'host', glyph: 'process', tone: 'mint', labelZh: '查看本机进程', labelEn: 'List processes', risk: 'low' },
-  test_target_match: { category: 'host', glyph: 'plug', tone: 'mint', labelZh: '测试匹配规则', labelEn: 'Test target match', risk: 'low' },
-  get_metrics_history: { category: 'device', glyph: 'activity', tone: 'amber', labelZh: '查看指标历史', labelEn: 'Read metrics history', risk: 'low' },
-  export_metrics: { category: 'device', glyph: 'activity', tone: 'amber', labelZh: '导出实时指标', labelEn: 'Export metrics', risk: 'low' },
+  explore: { category: 'host', glyph: 'compass', tone: 'mint', labelKey: 'as_tool_explore', risk: 'low' },
+  list_collectors: { category: 'host', glyph: 'computer', tone: 'amber', labelKey: 'as_tool_list_collectors', risk: 'low' },
+  list_targets: { category: 'host', glyph: 'service', tone: 'sky', labelKey: 'as_tool_list_targets', risk: 'low' },
+  get_target_history: { category: 'host', glyph: 'activity', tone: 'sky', labelKey: 'as_tool_get_target_history', risk: 'low' },
+  list_processes: { category: 'host', glyph: 'process', tone: 'mint', labelKey: 'as_tool_list_processes', risk: 'low' },
+  test_target_match: { category: 'host', glyph: 'plug', tone: 'mint', labelKey: 'as_tool_test_target_match', risk: 'low' },
+  get_metrics_history: { category: 'device', glyph: 'activity', tone: 'amber', labelKey: 'as_tool_get_metrics_history', risk: 'low' },
+  export_metrics: { category: 'device', glyph: 'activity', tone: 'amber', labelKey: 'as_tool_export_metrics', risk: 'low' },
 
   // Devices
-  list_devices: { category: 'device', glyph: 'computer', tone: 'amber', labelZh: '查看设备资源', labelEn: 'List device telemetry', risk: 'low' },
-  get_device_alerts: { category: 'device', glyph: 'bell', tone: 'amber', labelZh: '查看设备预警', labelEn: 'Read device alerts', risk: 'low' },
-  put_device_alerts: { category: 'device', glyph: 'bell', tone: 'accent', labelZh: '修改设备预警', labelEn: 'Update device alerts', mutates: true, risk: 'medium' },
+  list_devices: { category: 'device', glyph: 'computer', tone: 'amber', labelKey: 'as_tool_list_devices', risk: 'low' },
+  get_device_alerts: { category: 'device', glyph: 'bell', tone: 'amber', labelKey: 'as_tool_get_device_alerts', risk: 'low' },
+  put_device_alerts: { category: 'device', glyph: 'bell', tone: 'accent', labelKey: 'as_tool_put_device_alerts', mutates: true, risk: 'medium' },
 
   // Alerts & Rules
-  list_alerts: { category: 'alert', glyph: 'bell', tone: 'rose', labelZh: '查看告警列表', labelEn: 'List alerts', risk: 'low' },
-  get_alert_diagnostics: { category: 'alert', glyph: 'activity', tone: 'rose', labelZh: '读取告警诊断包', labelEn: 'Alert diagnostics', risk: 'low' },
-  get_alert_events: { category: 'alert', glyph: 'list', tone: 'rose', labelZh: '读取关联事件日志', labelEn: 'Alert event log', risk: 'low' },
-  ack_alert: { category: 'alert', glyph: 'check', tone: 'mint', labelZh: '确认告警', labelEn: 'Acknowledge alert', mutates: true, risk: 'medium' },
-  silence: { category: 'alert', glyph: 'bellOff', tone: 'amber', labelZh: '创建告警静音', labelEn: 'Create silence', mutates: true, risk: 'medium' },
-  delete_silence: { category: 'alert', glyph: 'bell', tone: 'amber', labelZh: '撤销告警静音', labelEn: 'Remove silence', mutates: true, risk: 'medium' },
-  list_rule_errors: { category: 'alert', glyph: 'bell', tone: 'rose', labelZh: '查看规则报错', labelEn: 'List rule errors', risk: 'low' },
-  test_rule: { category: 'alert', glyph: 'bolt', tone: 'amber', labelZh: '回放测试规则', labelEn: 'Replay alert rule', risk: 'low' },
+  list_alerts: { category: 'alert', glyph: 'bell', tone: 'rose', labelKey: 'as_tool_list_alerts', risk: 'low' },
+  get_alert_diagnostics: { category: 'alert', glyph: 'activity', tone: 'rose', labelKey: 'as_tool_get_alert_diagnostics', risk: 'low' },
+  get_alert_events: { category: 'alert', glyph: 'list', tone: 'rose', labelKey: 'as_tool_get_alert_events', risk: 'low' },
+  ack_alert: { category: 'alert', glyph: 'check', tone: 'mint', labelKey: 'as_tool_ack_alert', mutates: true, risk: 'medium' },
+  silence: { category: 'alert', glyph: 'bellOff', tone: 'amber', labelKey: 'as_tool_silence', mutates: true, risk: 'medium' },
+  delete_silence: { category: 'alert', glyph: 'bell', tone: 'amber', labelKey: 'as_tool_delete_silence', mutates: true, risk: 'medium' },
+  list_rule_errors: { category: 'alert', glyph: 'bell', tone: 'rose', labelKey: 'as_tool_list_rule_errors', risk: 'low' },
+  test_rule: { category: 'alert', glyph: 'bolt', tone: 'amber', labelKey: 'as_tool_test_rule', risk: 'low' },
 
   // Notifications & Feishu & Templates
-  feishu_check: { category: 'notify', glyph: 'mail', tone: 'mint', labelZh: '检查飞书接入', labelEn: 'Check Feishu setup', risk: 'low' },
-  feishu_list_chats: { category: 'notify', glyph: 'mail', tone: 'mint', labelZh: '列出飞书群', labelEn: 'List Feishu chats', risk: 'low' },
-  feishu_test_chat: { category: 'notify', glyph: 'mail', tone: 'amber', labelZh: '发送飞书测试卡片', labelEn: 'Send Feishu test card', mutates: true, risk: 'high' },
-  feishu_save_chat: { category: 'notify', glyph: 'mail', tone: 'accent', labelZh: '保存飞书告警群', labelEn: 'Save Feishu alert chat', mutates: true, risk: 'high' },
-  test_notifier: { category: 'notify', glyph: 'bell', tone: 'amber', labelZh: '发送测试通知', labelEn: 'Send test notification', mutates: true, risk: 'high' },
-  list_templates: { category: 'notify', glyph: 'cards', tone: 'mint', labelZh: '查看卡片模板', labelEn: 'List card templates', risk: 'low' },
-  get_template: { category: 'notify', glyph: 'cards', tone: 'mint', labelZh: '读取卡片模板', labelEn: 'Read card template', risk: 'low' },
-  preview_template: { category: 'notify', glyph: 'eye', tone: 'mint', labelZh: '预览告警卡片', labelEn: 'Preview alert card', risk: 'low' },
-  put_template: { category: 'notify', glyph: 'edit', tone: 'accent', labelZh: '保存卡片模板', labelEn: 'Save card template', mutates: true, risk: 'medium' },
-  delete_template: { category: 'notify', glyph: 'trash', tone: 'rose', labelZh: '删除卡片模板', labelEn: 'Delete card template', mutates: true, risk: 'destructive' },
+  feishu_check: { category: 'notify', glyph: 'mail', tone: 'mint', labelKey: 'as_tool_feishu_check', risk: 'low' },
+  feishu_list_chats: { category: 'notify', glyph: 'mail', tone: 'mint', labelKey: 'as_tool_feishu_list_chats', risk: 'low' },
+  feishu_test_chat: { category: 'notify', glyph: 'mail', tone: 'amber', labelKey: 'as_tool_feishu_test_chat', mutates: true, risk: 'high' },
+  feishu_save_chat: { category: 'notify', glyph: 'mail', tone: 'accent', labelKey: 'as_tool_feishu_save_chat', mutates: true, risk: 'high' },
+  test_notifier: { category: 'notify', glyph: 'bell', tone: 'amber', labelKey: 'as_tool_test_notifier', mutates: true, risk: 'high' },
+  list_templates: { category: 'notify', glyph: 'cards', tone: 'mint', labelKey: 'as_tool_list_templates', risk: 'low' },
+  get_template: { category: 'notify', glyph: 'cards', tone: 'mint', labelKey: 'as_tool_get_template', risk: 'low' },
+  preview_template: { category: 'notify', glyph: 'eye', tone: 'mint', labelKey: 'as_tool_preview_template', risk: 'low' },
+  put_template: { category: 'notify', glyph: 'edit', tone: 'accent', labelKey: 'as_tool_put_template', mutates: true, risk: 'medium' },
+  delete_template: { category: 'notify', glyph: 'trash', tone: 'rose', labelKey: 'as_tool_delete_template', mutates: true, risk: 'destructive' },
 
   // Custom Dashboards / Views
-  list_dashboard_templates: { category: 'view', glyph: 'cards', tone: 'violet', labelZh: '查看图表模板', labelEn: 'List view templates', risk: 'low' },
-  create_dashboard: { category: 'view', glyph: 'grid', tone: 'accent', labelZh: '新建图表页', labelEn: 'Create custom view', mutates: true, risk: 'medium' },
-  put_dashboard: { category: 'view', glyph: 'grid', tone: 'accent', labelZh: '保存图表页', labelEn: 'Save custom view', mutates: true, risk: 'medium' },
-  delete_dashboard: { category: 'view', glyph: 'trash', tone: 'rose', labelZh: '删除图表页', labelEn: 'Delete custom view', mutates: true, risk: 'destructive' },
-  list_dashboards: { category: 'view', glyph: 'grid', tone: 'violet', labelZh: '查看图表页列表', labelEn: 'List custom views', risk: 'low' },
-  get_dashboard: { category: 'view', glyph: 'grid', tone: 'violet', labelZh: '读取图表页定义', labelEn: 'Inspect custom view', risk: 'low' },
-  get_panel_data: { category: 'view', glyph: 'table', tone: 'indigo', labelZh: '读取图表数据', labelEn: 'Query panel data', risk: 'low' },
+  list_dashboard_templates: { category: 'view', glyph: 'cards', tone: 'violet', labelKey: 'as_tool_list_dashboard_templates', risk: 'low' },
+  create_dashboard: { category: 'view', glyph: 'grid', tone: 'accent', labelKey: 'as_tool_create_dashboard', mutates: true, risk: 'medium' },
+  put_dashboard: { category: 'view', glyph: 'grid', tone: 'accent', labelKey: 'as_tool_put_dashboard', mutates: true, risk: 'medium' },
+  delete_dashboard: { category: 'view', glyph: 'trash', tone: 'rose', labelKey: 'as_tool_delete_dashboard', mutates: true, risk: 'destructive' },
+  list_dashboards: { category: 'view', glyph: 'grid', tone: 'violet', labelKey: 'as_tool_list_dashboards', risk: 'low' },
+  get_dashboard: { category: 'view', glyph: 'grid', tone: 'violet', labelKey: 'as_tool_get_dashboard', risk: 'low' },
+  get_panel_data: { category: 'view', glyph: 'table', tone: 'indigo', labelKey: 'as_tool_get_panel_data', risk: 'low' },
 
   // SQL & Storage & Archives
-  get_schema: { category: 'sql', glyph: 'database', tone: 'indigo', labelZh: '查看监控数据表结构', labelEn: 'Inspect SQL schema', risk: 'low' },
-  query_sql: { category: 'sql', glyph: 'table', tone: 'indigo', labelZh: '执行只读 SQL 查询', labelEn: 'Run read-only SQL', risk: 'low' },
-  query_metrics: { category: 'sql', glyph: 'database', tone: 'indigo', labelZh: '查询历史监控指标', labelEn: 'Query metrics SQL', risk: 'low' },
-  get_storage: { category: 'sql', glyph: 'storage', tone: 'indigo', labelZh: '查看存储占用', labelEn: 'Inspect storage usage', risk: 'low' },
-  list_archives: { category: 'sql', glyph: 'storage', tone: 'indigo', labelZh: '查看历史归档', labelEn: 'List archives', risk: 'low' },
-  extract_archive: { category: 'sql', glyph: 'download', tone: 'indigo', labelZh: '提取历史归档', labelEn: 'Extract archive', risk: 'low' },
+  get_schema: { category: 'sql', glyph: 'database', tone: 'indigo', labelKey: 'as_tool_get_schema', risk: 'low' },
+  query_sql: { category: 'sql', glyph: 'table', tone: 'indigo', labelKey: 'as_tool_query_sql', risk: 'low' },
+  query_metrics: { category: 'sql', glyph: 'database', tone: 'indigo', labelKey: 'as_tool_query_metrics', risk: 'low' },
+  get_storage: { category: 'sql', glyph: 'storage', tone: 'indigo', labelKey: 'as_tool_get_storage', risk: 'low' },
+  list_archives: { category: 'sql', glyph: 'storage', tone: 'indigo', labelKey: 'as_tool_list_archives', risk: 'low' },
+  extract_archive: { category: 'sql', glyph: 'download', tone: 'indigo', labelKey: 'as_tool_extract_archive', risk: 'low' },
 
   // Config & Service Switch & Service Restart
-  get_config: { category: 'config', glyph: 'settings', tone: 'neutral', labelZh: '读取配置文件', labelEn: 'Read config', risk: 'low' },
-  validate_config: { category: 'config', glyph: 'check', tone: 'mint', labelZh: '校验配置草稿', labelEn: 'Validate config', risk: 'low' },
-  preview_service_switch_import: { category: 'config', glyph: 'eye', tone: 'sky', labelZh: '预览服务开关导入', labelEn: 'Preview import', risk: 'low' },
-  import_service_switch: { category: 'config', glyph: 'upload', tone: 'accent', labelZh: '导入服务开关', labelEn: 'Import services', mutates: true, risk: 'medium' },
-  list_service_operations: { category: 'host', glyph: 'worker', tone: 'amber', labelZh: '查看可重启服务', labelEn: 'List restartable services', risk: 'low' },
-  get_service_operation: { category: 'host', glyph: 'worker', tone: 'amber', labelZh: '查询重启进度', labelEn: 'Check restart status', risk: 'low' },
-  restart_service: { category: 'host', glyph: 'refresh', tone: 'rose', labelZh: '重启系统服务', labelEn: 'Restart service', mutates: true, risk: 'destructive' },
+  get_config: { category: 'config', glyph: 'settings', tone: 'neutral', labelKey: 'as_tool_get_config', risk: 'low' },
+  validate_config: { category: 'config', glyph: 'check', tone: 'mint', labelKey: 'as_tool_validate_config', risk: 'low' },
+  preview_service_switch_import: { category: 'config', glyph: 'eye', tone: 'sky', labelKey: 'as_tool_preview_service_switch_import', risk: 'low' },
+  import_service_switch: { category: 'config', glyph: 'upload', tone: 'accent', labelKey: 'as_tool_import_service_switch', mutates: true, risk: 'medium' },
+  list_service_operations: { category: 'host', glyph: 'worker', tone: 'amber', labelKey: 'as_tool_list_service_operations', risk: 'low' },
+  get_service_operation: { category: 'host', glyph: 'worker', tone: 'amber', labelKey: 'as_tool_get_service_operation', risk: 'low' },
+  restart_service: { category: 'host', glyph: 'refresh', tone: 'rose', labelKey: 'as_tool_restart_service', mutates: true, risk: 'destructive' },
 
   // LAN & Teams
-  lan_status: { category: 'collab', glyph: 'lan', tone: 'sky', labelZh: '查看内网共享状态', labelEn: 'Check LAN status', risk: 'low' },
-  lan_configure: { category: 'collab', glyph: 'lan', tone: 'amber', labelZh: '配置内网共享', labelEn: 'Configure LAN sharing', mutates: true, risk: 'high' },
-  lan_discover: { category: 'collab', glyph: 'lan', tone: 'sky', labelZh: '扫描局域网设备', labelEn: 'Discover LAN peers', risk: 'low' },
-  lan_requests: { category: 'collab', glyph: 'inbox', tone: 'sky', labelZh: '查看内网申请', labelEn: 'List LAN requests', risk: 'low' },
-  lan_approve: { category: 'collab', glyph: 'check', tone: 'amber', labelZh: '同意查看申请', labelEn: 'Approve LAN request', mutates: true, risk: 'high' },
-  lan_revoke: { category: 'collab', glyph: 'close', tone: 'rose', labelZh: '撤销查看权限', labelEn: 'Revoke LAN access', mutates: true, risk: 'destructive' },
-  get_team_state: { category: 'collab', glyph: 'user', tone: 'sky', labelZh: '查看团队状态', labelEn: 'Check team state', risk: 'low' },
-  list_teams: { category: 'collab', glyph: 'user', tone: 'sky', labelZh: '查看团队列表', labelEn: 'List teams', risk: 'low' },
-  list_shares: { category: 'collab', glyph: 'graph', tone: 'sky', labelZh: '查看分享列表', labelEn: 'List shares', risk: 'low' },
+  lan_status: { category: 'collab', glyph: 'lan', tone: 'sky', labelKey: 'as_tool_lan_status', risk: 'low' },
+  lan_configure: { category: 'collab', glyph: 'lan', tone: 'amber', labelKey: 'as_tool_lan_configure', mutates: true, risk: 'high' },
+  lan_discover: { category: 'collab', glyph: 'lan', tone: 'sky', labelKey: 'as_tool_lan_discover', risk: 'low' },
+  lan_requests: { category: 'collab', glyph: 'inbox', tone: 'sky', labelKey: 'as_tool_lan_requests', risk: 'low' },
+  lan_approve: { category: 'collab', glyph: 'check', tone: 'amber', labelKey: 'as_tool_lan_approve', mutates: true, risk: 'high' },
+  lan_revoke: { category: 'collab', glyph: 'close', tone: 'rose', labelKey: 'as_tool_lan_revoke', mutates: true, risk: 'destructive' },
+  get_team_state: { category: 'collab', glyph: 'user', tone: 'sky', labelKey: 'as_tool_get_team_state', risk: 'low' },
+  list_teams: { category: 'collab', glyph: 'user', tone: 'sky', labelKey: 'as_tool_list_teams', risk: 'low' },
+  list_shares: { category: 'collab', glyph: 'graph', tone: 'sky', labelKey: 'as_tool_list_shares', risk: 'low' },
 
   // Built-in Bohemia & UI Control
-  search_help: { category: 'search', glyph: 'search', tone: 'sky', labelZh: '检索 lgmon 知识库', labelEn: 'Search lgmon docs', risk: 'low' },
-  web_search: { category: 'search', glyph: 'globe', tone: 'sky', labelZh: '联网检索', labelEn: 'Web search', risk: 'low' },
-  open_page: { category: 'ui', glyph: 'compass', tone: 'violet', labelZh: '打开站内页面', labelEn: 'Open page', risk: 'low' },
-  control_ui: { category: 'ui', glyph: 'computer', tone: 'violet', labelZh: '操控左侧界面', labelEn: 'Control workspace UI', risk: 'medium' },
-  render_ui_widget: { category: 'ui', glyph: 'cards', tone: 'violet', labelZh: '渲染交互视图', labelEn: 'Render UI widget', risk: 'low' },
-  lgmon_list_tools: { category: 'search', glyph: 'search', tone: 'neutral', labelZh: '查找扩展工具', labelEn: 'Find extended tools', risk: 'low' },
+  search_help: { category: 'search', glyph: 'search', tone: 'sky', labelKey: 'as_tool_search_help', risk: 'low' },
+  web_search: { category: 'search', glyph: 'globe', tone: 'sky', labelKey: 'as_tool_web_search', risk: 'low' },
+  open_page: { category: 'ui', glyph: 'compass', tone: 'violet', labelKey: 'as_tool_open_page', risk: 'low' },
+  control_ui: { category: 'ui', glyph: 'computer', tone: 'violet', labelKey: 'as_tool_control_ui', risk: 'medium' },
+  render_ui_widget: { category: 'ui', glyph: 'cards', tone: 'violet', labelKey: 'as_tool_render_ui_widget', risk: 'low' },
+  lgmon_list_tools: { category: 'search', glyph: 'search', tone: 'neutral', labelKey: 'as_tool_lgmon_list_tools', risk: 'low' },
 }
 
 export function getToolMeta(name: string, server?: string): ToolMeta {
@@ -152,8 +154,6 @@ export function getToolMeta(name: string, server?: string): ToolMeta {
       category: 'collab',
       glyph: 'lan',
       tone: 'sky',
-      labelZh: name,
-      labelEn: name.replace(/_/g, ' '),
       risk: low.includes('delete') || low.includes('revoke') || low.includes('remove') ? 'destructive' : 'low',
     }
   }
@@ -162,8 +162,6 @@ export function getToolMeta(name: string, server?: string): ToolMeta {
       category: 'tool',
       glyph: 'plug',
       tone: 'violet',
-      labelZh: name,
-      labelEn: name,
       risk: 'medium',
     }
   }
@@ -171,26 +169,34 @@ export function getToolMeta(name: string, server?: string): ToolMeta {
     category: 'tool',
     glyph: 'bolt',
     tone: 'neutral',
-    labelZh: name || '工具调用',
-    labelEn: name ? name.replace(/_/g, ' ') : 'Tool call',
+    labelKey: name ? undefined : 'as_toolCall',
     risk: 'low',
   }
 }
 
-export function localizedToolLabel(name: string, fallbackLabel: string, en: boolean, server?: string): string {
+const CJK_FALLBACK_LOCALES = new Set<Lang>(['zh'])
+
+export function localizedToolLabel(
+  name: string,
+  fallbackLabel: string,
+  langOrEn: Lang | boolean,
+  server?: string,
+): string {
+  const lang = resolveAssistantLang(langOrEn)
   const known = TOOL_CATALOG[name]
-  if (en) {
-    if (known) return known.labelEn
-    if (fallbackLabel && /[\u4e00-\u9fa5]/.test(fallbackLabel) && name) {
+  const hasCjkFallback = Boolean(fallbackLabel && /[\u4e00-\u9fa5]/.test(fallbackLabel))
+  if (!CJK_FALLBACK_LOCALES.has(lang)) {
+    if (known?.labelKey) return translateAssistant(lang, known.labelKey)
+    if (hasCjkFallback && name) {
       return name.replace(/_/g, ' ')
     }
-    return fallbackLabel || (server ? `${server}/${name}` : name)
+    return fallbackLabel || (server ? `${server}/${name}` : name || translateAssistant(lang, 'as_toolCall'))
   }
-  if (fallbackLabel && fallbackLabel !== name && /[\u4e00-\u9fa5]/.test(fallbackLabel)) {
+  if (hasCjkFallback && fallbackLabel !== name) {
     return fallbackLabel
   }
-  if (known) return known.labelZh
-  return fallbackLabel || (server ? `${server}/${name}` : name)
+  if (known?.labelKey) return translateAssistant(lang, known.labelKey)
+  return fallbackLabel || (server ? `${server}/${name}` : name || translateAssistant(lang, 'as_toolCall'))
 }
 
 export type ArgChip = {
@@ -206,35 +212,36 @@ export type ParsedToolArgs = {
   rawPretty: string
 }
 
-const ARG_KEY_LABELS_ZH: Record<string, string> = {
-  id: 'ID',
-  name: '名称',
-  board: '面板',
-  parent: '父服务',
-  role: '角色',
-  port: '端口',
-  process: '进程',
-  service: '服务',
-  url: '网址',
-  entry: '入口',
-  kind: '类型',
-  q: '搜索',
-  state: '状态',
-  for: '时长',
-  reason: '原因',
-  target: '目标',
-  rule: '规则',
-  page: '页面',
-  route: '路由',
-  action: '动作',
-  limit: '条数',
-  cardStyle: '样式',
-  description: '简介',
-  step: '步骤',
+const ARG_KEY_LABEL_KEYS: Record<string, AssistantMessageKey> = {
+  id: 'as_arg_id',
+  name: 'as_arg_name',
+  board: 'as_arg_board',
+  parent: 'as_arg_parent',
+  role: 'as_arg_role',
+  port: 'as_arg_port',
+  process: 'as_arg_process',
+  service: 'as_arg_service',
+  url: 'as_arg_url',
+  entry: 'as_arg_entry',
+  kind: 'as_arg_kind',
+  q: 'as_arg_q',
+  state: 'as_arg_state',
+  for: 'as_arg_for',
+  reason: 'as_arg_reason',
+  target: 'as_arg_target',
+  rule: 'as_arg_rule',
+  page: 'as_arg_page',
+  route: 'as_arg_route',
+  action: 'as_arg_action',
+  limit: 'as_arg_limit',
+  cardStyle: 'as_arg_cardStyle',
+  description: 'as_arg_description',
+  step: 'as_arg_step',
 }
 
-export function parseToolArgs(name: string, rawArgs?: string, en = false): ParsedToolArgs {
+export function parseToolArgs(name: string, rawArgs?: string, langOrEn: Lang | boolean = false): ParsedToolArgs {
   if (!rawArgs || !rawArgs.trim()) return { chips: [], rawPretty: '' }
+  const lang = resolveAssistantLang(langOrEn)
   const trimmed = rawArgs.trim()
   try {
     const parsed = JSON.parse(trimmed) as unknown
@@ -256,17 +263,18 @@ export function parseToolArgs(name: string, rawArgs?: string, en = false): Parse
         markdown = v.trim()
         continue
       }
+      const keyLabel = ARG_KEY_LABEL_KEYS[k] ? translateAssistant(lang, ARG_KEY_LABEL_KEYS[k]) : k
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
         const strVal = String(v)
         chips.push({
-          key: en ? k : ARG_KEY_LABELS_ZH[k] || k,
+          key: keyLabel,
           value: strVal.length > 48 ? strVal.slice(0, 46) + '…' : strVal,
           mono: k === 'id' || k === 'port' || k === 'route' || k === 'page' || k === 'url' || k === 'entry',
         })
       } else if (Array.isArray(v)) {
         chips.push({
-          key: en ? k : ARG_KEY_LABELS_ZH[k] || k,
-          value: en ? `${v.length} items` : `${v.length} 项`,
+          key: keyLabel,
+          value: translateAssistant(lang, 'as_itemsCount', { count: v.length }),
         })
       }
       if (chips.length >= 6) break
@@ -391,23 +399,23 @@ export function classifyTurnError(message: string, stoppedText?: string): TurnEr
   return 'generic'
 }
 
-export function resolveInternalLinkMeta(href: string, en: boolean): { glyph: GlyphName; kind: string } {
+export function resolveInternalLinkMeta(href: string, langOrEn: Lang | boolean): { glyph: GlyphName; kind: string } {
   const clean = (href || '').replace(/^#\/?/, '')
   const seg = clean.split('/')[0] || ''
   if (seg === 'monitors' || (seg === 'cloud' && clean.includes('/monitors/'))) {
-    return { glyph: 'service', kind: en ? 'Service' : '服务' }
+    return { glyph: 'service', kind: translateAssistant(langOrEn, 'as_linkKindService') }
   }
   if (seg === 'boards' || seg === '' || (seg === 'cloud' && clean.includes('/boards/'))) {
-    return { glyph: 'board', kind: en ? 'Board' : '面板' }
+    return { glyph: 'board', kind: translateAssistant(langOrEn, 'as_linkKindBoard') }
   }
-  if (seg === 'alerts') return { glyph: 'bell', kind: en ? 'Alert' : '告警' }
+  if (seg === 'alerts') return { glyph: 'bell', kind: translateAssistant(langOrEn, 'as_linkKindAlert') }
   if (seg === 'devices' || (seg === 'cloud' && clean.includes('/devices'))) {
-    return { glyph: 'computer', kind: en ? 'Device' : '设备' }
+    return { glyph: 'computer', kind: translateAssistant(langOrEn, 'as_linkKindDevice') }
   }
-  if (seg === 'explore') return { glyph: 'compass', kind: en ? 'Explore' : '探索' }
-  if (seg === 'views') return { glyph: 'grid', kind: en ? 'View' : '图表' }
-  if (seg === 'settings') return { glyph: 'settings', kind: en ? 'Settings' : '设置' }
-  if (seg === 'notifications') return { glyph: 'mail', kind: en ? 'Notify' : '通知' }
-  if (seg === 'lan' || seg === 'teams') return { glyph: 'lan', kind: en ? 'Share' : '共享' }
+  if (seg === 'explore') return { glyph: 'compass', kind: translateAssistant(langOrEn, 'as_linkKindExplore') }
+  if (seg === 'views') return { glyph: 'grid', kind: translateAssistant(langOrEn, 'as_linkKindView') }
+  if (seg === 'settings') return { glyph: 'settings', kind: translateAssistant(langOrEn, 'as_linkKindSettings') }
+  if (seg === 'notifications') return { glyph: 'mail', kind: translateAssistant(langOrEn, 'as_linkKindNotify') }
+  if (seg === 'lan' || seg === 'teams') return { glyph: 'lan', kind: translateAssistant(langOrEn, 'as_linkKindShare') }
   return { glyph: 'compass', kind: 'lgmon' }
 }

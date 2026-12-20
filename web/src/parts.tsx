@@ -1,13 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { createContext, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
-import { isCoarsePointer, isEditableElement, isIMEEvent, lockBodyScroll } from './viewport'
+import { getVisualViewportRect, isCoarsePointer, isEditableElement, isIMEEvent, lockBodyScroll } from './viewport'
 
 export function quote(value: string) {
   return "'" + value.replace(/'/g, "''") + "'"
@@ -65,14 +65,36 @@ export function Dialog({
     const token = Symbol('dialog')
     dialogStack.push({ token, depth, seq: ++dialogSeq })
     const releaseScroll = lockBodyScroll()
+    const hasHigherLayer = () => {
+      const openDialogs = document.querySelectorAll('dialog[open]')
+      if (openDialogs.length > 0) {
+        const topDialog = openDialogs[openDialogs.length - 1]
+        const ownDialog = box.current?.closest('dialog[open]') ?? null
+        if (!ownDialog || topDialog !== ownDialog) return true
+        // When this Dialog sits inside the topmost Top-Layer <dialog open>, body-level overlays are inert;
+        // only popovers mounted inside this same <dialog open> sit above it.
+        return !!ownDialog.querySelector('.lm-select-pop, .lm-menu-list, .lm-lang-popover')
+      }
+      if (
+        document.querySelector(
+          '.lm-menu-list, .lm-lang-popover, .lm-me-menu, .palette-backdrop, .lm-select-pop, .lm-admin',
+        )
+      ) {
+        return true
+      }
+      return false
+    }
     const key = (event: KeyboardEvent) => {
-      if (!isTopDialog(token) || isIMEEvent(event)) return
+      if (!isTopDialog(token) || isIMEEvent(event) || event.defaultPrevented) return
       if (event.key === 'Escape') {
+        if (hasHigherLayer()) return
+        event.preventDefault()
         event.stopPropagation()
         closing.current()
         return
       }
       if (event.key === 'Tab' && box.current) {
+        if (hasHigherLayer()) return
         const nodes = [...box.current.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(
           (el) => el.offsetParent !== null || el === document.activeElement,
         )
@@ -134,7 +156,7 @@ export function Dialog({
         <header>
           <h2>{title}</h2>
           {action && <div className="lm-dialog-action">{action}</div>}
-          <button className="lm-btn ghost icon" onClick={close} aria-label={t('close')}>
+          <button type="button" className="lm-btn ghost icon" onClick={close} aria-label={t('close')}>
             <Glyph name="close" />
           </button>
         </header>
@@ -147,73 +169,164 @@ export function Dialog({
   return inPlace ? wrapped : createPortal(wrapped, document.body)
 }
 
+export type ActionMenuPos = { left: number; top?: number; bottom?: number; maxHeight: number }
+
+export function placeActionMenu(anchor: HTMLElement, width = 204): ActionMenuPos {
+  const rect = anchor.getBoundingClientRect()
+  const vp = getVisualViewportRect()
+  const pad = 8
+  const w = Math.min(width, Math.max(160, vp.width - pad * 2))
+  const preferredLeft = rect.right - w
+  const left = Math.max(vp.left + pad, Math.min(preferredLeft, vp.right - pad - w))
+  const spaceBelow = vp.bottom - rect.bottom - pad - 6
+  const spaceAbove = rect.top - vp.top - pad - 6
+  if (spaceBelow < 180 && spaceAbove > spaceBelow) {
+    const winH = window.innerHeight || document.documentElement.clientHeight || vp.bottom
+    const bottom = Math.max(pad, Math.round(winH - rect.top + 6))
+    return { left: Math.round(left), bottom, maxHeight: Math.max(140, Math.round(spaceAbove)) }
+  }
+  const top = Math.max(vp.top + pad, Math.round(rect.bottom + 6))
+  return { left: Math.round(left), top, maxHeight: Math.max(140, Math.round(vp.bottom - top - pad)) }
+}
+
 export function Menu({ children, label }: { children: ReactNode; label?: string }) {
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<ActionMenuPos | null>(null)
   const { t } = useI18n()
   const resolvedLabel = label ?? t('moreActions')
   const box = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return
+    const next = placeActionMenu(triggerRef.current)
+    setPos((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.bottom === next.bottom ? prev : next,
+    )
+  }, [open])
+
+  const hasPos = pos !== null
+  useEffect(() => {
+    if (!open || !hasPos) return
+    const first = popRef.current?.querySelector<HTMLElement>('button:not([disabled]), a[href]')
+    first?.focus({ preventScroll: true })
+  }, [open, hasPos])
+
   useEffect(() => {
     if (!open) return
     const outside = (event: Event) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false)
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (box.current?.contains(target) || popRef.current?.contains(target)) return
+      setOpen(false)
     }
+    const closeMenu = () => setOpen(false)
     const key = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      if (document.querySelector('.palette-backdrop, .lm-admin, .lm-select-pop')) {
+        return
+      }
+      const openDialogs = document.querySelectorAll('dialog[open]')
+      if (openDialogs.length > 0) {
+        const ownDialog = box.current?.closest('dialog[open]') ?? null
+        if (!ownDialog || openDialogs[openDialogs.length - 1] !== ownDialog) return
+      }
       if (event.key === 'Escape') {
+        event.preventDefault()
         event.stopPropagation()
         setOpen(false)
         triggerRef.current?.focus({ preventScroll: true })
+        return
       }
+      if (event.key === 'Tab') {
+        triggerRef.current?.focus({ preventScroll: true })
+        setOpen(false)
+      }
+    }
+    const sync = (event?: Event) => {
+      if (event?.target instanceof Node && popRef.current?.contains(event.target)) return
+      if (!triggerRef.current) return
+      const next = placeActionMenu(triggerRef.current)
+      setPos((prev) =>
+        prev && prev.left === next.left && prev.top === next.top && prev.bottom === next.bottom ? prev : next,
+      )
     }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('mousedown', outside)
+    document.addEventListener('focusin', outside)
+    window.addEventListener('hashchange', closeMenu)
     window.addEventListener('keydown', key)
+    window.addEventListener('resize', sync, { passive: true })
+    window.addEventListener('lgmon-vv', sync)
+    window.addEventListener('scroll', sync, { passive: true, capture: true })
     return () => {
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('mousedown', outside)
+      document.removeEventListener('focusin', outside)
+      window.removeEventListener('hashchange', closeMenu)
       window.removeEventListener('keydown', key)
+      window.removeEventListener('resize', sync)
+      window.removeEventListener('lgmon-vv', sync)
+      window.removeEventListener('scroll', sync, true)
     }
   }, [open])
+
+  const portalRoot =
+    typeof document !== 'undefined'
+      ? (box.current?.closest('dialog[open]') as HTMLElement | null) ??
+        (document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body)
+      : null
+
   return (
     <div className="lm-menu" ref={box}>
       <button
         ref={triggerRef}
+        type="button"
         className="lm-btn icon"
         aria-label={resolvedLabel}
         title={resolvedLabel}
+        aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((value) => !value)}
       >
         <Glyph name="more" />
       </button>
-      {open && (
-        <div
-          className="lm-menu-list"
-          role="menu"
-          onClick={() => setOpen(false)}
-          onKeyDown={(event) => {
-            const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')]
-            if (!items.length) return
-            const cur = items.indexOf(document.activeElement as HTMLElement)
-            if (event.key === 'ArrowDown') {
-              event.preventDefault()
-              items[(cur + 1) % items.length].focus({ preventScroll: true })
-            } else if (event.key === 'ArrowUp') {
-              event.preventDefault()
-              items[(cur - 1 + items.length) % items.length].focus({ preventScroll: true })
-            } else if (event.key === 'Home') {
-              event.preventDefault()
-              items[0].focus({ preventScroll: true })
-            } else if (event.key === 'End') {
-              event.preventDefault()
-              items[items.length - 1].focus({ preventScroll: true })
-            }
-          }}
-        >
-          {children}
-        </div>
-      )}
+      {open &&
+        pos &&
+        portalRoot &&
+        createPortal(
+          <div
+            ref={popRef}
+            className="lm-menu-list"
+            role="menu"
+            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+            onClick={() => setOpen(false)}
+            onKeyDown={(event) => {
+              const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled]), a[href]')]
+              if (!items.length) return
+              const cur = items.indexOf(document.activeElement as HTMLElement)
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                items[cur < 0 ? 0 : (cur + 1) % items.length].focus({ preventScroll: true })
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                items[cur < 0 ? items.length - 1 : (cur - 1 + items.length) % items.length].focus({
+                  preventScroll: true,
+                })
+              } else if (event.key === 'Home') {
+                event.preventDefault()
+                items[0].focus({ preventScroll: true })
+              } else if (event.key === 'End') {
+                event.preventDefault()
+                items[items.length - 1].focus({ preventScroll: true })
+              }
+            }}
+          >
+            {children}
+          </div>,
+          portalRoot,
+        )}
     </div>
   )
 }
@@ -231,7 +344,7 @@ export function CopyButton({
   const { copied, copy } = useCopy()
   const resolvedLabel = label ?? t('copy')
   return (
-    <button className={'lm-btn small' + (primary ? ' primary' : '')} onClick={() => copy(text)}>
+    <button type="button" className={'lm-btn small' + (primary ? ' primary' : '')} onClick={() => copy(text)}>
       <Glyph name={copied ? 'check' : 'copy'} size={15} />
       {copied ? t('copied') : resolvedLabel}
     </button>

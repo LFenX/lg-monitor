@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { PromptChoice } from './prompts'
 import { AgentIcon, AgentSignals, agentName, useAgents } from './agents'
 import { BohemiaMark } from './bohemia'
@@ -8,7 +9,7 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago, useCopy } from './kit'
 import { useApp } from './state'
-import { isIMEEvent, lockBodyScroll } from './viewport'
+import { isIMEEvent, lockBodyScroll, useModalFocusTrap } from './viewport'
 import './agent-card.css'
 
 /*
@@ -232,25 +233,43 @@ export function PromptSheet({ choices, close }: { choices: PromptChoice[]; close
   const [open, setOpen] = useState('')
   const { copied, copy } = useCopy()
   const [last, setLast] = useState('')
+  const sheetRef = useRef<HTMLDivElement>(null)
   const closing = useRef(close)
   useEffect(() => {
     closing.current = close
   })
+  useModalFocusTrap(
+    sheetRef,
+    true,
+    '.lm-select-pop, dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list',
+  )
   useEffect(() => {
     const releaseScroll = lockBodyScroll()
-    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && closing.current()
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      if (
+        document.querySelector(
+          'dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop',
+        )
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      closing.current()
+    }
     window.addEventListener('keydown', key)
     return () => {
       releaseScroll()
       window.removeEventListener('keydown', key)
     }
   }, [])
-  return (
+  const sheet = (
     <div
       className="agent-sheet-scrim"
       onMouseDown={(event) => event.target === event.currentTarget && close()}
     >
-      <div className="agent-sheet" role="dialog" aria-modal="true" aria-label={t('promptSheetAria')}>
+      <div ref={sheetRef} tabIndex={-1} className="agent-sheet" role="dialog" aria-modal="true" aria-label={t('promptSheetAria')}>
         <span className="agent-sheet-handle" aria-hidden="true" />
         <header>
           <h2>{t('promptSheetTitle')}</h2>
@@ -298,4 +317,7 @@ export function PromptSheet({ choices, close }: { choices: PromptChoice[]; close
       </div>
     </div>
   )
+  if (typeof document === 'undefined') return sheet
+  const container = document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body
+  return createPortal(sheet, container)
 }

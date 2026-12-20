@@ -10,7 +10,7 @@
     <meta name="theme-color" content="#faf9f5" />
     <meta name="author" content="LFen (https://lfen.ink)" />
     <meta name="generator" content="lgmon by LFen (https://github.com/LFenX/lg-monitor)" />
-    <script src="/assets/boot-v1.js"></script>
+    <script src="/assets/boot-v2.js"></script>
     <link
       rel="icon"
       type="image/svg+xml"
@@ -24,27 +24,27 @@
       html,
       body {
         margin: 0;
-        background: #faf9f5;
-        color: #141413;
+        background: var(--bg, #faf9f5);
+        color: var(--text, #141413);
       }
       html[data-theme='dark'],
       html[data-theme='dark'] body {
-        background: #262624;
-        color: #faf9f5;
+        background: var(--bg, #262624);
+        color: var(--text, #faf9f5);
       }
       .lm-splash {
         position: fixed;
         inset: 0;
         display: grid;
         place-items: center;
-        background: #faf9f5;
+        background: var(--bg, #faf9f5);
         font:
           14px/1.5 system-ui,
           -apple-system,
           'Segoe UI',
           'Microsoft YaHei',
           sans-serif;
-        color: #87867f;
+        color: var(--muted, #5e5d57);
         animation: lm-splash-in 0.25s ease 0.12s both;
       }
       .lm-splash > div {
@@ -67,7 +67,7 @@
         animation-delay: 0.36s;
       }
       .lm-splash b {
-        color: #141413;
+        color: var(--text, #141413);
         font:
           600 20px/1 Georgia,
           'Songti SC',
@@ -85,24 +85,24 @@
         }
       }
       html[data-theme='dark'] .lm-splash {
-        background: #262624;
-        color: #9c9a92;
+        background: var(--bg, #262624);
+        color: var(--muted, #bfbcb3);
       }
       html[data-theme='dark'] .lm-splash b {
-        color: #faf9f5;
+        color: var(--text, #faf9f5);
       }
       @media (prefers-color-scheme: dark) {
         html:not([data-theme='light']),
         html:not([data-theme='light']) body {
-          background: #262624;
-          color: #faf9f5;
+          background: var(--bg, #262624);
+          color: var(--text, #faf9f5);
         }
         html:not([data-theme='light']) .lm-splash {
-          background: #262624;
-          color: #9c9a92;
+          background: var(--bg, #262624);
+          color: var(--muted, #bfbcb3);
         }
         html:not([data-theme='light']) .lm-splash b {
-          color: #faf9f5;
+          color: var(--text, #faf9f5);
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -115,11 +115,11 @@
       <div class="lm-splash" role="status" aria-label="正在打开 lgmon">
         <div>
           <svg viewBox="0 0 32 32" width="52" height="52" aria-hidden="true">
-            <rect width="32" height="32" rx="9" fill="#c96442" />
-            <rect x="7" y="9.5" width="3" height="13" rx="1.5" fill="#faf9f5" opacity=".42" />
-            <rect x="12" y="9.5" width="3" height="13" rx="1.5" fill="#faf9f5" opacity=".6" />
-            <rect x="17" y="9.5" width="3" height="13" rx="1.5" fill="#faf9f5" opacity=".8" />
-            <rect x="22" y="9.5" width="3" height="13" rx="1.5" fill="#faf9f5" />
+            <rect width="32" height="32" rx="9" fill="var(--accent, #b85332)" />
+            <rect x="7" y="9.5" width="3" height="13" rx="1.5" fill="var(--on-accent, #faf9f5)" opacity=".42" />
+            <rect x="12" y="9.5" width="3" height="13" rx="1.5" fill="var(--on-accent, #faf9f5)" opacity=".6" />
+            <rect x="17" y="9.5" width="3" height="13" rx="1.5" fill="var(--on-accent, #faf9f5)" opacity=".8" />
+            <rect x="22" y="9.5" width="3" height="13" rx="1.5" fill="var(--on-accent, #faf9f5)" />
           </svg>
           <b>lgmon</b>
           <span>正在打开…</span>

@@ -1,6 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { API, APIError } from './api'
+import { type MessageKey, readActiveClientLocale, translate } from './i18n'
+
+const tr = (key: MessageKey) => translate(readActiveClientLocale(), key)
 
 export type LiveUpdate = { event: string; data: unknown }
 export type HTMLContext = {
@@ -25,7 +28,7 @@ const encoder = new TextEncoder()
 
 function queryParams(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
-    throw new Error('params 必须是查询参数对象')
+    throw new Error(tr('vw_htmlParamsObject'))
   const params = value as Record<string, unknown>
   for (const [key, item] of Object.entries(params)) {
     if (key === 'range' && typeof item === 'string') continue
@@ -41,7 +44,7 @@ function queryParams(value: unknown) {
       (item === null || (typeof item === 'string' && item.length > 0 && encoder.encode(item).length <= 255))
     )
       continue
-    throw new Error('params 只接受 range/from/to/collector，字段类型必须与查询接口一致')
+    throw new Error(tr('vw_htmlParamsAllowed'))
   }
   return params
 }
@@ -90,7 +93,7 @@ export function createHTMLBridge(options: {
       topics.clear()
       unsubscribe?.()
       unsubscribe = undefined
-      options.error('HTML 面板处理实时事件过慢，已停止订阅；请刷新面板重新连接')
+      options.error(tr('vw_htmlEventTooSlow'))
       return
     }
     const id = ++eventSequence
@@ -157,7 +160,7 @@ export function createHTMLBridge(options: {
         message.type !== 'query' ||
         Object.keys(message).some((key) => !['type', 'id', 'sql', 'params'].includes(key))
       ) {
-        failure(id, 'unsupported_operation', 'HTML 面板只能查询和订阅，不能提交 HTTP 路径或写操作')
+        failure(id, 'unsupported_operation', tr('vw_htmlReadOnlyOnly'))
         return
       }
       if (
@@ -165,18 +168,18 @@ export function createHTMLBridge(options: {
         message.sql.length === 0 ||
         encoder.encode(message.sql).length > 262144
       ) {
-        failure(id, 'invalid_query', 'SQL 必须是至多 256 KiB 的非空字符串')
+        failure(id, 'invalid_query', tr('vw_htmlSqlInvalid'))
         return
       }
       if (pending.has(id) || pending.size >= 4) {
-        failure(id, 'query_busy', 'HTML 面板最多同时执行四个不同的只读查询，请等待或取消现有查询', 429)
+        failure(id, 'query_busy', tr('vw_htmlQueryBusy'), 429)
         return
       }
       let params: Record<string, unknown>
       try {
         params = mergeHTMLParams(options.context().params, message.params)
       } catch (error) {
-        failure(id, 'invalid_params', error instanceof Error ? error.message : '查询参数无效')
+        failure(id, 'invalid_params', error instanceof Error ? error.message : tr('vw_htmlParamsInvalid'))
         return
       }
       const controller = new AbortController()
@@ -190,7 +193,7 @@ export function createHTMLBridge(options: {
         .then((value) => {
           if (controller.signal.aborted) return
           if (encoder.encode(JSON.stringify(value)).length > 16 * 1024 * 1024)
-            failure(id, 'result_too_large', 'HTML 面板结果超过 16 MiB，请减少返回行列')
+            failure(id, 'result_too_large', tr('vw_htmlResultTooLarge'))
           else send({ type: 'result', id, ok: true, value })
         })
         .catch((error: unknown) => {
@@ -198,7 +201,7 @@ export function createHTMLBridge(options: {
             failure(
               id,
               'query_failed',
-              error instanceof Error ? error.message : '只读查询失败',
+              error instanceof Error ? error.message : tr('vw_htmlQueryFailed'),
               error instanceof APIError ? error.status : 400,
             )
         })

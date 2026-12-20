@@ -3,8 +3,8 @@
 /* Global floating snackbar stack (max 3 visible, bottom-right). */
 .lm-toast-stack {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: max(18px, var(--android-inset-right, env(safe-area-inset-right, 0px)));
+  bottom: max(18px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
   z-index: 1200;
   display: flex;
   flex-direction: column;
@@ -279,7 +279,7 @@
 }
 .lm-nc-chip:hover:not(:disabled) {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-nc-chip:disabled {
   opacity: 0.55;
@@ -422,7 +422,7 @@
   font-size: 12px;
 }
 .lm-nc-foot a {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   text-decoration: none;
   font-weight: 500;
 }
@@ -595,12 +595,15 @@
 }
 .lm-nt-win-icon[data-tone='warn'] {
   background: var(--pending);
+  color: #1f1e1d;
 }
 .lm-nt-win-icon[data-tone='up'] {
-  background: var(--up-ink);
+  background: var(--up);
+  color: #0c3a1e;
 }
 .lm-nt-win-icon[data-tone='brand'] {
   background: var(--accent);
+  color: var(--on-accent, #faf9f5);
 }
 
 .lm-nt-win-lines {
@@ -661,7 +664,13 @@
     bottom: calc(10px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px))) !important;
     top: auto !important;
     width: auto;
-    max-height: min(76dvh, calc(var(--vvh, 100dvh) - 24px - var(--android-inset-bottom, env(safe-area-inset-bottom, 0px))));
+    max-height: min(
+      76dvh,
+      calc(
+        var(--vvh, 100dvh) - 24px - var(--android-inset-top, env(safe-area-inset-top, 0px)) -
+          var(--android-inset-bottom, env(safe-area-inset-bottom, 0px))
+      )
+    );
   }
 }
 

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { Fragment, useEffect, useRef, useState } from 'react'
+import { type MessageKey, readActiveClientLocale, translate, useI18n } from './i18n'
 import { useApp } from './state'
 import { ErrorNotice, Modal } from './ui'
 import type { Collector, Target } from './types'
@@ -25,21 +26,22 @@ type ImportPreview = {
   items: ImportItem[]
 }
 type ImportResult = { created: string[]; updated: string[]; removed: string[]; targetsVersion: string }
-const actions = {
-  create: '新建',
-  update: '更新',
-  unchanged: '未变化',
-  covered: '已有目标覆盖',
-  missing: '源中已缺失',
-  skipped: '跳过',
+const actionKeys: Record<ImportItem['action'], MessageKey> = {
+  create: 'vw_ssiActionCreate',
+  update: 'vw_ssiActionUpdate',
+  unchanged: 'vw_ssiActionUnchanged',
+  covered: 'vw_ssiActionCovered',
+  missing: 'vw_ssiActionMissing',
+  skipped: 'vw_ssiActionSkipped',
 }
 
 function waitForRead(delay: number, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
-    if (signal.aborted) return reject(new DOMException('已取消', 'AbortError'))
+    const abortedMessage = () => translate(readActiveClientLocale(), 'vw_ssiAborted')
+    if (signal.aborted) return reject(new DOMException(abortedMessage(), 'AbortError'))
     const abort = () => {
       clearTimeout(timer)
-      reject(new DOMException('已取消', 'AbortError'))
+      reject(new DOMException(abortedMessage(), 'AbortError'))
     }
     const timer = setTimeout(
       () => {
@@ -54,6 +56,7 @@ function waitForRead(delay: number, signal: AbortSignal) {
 
 export function ServiceSwitchImport({ host }: { host: Collector }) {
   const { api, scope, refresh, now } = useApp()
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<ImportPreview>()
   const [selected, setSelected] = useState<string[]>([])
@@ -111,7 +114,7 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
         }
       }
     } catch (err) {
-      if (!work.signal.aborted) setError(err instanceof Error ? err.message : '服务开关导入失败')
+      if (!work.signal.aborted) setError(err instanceof Error ? err.message : t('vw_ssiFailed'))
     } finally {
       if (!work.signal.aborted) {
         nextRead.current = now() + 2000
@@ -133,14 +136,12 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
           void request(false)
         }}
       >
-        从服务开关导入
+        {t('vw_ssiButton')}
       </button>
       {open && (
-        <Modal title={'从服务开关导入 · ' + (host.hostname || host.id)} close={close}>
+        <Modal title={t('vw_ssiModalTitle', { host: host.hostname || host.id })} close={close}>
           <div className="service-switch-import">
-            <p className="muted">
-              读取采集器本机已设置的 services.json。确认后仅保存监控目标，告警规则需另行添加。
-            </p>
+            <p className="muted">{t('vw_ssiIntro')}</p>
             <label className="inline">
               <input
                 type="checkbox"
@@ -153,14 +154,17 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                   void request(false, value)
                 }}
               />
-              生成公网域名探测
+              {t('vw_ssiPublicProbes')}
             </label>
             <ErrorNotice message={error} />
-            {busy && <p role="status">正在读取并核对配置…</p>}
+            {busy && <p role="status">{t('vw_ssiBusy')}</p>}
             {result && (
               <p className="notice notice-success" role="status">
-                已创建 {result.created.length} 个、更新 {result.updated.length} 个、删除{' '}
-                {result.removed.length} 个目标。请按需要添加告警规则。
+                {t('vw_ssiResultSummary', {
+                  created: result.created.length,
+                  updated: result.updated.length,
+                  removed: result.removed.length,
+                })}
               </p>
             )}
             {preview && (
@@ -169,10 +173,10 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                   <table>
                     <thead>
                       <tr>
-                        <th>选择</th>
-                        <th>目标</th>
-                        <th>动作</th>
-                        <th>说明 / 完整目标</th>
+                        <th>{t('vw_ssiColSelect')}</th>
+                        <th>{t('vw_ssiColTarget')}</th>
+                        <th>{t('vw_ssiColAction')}</th>
+                        <th>{t('vw_ssiColDetail')}</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -183,7 +187,7 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                               {(item.action === 'create' || item.action === 'update') && (
                                 <input
                                   type="checkbox"
-                                  aria-label={'导入 ' + item.name}
+                                  aria-label={t('vw_ssiImportItemAria', { name: item.name })}
                                   disabled={busy}
                                   checked={selected.includes(item.ref)}
                                   onChange={(event) =>
@@ -199,16 +203,19 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                             <td>
                               <strong>{item.name}</strong>
                               <div className="mono small">{item.targetId || item.ref}</div>
-                              {item.autostart === 'off' && <p>开机不自动启动</p>}
+                              {item.autostart === 'off' && <p>{t('vw_ssiAutostartOff')}</p>}
                             </td>
-                            <td>{actions[item.action]}</td>
-                            <td>{item.reason || (item.coveredBy ? '已有目标：' + item.coveredBy : '')}</td>
+                            <td>{t(actionKeys[item.action])}</td>
+                            <td>
+                              {item.reason ||
+                                (item.coveredBy ? t('vw_ssiCoveredBy', { target: item.coveredBy }) : '')}
+                            </td>
                           </tr>
                           {item.target && (
                             <tr className="service-switch-detail">
                               <td colSpan={4}>
                                 <details>
-                                  <summary>查看将保存的完整目标</summary>
+                                  <summary>{t('vw_ssiViewFullTarget')}</summary>
                                   <pre>{JSON.stringify(item.target, null, 2)}</pre>
                                 </details>
                               </td>
@@ -227,16 +234,16 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                       disabled={busy}
                       onChange={(event) => setRemoveMissing(event.target.checked)}
                     />
-                    一并删除所有“源中已缺失”的导入目标（默认保留）
+                    {t('vw_ssiRemoveMissing')}
                   </label>
                 )}
-                {!preview.items.length && <p>源中没有可导入的项目。</p>}
+                {!preview.items.length && <p>{t('vw_ssiEmptySource')}</p>}
               </>
             )}
-            <ReadOnlyNote what="保存导入的目标" />
+            <ReadOnlyNote what={t('vw_ssiReadOnlyWhat')} />
             <div className="actions">
               <button type="button" className="button" disabled={busy} onClick={() => void request(false)}>
-                重新预览
+                {t('vw_ssiRetryPreview')}
               </button>
               <button
                 type="button"
@@ -244,7 +251,7 @@ export function ServiceSwitchImport({ host }: { host: Collector }) {
                 disabled={!canSave || busy || !preview || (!selected.length && !removeMissing)}
                 onClick={() => void request(true)}
               >
-                确认并保存所选目标
+                {t('vw_ssiConfirmSave')}
               </button>
             </div>
           </div>

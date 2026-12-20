@@ -5,6 +5,7 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { inLauncher } from './launcher'
 import type { Host } from './launcher'
+import { Row } from './settings-rows'
 
 /*
  * Updates happen in lgmon's own window: it finds a newer release automatically in the background, downloads and
@@ -15,6 +16,7 @@ import type { Host } from './launcher'
 export type HostUpdate = {
   type: 'update'
   state: 'dev' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'applying' | 'error'
+  mode?: 'update' | 'rollback' | ''
   during?: 'check' | 'download' | 'apply'
   message?: string
   current?: string
@@ -31,8 +33,24 @@ const FOCUS_RECHECK_MS = 10 * 60 * 1000
 
 const host = () => window as unknown as Host
 
-function ask(type: string) {
-  host().chrome?.webview?.postMessage(JSON.stringify({ type }))
+function ask(type: string, extra?: Record<string, unknown>) {
+  host().chrome?.webview?.postMessage(JSON.stringify(extra ? { type, ...extra } : { type }))
+}
+
+export function requestHostRollback(version: string, autoApply = true) {
+  ask('update-rollback', { version, autoApply })
+}
+
+export function applyHostUpdate() {
+  ask('update-apply')
+}
+
+export function retryHostDownload() {
+  ask('update-download')
+}
+
+export function cancelHostRollback() {
+  ask('update-cancel')
 }
 
 /* One subscription for the whole page: the card and the footer link share it, so the window is asked once. */
@@ -51,6 +69,7 @@ function receive(event: Event) {
 
 function canAutoRefresh() {
   if (!latest) return true
+  if (latest.mode === 'rollback') return false
   // A downloaded or downloading version is looked at again too: the window moves on to a newer one by itself.
   return latest.state !== 'dev' && latest.state !== 'checking' && latest.state !== 'applying'
 }
@@ -79,6 +98,9 @@ export function useHostUpdate(): HostUpdate | null {
       pollTimer = setInterval(() => triggerAutoRefresh(AUTO_CHECK_MS - 1000), AUTO_CHECK_MS)
     }
     listeners.add(setUpdate)
+    if (latest) {
+      setUpdate(latest)
+    }
     if (!asked) {
       asked = true
       lastAutoCheck = Date.now()
@@ -143,8 +165,9 @@ const megabytes = (bytes = 0) => (bytes / 1e6).toFixed(1)
 
 export function UpdateCard() {
   const update = useHostUpdate()
-  const { lang, t } = useI18n()
+  const { t } = useI18n()
   if (!update || !actionable(update)) return null
+  const isRollback = update.mode === 'rollback'
   const failedDownload =
     update.state === 'error' && (update.during === 'download' || update.during === 'apply')
   const hasPage = update.hasPage ?? !!update.notes
@@ -153,10 +176,11 @@ export function UpdateCard() {
     <section
       className="lm-start-update"
       data-state={update.state}
-      aria-label={lang === 'en' ? 'Update' : '更新'}
+      data-mode={isRollback ? 'rollback' : 'update'}
+      aria-label={isRollback ? t('rollbackDialogTitle') : t('updateCardAria')}
     >
       <span className="lm-start-update-ic" aria-hidden="true">
-        <Glyph name={update.state === 'error' ? 'refresh' : 'sparkle'} size={16} />
+        <Glyph name={update.state === 'error' || isRollback ? 'refresh' : 'sparkle'} size={16} />
       </span>
       <div className="lm-start-update-t">
         {update.state === 'available' && (
@@ -169,13 +193,17 @@ export function UpdateCard() {
                 </button>
               )}
               {hasPage && update.size ? ' · ' : ''}
-              {update.size ? (lang === 'en' ? '~' : '约 ') + megabytes(update.size) + ' MB' : ''}
+              {update.size ? t('updateApproxSize', { mb: megabytes(update.size) }) : ''}
             </small>
           </>
         )}
         {update.state === 'downloading' && (
           <>
-            <b>{t('updateDownloading', { version: update.version || '' })}</b>
+            <b>
+              {isRollback
+                ? t('rollbackDownloading', { version: update.version || '' })
+                : t('updateDownloading', { version: update.version || '' })}
+            </b>
             <small>
               {megabytes(update.done)} / {megabytes(update.total)} MB
             </small>
@@ -186,19 +214,32 @@ export function UpdateCard() {
         )}
         {update.state === 'ready' && (
           <>
-            <b>{t('updateReadyTitle', { version: update.version || '' })}</b>
-            <small>{update.message || t('updateReadyBody')}</small>
+            <b>
+              {isRollback
+                ? t('rollbackReadyTitle', { version: update.version || '' })
+                : t('updateReadyTitle', { version: update.version || '' })}
+            </b>
+            <small>
+              {update.message ||
+                (isRollback
+                  ? t('rollbackReadyBody', { version: update.version || '' })
+                  : t('updateReadyBody'))}
+            </small>
           </>
         )}
         {update.state === 'applying' && (
           <>
-            <b>{t('updateApplying')}</b>
+            <b>
+              {isRollback
+                ? t('rollbackApplying', { version: update.version || '' })
+                : t('updateApplying')}
+            </b>
             <small>{update.version ? 'v' + update.version : ''}</small>
           </>
         )}
         {failedDownload && (
           <>
-            <b>{t('updateDownloadFailed')}</b>
+            <b>{isRollback ? t('rollbackFailed') : t('updateDownloadFailed')}</b>
             <small>{update.message}</small>
           </>
         )}
@@ -208,9 +249,14 @@ export function UpdateCard() {
           {t('updateDownloadNow')}
         </button>
       )}
+      {isRollback && (update.state === 'downloading' || update.state === 'ready' || failedDownload) && (
+        <button className="lm-start-update-btn" onClick={() => cancelHostRollback()}>
+          {t('cancel')}
+        </button>
+      )}
       {update.state === 'ready' && (
         <button className="lm-start-update-btn primary" onClick={() => ask('update-apply')}>
-          {t('updateRestartNow')}
+          {isRollback ? t('rollbackRestartNow') : t('updateRestartNow')}
         </button>
       )}
       {failedDownload && (
@@ -219,5 +265,74 @@ export function UpdateCard() {
         </button>
       )}
     </section>
+  )
+}
+
+/* Native desktop-window Settings -> About update row wired directly to WebView2 host IPC. */
+export function HostUpdateRow({ version }: { version: string }) {
+  const update = useHostUpdate()
+  const { t } = useI18n()
+  const currentRaw = update?.current || version
+  const display = currentRaw ? (currentRaw.startsWith('v') ? currentRaw : 'v' + currentRaw) : ''
+  const dev = !currentRaw || currentRaw === 'dev' || update?.state === 'dev'
+  const isRollback = update?.mode === 'rollback'
+  const rawVer = (update?.version || '').replace(/^v/i, '')
+  const targetVer = rawVer ? 'v' + rawVer : ''
+
+  let hint = dev ? t('updateDevHint') : 'lgmon ' + display
+  let action = t('updateCheckNow')
+  let icon: 'refresh' | 'download' = 'refresh'
+  let disabled = false
+  let onClick = () => ask('update-refresh')
+
+  if (!dev) {
+    if (update?.state === 'checking') {
+      hint += ' · ' + t('updateChecking')
+      disabled = true
+    } else if (update?.state === 'downloading') {
+      const base = isRollback
+        ? t('rollbackDownloading', { version: rawVer })
+        : t('updateDownloading', { version: targetVer })
+      const progress =
+        update.total && update.total > 0
+          ? ` (${((update.done || 0) / 1e6).toFixed(1)} / ${(update.total / 1e6).toFixed(1)} MB)`
+          : ''
+      hint = base + progress
+      action = t('updateDownloadNow')
+      icon = 'download'
+      disabled = true
+    } else if (update?.state === 'ready') {
+      hint = isRollback ? t('rollbackReadyTitle', { version: rawVer }) : t('updateReadyTitle', { version: targetVer })
+      action = isRollback ? t('rollbackRestartNow') : t('updateRestartNow')
+      onClick = () => ask('update-apply')
+    } else if (update?.state === 'applying') {
+      hint = isRollback ? t('rollbackApplying', { version: rawVer }) : t('updateApplying')
+      action = isRollback ? t('rollbackRestartNow') : t('updateRestartNow')
+      disabled = true
+    } else if (update?.state === 'available' && targetVer) {
+      hint += ' → ' + targetVer
+      action = t('updateDownloadNow')
+      icon = 'download'
+      onClick = () => ask('update-download')
+    } else if (update?.state === 'error') {
+      hint = update.message || t('updateFailedCheck')
+      if ((update.during === 'download' || update.during === 'apply') && !!rawVer) {
+        action = t('aiRetry')
+        onClick = () => ask('update-download')
+      }
+    } else if (update?.state === 'none') {
+      hint += ' · ' + t('updateUpToDate')
+    }
+  }
+
+  return (
+    <Row title={t('sh_versionLabel')} hint={hint}>
+      {!dev && (
+        <button type="button" className="set-btn" disabled={disabled} onClick={onClick}>
+          <Glyph name={icon} size={14} />
+          {action}
+        </button>
+      )}
+    </Row>
   )
 }

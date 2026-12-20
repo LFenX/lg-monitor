@@ -1,6 +1,6 @@
 // Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Avatar } from './avatar'
 import { Glyph } from './glyphs'
@@ -9,7 +9,7 @@ import { localizeReason } from './monitor-text'
 import { relationLabel, relations as relationDefs } from './roles'
 import { useApp, useResource } from './state'
 import { Dot } from './status'
-import { isIMEEvent, lockBodyScroll } from './viewport'
+import { isIMEEvent, lockBodyScroll, useModalFocusTrap } from './viewport'
 import type { CrossDeviceRelation, CrossDeviceRelations, Relation, RelationEnd } from './types'
 import './relations.css'
 
@@ -53,7 +53,7 @@ function sentence(relation: CrossDeviceRelation, lang: Lang, t: Translate) {
   const fromDevice = relation.from.current ? t('cloudDeviceThis') : relation.from.deviceName
   const toDevice = relation.to.current ? t('cloudDeviceThis') : relation.to.deviceName
   const issueText = relation.to.issue ? localizeReason(relation.to.issue, lang, t) : ''
-  const issue = issueText ? (lang === 'en' ? ' — ' : '：') + issueText : ''
+  const issue = issueText ? t('vw_relationsIssueSep', { issue: issueText }) : ''
   return t('xdevSentence', {
     from: relation.from.name,
     fromDevice,
@@ -128,9 +128,27 @@ export function CrossDeviceCard() {
 function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close: () => void }) {
   const { lang, t } = useI18n()
   const [query, setQuery] = useState('')
+  const dialogRef = useRef<HTMLDivElement>(null)
+  useModalFocusTrap(
+    dialogRef,
+    true,
+    '.lm-select-pop, dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list',
+  )
   useEffect(() => {
     const releaseScroll = lockBodyScroll()
-    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && close()
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented || event.key !== 'Escape') return
+      if (
+        document.querySelector(
+          'dialog[open], .palette-backdrop, .lm-overlay, .lm-admin, .lm-gate, .lm-me-menu, .lm-lang-popover, .lm-menu-list, .lm-select-pop',
+        )
+      ) {
+        return
+      }
+      event.preventDefault()
+      event.stopPropagation()
+      close()
+    }
     window.addEventListener('keydown', key)
     return () => {
       releaseScroll()
@@ -163,7 +181,7 @@ function CrossDeviceView({ value, close }: { value: CrossDeviceRelations; close:
     return [...result.values()]
   }, [value, query, t])
   return (
-    <div className="lm-xdev-full" role="dialog" aria-modal="true" aria-label={t('xdevTitle')}>
+    <div ref={dialogRef} tabIndex={-1} className="lm-xdev-full" role="dialog" aria-modal="true" aria-label={t('xdevTitle')}>
       <header>
         <button type="button" className="lm-btn small" onClick={close}>
           <Glyph name="back" size={14} />

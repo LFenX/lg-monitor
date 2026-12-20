@@ -23,7 +23,7 @@ a {
   text-decoration: none;
 }
 a:hover {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 button,
 input,
@@ -162,7 +162,7 @@ code {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   font-size: 13px;
   font-weight: 500;
 }
@@ -194,17 +194,17 @@ code {
 .button:hover:not(:disabled) {
   background: var(--hover);
   border-color: var(--primary);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .button.primary {
   background: var(--primary);
   border-color: var(--primary);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 .button.primary:hover:not(:disabled) {
   background: var(--accent-2, #b0553a);
   border-color: var(--accent-2, #b0553a);
-  color: #fff;
+  color: var(--on-accent, #fff);
 }
 .full-width {
   width: 100%;
@@ -223,7 +223,7 @@ code {
 }
 .icon-button:hover {
   background: var(--hover);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .app-shell {
   display: flex;
@@ -295,7 +295,7 @@ code {
   background: var(--hover);
 }
 .sidebar nav a[aria-current] {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   background: var(--blue-soft);
 }
 .nav-count {
@@ -324,7 +324,7 @@ code {
   background: currentColor;
 }
 .mini-dot {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   margin-right: 6px;
 }
 .workspace {
@@ -388,7 +388,7 @@ code {
   white-space: nowrap;
 }
 .access-button:hover {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   border-color: var(--primary);
 }
 .content {
@@ -449,7 +449,7 @@ code {
   overflow-wrap: anywhere;
 }
 .breadcrumbs a:hover {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .breadcrumbs > span:not(:last-child) {
   color: var(--border-strong);
@@ -518,7 +518,7 @@ code {
   border-radius: 9px;
   background: var(--blue-soft);
   border: 1px solid var(--blue-border);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   margin-bottom: 22px;
   font-size: 13px;
   overflow-wrap: anywhere;
@@ -604,7 +604,7 @@ code {
 }
 .badge-info {
   background: var(--blue-soft);
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .badge-offline,
 .badge-unknown,
@@ -654,7 +654,7 @@ code {
   border-radius: 11px;
 }
 .blue {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   background: var(--blue-soft);
 }
 .green {
@@ -709,7 +709,7 @@ code {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   background: var(--blue-soft);
   border-radius: 10px;
 }
@@ -817,7 +817,7 @@ code {
   background: var(--amber-soft);
 }
 .alert-symbol.info {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   background: var(--blue-soft);
 }
 .alert-copy {
@@ -864,7 +864,7 @@ code {
 }
 .empty-icon {
   display: flex;
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   background: var(--blue-soft);
   padding: 13px;
   border-radius: 14px;
@@ -880,7 +880,7 @@ code {
   margin-top: 7px;
 }
 .empty a {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .empty-action {
   display: flex;
@@ -1036,7 +1036,7 @@ tbody tr:hover {
   gap: 9px;
 }
 .template-mark {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
   display: block;
   margin-bottom: 3px;
 }
@@ -1160,7 +1160,7 @@ tbody tr:hover {
   text-align: center;
 }
 .loading-state svg {
-  color: var(--primary);
+  color: var(--accent-ink, var(--primary));
 }
 .loading-state h1 {
   font-size: 20px;
@@ -1404,7 +1404,7 @@ tbody tr:hover {
     border-top: 1px solid var(--border);
     display: flex;
     z-index: 20;
-    padding-bottom: env(safe-area-inset-bottom);
+    padding-bottom: var(--android-inset-bottom, env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -4px 20px #16253e04;
   }
   .mobile-nav > a {
@@ -1419,7 +1419,7 @@ tbody tr:hover {
     color: var(--muted);
   }
   .mobile-nav > a[aria-current] {
-    color: var(--primary);
+    color: var(--accent-ink, var(--primary));
     font-weight: 600;
   }
   .mobile-nav > a[aria-current]:before {

@@ -24,21 +24,21 @@
   --line-2: #d9d5c8;
   --text: #141413;
   --text-2: #3d3d3a;
-  --muted: #73726c;
+  --muted: #5e5d57;
   --faint: #a3a198;
-  --accent: #c96442;
-  --accent-2: #b0553a;
-  --accent-soft: rgb(201 100 66 / 10%);
-  --brand: #c96442;
+  --accent: #b85332;
+  --accent-2: #9d4528;
+  --accent-soft: rgb(184 83 50 / 10%);
+  --brand: #b85332;
 
   --up: #5cdd8b;
   --up-ink: #18763f;
   --up-soft: rgb(92 221 139 / 16%);
   --down: #dc3545;
-  --down-ink: #c42b3a;
+  --down-ink: #be2535;
   --down-soft: rgb(220 53 69 / 7%);
   --pending: #f8a306;
-  --pending-ink: #9a6400;
+  --pending-ink: #8a5800;
   --pending-soft: rgb(248 163 6 / 12%);
   --none: #e4e1d7;
   --shadow: 0 1px 2px rgb(20 20 19 / 4%);
@@ -99,7 +99,7 @@
   --line-2: rgb(222 220 209 / 22%);
   --text: #faf9f5;
   --text-2: #d9d7cf;
-  --muted: #a5a29a;
+  --muted: #bfbcb3;
   --faint: #77756e;
   --accent: #d97757;
   --accent-2: #e58c6e;
@@ -108,7 +108,7 @@
   --up: #4bd07d;
   --up-ink: #6fe39a;
   --up-soft: rgb(92 221 139 / 14%);
-  --down: #e5484d;
+  --down: #cf333a;
   --down-ink: #ff8a8f;
   --down-soft: rgb(229 72 77 / 14%);
   --pending: #f0a82e;
@@ -196,8 +196,11 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
 }
+:root[data-theme] body {
+  color: var(--text);
+}
 a {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 ::selection {
   background: var(--accent-soft);
@@ -352,7 +355,7 @@ a {
 }
 .lm-nav .count.accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 600;
 }
 .lm-nav .add {
@@ -462,7 +465,7 @@ a {
   padding: 2px 7px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   font-size: 11px;
   font-weight: 600;
 }
@@ -471,9 +474,12 @@ a {
   background: color-mix(in srgb, var(--up) 12%, var(--card));
   color: var(--text);
 }
-.lm-web-update-dot.is-ready,
+.lm-web-update-dot.is-ready {
+  background: var(--up);
+}
 .lm-web-update-cta.is-ready {
   background: var(--up);
+  color: #0c3a1e;
 }
 .lm-web-update.is-downloading {
   flex-direction: column;
@@ -588,7 +594,7 @@ a {
 .lm-btn.primary {
   background: var(--accent);
   border-color: transparent;
-  color: #fff;
+  color: var(--on-accent, #fff);
   box-shadow: 0 1px 2px rgb(201 100 66 / 24%);
 }
 .lm-btn.primary:hover:not(:disabled) {
@@ -663,7 +669,7 @@ a {
     background-color 0.15s ease,
     box-shadow 0.15s ease;
 }
-.lm-input:hover:not(:disabled):not(:focus) {
+:where(.lm-input):hover:not(:disabled):not(:focus) {
   border-color: color-mix(in srgb, var(--muted) 45%, var(--line-2));
 }
 textarea.lm-input {
@@ -686,7 +692,7 @@ select.lm-input {
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .lm-input::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 .lm-seg {
   display: inline-flex;
@@ -721,17 +727,19 @@ select.lm-input {
     color 0.14s ease,
     box-shadow 0.14s ease;
 }
-.lm-seg button:hover:not([aria-pressed='true']) {
+.lm-seg button:hover:not([aria-pressed='true']):not([aria-checked='true']) {
   color: var(--text);
 }
-.lm-seg button[aria-pressed='true'] {
+.lm-seg button[aria-pressed='true'],
+.lm-seg button[aria-checked='true'] {
   background: var(--card);
   color: var(--text);
   box-shadow:
     0 0 0 1px var(--line),
     0 1px 2px rgb(20 20 19 / 8%);
 }
-:root[data-theme='dark'] .lm-seg button[aria-pressed='true'] {
+:root[data-theme='dark'] .lm-seg button[aria-pressed='true'],
+:root[data-theme='dark'] .lm-seg button[aria-checked='true'] {
   background: var(--raised);
   box-shadow:
     0 0 0 1px color-mix(in srgb, var(--line-2) 85%, transparent),
@@ -1270,10 +1278,13 @@ select.lm-input {
   color: var(--down-ink);
 }
 .lm-row[data-overall='paused'] {
-  opacity: 0.72;
+  background: color-mix(in srgb, var(--fill) 70%, var(--card));
+}
+.lm-row[data-overall='paused'] .lm-row-name strong {
+  color: var(--text-2);
 }
 .lm-row[data-overall='paused']:hover {
-  opacity: 0.96;
+  background: var(--card);
 }
 .lm-row-sub .paused {
   color: var(--muted);
@@ -1419,7 +1430,7 @@ select.lm-input {
 .lm-row-name a.lm-open:hover {
   border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-open.labelled {
   gap: 7px;
@@ -1456,7 +1467,7 @@ select.lm-input {
 }
 .lm-row-name .kind {
   flex: none;
-  color: var(--faint);
+  color: var(--muted);
 }
 .lm-row-sub {
   overflow: hidden;
@@ -1535,10 +1546,10 @@ select.lm-input {
 }
 .lm-card[data-overall='paused'] {
   border-style: dashed;
-  opacity: 0.78;
+  background: color-mix(in srgb, var(--fill) 55%, var(--card));
 }
 .lm-card[data-overall='paused']:hover {
-  opacity: 0.98;
+  background: var(--card);
 }
 .lm-card-pause {
   opacity: 0;
@@ -1550,7 +1561,7 @@ select.lm-input {
   opacity: 1;
 }
 .lm-card-pause[data-paused='true'] {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 @media (hover: none) {
   .lm-card-pause {
@@ -1579,7 +1590,7 @@ select.lm-input {
   text-decoration: none;
 }
 .lm-card-head strong a:hover {
-  color: var(--accent-2);
+  color: var(--accent-ink, var(--accent-2));
 }
 .lm-card-style {
   margin: -6px -8px -6px 0;
@@ -1915,7 +1926,7 @@ select.lm-input {
   padding: 2px 8px;
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent-2);
+  color: var(--accent-ink, var(--accent-2));
   font-size: 12px;
   font-weight: 600;
 }
@@ -2147,12 +2158,21 @@ select.lm-input {
 /* Above the phone drawer (70): dialogs are often opened from inside it. */
 .lm-overlay {
   position: fixed;
-  inset: 0;
+  top: var(--vv-top, 0px);
+  right: 0;
+  bottom: auto;
+  left: 0;
+  height: var(--vvh, 100dvh);
+  box-sizing: border-box;
   z-index: 120;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   place-items: start center;
-  padding: 7vh 16px 24px;
+  padding:
+    max(7vh, var(--android-inset-top, env(safe-area-inset-top, 0px)))
+    max(16px, var(--android-inset-right, env(safe-area-inset-right, 0px)))
+    max(24px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+    max(16px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: rgb(20 20 19 / 34%);
@@ -2161,7 +2181,10 @@ select.lm-input {
 .lm-dialog {
   box-sizing: border-box;
   width: min(640px, 100%);
-  max-height: calc(var(--vvh, 100dvh) - 7vh - 24px);
+  max-height: calc(
+    var(--vvh, 100dvh) - max(7vh, var(--android-inset-top, env(safe-area-inset-top, 0px))) -
+      max(24px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+  );
   display: flex;
   flex-direction: column;
   background: var(--card);
@@ -2217,16 +2240,24 @@ select.lm-input {
   position: relative;
 }
 .lm-menu-list {
-  position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 30;
+  position: fixed;
+  z-index: 126;
   min-width: 196px;
+  max-width: calc(100vw - 16px);
+  max-height: 70dvh;
+  overflow: auto;
   padding: 4px;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: 11px;
   box-shadow: var(--shadow-2);
+}
+/* In-place dropdown menus (such as service card StylePicker) stay anchored right-aligned inside .lm-menu. */
+.lm-menu > .lm-menu-list {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
 }
 .lm-menu-list button,
 .lm-menu-list a {
@@ -2501,7 +2532,7 @@ select.lm-input {
   color: var(--muted);
 }
 .lm-rules[data-paused] {
-  opacity: 0.62;
+  color: var(--muted);
 }
 .lm-chart {
   position: relative;
@@ -2624,7 +2655,7 @@ select.lm-input {
   justify-content: space-between;
   gap: 20px;
 }
-.lm-switch {
+button.lm-switch {
   position: relative;
   flex: none;
   width: 44px;
@@ -2636,7 +2667,7 @@ select.lm-input {
   cursor: pointer;
   transition: background 0.18s;
 }
-.lm-switch i {
+button.lm-switch i {
   position: absolute;
   top: 3px;
   left: 3px;
@@ -2647,17 +2678,17 @@ select.lm-input {
   box-shadow: 0 1px 3px rgb(20 20 19 / 25%);
   transition: transform 0.18s;
 }
-.lm-switch[aria-checked='true'] {
+button.lm-switch[aria-checked='true'] {
   background: var(--accent);
 }
-.lm-switch[aria-checked='true'] i {
+button.lm-switch[aria-checked='true'] i {
   transform: translateX(18px);
 }
-.lm-switch:disabled {
+button.lm-switch:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
-.lm-switch:focus-visible {
+button.lm-switch:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -2691,13 +2722,13 @@ select.lm-input {
   padding: 4px 12px;
   border-radius: 8px;
   background: var(--accent-soft);
-  color: var(--accent-2);
+  color: var(--accent-ink, var(--accent-2));
   font: 600 20px/1.2 var(--mono);
   letter-spacing: 0.08em;
 }
 .lm-code-inline {
   font-family: var(--mono);
-  color: var(--accent-2);
+  color: var(--accent-ink, var(--accent-2));
   letter-spacing: 0.06em;
 }
 .lm-peer {
@@ -2998,12 +3029,13 @@ select.lm-input {
     height: var(--vvh, 100dvh);
     bottom: auto;
     align-items: flex-end;
-    padding: 0;
+    padding: 0 var(--android-inset-right, env(safe-area-inset-right, 0px)) 0
+      var(--android-inset-left, env(safe-area-inset-left, 0px));
   }
   .lm-dialog {
     width: 100%;
     max-width: 100%;
-    max-height: min(92dvh, calc(var(--vvh, 100dvh) - max(8px, env(safe-area-inset-top, 0px))));
+    max-height: min(92dvh, calc(var(--vvh, 100dvh) - max(8px, var(--android-inset-top, env(safe-area-inset-top, 0px)))));
     border-radius: 20px 20px 0 0;
   }
   .lm-dialog > header {
@@ -3012,10 +3044,19 @@ select.lm-input {
   .lm-dialog > .body {
     padding: 14px 16px;
   }
-  .lm-dialog > footer {
-    padding: 12px 16px max(12px, env(safe-area-inset-bottom, 0px));
+  .lm-dialog:not(.full):not(:has(> footer)) > .body {
+    padding-bottom: max(14px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
   }
-  :root[data-kb='open'] .lm-dialog > footer {
+  :root[data-kb='open'] .lm-dialog:not(.full):not(:has(> footer)) > .body {
+    padding-bottom: 12px;
+  }
+  .lm-dialog:not(.full) > footer {
+    padding: 12px 16px max(12px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+  .lm-dialog.full > footer {
+    padding: 12px 16px;
+  }
+  :root[data-kb='open'] .lm-dialog:not(.full) > footer {
     padding-bottom: 10px;
   }
   .lm-welcome-manual {
@@ -3194,12 +3235,18 @@ select.lm-input {
 }
 /* The document editor fills a near-full-window dialog: source and live preview side by side when there is room. */
 .lm-overlay:has(.lm-dialog.full) {
+  box-sizing: border-box;
+  height: var(--vvh, 100dvh);
   place-items: center;
-  padding: 16px;
+  padding:
+    max(16px, var(--android-inset-top, env(safe-area-inset-top, 0px)))
+    max(16px, var(--android-inset-right, env(safe-area-inset-right, 0px)))
+    max(16px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+    max(16px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
 }
 .lm-dialog.full {
   width: min(1480px, 100%);
-  height: calc(var(--vvh, 100dvh) - 32px);
+  height: 100%;
   max-height: none;
 }
 .lm-dialog.full .body {
@@ -3266,11 +3313,24 @@ select.lm-input {
     padding: 18px 16px 20px;
   }
   .lm-overlay:has(.lm-dialog.full) {
-    padding: 8px;
+    padding:
+      max(8px, var(--android-inset-top, env(safe-area-inset-top, 0px)))
+      max(8px, var(--android-inset-right, env(safe-area-inset-right, 0px)))
+      max(8px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+      max(8px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
   }
   .lm-dialog.full {
-    height: calc(var(--vvh, 100dvh) - 16px);
+    height: 100%;
   }
+  .lm-doc-editor {
+    min-height: 120px;
+  }
+}
+:root[data-kb='open'] .lm-doc-editor {
+  min-height: 0;
+}
+:root[data-kb='open'] .lm-overlay:has(.lm-dialog.full) {
+  padding-bottom: 8px;
 }
 
 /* ---------- a card's sub-services, folded into one strip ---------- */
@@ -3348,7 +3408,7 @@ select.lm-input {
   font-weight: 600;
 }
 .lm-kids-text em {
-  color: var(--faint);
+  color: var(--muted);
   font-style: normal;
 }
 
@@ -3489,62 +3549,138 @@ select.lm-input {
   background-size: 12px 12px;
 }
 
-/* Accent color presets (terracotta is the default in :root). */
+/* Accent color presets (terracotta is the default in :root). Fallbacks stay WCAG AA before JS vars hydrate. */
 :root[data-accent='ocean'] {
-  --accent: #2b7a9b;
-  --accent-2: #22637f;
-  --accent-soft: rgb(43 122 155 / 11%);
-  --brand: #2b7a9b;
-  --c1: #2b7a9b;
+  --accent: #246f8f;
+  --accent-2: #1c5f7d;
+  --accent-soft: rgb(36 111 143 / 11%);
+  --accent-ink: #206380;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #246f8f;
+  --c1: #246f8f;
 }
 :root[data-theme='dark'][data-accent='ocean'] {
-  --accent: #55a9cc;
-  --accent-2: #6fbbe0;
-  --accent-soft: rgb(85 169 204 / 16%);
-  --brand: #55a9cc;
-  --c1: #55a9cc;
+  --accent: #58b3d8;
+  --accent-2: #7acae8;
+  --accent-soft: rgb(88 179 216 / 16%);
+  --accent-ink: #72c5e6;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #58b3d8;
+  --c1: #58b3d8;
 }
 :root[data-accent='forest'] {
-  --accent: #268055;
-  --accent-2: #1d6844;
-  --accent-soft: rgb(38 128 85 / 11%);
-  --brand: #268055;
-  --c1: #268055;
+  --accent: #21744d;
+  --accent-2: #186340;
+  --accent-soft: rgb(33 116 77 / 11%);
+  --accent-ink: #1b6441;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #21744d;
+  --c1: #21744d;
 }
 :root[data-theme='dark'][data-accent='forest'] {
-  --accent: #4ec289;
-  --accent-2: #69d4a0;
-  --accent-soft: rgb(78 194 137 / 16%);
-  --brand: #4ec289;
-  --c1: #4ec289;
+  --accent: #4cc48d;
+  --accent-2: #6dd9a7;
+  --accent-soft: rgb(76 196 141 / 16%);
+  --accent-ink: #66d6a2;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #4cc48d;
+  --c1: #4cc48d;
 }
 :root[data-accent='indigo'] {
-  --accent: #5b5fc7;
-  --accent-2: #484cb0;
-  --accent-soft: rgb(91 95 199 / 11%);
-  --brand: #5b5fc7;
-  --c1: #5b5fc7;
+  --accent: #5558c4;
+  --accent-2: #4a42c9;
+  --accent-soft: rgb(85 88 196 / 11%);
+  --accent-ink: #474ab3;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #5558c4;
+  --c1: #5558c4;
 }
 :root[data-theme='dark'][data-accent='indigo'] {
-  --accent: #8c90f0;
-  --accent-2: #a5a8f7;
-  --accent-soft: rgb(140 144 240 / 16%);
-  --brand: #8c90f0;
-  --c1: #8c90f0;
+  --accent: #8b8ff0;
+  --accent-2: #a89cf8;
+  --accent-soft: rgb(139 143 240 / 16%);
+  --accent-ink: #a1a5f7;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #8b8ff0;
+  --c1: #8b8ff0;
 }
 :root[data-accent='amber'] {
   --accent: #b87414;
-  --accent-2: #985e0e;
+  --accent-2: #d68f1e;
   --accent-soft: rgb(184 116 20 / 12%);
+  --accent-ink: #8a550c;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
   --brand: #b87414;
   --c1: #b87414;
 }
 :root[data-theme='dark'][data-accent='amber'] {
-  --accent: #e6a441;
-  --accent-2: #f2b963;
-  --accent-soft: rgb(230 164 65 / 16%);
-  --brand: #e6a441;
-  --c1: #e6a441;
+  --accent: #e8aa42;
+  --accent-2: #f5c266;
+  --accent-soft: rgb(232 170 66 / 16%);
+  --accent-ink: #f2ba5c;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #e8aa42;
+  --c1: #e8aa42;
+}
+:root[data-accent='violet'] {
+  --accent: #6644f0;
+  --accent-2: #2660d8;
+  --accent-soft: rgb(102 68 240 / 11%);
+  --accent-ink: #5333d6;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #6644f0;
+  --c1: #6644f0;
+}
+:root[data-theme='dark'][data-accent='violet'] {
+  --accent: #9b82ff;
+  --accent-2: #6ba0ff;
+  --accent-soft: rgb(155 130 255 / 16%);
+  --accent-ink: #b39eff;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #9b82ff;
+  --c1: #9b82ff;
+}
+:root[data-accent='coral'] {
+  --accent: #ff6b5b;
+  --accent-2: #f472b6;
+  --accent-soft: rgb(255 107 91 / 12%);
+  --accent-ink: #b83226;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #ff6b5b;
+  --c1: #ff6b5b;
+}
+:root[data-theme='dark'][data-accent='coral'] {
+  --accent: #ff8a7d;
+  --accent-2: #f46a8f;
+  --accent-soft: rgb(255 138 125 / 16%);
+  --accent-ink: #ff9f94;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #ff8a7d;
+  --c1: #ff8a7d;
 }
 
 /* Accent swatch picker */
@@ -3658,7 +3794,7 @@ select.lm-input {
   padding: 8px 14px;
   border-radius: 10px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   font-size: 13px;
   font-weight: 600;
   text-decoration: none;

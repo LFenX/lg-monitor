@@ -121,8 +121,8 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
   const groups = useMemo(() => groupItems(view?.board.items || []), [view])
   const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
   const shown = useMemo(
-    () => filterAndSortGroups(groups, filterState, EMPTY_PINS),
-    [groups, filterState],
+    () => filterAndSortGroups(groups, filterState, EMPTY_PINS, lang, t),
+    [groups, filterState, lang, t],
   )
   const sections = useMemo(
     () => sectionizeGroups(shown, filterState.groupBy, lang, t),

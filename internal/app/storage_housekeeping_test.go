@@ -55,9 +55,13 @@ func TestRunHousekeepingPassCleansArtifactsAndSkipsDuringMigration(t *testing.T)
 	_ = os.Chtimes(stalePart, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
 	_ = os.Chtimes(freshTmp, now.Add(-5*time.Minute), now.Add(-5*time.Minute))
 
-	// Superseded installer executable (< 0.27.0 -> deleted).
+	// Stale superseded installer (< 0.27.0, >1h old -> deleted) vs fresh rollback installer (<1h old -> kept).
 	oldInstaller := filepath.Join(home, "updates", "lgmon-setup-0.25.0.exe")
+	freshRollback := filepath.Join(home, "updates", "lgmon-setup-0.26.0.exe")
 	_ = os.WriteFile(oldInstaller, make([]byte, 4096), 0o600)
+	_ = os.WriteFile(freshRollback, make([]byte, 4096), 0o600)
+	_ = os.Chtimes(oldInstaller, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	_ = os.Chtimes(freshRollback, now.Add(-10*time.Minute), now.Add(-10*time.Minute))
 
 	// Tiny outbox.db (< 16 MiB) must NOT trigger outbox compaction; oversized one (>= 16 MiB) MUST.
 	outboxPath := filepath.Join(home, "data", "outbox.db")
@@ -104,7 +108,7 @@ func TestRunHousekeepingPassCleansArtifactsAndSkipsDuringMigration(t *testing.T)
 		return os.Truncate(outboxPath, 64*1024)
 	})
 
-	// Skipped cleanly when a storage migration is running.
+	// Skipped cleanly when a storage migration or compaction is already running.
 	backend.storage.mu.Lock()
 	backend.storage.running = true
 	backend.storage.mu.Unlock()
@@ -114,6 +118,20 @@ func TestRunHousekeepingPassCleansArtifactsAndSkipsDuringMigration(t *testing.T)
 	}
 	backend.storage.mu.Lock()
 	backend.storage.running = false
+	backend.storage.compacting = true
+	backend.storage.mu.Unlock()
+	backend.runHousekeepingPass(ctx)
+	if got := backend.autoClean.snapshot().Runs; got != 0 || outboxCalls != 0 {
+		t.Fatalf("expected housekeeping skipped during compaction, runs=%d outboxCalls=%d", got, outboxCalls)
+	}
+	if _, err := backend.compactStorage(ctx); err == nil {
+		t.Fatal("expected concurrent compactStorage rejected while compacting")
+	}
+	if _, err := backend.startStorageMigration(ctx, filepath.Join(t.TempDir(), "next-home")); err == nil {
+		t.Fatal("expected startStorageMigration rejected while compacting")
+	}
+	backend.storage.mu.Lock()
+	backend.storage.compacting = false
 	backend.storage.mu.Unlock()
 
 	backend.runHousekeepingPass(ctx)
@@ -126,7 +144,7 @@ func TestRunHousekeepingPassCleansArtifactsAndSkipsDuringMigration(t *testing.T)
 			t.Fatalf("expected %s deleted", filepath.Base(gone))
 		}
 	}
-	for _, kept := range []string{newBackup, freshTmp} {
+	for _, kept := range []string{newBackup, freshTmp, freshRollback} {
 		if _, err := os.Stat(kept); err != nil {
 			t.Fatalf("expected %s preserved: %v", filepath.Base(kept), err)
 		}

@@ -5,6 +5,31 @@
  * carriage-return progress normalizer, secret redactor, and semantic exit-code helper.
  */
 
+import { formatMessage } from './locales/meta'
+import type { Lang, MessageParams } from './locales/meta'
+import { enAssistant } from './locales/en-assistant'
+import { zhAssistant } from './locales/zh-assistant'
+import type { AssistantMessageKey } from './locales/zh-assistant'
+
+const ASSISTANT_CATALOGS: Record<Lang, Record<AssistantMessageKey, string>> = {
+  zh: zhAssistant,
+  en: enAssistant,
+}
+
+export function resolveAssistantLang(langOrEn: Lang | boolean): Lang {
+  if (typeof langOrEn === 'boolean') return langOrEn ? 'en' : 'zh'
+  return langOrEn
+}
+
+export function translateAssistant(
+  langOrEn: Lang | boolean,
+  key: AssistantMessageKey,
+  params?: MessageParams,
+): string {
+  const lang = resolveAssistantLang(langOrEn)
+  return formatMessage(ASSISTANT_CATALOGS[lang][key] ?? zhAssistant[key], params, lang)
+}
+
 export type AnsiSpan = {
   text: string
   fg?: string
@@ -301,7 +326,11 @@ export function classifyCommandSemantic(cleanCmd: string, actionKind?: string): 
   return 'shell'
 }
 
-export function summarizeCommandRich(cmd: string, actionKind: string | undefined, en: boolean): CommandSummaryInfo {
+export function summarizeCommandRich(
+  cmd: string,
+  actionKind: string | undefined,
+  langOrEn: Lang | boolean,
+): CommandSummaryInfo {
   const unwrapped = redactSensitiveCommand(unwrapShellWrapper(cmd))
   if (!unwrapped) {
     return {
@@ -334,7 +363,7 @@ export function summarizeCommandRich(cmd: string, actionKind: string | undefined
     semanticKind === 'service'
   const oneLine =
     lineCount > 2
-      ? `${clipWordBoundary(firstMeaningful, 54)} · ${en ? `${lineCount} lines` : `${lineCount} 行脚本`}`
+      ? `${clipWordBoundary(firstMeaningful, 54)} · ${translateAssistant(langOrEn, 'as_cmdScriptLines', { count: lineCount })}`
       : clipWordBoundary(firstMeaningful, 72)
 
   return {
@@ -347,50 +376,50 @@ export function summarizeCommandRich(cmd: string, actionKind: string | undefined
   }
 }
 
-export function commandSemanticLabel(kind: CommandSemanticKind, en: boolean): string {
+export function commandSemanticLabel(kind: CommandSemanticKind, langOrEn: Lang | boolean): string {
   switch (kind) {
     case 'read':
-      return en ? 'Read' : '读取'
+      return translateAssistant(langOrEn, 'as_cmdKindRead')
     case 'search':
-      return en ? 'Search' : '检索'
+      return translateAssistant(langOrEn, 'as_cmdKindSearch')
     case 'list':
-      return en ? 'List' : '列目录'
+      return translateAssistant(langOrEn, 'as_cmdKindList')
     case 'git':
       return 'Git'
     case 'test':
-      return en ? 'Test' : '测试'
+      return translateAssistant(langOrEn, 'as_cmdKindTest')
     case 'build':
-      return en ? 'Build' : '构建'
+      return translateAssistant(langOrEn, 'as_cmdKindBuild')
     case 'network':
-      return en ? 'Net' : '网络'
+      return translateAssistant(langOrEn, 'as_cmdKindNet')
     case 'process':
-      return en ? 'Proc' : '进程'
+      return translateAssistant(langOrEn, 'as_cmdKindProc')
     case 'service':
-      return en ? 'Service' : '服务'
+      return translateAssistant(langOrEn, 'as_cmdKindService')
     case 'lgmon':
       return 'lgmon'
     default:
-      return en ? 'Shell' : '命令'
+      return translateAssistant(langOrEn, 'as_cmdKindShell')
   }
 }
 
-export function explainExitCode(code: number | undefined, en: boolean): string {
+export function explainExitCode(code: number | undefined, langOrEn: Lang | boolean): string {
   if (code === undefined || code === 0) return ''
   switch (code) {
     case 2:
-      return en ? 'Invalid argument' : '参数错误'
+      return translateAssistant(langOrEn, 'as_exitInvalidArg')
     case 5:
-      return en ? 'Access denied' : '权限不足'
+      return translateAssistant(langOrEn, 'as_exitAccessDenied')
     case 124:
-      return en ? 'Timed out' : '执行超时'
+      return translateAssistant(langOrEn, 'as_exitTimedOut')
     case 126:
-      return en ? 'Not executable' : '无法执行'
+      return translateAssistant(langOrEn, 'as_exitNotExecutable')
     case 127:
-      return en ? 'Command not found' : '命令不存在'
+      return translateAssistant(langOrEn, 'as_exitNotFound')
     case 130:
-      return en ? 'Interrupted' : '已中断'
+      return translateAssistant(langOrEn, 'as_exitInterrupted')
     case 137:
-      return en ? 'Killed (OOM/SIGKILL)' : '被强行终止（SIGKILL / 可能 OOM）'
+      return translateAssistant(langOrEn, 'as_exitKilled')
     default:
       return ''
   }
@@ -414,6 +443,7 @@ export function extractLastMeaningfulLine(output: string): string {
   const lines = stripAnsi(normalizeTerminalStream(output))
     .split('\n')
     .map((l) => l.trim())
+    // i18n-exempt: matches Go backend terminal truncation sentinel prefix
     .filter((l) => l.length > 0 && !l.startsWith('…（输出过长'))
   if (!lines.length) return ''
   const errLine = [...lines]

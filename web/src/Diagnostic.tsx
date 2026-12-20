@@ -2,7 +2,9 @@
 
 import { useState } from 'react'
 import { copyText } from './export'
+import { type MessageKey, useI18n } from './i18n'
 import { timestamp } from './model'
+import { localizeDiagnosticAgentPrompt, localizeDiagnosticText } from './monitor-text'
 import { useApp, useResource } from './state'
 import { Badge, Empty, ErrorNotice, Icon, Panel } from './ui'
 import './diagnostic.css'
@@ -60,20 +62,47 @@ type DiagnosticData = {
   nextSteps: string[]
   agentPrompt: string
 }
-const sections: Record<string, string> = {
-  targetSnapshots: '目标与进程',
-  probeResults: '探测记录',
-  systemMetrics: '系统指标',
-  eventLogs: '事件日志尾部',
-  startupChanges: '启动项变化',
-  collectorEvents: '缺口与时钟',
+const sectionKeys: Record<string, MessageKey> = {
+  targetSnapshots: 'vw_diagSecSnapshots',
+  probeResults: 'vw_diagSecProbes',
+  systemMetrics: 'vw_diagSecMetrics',
+  eventLogs: 'vw_diagSecEvents',
+  startupChanges: 'vw_diagSecChanges',
+  collectorEvents: 'vw_diagSecCollectorEvents',
 }
+const snapshotRoleKeys: Record<string, MessageKey> = {
+  incident: 'vw_diagRoleIncident',
+  previousMatch: 'vw_diagRolePrevMatch',
+  latest: 'vw_diagRoleLatest',
+}
+const processStatusKeys: Record<string, MessageKey> = {
+  found: 'vw_diagSnapProcFound',
+  missing: 'vw_diagSnapProcMissing',
+  unknown: 'vw_diagSnapUnknown',
+}
+const portStatusKeys: Record<string, MessageKey> = {
+  listening: 'vw_diagSnapPortListening',
+  closed: 'vw_diagSnapPortClosed',
+  unknown: 'vw_diagSnapUnknown',
+}
+const serviceStatusKeys: Record<string, MessageKey> = {
+  running: 'vw_diagSnapServiceRunning',
+  stopped: 'vw_diagSnapServiceStopped',
+  unknown: 'vw_diagSnapUnknown',
+}
+const changeKeys: Record<string, MessageKey> = {
+  added: 'vw_invChangeAdded',
+  changed: 'vw_invChangeChanged',
+  removed: 'vw_invChangeRemoved',
+}
+
 export function diagnosticFilename(id: string) {
   return 'lgmon-diagnostic-' + (id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80) || 'alert') + '.json'
 }
 
 export function Diagnostic({ id }: { id: string }) {
   const { api } = useApp()
+  const { lang, t } = useI18n()
   const [revision, setRevision] = useState(0)
   const [message, setMessage] = useState('')
   const resource = useResource(
@@ -83,14 +112,12 @@ export function Diagnostic({ id }: { id: string }) {
   )
   const value = resource.value
   const supported = value?.schemaVersion === 1
-  const text = supported ? value.agentPrompt + '\n\n' + JSON.stringify(value, null, 2) : ''
+  const text = supported
+    ? localizeDiagnosticAgentPrompt(value.agentPrompt, value.alert.id, lang, t) + '\n\n' + JSON.stringify(value, null, 2)
+    : ''
   const copy = async () => {
     const ok = await copyText(text)
-    if (ok) {
-      setMessage('已复制交接文本和 JSON；请自行核对后提供给 Agent。')
-    } else {
-      setMessage('复制不可用，请展开交接文本后手动选择复制。')
-    }
+    setMessage(ok ? t('vw_diagCopiedMsg') : t('vw_diagCopyUnavailable'))
   }
   const download = () => {
     if (!supported) return
@@ -103,18 +130,19 @@ export function Diagnostic({ id }: { id: string }) {
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
+  const ts = (ms: number) => timestamp(ms, lang, t)
   return (
     <div className="diagnostic-page">
       <div className="breadcrumbs">
-        <a href="#/alerts">告警</a>
+        <a href="#/alerts">{t('alerts')}</a>
         <span>/</span>
-        <span>诊断包</span>
+        <span>{t('vw_diagBreadcrumb')}</span>
       </div>
       <div className="page-heading">
         <div>
           <p className="eyebrow">DIAGNOSTIC</p>
-          <h1>告警诊断包</h1>
-          <p className="muted">基于已采集证据排查，生成和查看均为只读操作。</p>
+          <h1>{t('vw_diagTitle')}</h1>
+          <p className="muted">{t('vw_diagLead')}</p>
         </div>
         <button
           className="button"
@@ -125,108 +153,112 @@ export function Diagnostic({ id }: { id: string }) {
           }}
         >
           <Icon name="refresh" size={16} />
-          刷新诊断
+          {t('vw_diagRefreshBtn')}
         </button>
       </div>
       <ErrorNotice
-        message={resource.error || (value && !supported ? '诊断包版本不支持，请更新客户端。' : '')}
+        message={resource.error || (value && !supported ? t('vw_diagUnsupportedVersion') : '')}
       />
-      {!value && !resource.error && <Empty title="正在生成诊断包" />}
+      {!value && !resource.error && <Empty title={t('vw_diagGenerating')} />}
       {supported && (
         <>
-          <Panel title="现象与范围" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelOverview')} className="diagnostic-panel">
             <div className="diagnostic-content">
               <p>
-                <Badge state={value.alert.state} /> {value.summary}
+                <Badge state={value.alert.state} /> {localizeDiagnosticText(value.summary, lang, t)}
               </p>
               <dl className="diagnostic-facts">
-                <dt>告警</dt>
+                <dt>{t('vw_diagFactAlert')}</dt>
                 <dd className="mono">{value.alert.id}</dd>
-                <dt>主机 / 目标</dt>
+                <dt>{t('vw_diagFactHostTarget')}</dt>
                 <dd>
-                  {value.host?.name || value.alert.collectorId || '未绑定单一主机'} /{' '}
-                  {value.alert.targetId || '未指定'}
+                  {value.host?.name || value.alert.collectorId || t('vw_diagNoSingleHost')} /{' '}
+                  {value.alert.targetId || t('vw_diagUnspecified')}
                 </dd>
-                <dt>生成时间</dt>
-                <dd>{timestamp(value.generatedAt)}</dd>
-                <dt>最近心跳</dt>
-                <dd>{value.host ? timestamp(value.host.lastSeen) : '没有已保留的主机信息'}</dd>
-                <dt>故障窗口</dt>
+                <dt>{t('vw_diagFactGeneratedAt')}</dt>
+                <dd>{ts(value.generatedAt)}</dd>
+                <dt>{t('vw_diagFactLastSeen')}</dt>
+                <dd>{value.host ? ts(value.host.lastSeen) : t('vw_diagNoHostInfo')}</dd>
+                <dt>{t('vw_diagFactWindow')}</dt>
                 <dd>
-                  {timestamp(value.window.from)} ～ {timestamp(value.window.to)}
+                  {ts(value.window.from)} ～ {ts(value.window.to)}
                 </dd>
-                <dt>时钟偏移</dt>
+                <dt>{t('vw_diagFactClockOffset')}</dt>
                 <dd>
-                  {value.host ? value.host.clockOffsetMs + ' ms（监控器减采集器）' : '尚无主机时钟信息'}
+                  {value.host
+                    ? t('vw_diagClockOffsetVal', { ms: value.host.clockOffsetMs })
+                    : t('vw_diagNoClockInfo')}
                 </dd>
               </dl>
               <div className="row-actions">
                 <button className="button primary" onClick={() => void copy()}>
-                  复制给 Agent
+                  {t('vw_diagCopyForAgent')}
                 </button>
                 <button className="button" onClick={download}>
-                  下载 JSON
+                  {t('vw_diagDownloadJson')}
                 </button>
               </div>
               {message && <p role="status">{message}</p>}
               <details>
-                <summary>交接文本与完整 JSON</summary>
-                <textarea aria-label="诊断交接文本" readOnly value={text} rows={12} />
+                <summary>{t('vw_diagHandoffSummary')}</summary>
+                <textarea aria-label={t('vw_diagHandoffAria')} readOnly value={text} rows={12} />
               </details>
             </div>
           </Panel>
-          <Panel title="数据完整性" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelIntegrity')} className="diagnostic-panel">
             <div className="diagnostic-content">
               <ul>
                 {value.notes.map((note, i) => (
-                  <li key={i}>{note}</li>
+                  <li key={i}>{localizeDiagnosticText(note, lang, t)}</li>
                 ))}
               </ul>
               <div className="diagnostic-coverage">
                 {value.coverage.map((entry) => (
                   <article key={entry.section}>
-                    <strong>{sections[entry.section] || entry.section}</strong>
+                    <strong>{sectionKeys[entry.section] ? t(sectionKeys[entry.section]) : entry.section}</strong>
                     <span>
-                      {entry.available ? '已有 ' + entry.rows + ' 条' : '暂无可用观测'}
-                      {' · 上限 ' + entry.limit + ' 条'}
-                      {entry.truncated ? ' · 已截断' : ''}
+                      {entry.available
+                        ? t('vw_diagCoverageAvailable', { rows: entry.rows })
+                        : t('vw_diagCoverageUnavailable')}
+                      {t('vw_diagCoverageLimit', { limit: entry.limit })}
+                      {entry.truncated ? t('vw_diagCoverageTruncated') : ''}
                     </span>
                     {entry.rawCompleteFrom > 0 && (
-                      <small>完整保留起点 {timestamp(entry.rawCompleteFrom)}</small>
+                      <small>{t('vw_diagRawCompleteFrom', { time: ts(entry.rawCompleteFrom) })}</small>
                     )}
-                    {entry.reason && <p>{entry.reason}</p>}
+                    {entry.reason && <p>{localizeDiagnosticText(entry.reason, lang, t)}</p>}
                   </article>
                 ))}
               </div>
             </div>
           </Panel>
-          <Panel title="相关进程与目标状态" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelProcesses')} className="diagnostic-panel">
             <div className="diagnostic-content">
               {value.snapshots.length ? (
                 value.snapshots.map((snapshot) => (
                   <article className="diagnostic-snapshot" key={snapshot.role}>
                     <h3>
-                      {{
-                        incident: '故障点前最近观测',
-                        previousMatch: '故障前最近匹配进程',
-                        latest: '最近一次已存观测',
-                      }[snapshot.role] || snapshot.role}{' '}
-                      · {timestamp(snapshot.ts)}
+                      {snapshotRoleKeys[snapshot.role] ? t(snapshotRoleKeys[snapshot.role]) : snapshot.role}{' '}
+                      · {ts(snapshot.ts)}
                     </h3>
                     <p>
-                      <Badge state={snapshot.state} /> 进程{' '}
-                      {{ found: '已匹配', missing: '未匹配', unknown: '未知' }[snapshot.process] || '未记录'}
+                      <Badge state={snapshot.state} /> {t('vw_diagSnapProcessPrefix')}
+                      {processStatusKeys[snapshot.process]
+                        ? t(processStatusKeys[snapshot.process])
+                        : t('vw_diagSnapUnrecorded')}
                       {snapshot.port &&
-                        ' · 端口 ' +
-                          ({ listening: '监听中', closed: '未监听', unknown: '未知' }[snapshot.port] ||
-                            '未记录')}
+                        t('vw_diagSnapPortPrefix') +
+                          (portStatusKeys[snapshot.port]
+                            ? t(portStatusKeys[snapshot.port])
+                            : t('vw_diagSnapUnrecorded'))}
                       {snapshot.service &&
-                        ' · 服务 ' +
-                          ({ running: '运行中', stopped: '已停止', unknown: '未知' }[snapshot.service] ||
-                            '未记录')}
+                        t('vw_diagSnapServicePrefix') +
+                          (serviceStatusKeys[snapshot.service]
+                            ? t(serviceStatusKeys[snapshot.service])
+                            : t('vw_diagSnapUnrecorded'))}
                     </p>
                     {snapshot.processesTruncated && (
-                      <p className="notice notice-warning">进程列表已截断，仅保留前 50 个。</p>
+                      <p className="notice notice-warning">{t('vw_diagProcessesTruncated')}</p>
                     )}
                     {snapshot.processes.length ? (
                       <div className="diagnostic-processes">
@@ -237,86 +269,95 @@ export function Diagnostic({ id }: { id: string }) {
                             </strong>
                             <p className="mono small muted">{process.exe}</p>
                             <span>
-                              CPU {process.cpuPercent.toFixed(1)}% · 内存 {(process.rss / 1048576).toFixed(1)}{' '}
-                              MiB
+                              {t('vw_diagProcUsage', {
+                                cpu: process.cpuPercent.toFixed(1),
+                                mem: (process.rss / 1048576).toFixed(1),
+                              })}
                             </span>
                           </article>
                         ))}
                       </div>
                     ) : (
-                      <p className="muted">此观测没有已保留的匹配进程。</p>
+                      <p className="muted">{t('vw_diagNoMatchedProcs')}</p>
                     )}
                   </article>
                 ))
               ) : (
-                <p className="muted">没有可用的具体目标进程证据；请查看完整性说明。</p>
+                <p className="muted">{t('vw_diagNoProcEvidence')}</p>
               )}
             </div>
           </Panel>
-          <Panel title="事件日志尾部" className="diagnostic-panel">
+          <Panel title={t('vw_diagSecEvents')} className="diagnostic-panel">
             <div className="diagnostic-content">
               {value.events.length ? (
                 <div className="diagnostic-events">
                   {value.events.map((event) => (
                     <article key={event.channel + event.recordId + event.ts}>
-                      <time>{timestamp(event.ts)}</time>
-                      <strong>{event.summary}</strong>
+                      <time>{ts(event.ts)}</time>
+                      <strong>{localizeDiagnosticText(event.summary, lang, t)}</strong>
                       <span>
-                        {event.provider} · 事件 {event.eventId} · {event.subject}
+                        {t('vw_diagEventMeta', {
+                          provider: event.provider,
+                          eventId: event.eventId,
+                          subject: event.subject,
+                        })}
                       </span>
-                      <small className="mono">记录 {event.recordId}</small>
+                      <small className="mono">{t('vw_diagEventRecord', { recordId: event.recordId })}</small>
                     </article>
                   ))}
                 </div>
               ) : (
-                <p className="muted">没有窗口内已保留、归属匹配的事件元数据；不代表没有事件发生。</p>
+                <p className="muted">{t('vw_diagNoEvents')}</p>
               )}
             </div>
           </Panel>
-          <Panel title="最近变化与采集缺口" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelChangesGaps')} className="diagnostic-panel">
             <div className="diagnostic-content">
               {value.changes.map((change, i) => (
                 <p key={'change' + i}>
-                  {timestamp(change.ts)} ·{' '}
-                  {{ added: '新增', changed: '修改', removed: '移除' }[change.change] || change.change} ·{' '}
+                  {ts(change.ts)} ·{' '}
+                  {changeKeys[change.change] ? t(changeKeys[change.change]) : change.change} ·{' '}
                   {change.name} <span className="muted small">{change.scope}</span>
                 </p>
               ))}
               {value.collectorEvents.map((event, i) => (
                 <p key={'gap' + i}>
-                  {timestamp(event.ts)} · {event.kind} · 丢失 {event.dropped} 条{' '}
+                  {ts(event.ts)} · {event.kind} · {t('vw_diagGapDropped', { count: event.dropped })}{' '}
                   <span className="muted small">{event.sourceTable}</span>
                 </p>
               ))}
               {!value.changes.length && !value.collectorEvents.length && (
-                <p className="muted">没有已保留的窗口内变化记录；请同时核对数据完整性。</p>
+                <p className="muted">{t('vw_diagNoChangesGaps')}</p>
               )}
             </div>
           </Panel>
-          <Panel title="探测与系统观测" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelProbesMetrics')} className="diagnostic-panel">
             <div className="diagnostic-content">
               {value.probes.map((probe, i) => (
                 <p key={'probe' + i}>
-                  {timestamp(probe.ts)} · {probe.type || '未记录类型'} #{probe.probe} ·{' '}
-                  {probe.ok ? '成功' : '失败'} · {probe.latencyMs} ms
+                  {ts(probe.ts)} · {probe.type || t('vw_diagUnrecordedType')} #{probe.probe} ·{' '}
+                  {probe.ok ? t('vw_diagProbeOk') : t('vw_diagProbeFail')} · {probe.latencyMs} ms
                 </p>
               ))}
               {value.metrics.map((metric, i) => (
                 <p key={'metric' + i}>
-                  {timestamp(metric.ts)} · CPU {metric.cpuPercent.toFixed(1)}% · 内存{' '}
-                  {metric.memoryPercent.toFixed(1)}%
+                  {t('vw_diagMetricLine', {
+                    time: ts(metric.ts),
+                    cpu: metric.cpuPercent.toFixed(1),
+                    mem: metric.memoryPercent.toFixed(1),
+                  })}
                 </p>
               ))}
               {!value.probes.length && !value.metrics.length && (
-                <p className="muted">暂无已保留的探测或系统指标。</p>
+                <p className="muted">{t('vw_diagNoProbesMetrics')}</p>
               )}
             </div>
           </Panel>
-          <Panel title="下一步只读检查" className="diagnostic-panel">
+          <Panel title={t('vw_diagPanelNextSteps')} className="diagnostic-panel">
             <div className="diagnostic-content">
               <ol>
                 {value.nextSteps.map((step, i) => (
-                  <li key={i}>{step}</li>
+                  <li key={i}>{localizeDiagnosticText(step, lang, t)}</li>
                 ))}
               </ol>
             </div>

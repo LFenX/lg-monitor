@@ -20,6 +20,7 @@ if (
     'lan-access.spec.ts',
     'card-actions.spec.ts',
     'operations.spec.ts',
+    'uidiy-i18n-rollback.spec.ts',
   ].includes(suite)
 )
   throw new Error('未知的浏览器测试组')

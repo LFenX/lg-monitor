@@ -1,18 +1,18 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type MessageKey, useI18n } from './i18n'
 import { bytes, clockWarning, hostLink } from './model'
 import { ServiceSwitchImport } from './ServiceSwitchImport'
 import { useApp } from './state'
 import { Dot } from './status'
 import type { Collector } from './types'
 
-const configLabels: Record<string, string> = {
-  applied: '已应用',
-  pending: '等待确认',
-  rejected: '被采集器拒收',
-  outdated: '采集器需要升级',
+const configLabelKeys: Record<string, MessageKey> = {
+  applied: 'vw_compConfigApplied',
+  pending: 'vw_compConfigPending',
+  rejected: 'vw_compConfigRejected',
+  outdated: 'vw_compConfigOutdated',
 }
 
 function cacheShort(host: Collector) {
@@ -24,7 +24,7 @@ function cacheShort(host: Collector) {
 export function HostWarnings() {
   const { data } = useApp()
   const { lang, t } = useI18n()
-  const sep = lang === 'en' ? ': ' : '：'
+  const sep = t('vw_colonSep')
   const notes: { key: string; text: string }[] = []
   for (const host of data?.collectors || []) {
     const name = host.hostname || host.id
@@ -49,60 +49,74 @@ export function HostWarnings() {
 
 function Computer({ host }: { host: Collector }) {
   const { data } = useApp()
+  const { lang, t } = useI18n()
   const summary = data?.summaries.find((item) => item.collector_id === host.id)
   const cache = host.cache
   const short = cacheShort(host)
-  const clock = clockWarning(host.clockOffsetMs)
+  const clock = clockWarning(host.clockOffsetMs, lang, t)
+  const configStateText = host.config
+    ? configLabelKeys[host.config.state]
+      ? t(configLabelKeys[host.config.state])
+      : host.config.state
+    : ''
   return (
     <article className="set-card set-host" aria-label={host.hostname || host.id}>
       <div className="set-row set-row-head">
         <Dot state={host.online ? 'up' : 'down'} />
         <h3>{host.hostname || host.id}</h3>
         <span className="set-chip" data-tone={host.online ? 'up' : 'down'}>
-          {host.online ? '在线' : '离线'}
+          {host.online ? t('vw_online') : t('vw_offline')}
         </span>
       </div>
       <dl>
         <dt>CPU</dt>
-        <dd>{summary ? summary.cpu.toFixed(1) + '%' : '等待系统指标'}</dd>
-        <dt>内存</dt>
+        <dd>{summary ? summary.cpu.toFixed(1) + '%' : t('vw_compWaitingMetrics')}</dd>
+        <dt>{t('vw_compMemory')}</dt>
         <dd>
           {summary
-            ? bytes(summary.memory_used) +
-              ' / ' +
-              bytes(summary.memory_total) +
-              '（' +
-              summary.memory_percent.toFixed(1) +
-              '%）'
-            : '等待系统指标'}
+            ? t('vw_compMemValue', {
+                used: bytes(summary.memory_used),
+                total: bytes(summary.memory_total),
+                pct: summary.memory_percent.toFixed(1),
+              })
+            : t('vw_compWaitingMetrics')}
         </dd>
         {host.config && (
           <>
-            <dt>监控配置</dt>
+            <dt>{t('vw_compMonitorConfig')}</dt>
             <dd style={host.config.state === 'applied' ? undefined : { color: 'var(--pending-ink)' }}>
-              <span>配置：{configLabels[host.config.state]}</span>
-              {host.config.state !== 'applied' && host.config.message && <span>；{host.config.message}</span>}
+              <span>{t('vw_compConfigStatus', { state: configStateText })}</span>
+              {host.config.state !== 'applied' && host.config.message && (
+                <span>{t('vw_compConfigMsg', { message: host.config.message })}</span>
+              )}
             </dd>
           </>
         )}
         {cache && (
           <>
-            <dt>离线缓存</dt>
+            <dt>{t('vw_compOfflineCache')}</dt>
             <dd className="vital-cache" style={{ display: 'grid', gap: 2 }}>
               <span>
-                缓存用量：{(cache.bytes / 1000000).toFixed(1)} / {(cache.maxBytes / 1000000).toFixed(1)} MB
+                {t('vw_compCacheUsage', {
+                  used: (cache.bytes / 1000000).toFixed(1),
+                  max: (cache.maxBytes / 1000000).toFixed(1),
+                })}
               </span>
               <span>
-                写入速度：
-                {cache.bytesPerHour === null
-                  ? '估算中'
-                  : (cache.bytesPerHour / 1000000).toFixed(1) + ' MB/小时'}
+                {t('vw_compCacheWriteRate', {
+                  rate:
+                    cache.bytesPerHour === null
+                      ? t('vw_compEstimating')
+                      : t('vw_compMbPerHour', { value: (cache.bytesPerHour / 1000000).toFixed(1) }),
+                })}
               </span>
               <span>
-                预计可缓存：
-                {cache.projectedHours === null
-                  ? '估算中（需至少 5 分钟采样）'
-                  : cache.projectedHours.toFixed(1) + ' 小时'}
+                {t('vw_compCacheProjected', {
+                  value:
+                    cache.projectedHours === null
+                      ? t('vw_compEstimatingNeed5m')
+                      : t('vw_compHoursValue', { value: cache.projectedHours.toFixed(1) }),
+                })}
               </span>
             </dd>
           </>
@@ -110,7 +124,7 @@ function Computer({ host }: { host: Collector }) {
       </dl>
       {short != null && (
         <p className="lm-reason" data-state="unknown" role="note">
-          按当前数据量，断网时只能缓存约 {short.toFixed(1)} 小时。可以减少目标，或者调大 cache.maxSize。
+          {t('vw_compCacheShortNote', { hours: short.toFixed(1) })}
         </p>
       )}
       {clock && (
@@ -120,7 +134,7 @@ function Computer({ host }: { host: Collector }) {
       )}
       <footer className="set-actions">
         <a className="text-link" href={hostLink(host.id)}>
-          资源、服务与启动项
+          {t('vw_compResourcesServicesStartup')}
           <Glyph name="chevron" size={14} />
         </a>
         <ServiceSwitchImport host={host} />
@@ -131,11 +145,12 @@ function Computer({ host }: { host: Collector }) {
 
 export function Computers() {
   const { data } = useApp()
+  const { t } = useI18n()
   const hosts = data?.collectors || []
   if (!hosts.length)
     return (
       <p className="set-note" style={{ margin: 0 }}>
-        还没有电脑连上来。监控器以 --role both 运行时会自带这台电脑；其他电脑运行 lgmon pair join 完成配对。
+        {t('vw_compEmptyNote')}
       </p>
     )
   return (

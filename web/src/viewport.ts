@@ -1,7 +1,11 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useCallback, useRef } from 'react'
-import type { CompositionEvent as ReactCompositionEvent, KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import type {
+  CompositionEvent as ReactCompositionEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  RefObject,
+} from 'react'
 
 export type VisualViewportRect = {
   left: number
@@ -291,4 +295,72 @@ export function lockBodyScroll(): () => void {
       document.documentElement.style.overflow = prevHtmlOverflow
     }
   }
+}
+
+const MODAL_FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/**
+ * Traps Tab focus inside an aria-modal container, moves initial focus in on mount/activation,
+ * and restores focus to the triggering element on unmount/deactivation.
+ */
+export function useModalFocusTrap(
+  containerRef: RefObject<HTMLElement | null>,
+  active = true,
+  deferSelector = '.lm-select-pop, .palette-backdrop, dialog[open]',
+) {
+  useEffect(() => {
+    if (!active) return
+    const box = containerRef.current
+    if (!box) return
+    const opener = document.activeElement as HTMLElement | null
+    if (!box.contains(opener)) {
+      if (isCoarsePointer()) {
+        box.focus({ preventScroll: true })
+      } else {
+        const first = box.querySelector<HTMLElement>(MODAL_FOCUSABLE)
+        ;(first || box).focus({ preventScroll: true })
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || isIMEEvent(event) || event.defaultPrevented) return
+      const currentBox = containerRef.current
+      if (!currentBox) return
+      if (deferSelector) {
+        const higher = document.querySelectorAll(deferSelector)
+        for (const el of higher) {
+          if (el !== currentBox && !currentBox.contains(el)) return
+        }
+      }
+      const nodes = [...currentBox.querySelectorAll<HTMLElement>(MODAL_FOCUSABLE)].filter(
+        (el) => el.offsetParent !== null || el === document.activeElement,
+      )
+      if (!nodes.length) {
+        event.preventDefault()
+        currentBox.focus({ preventScroll: true })
+        return
+      }
+      const first = nodes[0]
+      const last = nodes[nodes.length - 1]
+      const current = document.activeElement as HTMLElement | null
+      const inside = !!current && currentBox.contains(current) && current !== currentBox
+      if (!inside) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus({ preventScroll: true })
+      } else if (event.shiftKey && current === first) {
+        event.preventDefault()
+        last.focus({ preventScroll: true })
+      } else if (!event.shiftKey && current === last) {
+        event.preventDefault()
+        first.focus({ preventScroll: true })
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (opener && opener.isConnected && opener.focus && !(isCoarsePointer() && isEditableElement(opener))) {
+        opener.focus({ preventScroll: true })
+      }
+    }
+  }, [active, containerRef, deferSelector])
 }

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { DashboardPanelType } from './dashboard'
 import { copyText } from './export'
+import { readActiveClientLocale, translate } from './i18n'
 import type { Query } from './types'
 
 export type Team = { id: string; name: string; ownerName: string; createdAt: number }
@@ -90,7 +91,9 @@ export function useTeamResource<T>(
       } catch (err) {
         if (active && !controller.signal.aborted) {
           setValue(undefined)
-          setError(err instanceof Error ? err.message : '团队读取失败，请重试')
+          setError(
+            err instanceof Error ? err.message : translate(readActiveClientLocale(), 'vw_teamLoadFailed'),
+          )
         }
       } finally {
         busy = false
@@ -115,5 +118,5 @@ export function useTeamResource<T>(
 
 export async function copyTeamText(text: string) {
   const ok = await copyText(text)
-  if (!ok) throw new Error('复制不可用，请手动选择文本复制')
+  if (!ok) throw new Error(translate(readActiveClientLocale(), 'vw_teamCopyUnavailable'))
 }

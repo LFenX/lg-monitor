@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { APIError } from './api'
 import type { API } from './api'
+import { readActiveClientLocale, translateCached } from './i18n'
 import { keepsSnapshot, useApp, useVisibleInterval } from './state'
 import type { LANOutgoing, LANRemoteBoard } from './types'
 
@@ -127,7 +128,10 @@ export function useRemoteBoard(id: string) {
           setCopy({ gone: err.message, error: '' })
         } else {
           setOffline(api, id, true)
-          setCopy((previous) => ({ ...previous, error: err instanceof Error ? err.message : '读取失败' }))
+          setCopy((previous) => ({
+            ...previous,
+            error: err instanceof Error ? err.message : translateCached(readActiveClientLocale(), 'sh_remoteReadFailed'),
+          }))
         }
       })
     return () => controller.abort()

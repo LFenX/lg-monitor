@@ -1,11 +1,19 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect, useState } from 'react'
-import { useGate } from './access'
-import { isAndroidApp, startAndroidApkUpdate, syncAndroidTheme, useAndroidApkUpdate } from './android'
+import { allows, useGate } from './access'
+import {
+  isAndroidApp,
+  startAndroidApkUpdate,
+  syncAndroidTheme,
+  useAndroidApkUpdate,
+  useAndroidHostInfo,
+} from './android'
+import { copyText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { Row } from './settings-rows'
+import { useApp } from './state'
 import { useSystemUpdate } from './WebUpdate'
 
 /*
@@ -106,43 +114,71 @@ export function useHostMaximized(enabled: boolean): boolean {
 }
 
 export function UpdateRow({ version }: { version: string }) {
-  const { lang, t } = useI18n()
+  const { scope, guest } = useApp()
+  const { t } = useI18n()
   const gate = useGate()
   const android = isAndroidApp()
+  const [androidHost] = useAndroidHostInfo()
   const apkState = useAndroidApkUpdate()
+  const [localNotice, setLocalNotice] = useState('')
   const dev = !version || version === 'dev'
-  const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(!dev)
+  const { update, actionError, handoff, checkNow, applyUpdate } = useSystemUpdate(
+    !dev && !guest && !inLauncher(),
+    allows(scope, 'config'),
+  )
   const display = version.startsWith('v') ? version : 'v' + version
   const latest = update?.version ? (update.version.startsWith('v') ? update.version : 'v' + update.version) : ''
   const available = update?.state === 'available' && !!latest
   const checking = update?.state === 'checking'
-  const apkBusy = android && (apkState.state === 'downloading' || apkState.state === 'verifying')
+  const androidLocal = android && androidHost?.mode !== 'remote'
+  const isAndroidApk =
+    androidLocal &&
+    update?.platform === 'android' &&
+    !!update.downloadUrl &&
+    update.downloadUrl.toLowerCase().endsWith('.apk')
+  const isLinux = update?.platform === 'linux'
+  const isRemoteAndroid = !androidLocal && update?.platform === 'android'
+  const apkBusy = isAndroidApk && (apkState.state === 'downloading' || apkState.state === 'verifying')
   const action = available ? t('updateDownloadNow') : t('updateCheckNow')
   let hint = dev ? t('updateDevHint') : 'lgmon ' + display
   if (checking) hint += ' · ' + t('updateChecking')
   else if (available) hint += ' → ' + latest
   else if (update?.state === 'none') hint += ' · ' + t('updateUpToDate')
-  if (android && apkState.state === 'error' && apkState.message) hint = apkState.message
+  else if (update?.state === 'error') hint = update.message || `${hint} · ${t('updateRetry')}`
+  if (isAndroidApk && apkState.state === 'error' && apkState.message) hint = apkState.message
   else if (handoff === 'sent') hint = t('updateWindowSent')
-  const handleAction = () => {
-    if (available && android && update?.downloadUrl) {
-      startAndroidApkUpdate(update.downloadUrl, update.sha256 || '', update.version || '')
+  const handleClick = () => {
+    setLocalNotice('')
+    if (available && isLinux) {
+      const cmd = 'sudo lgmon update -y'
+      void copyText(cmd)
+      setLocalNotice(t('sh_webUpdateLinuxNotice', { cmd }))
       return
     }
-    if (available) {
-      void applyUpdate()
-    } else {
-      void checkNow()
+    if (available && isRemoteAndroid) {
+      setLocalNotice(t('sh_webUpdateRemoteAndroidNotice'))
+      return
     }
+    gate('config', action, () => {
+      if (available && isAndroidApk && update?.downloadUrl) {
+        startAndroidApkUpdate(update.downloadUrl, update.sha256 || '', update.version || '')
+        return
+      }
+      if (available) {
+        void applyUpdate()
+      } else {
+        void checkNow()
+      }
+    })
   }
   return (
-    <Row title={lang === 'en' ? 'Version' : '版本'} hint={actionError || hint}>
+    <Row title={t('sh_versionLabel')} hint={actionError || localNotice || hint}>
       {!dev && (
         <button
           type="button"
           className="set-btn"
           disabled={handoff === 'pending' || checking || apkBusy}
-          onClick={() => gate('config', action, handleAction)}
+          onClick={handleClick}
         >
           <Glyph name={available ? 'download' : 'refresh'} size={14} />
           {action}

@@ -82,7 +82,7 @@
 .lm-dept-role[data-role='leader'],
 .lm-dept-people em[data-role='leader'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-dept-role[data-role='pending'] {
   background: var(--pending-soft, var(--fill));

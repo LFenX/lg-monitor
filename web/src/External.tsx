@@ -62,21 +62,21 @@ export function externalGraph(board: BoardView): { items: Monitor[]; nodes: Moni
 
 /* The line above the board when something it uses elsewhere is in trouble; the board's own state is untouched. */
 export function ExternalNote({ board }: { board: BoardView }) {
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const external = board.external || []
   const down = external.filter((service) => service.state === 'down')
   if (!down.length) return null
   const names = down
     .slice(0, 3)
     .map((service) =>
-      lang === 'en' ? `${service.name} (${service.deviceName})` : `${service.name}（${service.deviceName}）`,
+      t('vw_externalServiceWithDevice', { name: service.name, device: service.deviceName }),
     )
   return (
     <p className="lm-note lm-ext-note" data-tone="down" role="status">
       {t('externalDownNote', {
         count: down.length,
         names:
-          names.join(lang === 'en' ? ', ' : '、') +
+          names.join(t('vw_listSep')) +
           (down.length > 3 ? t('externalMore', { count: down.length - 3 }) : ''),
       })}
       <a href="#ext-deps" onClick={scrollToExternal}>
@@ -128,7 +128,7 @@ function ExternalRow({ service, names }: { service: ExternalService; names: Map<
             {service.issue ? (
               <span className="issue">{localizeReason(service.issue, lang, t)}</span>
             ) : (
-              t('externalUsedBy', { names: users.join(lang === 'en' ? ', ' : '、') })
+              t('externalUsedBy', { names: users.join(t('vw_listSep')) })
             )}
           </small>
         </span>

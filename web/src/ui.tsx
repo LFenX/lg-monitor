@@ -330,8 +330,11 @@ export function Modal({ title, close, children }: { title: string; close: () => 
     const releaseScroll = lockBodyScroll()
     if (!dialog.open) dialog.showModal()
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isIMEEvent(event)) return
+      if (isIMEEvent(event) || event.defaultPrevented) return
       if (event.key === 'Escape') {
+        const openDialogs = document.querySelectorAll('dialog[open]')
+        if (openDialogs.length > 0 && openDialogs[openDialogs.length - 1] !== dialog) return
+        if (dialog.querySelector('.lm-select-pop, .lm-menu-list, .lm-lang-popover')) return
         event.preventDefault()
         event.stopPropagation()
         closing.current()
@@ -352,10 +355,14 @@ export function Modal({ title, close, children }: { title: string; close: () => 
       aria-label={title}
       onCancel={(event) => {
         event.preventDefault()
+        const openDialogs = document.querySelectorAll('dialog[open]')
+        if (ref.current && openDialogs.length > 0 && openDialogs[openDialogs.length - 1] !== ref.current) return
+        if (ref.current?.querySelector('.lm-select-pop, .lm-menu-list, .lm-lang-popover')) return
         closing.current()
       }}
       onMouseDown={(event) => {
         if (event.target !== ref.current) return
+        if (ref.current.querySelector('.lm-select-pop, .lm-menu-list, .lm-lang-popover')) return
         const rect = ref.current.getBoundingClientRect()
         if (rect.width === 0 && rect.height === 0) return
         const outside =

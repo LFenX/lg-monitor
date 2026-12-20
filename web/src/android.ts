@@ -156,11 +156,15 @@ export function useAndroidApkUpdate(): AndroidUpdateEvent {
   return state
 }
 
-export function syncAndroidTheme(theme: 'light' | 'dark') {
+export function syncAndroidTheme(theme: 'light' | 'dark', bgColor?: string) {
   const bridge = getBridge()
   if (!bridge?.setTheme) return
   try {
-    bridge.setTheme(theme, theme === 'dark' ? '#262624' : '#faf9f5')
+    const liveBg =
+      bgColor ||
+      (typeof document !== 'undefined' ? document.documentElement.style.getPropertyValue('--bg').trim() : '')
+    const fallback = theme === 'dark' ? '#262624' : '#faf9f5'
+    bridge.setTheme(theme, /^#[0-9a-f]{6}$/i.test(liveBg) ? liveBg : fallback)
   } catch {
     /* Ignore transient bridge detach. */
   }
@@ -271,6 +275,7 @@ export function isEmptyAndroidCompanionDevice(dev: {
  */
 export function androidDeviceCopy(text: string): string {
   if (!isAndroidApp()) return text
+  /* i18n-exempt-start: adapts Chinese desktop noun wording to neutral device wording on Android */
   return text
     .replace(/这台电脑/g, '这台设备')
     .replace(/每台电脑/g, '每台设备')
@@ -278,6 +283,7 @@ export function androidDeviceCopy(text: string): string {
     .replace(/电脑或 lgmon/g, '设备或 lgmon')
     .replace(/能用的电脑数/g, '能用的设备数')
     .replace(/电脑端/g, '电脑/服务器端')
+  /* i18n-exempt-end */
 }
 
 export function setAndroidBackgroundService(enabled: boolean): boolean {
@@ -385,11 +391,11 @@ export function registerAndroidBackHandler(getContext: () => AndroidBackContext)
   const w = window as unknown as AndroidWindow
   const handler = (): boolean => {
     const ctx = getContext()
-    // 1. Close transient popovers, selects, menus, fullscreen wallboards, or dialogs via Escape.
-    const transient = document.querySelector(
-      '.lm-select-pop, .lm-bdisp-pop, .lm-mb-menu, .lm-nt-pop, .lm-wallboard, .lm-dialog, [role="dialog"]',
+    // 1. Close higher-layer popovers, menus, fullscreen overlays, or modal dialogs (z > 75) via Escape.
+    const highTransient = document.querySelector(
+      '.lm-select-pop, .lm-admin, .palette-backdrop, .lm-menu-list, .lm-lang-popover, .lm-me-menu, .lm-dialog, dialog[open], [role="dialog"][aria-modal="true"], .lm-wallboard, .lm-xdev-full, .dm[data-whole], .agent-sheet-scrim',
     )
-    if (transient) {
+    if (highTransient) {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       return true
     }
@@ -401,8 +407,41 @@ export function registerAndroidBackHandler(getContext: () => AndroidBackContext)
       ctx.closeShortcuts()
       return true
     }
+    const mobileBohemiaSheet =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(max-width: 820px)').matches &&
+      !!document.querySelector('.ai-dock, .ai-panel')
+    // 2. On phones (<= 820px), full-screen Bohemia (z: 75) sits above popovers (72), drawer (70), and StyleStudio (65).
+    if (mobileBohemiaSheet) {
+      if (document.querySelector('.ai-pop-menu, .ai-history, .ai-slash-pop, .ai-tel-pop')) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        return true
+      }
+      if (ctx.assistantOpen) {
+        ctx.closeAssistant()
+        return true
+      }
+    }
+    // 3. Popovers (72) -> drawer (70) -> StyleStudio (65) -> Bohemia dock/page popovers -> Bohemia dock.
+    if (document.querySelector('.lm-bdisp-pop, .lm-mb-menu, .lm-nc-panel')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return true
+    }
     if (ctx.drawerOpen) {
       ctx.closeDrawer()
+      return true
+    }
+    if (document.querySelector('.el-studio')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return true
+    }
+    if (document.querySelector('.ai-pop-menu, .ai-history, .ai-slash-pop, .ai-tel-pop, .ai-workspace[data-side="open"]')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      return true
+    }
+    if (document.querySelector('.lm-ai-aura-host[data-takeover="1"]')) {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       return true
     }
     if (ctx.assistantOpen) {

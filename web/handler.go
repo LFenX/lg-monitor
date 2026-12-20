@@ -377,7 +377,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if meta.contentType != "" {
 			w.Header().Set("Content-Type", meta.contentType)
 		}
-		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if strings.HasPrefix(name, "assets/boot-") {
+			w.Header().Set("Cache-Control", "no-cache")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		}
 		wantGzip := meta.compressible && acceptsGzip(r)
 		etag := meta.etagPlain
 		if wantGzip {
@@ -461,7 +465,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ct := assetContentType(name); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	if strings.HasPrefix(name, "assets/boot-") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	etag := h.assetETag(name, data)
 	w.Header().Set("ETag", etag)
 	if compressibleAsset(name) {

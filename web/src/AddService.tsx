@@ -3,14 +3,14 @@
 import { useEffect, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { type MessageKey, type Translate, useI18n } from './i18n'
 import type { GlyphName } from './glyphs'
 import { useGate } from './access'
 import { AgentCard } from './AgentCard'
 import { useAgentSetup } from './agent-setup'
 import { Dialog } from './parts'
 import { boardPrompt, childPrompt } from './prompts'
-import { roles } from './roles'
+import { roleLabel, roles } from './roles'
 import { useApp, useResource } from './state'
 import { useToast } from './toast'
 import type { ExploreItem, ExploreKind, ExploreResult, Role } from './types'
@@ -18,56 +18,63 @@ import type { ExploreItem, ExploreKind, ExploreResult, Role } from './types'
 type Kind = 'port' | 'url' | 'service' | 'process' | 'task'
 export type ParentOption = { id: string; name: string; depth: number }
 
-const kinds: { id: Kind; label: string; glyph: GlyphName; explore?: ExploreKind; help: string }[] = [
+const kinds: { id: Kind; labelKey: MessageKey; glyph: GlyphName; explore?: ExploreKind; helpKey: MessageKey }[] = [
   {
     id: 'port',
-    label: '端口',
+    labelKey: 'vw_addSvcKindPort',
     glyph: 'plug',
     explore: 'ports',
-    help: '网站、接口、数据库这类在端口上提供服务的程序。端口连不上就算异常。',
+    helpKey: 'vw_addSvcKindPortHelp',
   },
   {
     id: 'url',
-    label: '网址',
+    labelKey: 'vw_addSvcKindUrl',
     glyph: 'globe',
-    help: '定期打开这个地址；打不开、返回错误或 HTTPS 证书快到期都算异常。',
+    helpKey: 'vw_addSvcKindUrlHelp',
   },
   {
     id: 'service',
-    label: 'Windows 服务',
+    labelKey: 'vw_addSvcKindService',
     glyph: 'service',
     explore: 'services',
-    help: '服务停止就算异常，例如 cloudflared、PostgreSQL。',
+    helpKey: 'vw_addSvcKindServiceHelp',
   },
   {
     id: 'process',
-    label: '进程',
+    labelKey: 'vw_addSvcKindProcess',
     glyph: 'process',
     explore: 'processes',
-    help: '这个程序不在运行就算异常。',
+    helpKey: 'vw_addSvcKindProcessHelp',
   },
   {
     id: 'task',
-    label: '计划任务',
+    labelKey: 'vw_addSvcKindTask',
     glyph: 'task',
     explore: 'tasks',
-    help: '上次运行失败、被禁用或任务不见了就算异常。',
+    helpKey: 'vw_addSvcKindTaskHelp',
   },
 ]
 
-function describe(item: ExploreItem): [string, string] {
+function describe(item: ExploreItem, t: Translate): [string, string] {
   switch (item.kind) {
     case 'port':
       return [
         ':' + item.port + (item.process ? '  ' + item.process : ''),
-        (item.address || '') + (item.services?.length ? ' · 服务 ' + item.services.join('、') : ''),
+        (item.address || '') +
+          (item.services?.length
+            ? t('vw_addSvcPortServicesSuffix', { names: item.services.join(t('vw_listSep')) })
+            : ''),
       ]
     case 'service':
       return [
         item.displayName || item.name,
         item.name +
           ' · ' +
-          (item.state === 'running' ? '运行中' : item.state === 'stopped' ? '已停止' : item.state || ''),
+          (item.state === 'running'
+            ? t('vw_exploreSvcRunning')
+            : item.state === 'stopped'
+              ? t('vw_exploreSvcStopped')
+              : item.state || ''),
       ]
     case 'task':
       return [item.name, (item.task || '') + (item.result ? ' · ' + item.result : '')]
@@ -122,6 +129,7 @@ export function AddService({
   close: () => void
   manual?: boolean
 }) {
+  const { t } = useI18n()
   const [mode, setMode] = useState<'agent' | 'manual'>(() => {
     if (manual) return 'manual'
     try {
@@ -140,20 +148,20 @@ export function AddService({
         /* Ignore sessionStorage refusal. */
       }
     }
-    if (next === 'manual') gate('config', '手动添加服务', commit)
+    if (next === 'manual') gate('config', t('boardManualAddAction'), commit)
     else commit()
   }
   const target = parents.find((item) => item.id === parent)
-  const title = target ? '添加子服务' : '添加服务'
+  const title = target ? t('vw_addSvcChildTitle') : t('addService')
   const switcher = (
-    <div className="lm-seg" role="group" aria-label="添加方式">
+    <div className="lm-seg" role="group" aria-label={t('vw_addSvcModeGroupAria')}>
       <button
         type="button"
         aria-pressed={mode === 'agent'}
         onClick={() => switchMode('agent')}
       >
         <Glyph name="agent" size={14} />
-        交给 Agent
+        {t('vw_addSvcModeAgent')}
       </button>
       <button
         type="button"
@@ -161,14 +169,14 @@ export function AddService({
         onClick={() => switchMode('manual')}
       >
         <Glyph name="edit" size={14} />
-        手动创建
+        {t('boardManualCreate')}
       </button>
     </div>
   )
   if (mode === 'agent')
     return (
       <Dialog
-        title={target ? title + ' · 挂在「' + target.name + '」下面' : title}
+        title={target ? t('vw_addSvcChildUnderTitle', { title, name: target.name }) : title}
         close={close}
         action={switcher}
       >
@@ -194,6 +202,7 @@ function ManualAdd({
   switcher: ReactNode
 }) {
   const { api, guide, refresh } = useApp()
+  const { t } = useI18n()
   const toast = useToast()
   const [kind, setKind] = useState<Kind>('port')
   const [query, setQuery] = useState(''),
@@ -215,6 +224,7 @@ function ManualAdd({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
   const spec = kinds.find((item) => item.id === kind)!
+  const specLabel = t(spec.labelKey)
   const computers = guide?.collectors || []
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 250)
@@ -256,7 +266,7 @@ function ManualAdd({
     const manualValue = customTarget.trim()
     if (kind === 'url') {
       const cleanedUrl = url.trim()
-      if (!/^https?:\/\//i.test(cleanedUrl)) return setError('请输入以 http:// 或 https:// 开头的完整网址')
+      if (!/^https?:\/\//i.test(cleanedUrl)) return setError(t('vw_addSvcErrUrlPrefix'))
       body.url = cleanedUrl
     } else if (picked?.suggest) {
       Object.assign(body, { ...picked.suggest, name: trimmedName })
@@ -265,7 +275,7 @@ function ManualAdd({
         const cleaned = manualValue.replace(/^:/, '')
         const parsed = Number(cleaned)
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-          return setError('端口号需要是 1 到 65535 之间的整数')
+          return setError(t('vw_addSvcErrPortRange'))
         }
         body.port = parsed
       } else if (kind === 'service') {
@@ -273,19 +283,19 @@ function ManualAdd({
       } else if (kind === 'process') {
         body.process = manualValue
       } else if (kind === 'task') {
-        if (!manualValue.startsWith('\\')) return setError('计划任务路径需以 \\ 开头，例如 \\Backup\\Nightly')
+        if (!manualValue.startsWith('\\')) return setError(t('vw_addSvcErrTaskPrefix'))
         body.task = manualValue
       }
     } else {
-      return setError('请从下方列表选择，或在输入框直接填写要监控的对象')
+      return setError(t('vw_addSvcErrTargetRequired'))
     }
-    if (!trimmedName) return setError('给它起个名字，例如“博客网站”')
+    if (!trimmedName) return setError(t('vw_addSvcErrNameRequired'))
     if (severity !== 'critical') body.severity = severity
     if (holdFor && holdFor !== '1m') body.for = holdFor
     if (role) body.role = role
     if (description.trim()) body.description = description.trim()
     if (entry.trim()) {
-      if (!/^https?:\/\//i.test(entry.trim())) return setError('访问入口须以 http:// 或 https:// 开头')
+      if (!/^https?:\/\//i.test(entry.trim())) return setError(t('vw_addSvcErrEntryPrefix'))
       body.entry = entry.trim()
     }
     if (kind === 'process' && cmdline.trim()) body.cmdline = cmdline.trim()
@@ -299,41 +309,49 @@ function ManualAdd({
     api
       .request('/monitors', { method: 'POST', body: JSON.stringify(body) })
       .then(() => {
-        toast.success(`已添加服务「${trimmedName}」`)
+        toast.success(t('vw_addSvcAddedToast', { name: trimmedName }))
         refresh()
         close()
       })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : '添加失败'))
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_addSvcAddFailed')))
       .finally(() => setBusy(false))
   }
   const items = list.value?.items || []
   const customPlaceholder =
     kind === 'port'
-      ? '例如 8080（支持尚未启动的端口）'
+      ? t('vw_addSvcPlaceholderPort')
       : kind === 'service'
-        ? '例如 postgresql-x64-16 或 nginx.service'
+        ? t('vw_addSvcPlaceholderService')
         : kind === 'task'
-          ? '例如 \\Backup\\Nightly'
-          : '例如 nginx.exe 或 python'
+          ? t('vw_addSvcPlaceholderTask')
+          : t('vw_addSvcPlaceholderProcess')
+  const searchExample =
+    kind === 'port'
+      ? t('vw_addSvcSearchExamplePort')
+      : kind === 'service'
+        ? 'cloudflared'
+        : kind === 'task'
+          ? 'backup'
+          : 'nginx'
   return (
     <Dialog
-      title={under ? '添加子服务' : '添加服务'}
+      title={under ? t('vw_addSvcChildTitle') : t('addService')}
       close={close}
       action={switcher}
       footer={
         <>
           {error && <p className="lm-error">{error}</p>}
           <button className="lm-btn" onClick={close} type="button">
-            取消
+            {t('cancel')}
           </button>
           <button className="lm-btn primary" form="lm-add-service" disabled={busy}>
-            {busy ? '正在添加…' : '添加'}
+            {busy ? t('vw_addSvcAdding') : t('vw_addSvcAddBtn')}
           </button>
         </>
       }
     >
       <form id="lm-add-service" onSubmit={submit} style={{ display: 'grid', gap: 16 }}>
-        <div className="lm-kinds" role="group" aria-label="要监控什么">
+        <div className="lm-kinds" role="group" aria-label={t('vw_addSvcWhatGroupAria')}>
           {kinds.map((item) => (
             <button
               type="button"
@@ -343,26 +361,26 @@ function ManualAdd({
               onClick={() => choose(item.id)}
             >
               <Glyph name={item.glyph} size={20} />
-              {item.label}
+              {t(item.labelKey)}
             </button>
           ))}
         </div>
         <p className="lm-muted lm-small" style={{ margin: '-4px 0 0' }}>
-          {spec.help}
+          {t(spec.helpKey)}
         </p>
         {computers.length > 1 && spec.explore && (
           <label className="lm-field">
-            哪台电脑
+            {t('vw_addSvcWhichHost')}
             <select
               className="lm-input"
               value={computer}
               onChange={(event) => setComputer(event.target.value)}
             >
-              <option value="">自动（只有一台在线时）</option>
+              <option value="">{t('vw_addSvcHostAuto')}</option>
               {computers.map((host) => (
                 <option key={host.id} value={host.id}>
                   {host.hostname || host.id}
-                  {host.online ? '' : '（离线）'}
+                  {host.online ? '' : t('vw_exploreHostOfflineSuffix')}
                 </option>
               ))}
             </select>
@@ -370,7 +388,7 @@ function ManualAdd({
         )}
         {kind === 'url' ? (
           <label className="lm-field">
-            网址
+            {t('vw_addSvcKindUrl')}
             <input
               className="lm-input"
               type="url"
@@ -383,7 +401,7 @@ function ManualAdd({
         ) : (
           <div style={{ display: 'grid', gap: 8 }}>
             <label className="lm-field">
-              <span>直接输入{spec.label}（可选，程序未启动也能先加）</span>
+              <span>{t('vw_addSvcDirectInputLabel', { label: specLabel })}</span>
               <input
                 className="lm-input"
                 type="text"
@@ -395,7 +413,11 @@ function ManualAdd({
                   setCustomTarget(val)
                   if (val.trim()) setPicked(undefined)
                   if (!named && val.trim()) {
-                    setName(kind === 'port' ? '端口 ' + val.trim().replace(/^:/, '') : val.trim())
+                    setName(
+                      kind === 'port'
+                        ? t('vw_addSvcDefaultPortName', { port: val.trim().replace(/^:/, '') })
+                        : val.trim(),
+                    )
                   }
                 }}
               />
@@ -403,32 +425,21 @@ function ManualAdd({
             <input
               className="lm-input"
               type="search"
-              placeholder={
-                '或从运行中的' +
-                spec.label +
-                '挑选，例如 ' +
-                (kind === 'port'
-                  ? '3000、node'
-                  : kind === 'service'
-                    ? 'cloudflared'
-                    : kind === 'task'
-                      ? 'backup'
-                      : 'nginx')
-              }
+              placeholder={t('vw_addSvcSearchPickPlaceholder', { label: specLabel, example: searchExample })}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              aria-label={'搜索' + spec.label}
+              aria-label={t('vw_addSvcSearchAria', { label: specLabel })}
             />
-            <div className="lm-pick" role="radiogroup" aria-label={spec.label + '列表'}>
+            <div className="lm-pick" role="radiogroup" aria-label={t('vw_addSvcListAria', { label: specLabel })}>
               {list.error ? (
                 <p className="lm-pick-empty">{list.error}</p>
               ) : !list.value && list.loading ? (
-                <p className="lm-pick-empty">正在读取这台电脑上的{spec.label}…</p>
+                <p className="lm-pick-empty">{t('vw_addSvcLoadingList', { label: specLabel })}</p>
               ) : items.length === 0 ? (
-                <p className="lm-pick-empty">{list.value?.notes?.[0] || '没有找到，换个关键词试试'}</p>
+                <p className="lm-pick-empty">{list.value?.notes?.[0] || t('vw_addSvcEmptyList')}</p>
               ) : (
                 items.map((item) => {
-                  const [title, detail] = describe(item)
+                  const [title, detail] = describe(item, t)
                   const taken = !!item.monitoredBy
                   const key =
                     item.kind +
@@ -451,7 +462,7 @@ function ManualAdd({
                         <strong>{title}</strong>
                         <small>{detail}</small>
                       </span>
-                      <span className="tag">{taken ? '已监控' : ''}</span>
+                      <span className="tag">{taken ? t('vw_exploreMonitored') : ''}</span>
                     </label>
                   )
                 })
@@ -466,12 +477,12 @@ function ManualAdd({
         )}
         <div className="lm-grid-2">
           <label className="lm-field">
-            名字
+            {t('vw_addSvcFieldName')}
             <input
               className="lm-input"
               required
               maxLength={80}
-              placeholder="例如：博客网站"
+              placeholder={t('vw_addSvcFieldNamePlaceholder')}
               value={name}
               onChange={(event) => {
                 setName(event.target.value)
@@ -480,9 +491,9 @@ function ManualAdd({
             />
           </label>
           <label className="lm-field">
-            挂在哪个服务下面
+            {t('vw_addSvcFieldParent')}
             <select className="lm-input" value={under} onChange={(event) => setUnder(event.target.value)}>
-              <option value="">不挂，作为主服务</option>
+              <option value="">{t('vw_addSvcParentNone')}</option>
               {parents
                 .filter((item) => item.depth < 2)
                 .map((item) => (
@@ -502,58 +513,58 @@ function ManualAdd({
           }}
         >
           <summary style={{ cursor: 'pointer', fontSize: 12.5, fontWeight: 600, color: 'var(--text-2)' }}>
-            高级选项（告警级别、确认时长、角色、标签）
+            {t('vw_addSvcAdvancedSummary')}
           </summary>
           <div style={{ display: 'grid', gap: 12, marginTop: 12 }}>
             <div className="lm-grid-2">
               <label className="lm-field">
-                告警级别
+                {t('vw_addSvcSeverityLabel')}
                 <select
                   className="lm-input"
                   value={severity}
                   onChange={(e) => setSeverity(e.target.value as 'critical' | 'warning' | 'info')}
                 >
-                  <option value="critical">严重（critical）</option>
-                  <option value="warning">警告（warning）</option>
-                  <option value="info">提示（info）</option>
+                  <option value="critical">{t('vw_addSvcSeverityCritical')}</option>
+                  <option value="warning">{t('vw_addSvcSeverityWarning')}</option>
+                  <option value="info">{t('vw_addSvcSeverityInfo')}</option>
                 </select>
               </label>
               <label className="lm-field">
-                持续多久才告警
+                {t('vw_addSvcHoldForLabel')}
                 <select className="lm-input" value={holdFor} onChange={(e) => setHoldFor(e.target.value)}>
-                  <option value="1m">1 分钟（默认）</option>
-                  <option value="2m">2 分钟</option>
-                  <option value="5m">5 分钟</option>
-                  <option value="10m">10 分钟</option>
-                  <option value="15m">15 分钟</option>
-                  <option value="30m">30 分钟</option>
+                  <option value="1m">{t('vw_addSvcHold1m')}</option>
+                  <option value="2m">{t('vw_addSvcHold2m')}</option>
+                  <option value="5m">{t('vw_addSvcHold5m')}</option>
+                  <option value="10m">{t('vw_addSvcHold10m')}</option>
+                  <option value="15m">{t('vw_addSvcHold15m')}</option>
+                  <option value="30m">{t('vw_addSvcHold30m')}</option>
                 </select>
               </label>
             </div>
             <div className="lm-grid-2">
               <label className="lm-field">
-                服务角色
+                {t('vw_addSvcRoleLabel')}
                 <select className="lm-input" value={role} onChange={(e) => setRole(e.target.value as Role | '')}>
-                  <option value="">自动推断</option>
+                  <option value="">{t('vw_addSvcRoleAuto')}</option>
                   {(Object.keys(roles) as Role[]).map((id) => (
                     <option key={id} value={id}>
-                      {roles[id].name}
+                      {roleLabel(id, t)}
                     </option>
                   ))}
                 </select>
               </label>
               <label className="lm-field">
-                标签（逗号分隔）
+                {t('vw_addSvcTagsLabel')}
                 <input
                   className="lm-input"
-                  placeholder="例如：prod, core"
+                  placeholder={t('vw_addSvcTagsPlaceholder')}
                   value={tagsRaw}
                   onChange={(e) => setTagsRaw(e.target.value)}
                 />
               </label>
             </div>
             <label className="lm-field">
-              访问入口 URL（选填）
+              {t('vw_addSvcEntryLabel')}
               <input
                 className="lm-input"
                 type="url"
@@ -564,21 +575,21 @@ function ManualAdd({
             </label>
             {kind === 'process' && (
               <label className="lm-field">
-                命令行匹配正则（选填，用于区分同名进程）
+                {t('vw_addSvcCmdlineLabel')}
                 <input
                   className="lm-input"
-                  placeholder="例如：server\\.py"
+                  placeholder={t('vw_addSvcCmdlinePlaceholder')}
                   value={cmdline}
                   onChange={(e) => setCmdline(e.target.value)}
                 />
               </label>
             )}
             <label className="lm-field">
-              简介（选填）
+              {t('vw_addSvcDescLabel')}
               <input
                 className="lm-input"
                 maxLength={300}
-                placeholder="一句话说明这个服务做什么、谁在用"
+                placeholder={t('vw_addSvcDescPlaceholder')}
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
               />

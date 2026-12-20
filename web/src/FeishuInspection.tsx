@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { safeLink } from './CardPreview'
+import { useI18n } from './i18n'
 import { useApp } from './state'
 import { Empty, ErrorNotice, Panel } from './ui'
 import './notifications.css'
@@ -29,6 +30,7 @@ export function officialFeishuURL(value?: string) {
 
 export function useFeishuReport(app: string, enabled: boolean) {
   const { api } = useApp()
+  const { t } = useI18n()
   const [report, setReport] = useState<FeishuReport>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(false)
@@ -70,7 +72,7 @@ export function useFeishuReport(app: string, enabled: boolean) {
         setReport(result)
         setError('')
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : '飞书状态读取失败')
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_feishuErrStatus'))
       } finally {
         if (!controller.signal.aborted) {
           setLoading(false)
@@ -88,14 +90,15 @@ export function useFeishuReport(app: string, enabled: boolean) {
 }
 
 function StepStatus({ step }: { step?: FeishuStep }) {
+  const { t } = useI18n()
   const label =
     step?.status === 'ok'
-      ? '已完成'
+      ? t('st_feishuStepOk')
       : step?.status === 'error'
-        ? '出错'
+        ? t('st_feishuStepError')
         : step?.status === 'action_required'
-          ? '需要你操作'
-          : '检查中'
+          ? t('st_feishuStepAction')
+          : t('st_feishuStepChecking')
   return <span className={'setup-status setup-status-' + (step?.status || 'loading')}>{label}</span>
 }
 
@@ -121,6 +124,7 @@ export function FeishuInspectionView({
   inspection: ReturnType<typeof useFeishuReport>
   renderChats?: (chats: FeishuChat[], newChats: Set<string>) => ReactNode
 }) {
+  const { t } = useI18n()
   const { report, error, loading, newChats, refresh } = inspection
   const step = (name: string) => report?.steps.find((item) => item.step === name)
   const bot = step('bot'),
@@ -133,29 +137,26 @@ export function FeishuInspectionView({
   return (
     <div className="setup-inspection">
       <ErrorNotice message={error} />
-      <ErrorNotice
-        message={credentialsFailed ? '应用凭证检查未通过，请先检查应用凭据；后续步骤尚未完成。' : ''}
-      />
+      <ErrorNotice message={credentialsFailed ? t('st_feishuCredsFailed') : ''} />
       <div className="inspection-toolbar">
-        <span className="small muted">
-          {enabled ? '每 5 秒自动检查；离开本页停止。' : '更换为可配置或管理员访问令牌后检查。'}
-        </span>
+        <span className="small muted">{enabled ? t('st_feishuAutoCheckHint') : t('st_feishuNeedTokenHint')}</span>
         <button className="button" disabled={!enabled || loading} onClick={refresh}>
-          {loading ? '正在检查…' : '重新检查'}
+          {loading ? t('st_feishuCheckingBtn') : t('st_feishuRecheckBtn')}
         </button>
       </div>
       {enabled && !credentialsFailed && (
-        <Panel title="2. 检查机器人能力" extra={<StepStatus step={bot} />}>
+        <Panel title={t('st_feishuStep2Title')} extra={<StepStatus step={bot} />}>
           <div className="form-body">
             {bot?.status === 'ok' ? (
               <p>
-                机器人已启用：<strong>{report?.botName || '应用机器人'}</strong>
+                {t('st_feishuBotEnabledPrefix')}
+                <strong>{report?.botName || t('st_feishuAppBotFallback')}</strong>
               </p>
             ) : (
               <>
                 <ol className="numbered-guide">
-                  <li>打开开发者后台，进入自己的应用。</li>
-                  <li>在“应用能力 → 添加应用能力”中选择“机器人”并启用。</li>
+                  <li>{t('st_feishuBotGuide1')}</li>
+                  <li>{t('st_feishuBotGuide2')}</li>
                 </ol>
                 <a
                   className="button primary"
@@ -163,7 +164,7 @@ export function FeishuInspectionView({
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  开启机器人 ↗
+                  {t('st_feishuEnableBotLink')}
                 </a>
               </>
             )}
@@ -171,7 +172,7 @@ export function FeishuInspectionView({
         </Panel>
       )}
       {enabled && !credentialsFailed && (
-        <Panel title="3. 开通权限" extra={<StepStatus step={permissions} />}>
+        <Panel title={t('st_feishuStep3Title')} extra={<StepStatus step={permissions} />}>
           <div className="form-body">
             <ul className="permission-list">
               {(permissions?.permissions || [])
@@ -180,18 +181,18 @@ export function FeishuInspectionView({
                   <li key={permission.name}>
                     <span>
                       {permission.name === 'im:message:send_as_bot'
-                        ? '发送告警卡片'
+                        ? t('st_feishuPermSendCard')
                         : permission.name === 'im:chat:read'
-                          ? '读取机器人所在的群'
-                          : '飞书接口要求的附加权限'}
+                          ? t('st_feishuPermReadChat')
+                          : t('st_feishuPermExtra')}
                       <small>
                         {permission.name === 'im:chat:read'
-                          ? '自动发现告警群，无需手动查找群的信息。'
+                          ? t('st_feishuPermReadChatDesc')
                           : permission.description}
                       </small>
                     </span>
                     <span className={permission.granted ? 'positive' : 'muted'}>
-                      {permission.granted ? '已开通' : '未开通'}
+                      {permission.granted ? t('st_feishuPermGranted') : t('st_feishuPermMissing')}
                     </span>
                   </li>
                 ))}
@@ -199,9 +200,9 @@ export function FeishuInspectionView({
             {permissions?.status !== 'ok' && (
               <>
                 <ol className="numbered-guide">
-                  <li>打开权限页面，开通列出的应用身份权限。</li>
-                  <li>在“版本管理与发布”创建并发布新版本；企业要求审批时等待管理员审批。</li>
-                  <li>返回本页，开通结果会自动刷新。</li>
+                  <li>{t('st_feishuPermGuide1')}</li>
+                  <li>{t('st_feishuPermGuide2')}</li>
+                  <li>{t('st_feishuPermGuide3')}</li>
                 </ol>
                 <a
                   className="button primary"
@@ -209,7 +210,7 @@ export function FeishuInspectionView({
                   target="_blank"
                   rel="noopener noreferrer"
                 >
-                  {applyURL ? '一键开通权限 ↗' : '打开开发者后台 ↗'}
+                  {applyURL ? t('st_feishuGrantPermLink') : t('st_feishuOpenConsoleLink')}
                 </a>
               </>
             )}
@@ -217,14 +218,14 @@ export function FeishuInspectionView({
         </Panel>
       )}
       {enabled && !credentialsFailed && (
-        <Panel title="4. 发现告警群" extra={<StepStatus step={chat} />}>
+        <Panel title={t('st_feishuStep4Title')} extra={<StepStatus step={chat} />}>
           <div className="form-body">
             <ol className="numbered-guide">
-              <li>在飞书里打开接收告警的群。</li>
-              <li>进入“设置 → 群机器人 → 添加机器人”。</li>
-              <li>搜索“{report?.botName || '应用机器人'}”并添加。</li>
+              <li>{t('st_feishuChatGuide1')}</li>
+              <li>{t('st_feishuChatGuide2')}</li>
+              <li>{t('st_feishuChatGuide3', { bot: report?.botName || t('st_feishuAppBotFallback') })}</li>
             </ol>
-            <p className="small muted">搜不到时，检查应用已发布、本人在应用可用范围内、机器人能力已启用。</p>
+            <p className="small muted">{t('st_feishuChatNotFoundHint')}</p>
             {chats.length && renderChats ? (
               renderChats(chats, newChats)
             ) : chats.length ? (
@@ -232,16 +233,20 @@ export function FeishuInspectionView({
                 {chats.map((item) => (
                   <li key={item.id} className={newChats.has(item.id) ? 'new-chat' : ''}>
                     <span>
-                      <strong>{item.name || '未命名的群'}</strong>
-                      <small>{item.memberCount == null ? '人数未知' : item.memberCount + ' 人'}</small>
+                      <strong>{item.name || t('st_feishuUnnamedGroup')}</strong>
+                      <small>
+                        {item.memberCount == null
+                          ? t('st_feishuMembersUnknown')
+                          : t('st_feishuMembersCount', { count: item.memberCount })}
+                      </small>
                     </span>
-                    {newChats.has(item.id) && <span className="soft-label">新发现</span>}
+                    {newChats.has(item.id) && <span className="soft-label">{t('st_feishuNewChatBadge')}</span>}
                   </li>
                 ))}
               </ul>
             ) : (
-              <Empty title={chat?.status === 'error' ? '群列表读取失败' : '尚未发现机器人所在的群'}>
-                加入后会自动出现在这里。
+              <Empty title={chat?.status === 'error' ? t('st_feishuChatsLoadErr') : t('st_feishuChatsEmpty')}>
+                {t('st_feishuChatsEmptyNote')}
               </Empty>
             )}
           </div>
@@ -249,7 +254,7 @@ export function FeishuInspectionView({
       )}
       {report && (
         <details className="inspection-details">
-          <summary>技术详情</summary>
+          <summary>{t('st_feishuTechDetails')}</summary>
           <pre>{JSON.stringify(report, null, 2)}</pre>
         </details>
       )}

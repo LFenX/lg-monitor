@@ -11,6 +11,18 @@ import {
   triggerAndroidHaptic,
 } from './android'
 import { BrandMark, Wordmark } from './brand'
+import { useI18n } from './i18n'
+import type { SettingsMessageKey } from './locales/zh-settings'
+import {
+  closeHostWindow,
+  hasCustomChrome,
+  minimizeHostWindow,
+  startHostDrag,
+  startHostResizeTop,
+  toggleHostMaximize,
+  useHostMaximized,
+} from './launcher'
+import { TopResizeStrip, WindowControls, onChromeMouseDown } from './TopMenuBar'
 import { isCoarsePointer } from './viewport'
 import './license.css'
 
@@ -70,11 +82,11 @@ function blocked(license?: License) {
   return !!license && license.enforced && license.state !== 'active' && license.state !== 'off'
 }
 
-const reasons: Record<string, string> = {
-  missing: 'lgmon 正在内测。输入管理员发给你的内测密钥就能开始使用，激活后这台电脑会记住它。',
-  expired: '你的内测密钥已经到期。向管理员要一个新的密钥，输入后继续使用。',
-  revoked: '这台电脑的内测资格已被收回。需要继续使用的话，向管理员要一个新的密钥。',
-  stale: '已经有一段时间没能和授权服务核对了。连上网络后会自动恢复，也可以重新输入密钥。',
+const reasonKeys: Record<string, SettingsMessageKey> = {
+  missing: 'st_licReasonMissing',
+  expired: 'st_licReasonExpired',
+  revoked: 'st_licReasonRevoked',
+  stale: 'st_licReasonStale',
 }
 
 /* Shapes what is typed or pasted into LGMON-XXXXX-XXXXX-XXXXX-XXXXX, without fighting someone typing the prefix. */
@@ -87,6 +99,7 @@ export function format(value: string) {
 }
 
 function Gate({ api, license, done }: { api: API; license: License; done: () => void }) {
+  const { t } = useI18n()
   const android = isAndroidApp()
   const [key, setKey] = useState(''),
     [busy, setBusy] = useState(false),
@@ -111,14 +124,14 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
       }
     }
     if (!clip) {
-      setPasteHint('剪贴板为空，请先复制内测密钥后再点粘贴')
+      setPasteHint(t('st_licClipboardEmpty'))
       return
     }
     const formatted = format(clip)
     setKey(formatted)
     triggerAndroidHaptic('confirm')
     if (formatted.length < 29) {
-      setPasteHint('已粘贴剪贴板内容，请核对密钥是否完整')
+      setPasteHint(t('st_licClipboardIncomplete'))
     }
   }
   useEffect(() => {
@@ -144,19 +157,60 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
       window.removeEventListener('online', report)
     }
   }, [api, license.state])
+  useEffect(() => {
+    if (!isAndroidApp()) return
+    const w = window as unknown as { __lgmonAndroidBack?: () => boolean }
+    const prev = w.__lgmonAndroidBack
+    const handler = (): boolean => {
+      const transient = document.querySelector('.lm-select-pop, .lm-admin, .lm-dialog, dialog[open], [role="dialog"]')
+      if (transient) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+        return true
+      }
+      return false
+    }
+    w.__lgmonAndroidBack = handler
+    return () => {
+      if (w.__lgmonAndroidBack === handler) {
+        if (prev) w.__lgmonAndroidBack = prev
+        else delete w.__lgmonAndroidBack
+      }
+    }
+  }, [])
+  const customChrome = hasCustomChrome()
+  const hostMaximized = useHostMaximized(customChrome)
   return (
-    <div className="lm-gate">
+    <div className={'lm-gate' + (customChrome ? ' has-chrome' : '')}>
+      <TopResizeStrip enabled={customChrome && !hostMaximized} onResizeTop={startHostResizeTop} />
+      {customChrome && (
+        <div
+          className="lm-standalone-winbar"
+          onMouseDown={(event) =>
+            onChromeMouseDown(event, {
+              enabled: true,
+              onDragStart: startHostDrag,
+              onToggleMaximize: toggleHostMaximize,
+            })
+          }
+        >
+          <WindowControls
+            compact
+            maximized={hostMaximized}
+            onMinimize={minimizeHostWindow}
+            onToggleMaximize={toggleHostMaximize}
+            onClose={closeHostWindow}
+          />
+        </div>
+      )}
       <i className="lm-gate-glow" aria-hidden="true" />
-      <main className="lm-gate-card" aria-label="输入内测密钥">
+      <main className="lm-gate-card" aria-label={t('st_licGateTitle')}>
         <button className="lm-gate-mark" onClick={triple} aria-label="lgmon">
           <BrandMark size={44} />
         </button>
         <Wordmark />
-        <h1>输入内测密钥</h1>
-        <p>{androidDeviceCopy(reasons[license.state] || reasons.missing)}</p>
-        {license.state === 'missing' && (
-          <small>安装版会匿名统计到达此页及后续激活，用于了解内测流程。支持浏览器的“请勿跟踪”设置。</small>
-        )}
+        <h1>{t('st_licGateTitle')}</h1>
+        <p>{androidDeviceCopy(t(reasonKeys[license.state] || 'st_licReasonMissing'))}</p>
+        {license.state === 'missing' && <small>{t('st_licTelemetryNote')}</small>}
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -165,7 +219,7 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
             api
               .request<License>('/license', { method: 'POST', body: JSON.stringify({ key }) })
               .then(done)
-              .catch((err: unknown) => setError(err instanceof Error ? err.message : '激活失败，请重试'))
+              .catch((err: unknown) => setError(err instanceof Error ? err.message : t('st_licActivateFailed')))
               .finally(() => setBusy(false))
           }}
         >
@@ -177,7 +231,7 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
               setKey(format(event.target.value))
             }}
             placeholder="LGMON-XXXXX-XXXXX-XXXXX-XXXXX"
-            aria-label="内测密钥"
+            aria-label={t('st_licKeyAria')}
             autoComplete="off"
             spellCheck={false}
             autoFocus={!android && !isCoarsePointer()}
@@ -189,7 +243,7 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
                 className="lm-gate-secondary"
                 onClick={() => void handlePaste()}
               >
-                粘贴剪贴板密钥
+                {t('st_licPasteBtn')}
               </button>
               <button
                 type="button"
@@ -199,12 +253,16 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
                   setHostOpen(true)
                 }}
               >
-                直连已有主机
+                {t('st_licDirectHostBtn')}
               </button>
             </div>
           )}
           <button className="lm-gate-go" disabled={busy || key.length < 29}>
-            {busy ? '正在激活…' : android ? '激活这台设备' : '激活这台电脑'}
+            {busy
+              ? t('st_licActivating')
+              : android
+                ? t('st_licActivateDevice')
+                : t('st_licActivateComputer')}
           </button>
         </form>
         {pasteHint && !error && <p className="lm-gate-note">{pasteHint}</p>}
@@ -214,13 +272,11 @@ function Gate({ api, license, done }: { api: API; license: License; done: () => 
           </p>
         )}
         {license.problem && !error && <p className="lm-gate-note">{license.problem}</p>}
-        <p className="lm-gate-foot">
-          {androidDeviceCopy('密钥由管理员生成，有效期和能用的电脑数各不相同；到期或被收回时这里会再出现。')}
-        </p>
+        <p className="lm-gate-foot">{androidDeviceCopy(t('st_licFootNote'))}</p>
       </main>
       {hostOpen && (
         <Suspense fallback={null}>
-          <AndroidHostSwitcherDialog close={() => setHostOpen(false)} />
+          <AndroidHostSwitcherDialog inPlace close={() => setHostOpen(false)} />
         </Suspense>
       )}
     </div>

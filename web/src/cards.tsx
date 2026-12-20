@@ -1,14 +1,16 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useMonitorHref } from './shared'
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { Glyph, kindLabel } from './glyphs'
-import { useI18n } from './i18n'
+import { getLocaleOption, readActiveClientLocale, translate, useI18n } from './i18n'
 import type { Lang, MessageKey, Translate } from './i18n'
 import { JobBriefText, JobStatusBadge } from './Job'
 import { localizeReason, localizeWatchingList } from './monitor-text'
 import { isMonitorPaused } from './MonitorPause'
+import { placeActionMenu, type ActionMenuPos } from './parts'
 import { RoleIcon, roleLabel, roleOf } from './roles'
 import { ago } from './kit'
 import { useApp } from './state'
@@ -32,43 +34,20 @@ import type { BoardView, CardStyle, Health, Monitor } from './types'
  * than by taste alone; the board has a default and any service can have its own.
  */
 
-export const cardStyles: { id: CardStyle; name: string; use: string }[] = [
-  { id: 'pulse', name: '心跳', use: '可用率、24 小时心跳和响应时间都在。适合网站和接口，默认就是它。' },
-  { id: 'minimal', name: '极简', use: '一个大状态点和一句话。适合只关心“在不在”的后台服务。' },
-  { id: 'ring', name: '可用率环', use: '24 小时可用率的圆环，旁边是 7 天和 30 天。适合在意稳定性的服务。' },
-  { id: 'latency', name: '响应曲线', use: '最近 24 小时的响应时间曲线和当前值，支持悬停读数。适合关心快慢的网站和接口。' },
-  { id: 'days', name: '30 天', use: '30 个日格，一格一天。适合每天跑一次的计划任务。' },
-  {
-    id: 'number',
-    name: '大数字',
-    use: '只放一个大数：有响应时间时显示当前响应，否则显示可用率。适合挂在屏幕上远看。',
-  },
-  {
-    id: 'gauge',
-    name: '仪表盘',
-    use: '半圆仪表弧线与 99% 参考刻度，配 7 天可用率与延迟。适合大屏总览核心服务。',
-  },
-  {
-    id: 'sla',
-    name: 'SLA 预算',
-    use: '以 99.9% 为目标计算错误预算余额与折算停机时长。适合对稳定性有 SLA 承诺的服务。',
-  },
-  {
-    id: 'percentiles',
-    name: '延迟分位',
-    use: '同时展示当前、P50、P95 与峰值响应，附带均值参考线曲线。适合 API 性能监控。',
-  },
-  {
-    id: 'compact',
-    name: '紧凑徽章',
-    use: '极低高度单行摘要卡片，适合同屏摆放几十个微服务或端口。',
-  },
-  {
-    id: 'ssl',
-    name: '端点与证书',
-    use: '突出 HTTPS 证书到期倒计时进度条与协议健康状态。适合公网网站与网关。',
-  },
+const cardStyleOrder: CardStyle[] = [
+  'pulse',
+  'minimal',
+  'ring',
+  'latency',
+  'days',
+  'number',
+  'gauge',
+  'sla',
+  'percentiles',
+  'compact',
+  'ssl',
 ]
+
 const cardStyleKeys: Record<CardStyle, { name: MessageKey; use: MessageKey }> = {
   pulse: { name: 'cardStylePulseName', use: 'cardStylePulseUse' },
   minimal: { name: 'cardStyleMinimalName', use: 'cardStyleMinimalUse' },
@@ -83,11 +62,25 @@ const cardStyleKeys: Record<CardStyle, { name: MessageKey; use: MessageKey }> = 
   ssl: { name: 'cardStyleSslName', use: 'cardStyleSslUse' },
 }
 
+export const cardStyles: { id: CardStyle; name: string; use: string }[] = cardStyleOrder.map((id) => ({
+  id,
+  name: translate('zh', cardStyleKeys[id].name),
+  use: translate('zh', cardStyleKeys[id].use),
+}))
+
 export const styleName = (style: CardStyle, t?: Translate) =>
-  t && style in cardStyleKeys ? t(cardStyleKeys[style].name) : cardStyles.find((item) => item.id === style)?.name || style
+  style in cardStyleKeys
+    ? t
+      ? t(cardStyleKeys[style].name)
+      : translate(readActiveClientLocale(), cardStyleKeys[style].name)
+    : style
 
 export const styleUse = (style: CardStyle, t?: Translate) =>
-  t && style in cardStyleKeys ? t(cardStyleKeys[style].use) : cardStyles.find((item) => item.id === style)?.use || ''
+  style in cardStyleKeys
+    ? t
+      ? t(cardStyleKeys[style].use)
+      : translate(readActiveClientLocale(), cardStyleKeys[style].use)
+    : ''
 
 export function styleOf(board: Pick<BoardView, 'cardStyle' | 'cards'> | undefined, id: string): CardStyle {
   return board?.cards?.[id] || board?.cardStyle || 'pulse'
@@ -407,13 +400,12 @@ function Body({ item, style }: { item: Monitor; style: CardStyle }) {
       const remainPct = actual == null ? 100 : Math.max(0, Math.min(100, ((budgetMins - usedMins) / budgetMins) * 100))
       const tone =
         actual == null ? 'none' : actual >= target ? (remainPct < 30 ? 'warn' : 'up') : 'down'
-      const sp = lang === 'en' ? '' : ' '
       const formatMins = (m: number) =>
         m < 1
-          ? `${Math.round(m * 60)}${sp}${t('unitSec')}`
+          ? t('vw_serviceSlaUnitValue', { value: Math.round(m * 60), unit: t('unitSec') })
           : m < 60
-            ? `${m.toFixed(1)}${sp}${t('unitMin')}`
-            : `${(m / 60).toFixed(1)}${sp}${t('unitHour')}`
+            ? t('vw_serviceSlaUnitValue', { value: m.toFixed(1), unit: t('unitMin') })
+            : t('vw_serviceSlaUnitValue', { value: (m / 60).toFixed(1), unit: t('unitHour') })
       return (
         <div className="lm-card-sla" data-tone={tone}>
           <div className="lm-card-sla-top">
@@ -500,7 +492,7 @@ function Body({ item, style }: { item: Monitor; style: CardStyle }) {
         daysLeft == null ? 'none' : daysLeft <= 7 ? 'down' : daysLeft <= 21 ? 'warn' : 'up'
       const certDate =
         item.certExpiresAt != null
-          ? new Date(item.certExpiresAt).toLocaleDateString(lang === 'en' ? 'en-US' : 'zh-CN')
+          ? new Date(item.certExpiresAt).toLocaleDateString(getLocaleOption(lang).intlLocale)
           : ''
       return (
         <div className="lm-card-ssl">
@@ -584,50 +576,157 @@ function StylePicker({
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [pos, setPos] = useState<ActionMenuPos | null>(null)
   const box = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const popRef = useRef<HTMLDivElement>(null)
+
+  useLayoutEffect(() => {
+    if (!open || !triggerRef.current) return
+    const next = placeActionMenu(triggerRef.current)
+    setPos((prev) =>
+      prev && prev.left === next.left && prev.top === next.top && prev.bottom === next.bottom ? prev : next,
+    )
+  }, [open])
+
+  const hasPos = pos !== null
+  useEffect(() => {
+    if (!open || !hasPos) return
+    const checked = popRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')
+    const first = checked ?? popRef.current?.querySelector<HTMLElement>('button:not([disabled])')
+    first?.focus({ preventScroll: true })
+  }, [open, hasPos])
+
   useEffect(() => {
     if (!open) return
-    const outside = (event: Event) => !box.current?.contains(event.target as Node) && setOpen(false)
-    const key = (event: KeyboardEvent) => !isIMEEvent(event) && event.key === 'Escape' && setOpen(false)
+    const outside = (event: Event) => {
+      const target = event.target
+      if (!(target instanceof Node)) return
+      if (box.current?.contains(target) || popRef.current?.contains(target)) return
+      setOpen(false)
+    }
+    const closeMenu = () => setOpen(false)
+    const key = (event: KeyboardEvent) => {
+      if (isIMEEvent(event) || event.defaultPrevented) return
+      if (document.querySelector('.palette-backdrop, .lm-admin, .lm-select-pop')) {
+        return
+      }
+      const openDialogs = document.querySelectorAll('dialog[open]')
+      if (openDialogs.length > 0) {
+        const ownDialog = box.current?.closest('dialog[open]') ?? null
+        if (!ownDialog || openDialogs[openDialogs.length - 1] !== ownDialog) return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setOpen(false)
+        triggerRef.current?.focus({ preventScroll: true })
+        return
+      }
+      if (event.key === 'Tab') {
+        triggerRef.current?.focus({ preventScroll: true })
+        setOpen(false)
+      }
+    }
+    const sync = (event?: Event) => {
+      if (event?.target instanceof Node && popRef.current?.contains(event.target)) return
+      if (!triggerRef.current) return
+      const next = placeActionMenu(triggerRef.current)
+      setPos((prev) =>
+        prev && prev.left === next.left && prev.top === next.top && prev.bottom === next.bottom ? prev : next,
+      )
+    }
     document.addEventListener('pointerdown', outside)
     document.addEventListener('mousedown', outside)
+    document.addEventListener('focusin', outside)
+    window.addEventListener('hashchange', closeMenu)
     window.addEventListener('keydown', key)
+    window.addEventListener('resize', sync, { passive: true })
+    window.addEventListener('lgmon-vv', sync)
+    window.addEventListener('scroll', sync, { passive: true, capture: true })
     return () => {
       document.removeEventListener('pointerdown', outside)
       document.removeEventListener('mousedown', outside)
+      document.removeEventListener('focusin', outside)
+      window.removeEventListener('hashchange', closeMenu)
       window.removeEventListener('keydown', key)
+      window.removeEventListener('resize', sync)
+      window.removeEventListener('lgmon-vv', sync)
+      window.removeEventListener('scroll', sync, true)
     }
   }, [open])
+
+  const portalRoot =
+    typeof document !== 'undefined'
+      ? (box.current?.closest('dialog[open]') as HTMLElement | null) ??
+        (document.fullscreenElement instanceof HTMLElement ? document.fullscreenElement : document.body)
+      : null
+
   return (
     <div className="lm-menu lm-card-style" ref={box}>
       <button
+        ref={triggerRef}
+        type="button"
         className="lm-btn ghost small icon"
         aria-label={t('cardStyleChange')}
         title={t('cardStyleTitle', { style: styleName(value, t) })}
+        aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((shown) => !shown)}
       >
         <Glyph name="cards" size={15} />
       </button>
-      {open && (
-        <div className="lm-menu-list" role="menu" onClick={() => setOpen(false)}>
-          {cardStyles.map((style) => (
-            <button
-              key={style.id}
-              role="menuitemradio"
-              aria-checked={style.id === value}
-              onClick={() => pick(style.id)}
-            >
-              <Glyph name={style.id === value ? 'check' : 'cards'} size={15} />
-              {styleName(style.id, t)}
+      {open &&
+        pos &&
+        portalRoot &&
+        createPortal(
+          <div
+            ref={popRef}
+            className="lm-menu-list"
+            role="menu"
+            style={{ left: pos.left, top: pos.top, bottom: pos.bottom, maxHeight: pos.maxHeight }}
+            onClick={(event) => {
+              event.stopPropagation()
+              setOpen(false)
+            }}
+            onKeyDown={(event) => {
+              const items = [...event.currentTarget.querySelectorAll<HTMLElement>('button:not([disabled])')]
+              if (!items.length) return
+              const idx = items.indexOf(document.activeElement as HTMLElement)
+              if (event.key === 'ArrowDown') {
+                event.preventDefault()
+                items[(idx + 1) % items.length]?.focus({ preventScroll: true })
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault()
+                items[(idx - 1 + items.length) % items.length]?.focus({ preventScroll: true })
+              } else if (event.key === 'Home') {
+                event.preventDefault()
+                items[0]?.focus({ preventScroll: true })
+              } else if (event.key === 'End') {
+                event.preventDefault()
+                items[items.length - 1]?.focus({ preventScroll: true })
+              }
+            }}
+          >
+            {cardStyles.map((style) => (
+              <button
+                key={style.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={style.id === value}
+                onClick={() => pick(style.id)}
+              >
+                <Glyph name={style.id === value ? 'check' : 'cards'} size={15} />
+                {styleName(style.id, t)}
+              </button>
+            ))}
+            <button type="button" role="menuitem" onClick={more}>
+              <Glyph name="eye" size={15} />
+              {t('cardStyleSeeAll')}
             </button>
-          ))}
-          <button onClick={more}>
-            <Glyph name="eye" size={15} />
-            {t('cardStyleSeeAll')}
-          </button>
-        </div>
-      )}
+          </div>,
+          portalRoot,
+        )}
     </div>
   )
 }
@@ -737,7 +836,8 @@ export const ServiceCard = memo(function ServiceCard({
   const onCardClick = (event: ReactMouseEvent<HTMLElement>) => {
     if (sample) return
     const target = event.target as HTMLElement | null
-    if (target?.closest('a, button, input, select, .lm-menu, .lm-kids')) return
+    if (!target || !event.currentTarget.contains(target)) return
+    if (target.closest('a, button, input, select, .lm-menu, .lm-menu-list, .lm-kids')) return
     window.location.hash = href(item.id)
   }
   const onPickStyle = useCallback(

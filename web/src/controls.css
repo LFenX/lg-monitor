@@ -165,7 +165,7 @@ select.lm-input {
   font-size: 12.5px;
 }
 
-select:not([multiple]):hover:not(:disabled) {
+:where(select:not([multiple])):hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--muted) 48%, var(--line-2));
   background-color: color-mix(in srgb, var(--fill) 45%, var(--card));
 }
@@ -279,7 +279,7 @@ select:not([multiple]) optgroup {
 
 .lm-select-opt[aria-selected='true'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 600;
 }
 
@@ -302,13 +302,16 @@ select:not([multiple]) optgroup {
 
 .lm-select-check {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 /* ---------- Custom Checkboxes (rounded square + crisp SVG tick) ---------- */
 input[type='checkbox'] {
   appearance: none;
   -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
   box-sizing: border-box;
   flex: none;
   width: 16px;
@@ -319,9 +322,6 @@ input[type='checkbox'] {
   border: 1.5px solid var(--line-2);
   border-radius: 5px;
   background-color: var(--card);
-  background-position: center;
-  background-repeat: no-repeat;
-  background-size: 11px 11px;
   vertical-align: middle;
   cursor: pointer;
   transition:
@@ -338,13 +338,35 @@ input[type='checkbox']:hover:not(:disabled) {
 input[type='checkbox']:checked {
   border-color: var(--accent);
   background-color: var(--accent);
-  background-image: var(--check-svg);
+}
+
+input[type='checkbox']:checked::before,
+input[type='checkbox']:indeterminate::before {
+  content: '';
+  width: 11px;
+  height: 11px;
+  background-color: var(--on-accent, #ffffff);
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 11px 11px;
+  mask-size: 11px 11px;
+}
+
+input[type='checkbox']:checked::before {
+  -webkit-mask-image: var(--check-svg);
+  mask-image: var(--check-svg);
 }
 
 input[type='checkbox']:indeterminate {
   border-color: var(--accent);
   background-color: var(--accent);
-  background-image: var(--dash-svg);
+}
+
+input[type='checkbox']:indeterminate::before {
+  -webkit-mask-image: var(--dash-svg);
+  mask-image: var(--dash-svg);
 }
 
 input[type='checkbox']:focus-visible {
@@ -375,6 +397,14 @@ input[type='checkbox'].lm-switch,
   border: 1px solid var(--line-2);
   background-color: var(--fill-2);
   background-image: none;
+}
+
+input[type='checkbox'].lm-switch::before,
+.lm-nt-switch-row input[type='checkbox']::before,
+.lm-nt-quiet-head input[type='checkbox']::before,
+.lm-nc-pref input[type='checkbox']::before,
+.dv-switch input[type='checkbox']::before {
+  content: none;
 }
 
 input[type='checkbox'].lm-switch::after,
@@ -537,16 +567,11 @@ input[type='time']::-webkit-calendar-picker-indicator:hover {
 
 input[type='date']::-webkit-calendar-picker-indicator,
 input[type='datetime-local']::-webkit-calendar-picker-indicator {
-  opacity: 0.72;
+  opacity: 0.78;
   cursor: pointer;
   border-radius: 6px;
   padding: 2px;
   transition: opacity 0.12s ease;
-}
-
-:root[data-theme='dark'] input[type='date']::-webkit-calendar-picker-indicator,
-:root[data-theme='dark'] input[type='datetime-local']::-webkit-calendar-picker-indicator {
-  filter: invert(0.85);
 }
 
 input[type='date']::-webkit-calendar-picker-indicator:hover,
@@ -606,8 +631,7 @@ input[type='datetime-local']::-webkit-calendar-picker-indicator:hover {
 }
 
 /* ---------- Consistent accent focus ring on legacy inputs too ---------- */
-input:not([type='checkbox']):not([type='radio']):not([type='range']):not(.lm-otp-input):focus,
-textarea:focus {
+:where(input:not([type='checkbox']):not([type='radio']):not([type='range']):not(.lm-otp-input), textarea):focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
@@ -903,24 +927,18 @@ details[open] > summary::before {
   height: 32px;
   min-height: 32px;
   padding: 0 10px 0 31px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--card);
   font-size: 12.5px;
   line-height: normal;
   box-sizing: border-box;
   transition:
     width 0.18s ease,
     border-color 0.15s ease,
+    background-color 0.15s ease,
     box-shadow 0.15s ease;
 }
 
 .lm-btool .lm-btool-search input[type='search'].lm-input:focus {
   width: 214px;
-}
-
-.lm-btool .lm-btool-search input[type='search'].lm-input:hover:not(:focus) {
-  border-color: var(--line-2);
 }
 
 .lm-btool .lm-fchip {
@@ -961,7 +979,7 @@ details[open] > summary::before {
 .lm-bdisp-btn[data-active='true'] {
   border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .lm-bdisp-badge {
@@ -973,7 +991,7 @@ details[open] > summary::before {
   padding: 0 5px;
   border-radius: 999px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent, #ffffff);
   font-size: 10.5px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1092,7 +1110,7 @@ details[open] > summary::before {
   padding: 4px 8px;
   border-radius: 7px;
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font: 500 12px/1.2 var(--sans);
   cursor: pointer;
 }
@@ -1118,7 +1136,7 @@ details[open] > summary::before {
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   border-radius: 999px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font: 500 11.5px/1 var(--sans);
   cursor: pointer;
   transition: background-color 0.12s ease;
@@ -1333,7 +1351,7 @@ details[open] > summary::before {
 .lm-card-head a.lm-open {
   border-color: transparent;
   background: transparent;
-  color: var(--faint);
+  color: var(--muted);
   padding: 0 5px;
   height: 20px;
   font-size: 11px;
@@ -1352,7 +1370,7 @@ details[open] > summary::before {
 .lm-card-head a.lm-open:focus-visible {
   border-color: color-mix(in srgb, var(--accent) 42%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 @media (max-width: 760px) {
@@ -1505,7 +1523,7 @@ details[open] > summary::before {
   height: 32px;
   border-radius: 10px;
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .lm-banners .lm-start-update[data-state='error'] .lm-start-update-ic {
   background: var(--down-soft);
@@ -1533,7 +1551,7 @@ details[open] > summary::before {
   padding: 0;
   border: 0;
   background: none;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font: inherit;
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -1571,7 +1589,7 @@ details[open] > summary::before {
 .lm-banners .lm-start-update-btn.primary {
   border-color: transparent;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent, #ffffff);
 }
 .lm-banners .lm-start-update-btn.primary:hover {
   background: var(--accent-2);
@@ -1784,8 +1802,7 @@ details[open] > summary::before {
   font-size: 10px;
   font-weight: 450;
   letter-spacing: 0.01em;
-  color: var(--faint);
-  opacity: 0.72;
+  color: var(--muted);
 }
 
 .lm-menubar .lm-brand .lm-sign i {
@@ -1869,7 +1886,7 @@ details[open] > summary::before {
 }
 
 .lm-mb-item[aria-current='page'] .lm-glyph {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .lm-mb-badge {
@@ -1894,7 +1911,7 @@ details[open] > summary::before {
 
 .lm-mb-badge.is-accent {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 /* Split Settings link + quick-jump caret */
@@ -1975,7 +1992,7 @@ details[open] > summary::before {
 
 .lm-mb-set-caret[aria-expanded='true'] svg {
   transform: rotate(-90deg);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 /* Portaled Settings quick-jump dropdown */
@@ -2057,13 +2074,13 @@ details[open] > summary::before {
 
 .lm-mb-menu-item[data-active='true'] {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 600;
 }
 
 .lm-mb-menu-item[data-active='true'] .lm-glyph,
 .lm-mb-menu-check {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .lm-mb-menu-item kbd {
@@ -2119,7 +2136,7 @@ details[open] > summary::before {
   border: 1px solid var(--line);
   border-radius: 5px;
   background: color-mix(in srgb, var(--fill) 85%, transparent);
-  color: var(--faint);
+  color: var(--muted);
   font: 500 10px/1.1 var(--sans);
   letter-spacing: 0.01em;
 }
@@ -2414,7 +2431,7 @@ details[open] > summary::before {
   padding: 0 7px;
   border-radius: 999px;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   font-size: 11px;
   font-style: normal;
   line-height: 18px;
@@ -2559,7 +2576,7 @@ details[open] > summary::before {
   padding: 0 8px 0 12px;
   border-top: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
   background: color-mix(in srgb, var(--side) 94%, var(--bg));
-  color: var(--faint);
+  color: var(--muted);
   font-size: 10.5px;
   letter-spacing: 0.01em;
 }
@@ -2770,12 +2787,12 @@ details[open] > summary::before {
 @media (max-width: 820px) {
   .lm-app > .lm-ai-aura-host {
     position: fixed;
-    top: var(--topbar-h);
+    top: calc(var(--vv-top, 0px) + var(--topbar-h));
     left: 0;
     right: 0;
-    bottom: 0;
+    bottom: auto;
     width: auto;
-    height: auto;
+    height: calc(var(--vvh, 100dvh) - var(--topbar-h));
     grid-column: auto;
     grid-row: auto;
   }
@@ -3421,17 +3438,17 @@ details[open] > summary::before {
   height: 22px;
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   flex: none;
 }
 .lm-ai-aura-pill.is-sc-inspect .lm-ai-aura-pill-ic {
   background: rgb(14 165 233 / 15%);
-  color: #0284c7;
+  color: #0369a1;
 }
 .lm-ai-aura-pill.is-sc-diagnose .lm-ai-aura-pill-ic,
 .lm-ai-aura-pill.is-sc-approval .lm-ai-aura-pill-ic {
   background: rgb(245 158 11 / 16%);
-  color: #d97706;
+  color: var(--pending-ink, #8a5800);
 }
 .lm-ai-aura-pill.is-sc-navigate .lm-ai-aura-pill-ic {
   background: rgb(99 102 241 / 16%);
@@ -3439,7 +3456,7 @@ details[open] > summary::before {
 }
 .lm-ai-aura-pill.is-sc-completed .lm-ai-aura-pill-ic {
   background: color-mix(in srgb, var(--up) 16%, transparent);
-  color: var(--up);
+  color: var(--up-ink);
 }
 :root[data-theme='dark'] .lm-ai-aura-pill.is-sc-inspect .lm-ai-aura-pill-ic {
   color: #38bdf8;
@@ -3449,7 +3466,7 @@ details[open] > summary::before {
   color: #fbbf24;
 }
 :root[data-theme='dark'] .lm-ai-aura-pill.is-sc-navigate .lm-ai-aura-pill-ic {
-  color: #818cf8;
+  color: #a5b4fc;
 }
 
 .lm-ai-aura-pill-tag {
@@ -3501,7 +3518,17 @@ details[open] > summary::before {
 @media (max-width: 820px) {
   .lm-ai-aura-pill,
   .lm-ai-op-capsule {
-    bottom: 72px;
+    bottom: calc(16px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
+  }
+  :root[data-android='1'] .lm-app:not([data-assistant-open='1']) .lm-ai-aura-pill,
+  :root[data-android='1'] .lm-app:not([data-assistant-open='1']) .lm-ai-op-capsule {
+    bottom: calc(var(--android-tabbar-h, 58px) + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)) + 14px);
+  }
+  :root[data-kb='open'] .lm-ai-aura-pill,
+  :root[data-kb='open'] .lm-ai-op-capsule,
+  :root[data-android='1'][data-kb='open'] .lm-app:not([data-assistant-open='1']) .lm-ai-aura-pill,
+  :root[data-android='1'][data-kb='open'] .lm-app:not([data-assistant-open='1']) .lm-ai-op-capsule {
+    bottom: 14px;
   }
   .lm-ai-op-main {
     flex-direction: column;
@@ -3803,18 +3830,21 @@ details[open] > summary::before {
   width: 34px;
 }
 
-/* Compact overview (#/start) frameless window drag bar */
+/* Compact overview (#/start) frameless full-width window drag bar */
 .lm-start.has-chrome {
-  padding-top: 8px;
+  padding-top: 34px;
 }
 
 .lm-start-winbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 80;
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  flex: none;
-  height: 28px;
-  margin: -8px -22px 6px;
+  height: 32px;
   padding: 0 4px 0 12px;
   user-select: none;
   -webkit-user-select: none;
@@ -3825,11 +3855,34 @@ details[open] > summary::before {
   -webkit-user-select: none;
 }
 
+/* Frameless window drag bar & window controls for standalone Gate / Login screens */
+.lm-standalone-winbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 34px;
+  padding: 0 0 0 12px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.lm-gate.has-chrome,
+.login-screen.has-chrome {
+  box-sizing: border-box;
+  padding-top: max(46px, var(--android-inset-top, env(safe-area-inset-top, 0px)));
+}
+
 /* Mobile header & full-height slide-out drawer */
 .lm-menubar.is-mobile {
-  height: calc(52px + env(safe-area-inset-top, 0px));
-  padding: env(safe-area-inset-top, 0px) max(10px, env(safe-area-inset-right, 0px)) 0
-    max(8px, env(safe-area-inset-left, 0px));
+  height: calc(52px + var(--android-inset-top, env(safe-area-inset-top, 0px)));
+  padding: var(--android-inset-top, env(safe-area-inset-top, 0px))
+    max(10px, var(--android-inset-right, env(safe-area-inset-right, 0px))) 0
+    max(8px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
   gap: 8px;
   background: var(--bg);
   backdrop-filter: none;
@@ -3866,7 +3919,7 @@ details[open] > summary::before {
 
 @media (max-width: 820px) {
   :root {
-    --topbar-h: calc(52px + env(safe-area-inset-top, 0px));
+    --topbar-h: calc(52px + var(--android-inset-top, env(safe-area-inset-top, 0px)));
   }
   .lm-app,
   .lm-app[data-side='rail'],
@@ -3884,8 +3937,8 @@ details[open] > summary::before {
     top: 0;
     height: 100vh;
     height: 100dvh;
-    padding-top: env(safe-area-inset-top, 0px);
-    padding-left: env(safe-area-inset-left, 0px);
+    padding-top: var(--android-inset-top, env(safe-area-inset-top, 0px));
+    padding-left: var(--android-inset-left, env(safe-area-inset-left, 0px));
     z-index: 70;
     width: min(300px, 86vw);
     transform: translateX(-110%);
@@ -3896,7 +3949,7 @@ details[open] > summary::before {
       visibility 0s linear 0.18s;
   }
   .lm-side-bottom {
-    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+    padding-bottom: max(10px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
   }
   .lm-app[data-drawer='open'] .lm-side {
     transform: translateX(0);

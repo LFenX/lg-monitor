@@ -454,12 +454,12 @@ export function ServicePage({ id }: { id: string }) {
           <p className="watch">
             <span>
               <Glyph name={kindGlyph[monitor.kind] || 'other'} size={15} />
-              {localizeWatchingList(monitor.watching, lang, t) || kindLabel(monitor.kind, t)}
+              {localizeWatchingList(monitor.watching, lang, t).join(' · ') || kindLabel(monitor.kind, t)}
             </span>
             {hosts.length > 0 && (
               <span>
                 <Glyph name="computer" size={15} />
-                {hosts.map((host) => host.hostname || host.collectorId).join(lang === 'en' ? ', ' : '、')}
+                {hosts.map((host) => host.hostname || host.collectorId).join(t('vw_listSep'))}
               </span>
             )}
             {lastCheck > 0 && <span>{t('cardCheckedAgo', { ago: ago(lastCheck, current, lang, t) })}</span>}
@@ -546,11 +546,11 @@ export function ServicePage({ id }: { id: string }) {
                   onClick={() => {
                     const csv = detail.latency.length
                       ? buildCSV(
-                          lang === 'en' ? ['Timestamp (ISO)', 'Latency (ms)'] : ['时间戳(ISO)', '响应耗时(ms)'],
+                          [t('vw_csvTimestampIso'), t('vw_csvLatencyMs')],
                           detail.latency.map((p) => [new Date(p.ts).toISOString(), p.ms]),
                         )
                       : buildCSV(
-                          lang === 'en' ? ['Date', 'State', 'Uptime (%)'] : ['日期', '状态', '可用率(%)'],
+                          [t('vw_csvDate'), t('vw_csvState'), t('vw_csvUptimePct')],
                           detail.days.map((d) => [new Date(d.from).toISOString().slice(0, 10), d.state, d.uptime ?? '']),
                         )
                     downloadText(safeFilename(monitor.name, 'csv'), csv, 'text/csv;charset=utf-8')
@@ -640,7 +640,7 @@ export function ServicePage({ id }: { id: string }) {
                 {hosts.length > 1 && (
                   <strong>
                     {host.hostname || host.collectorId}
-                    {lang === 'en' ? ': ' : '：'}
+                    {t('vw_colonSep')}
                   </strong>
                 )}
                 {healthLabel(host.state, t)} · {localizeReason(host.reason || '', lang, t)}
@@ -687,13 +687,12 @@ export function ServicePage({ id }: { id: string }) {
                 actual == null ? 100 : Math.max(0, Math.min(100, ((budgetMins - usedMins) / budgetMins) * 100))
               const tone =
                 actual == null ? 'none' : actual >= slaTarget ? (remainPct < 30 ? 'warn' : 'up') : 'down'
-              const sep = lang === 'en' ? '' : ' '
               const fmtM = (m: number) =>
                 m < 1
-                  ? `${Math.round(m * 60)}${sep}${t('unitSec')}`
+                  ? t('vw_serviceSlaUnitValue', { value: Math.round(m * 60), unit: t('unitSec') })
                   : m < 60
-                    ? `${m.toFixed(1)}${sep}${t('unitMin')}`
-                    : `${(m / 60).toFixed(1)}${sep}${t('unitHour')}`
+                    ? t('vw_serviceSlaUnitValue', { value: m.toFixed(1), unit: t('unitMin') })
+                    : t('vw_serviceSlaUnitValue', { value: (m / 60).toFixed(1), unit: t('unitHour') })
               return (
                 <div className="lm-svc-sla" data-tone={tone}>
                   <div className="lm-svc-sla-head">
@@ -837,7 +836,7 @@ export function ServicePage({ id }: { id: string }) {
                   <small>
                     {t('serviceRulesNotify', {
                       channels:
-                        rule.notify.map((n) => localizeNotifierName(n, lang, t)).join(lang === 'en' ? ', ' : '、') ||
+                        rule.notify.map((n) => localizeNotifierName(n, lang, t)).join(t('vw_listSep')) ||
                         t('serviceRulesNoChannel'),
                     })}
                   </small>

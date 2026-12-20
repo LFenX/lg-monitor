@@ -8,6 +8,7 @@ import { DashboardBar } from './DashboardBar'
 import type { DashboardPanelDefinition, PanelResult } from './dashboard'
 import { copyText } from './export'
 import { chartUnit } from './format'
+import { useI18n } from './i18n'
 import { useToast } from './toast'
 import type { Query } from './types'
 import { Badge, Empty, ErrorNotice, Panel } from './ui'
@@ -27,6 +28,7 @@ export function DashboardPanel({
   loading?: boolean
   params?: { from: number; to: number; collector: string | null }
 }) {
+  const { t } = useI18n()
   const data = result
   return (
     <div
@@ -35,23 +37,21 @@ export function DashboardPanel({
       data-type={panel.type}
       data-width={panel.width}
     >
-      <Panel title={panel.title} extra={loading && !data && <span className="small muted">正在读取…</span>}>
+      <Panel title={panel.title} extra={loading && !data && <span className="small muted">{t('loading')}</span>}>
         {panel.hint && <p className="panel-hint">{panel.hint}</p>}
         <div className="panel-body">
-          <ErrorNotice message={error ? '面板「' + panel.title + '」：' + error : ''} />
+          <ErrorNotice message={error ? t('vw_dashPanelError', { title: panel.title, error }) : ''} />
           {!error &&
             (data ? (
               data.rows.length ? (
                 <Contents panel={panel} data={data} period={params} />
               ) : (
-                <Empty title={panel.type === 'alerts' ? '没有告警' : '这段时间暂无数据'} />
+                <Empty title={panel.type === 'alerts' ? t('vw_dashPanelNoAlerts') : t('vw_dashPanelNoData')} />
               )
             ) : (
-              <Empty title={loading ? '正在读取查询结果' : '尚未查询'} />
+              <Empty title={loading ? t('vw_dashPanelLoadingResult') : t('vw_dashPanelNotQueried')} />
             ))}
-          {data?.truncated && (
-            <p className="notice small">查询结果已截断，请缩小时间范围或在 SQL 中限制行数。</p>
-          )}
+          {data?.truncated && <p className="notice small">{t('vw_dashPanelTruncated')}</p>}
         </div>
       </Panel>
     </div>
@@ -65,6 +65,7 @@ function formatSafeTime(raw: unknown): string {
 }
 
 function LogPanel({ data }: { data: PanelResult }) {
+  const { t } = useI18n()
   const toast = useToast()
   const [filter, setFilter] = useState('')
   const tsIdx = data.columns.indexOf('ts')
@@ -87,8 +88,8 @@ function LogPanel({ data }: { data: PanelResult }) {
           className="lm-input viz-log-search"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="过滤日志关键词或级别…"
-          aria-label="过滤日志"
+          placeholder={t('vw_dashLogFilterPlaceholder')}
+          aria-label={t('vw_dashLogFilterAria')}
         />
       )}
       <ol className="dashboard-log">
@@ -114,11 +115,11 @@ function LogPanel({ data }: { data: PanelResult }) {
               <button
                 type="button"
                 className="viz-log-copy"
-                title="复制此行日志"
-                aria-label="复制日志"
-                onClick={() => void copyText(message).then((ok) => ok && toast.info('已复制日志'))}
+                title={t('vw_dashLogCopyTitle')}
+                aria-label={t('vw_dashLogCopyAria')}
+                onClick={() => void copyText(message).then((ok) => ok && toast.info(t('vw_dashLogCopied')))}
               >
-                复制
+                {t('copy')}
               </button>
             </li>
           )

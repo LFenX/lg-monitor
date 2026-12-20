@@ -76,15 +76,16 @@ type ServerOptions struct {
 	Version string
 	Auth    *Authenticator
 	// JobKeys lets batch jobs report with keys of their own; nil accepts only API tokens.
-	JobKeys     JobKeys
-	Actions     map[Operation]Action
-	Broker      *Broker
-	Now         func() time.Time
-	Logger      *slog.Logger
-	StreamClock StreamClock
-	Frontend    http.Handler
-	Assistant   AssistantFunc
-	LangFile    string
+	JobKeys        JobKeys
+	Actions        map[Operation]Action
+	Broker         *Broker
+	Now            func() time.Time
+	Logger         *slog.Logger
+	StreamClock    StreamClock
+	Frontend       http.Handler
+	Assistant      AssistantFunc
+	LangFile       string
+	AppearanceFile string
 	// StatsFile keeps the last GitHub download counts the visitor bar showed; empty keeps them in memory only.
 	StatsFile string
 }
@@ -102,10 +103,11 @@ type Server struct {
 	approvals sync.Map
 	runs      *assistantRunManager
 	// mcpClients maps a token name to the agent that last initialized MCP over HTTP with it.
-	mcpClients sync.Map
-	downloads  latestDownloadCache
-	ghStats    githubStatsCache
-	uiLang     *uiLangStore
+	mcpClients   sync.Map
+	downloads    latestDownloadCache
+	ghStats      githubStatsCache
+	uiLang       *uiLangStore
+	uiAppearance *uiAppearanceStore
 }
 
 func NewServer(opts ServerOptions) (*Server, error) {
@@ -127,7 +129,7 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 		opts.StreamClock = nativeStreamClock{}
 	}
 	opts.Actions = maps.Clone(opts.Actions)
-	s := &Server{options: opts, mux: http.NewServeMux(), routes: slices.Clone(routes), defaultRoutes: isDefault, replay: make(chan struct{}, 1), runs: newAssistantRunManager(opts.Now, opts.Logger), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile)}
+	s := &Server{options: opts, mux: http.NewServeMux(), routes: slices.Clone(routes), defaultRoutes: isDefault, replay: make(chan struct{}, 1), runs: newAssistantRunManager(opts.Now, opts.Logger), downloads: latestDownloadCache{now: opts.Now}, ghStats: githubStatsCache{now: opts.Now, file: opts.StatsFile, current: opts.Version}, uiLang: newUILangStore(opts.LangFile), uiAppearance: newUIAppearanceStore(opts.AppearanceFile)}
 	s.ghStats.onLatest = s.downloads.seed
 	groups := map[string]map[string]http.Handler{}
 	ids := map[Operation]bool{}
@@ -195,6 +197,11 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 		return nil, err
 	}
 	s.mux.Handle("/api/v1/ui/lang", uiLangHandler)
+	uiAppearanceHandler, err := opts.Auth.Protect(ScopeRead, http.HandlerFunc(s.handleUIAppearance))
+	if err != nil {
+		return nil, err
+	}
+	s.mux.Handle("/api/v1/ui/appearance", uiAppearanceHandler)
 	s.mux.HandleFunc("/api/v1/download/latest", func(w http.ResponseWriter, r *http.Request) {
 		if err := opts.Auth.CheckHost(r); err != nil {
 			writeError(w, 403, "forbidden_host", err.Error())

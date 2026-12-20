@@ -7,6 +7,7 @@ import { copyText } from './export'
 import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
+import type { Translate } from './i18n'
 import { useApp } from './state'
 import type { WidgetPayload } from './assistant-types'
 
@@ -90,14 +91,14 @@ function formatDurationMs(startedAt?: number, nowMs = Date.now()): string {
   return `${Math.floor(sec / 86400)}d`
 }
 
-function formatUptimeSec(sec?: number, en = false): string {
+function formatUptimeSec(sec: number | undefined, t: Translate): string {
   if (!sec || !Number.isFinite(sec) || sec <= 0) return ''
   const days = Math.floor(sec / 86400)
   const hours = Math.floor((sec % 86400) / 3600)
   const mins = Math.floor((sec % 3600) / 60)
-  if (days > 0) return en ? `${days}d ${hours}h` : `${days}天${hours}时`
-  if (hours > 0) return en ? `${hours}h ${mins}m` : `${hours}时${mins}分`
-  return en ? `${Math.max(1, mins)}m` : `${Math.max(1, mins)}分`
+  if (days > 0) return t('as_wUptimeDaysHours', { days, hours })
+  if (hours > 0) return t('as_wUptimeHoursMins', { hours, mins })
+  return t('as_wUptimeMins', { mins: Math.max(1, mins) })
 }
 
 function roleGlyph(item: Record<string, unknown>): GlyphName {
@@ -179,13 +180,13 @@ function cpuTierClass(cpu: number): string {
   return ''
 }
 
-function beatLabel(state: string, en: boolean): string {
-  if (state === 'up') return en ? 'Up' : '正常'
-  if (state === 'down') return en ? 'Down' : '异常'
-  if (state === 'paused') return en ? 'Paused' : '已暂停'
-  if (state === 'warn' || state === 'degraded') return en ? 'Degraded' : '降级'
-  if (state === 'unknown') return en ? 'Pending' : '等待'
-  return en ? 'No sample' : '无采样'
+function beatLabel(state: string, t: Translate): string {
+  if (state === 'up') return t('as_up')
+  if (state === 'down') return t('as_down')
+  if (state === 'paused') return t('as_paused')
+  if (state === 'warn' || state === 'degraded') return t('as_wBeatDegraded')
+  if (state === 'unknown') return t('as_pending')
+  return t('as_wBeatNoSample')
 }
 
 /* ---------- 1. Service Health Widget ---------- */
@@ -193,8 +194,7 @@ function beatLabel(state: string, en: boolean): string {
 type ServiceSort = 'status' | 'latency' | 'uptime' | 'name'
 
 function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt, onNavigate }: WidgetProps) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const items = useMemo(() => asArray(widget.data.items ?? widget.data.services), [widget.data.items, widget.data.services])
   const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
   const [showAll, setShowAll] = useState(false)
@@ -250,24 +250,29 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
       const down = num(summaryObj, 'down') ?? downCount
       const unk = num(summaryObj, 'unknown') ?? unknownCount
       if (down === 0 && unk === 0) {
-        return en ? `${tot} services · all up` : `共 ${tot} 项 · 全部正常`
+        return t('as_wSvcSummaryAllUp', { total: tot })
       }
-      return en
-        ? `${tot} services · ${up} up${down ? ` · ${down} down` : ''}${unk ? ` · ${unk} pending` : ''}`
-        : `共 ${tot} 项 · 正常 ${up}${down ? ` · 异常 ${down}` : ''}${unk ? ` · 等待 ${unk}` : ''}`
+      return (
+        t('as_wSvcSummaryUp', { total: tot, up }) +
+        (down ? t('as_wSvcSummaryDownPart', { count: down }) : '') +
+        (unk ? t('as_wSvcSummaryPendingPart', { count: unk }) : '')
+      )
     }
     if (widget.subtitle) {
       return widget.subtitle.replace(/\s*·\s*(?:等待|异常|pending|down)\s*0(?=\s*·|$)/gi, '')
     }
     if (downCount === 0 && unknownCount === 0 && pausedCount === 0) {
-      return en ? `${items.length} services · all up` : `共 ${items.length} 项 · 全部正常`
+      return t('as_wSvcSummaryAllUp', { total: items.length })
     }
     if (downCount === 0 && unknownCount === 0 && upCount === 0 && pausedCount > 0) {
-      return en ? `${items.length} services · all paused` : `共 ${items.length} 项 · 全部已暂停`
+      return t('as_wSvcSummaryAllPaused', { total: items.length })
     }
-    return en
-      ? `${items.length} services · ${upCount} up${downCount ? ` · ${downCount} down` : ''}${pausedCount ? ` · ${pausedCount} paused` : ''}${unknownCount ? ` · ${unknownCount} pending` : ''}`
-      : `共 ${items.length} 项 · 正常 ${upCount}${downCount ? ` · 异常 ${downCount}` : ''}${pausedCount ? ` · 已暂停 ${pausedCount}` : ''}${unknownCount ? ` · 等待 ${unknownCount}` : ''}`
+    return (
+      t('as_wSvcSummaryUp', { total: items.length, up: upCount }) +
+      (downCount ? t('as_wSvcSummaryDownPart', { count: downCount }) : '') +
+      (pausedCount ? t('as_wSvcSummaryPausedPart', { count: pausedCount }) : '') +
+      (unknownCount ? t('as_wSvcSummaryPendingPart', { count: unknownCount }) : '')
+    )
   })()
 
   const previewStates = items.slice(0, 12).map((item) => str(item, 'state', 'status') || 'unknown')
@@ -277,12 +282,8 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
     const names = downItems
       .slice(0, 4)
       .map((d) => str(d, 'name', 'id'))
-      .join(en ? ', ' : '、')
-    onActionPrompt(
-      en
-        ? `Diagnose why these services are down (${names}): check recent probe history, local processes/ports, and logs, then propose a concrete fix.`
-        : `请深度排查当前异常的服务（${names}）：检查最近探测历史、进程/端口与日志，定位根因并给出具体修复方案。`,
-    )
+      .join(t('as_listSep'))
+    onActionPrompt(t('as_wSvcDiagnosePrompt', { names }))
   }
 
   if (!expanded) {
@@ -304,7 +305,7 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
             {downItems
               .slice(0, 2)
               .map((d) => str(d, 'name', 'id'))
-              .join('、')}
+              .join(t('as_listSep'))}
             {downCount > 2 ? ` +${downCount - 2}` : ''}
           </span>
         )}
@@ -316,7 +317,7 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
           </span>
         )}
         <span className="ai-w-strip-act">
-          {en ? 'Expand' : '展开'}
+          {t('as_expand')}
           <Glyph name="chevron" size={11} />
         </span>
       </button>
@@ -334,9 +335,9 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
           <small>{stripSummary}</small>
         </div>
         {items.length > 3 && (
-          <div className="ai-w-chips" role="group" aria-label={en ? 'Filter services' : '筛选服务状态'}>
+          <div className="ai-w-chips" role="group" aria-label={t('as_wSvcFilterAria')}>
             <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>
-              {en ? 'All' : '全部'} {items.length}
+              {t('as_all')} {items.length}
             </button>
             {downCount > 0 && (
               <button
@@ -345,29 +346,29 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
                 aria-pressed={filter === 'down'}
                 onClick={() => setFilter('down')}
               >
-                {en ? 'Down' : '异常'} {downCount}
+                {t('as_down')} {downCount}
               </button>
             )}
             {upCount > 0 && (
               <button type="button" aria-pressed={filter === 'up'} onClick={() => setFilter('up')}>
-                {en ? 'Up' : '正常'} {upCount}
+                {t('as_up')} {upCount}
               </button>
             )}
           </div>
         )}
         {downCount > 0 && onActionPrompt && (
           <button type="button" className="ai-w-act-btn is-warn" onClick={diagnoseDown}>
-            {en ? 'Diagnose down' : '排查异常'}
+            {t('as_wSvcDiagnoseBtn')}
           </button>
         )}
         <button
           type="button"
           className="ai-w-collapse-btn"
           aria-expanded={true}
-          title={en ? 'Collapse card' : '收起'}
+          title={t('as_wCollapseCardTitle')}
           onClick={() => setExpanded(false)}
         >
-          <span>{en ? 'Hide' : '收起'}</span>
+          <span>{t('as_hide')}</span>
         </button>
       </header>
       {items.length > 6 && (
@@ -378,20 +379,20 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={en ? 'Filter services by name or issue…' : '搜索服务名称或异常原因…'}
-              aria-label={en ? 'Filter services' : '搜索服务'}
+              placeholder={t('as_wSvcSearchPlaceholder')}
+              aria-label={t('as_wSvcSearchAria')}
             />
           </div>
           <select
             className="ai-w-sort"
             value={sortBy}
-            aria-label={en ? 'Sort services' : '排序方式'}
+            aria-label={t('as_wSortAria')}
             onChange={(e) => setSortBy(e.target.value as ServiceSort)}
           >
-            <option value="status">{en ? 'Status' : '按状态'}</option>
-            <option value="latency">{en ? 'Latency' : '按延迟'}</option>
-            <option value="uptime">{en ? 'Uptime' : '按可用率'}</option>
-            <option value="name">{en ? 'Name' : '按名称'}</option>
+            <option value="status">{t('as_wSortByStatus')}</option>
+            <option value="latency">{t('as_wSortByLatency')}</option>
+            <option value="uptime">{t('as_wSortByUptime')}</option>
+            <option value="name">{t('as_wSortByName')}</option>
           </select>
         </div>
       )}
@@ -420,21 +421,21 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
                 {issue && <span className="ai-w-sub is-warn">{issue}</span>}
               </div>
               {beats.length > 0 && (
-                <span className="ai-w-beats" aria-label={en ? 'Recent probe heartbeats' : '最近探测心跳'}>
+                <span className="ai-w-beats" aria-label={t('as_wBeatsAria')}>
                   {beats.slice(-14).map((b, i) => (
-                    <i key={i} className={`is-${b || 'empty'}`} title={`#${i + 1}: ${beatLabel(b, en)}`} />
+                    <i key={i} className={`is-${b || 'empty'}`} title={`#${i + 1}: ${beatLabel(b, t)}`} />
                   ))}
                 </span>
               )}
               <div className="ai-w-metrics">
                 {state === 'down' ? (
                   <span className="ai-w-pill is-down">
-                    {uptime !== undefined && uptime < 99.9 ? `${uptime.toFixed(1)}%` : en ? 'Offline' : '离线'}
+                    {uptime !== undefined && uptime < 99.9 ? `${uptime.toFixed(1)}%` : t('as_offline')}
                   </span>
                 ) : state === 'paused' ? (
-                  <span className="ai-w-pill is-paused">{en ? 'Paused' : '已暂停'}</span>
+                  <span className="ai-w-pill is-paused">{t('as_paused')}</span>
                 ) : state === 'unknown' ? (
-                  <span className="ai-w-pill is-unknown">{en ? 'Pending' : '等待'}</span>
+                  <span className="ai-w-pill is-unknown">{t('as_pending')}</span>
                 ) : (
                   uptime !== undefined && (
                     <span className={`ai-w-pill is-${uptime < 95 ? 'down' : uptime < 99.5 ? 'warn' : 'up'}`}>
@@ -462,21 +463,21 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
           )
         })}
         {visible.length === 0 && (
-          <li className="ai-w-empty">{en ? 'No matching services' : '没有匹配的服务项'}</li>
+          <li className="ai-w-empty">{t('as_wSvcEmpty')}</li>
         )}
       </ul>
       {(hiddenCount > 0 || showAll || more > 0 || boardId) && (
         <footer className="ai-w-foot">
           {hiddenCount > 0 ? (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(true)}>
-              {en ? `Show all ${visible.length} items` : `展开全部 ${visible.length} 项`}
+              {t('as_wShowAllItems', { count: visible.length })}
             </button>
           ) : showAll && visible.length > INITIAL_ROW_CAP ? (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(false)}>
-              {en ? 'Show fewer' : '只看前 6 项'}
+              {t('as_wShowFewerTop6')}
             </button>
           ) : more > 0 ? (
-            <span>{en ? `+${more} more services` : `其余 ${more} 个服务`}</span>
+            <span>{t('as_wMoreServices', { count: more })}</span>
           ) : null}
           <a
             href={
@@ -484,7 +485,7 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
             }
             onClick={onNavigate}
           >
-            {en ? 'Open board ↗' : '前往面板查看 ↗'}
+            {t('as_wOpenBoardLink')}
           </a>
         </footer>
       )}
@@ -497,9 +498,8 @@ function ServiceHealthWidget({ widget, defaultCollapsed = false, onActionPrompt,
 type ProcSort = 'default' | 'rss' | 'cpu' | 'port' | 'name'
 
 function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, onNavigate }: WidgetProps) {
-  const { lang } = useI18n()
+  const { t } = useI18n()
   const { guest } = useApp()
-  const en = lang === 'en'
   const items = useMemo(
     () => asArray(widget.data.items ?? widget.data.processes ?? widget.data.ports),
     [widget.data.items, widget.data.processes, widget.data.ports],
@@ -557,27 +557,23 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
 
   const handleAddMonitor = (item: Record<string, unknown>, rowKey: string) => {
     if (!onActionPrompt) return
-    const name = str(item, 'name', 'process', 'displayName') || (en ? 'this process' : '该进程')
+    const name = str(item, 'name', 'process', 'displayName') || t('as_wProcThisProcess')
     const pid = num(item, 'pid')
     const port = num(item, 'port')
     const ports = Array.isArray(item.ports) ? (item.ports as number[]) : port ? [port] : []
     const details = [
       pid ? `PID ${pid}` : '',
-      ports.length ? `${en ? 'ports' : '端口'} ${ports.join(', ')}` : '',
-      str(item, 'executable') ? `${en ? 'path' : '路径'} ${str(item, 'executable')}` : '',
+      ports.length ? t('as_wProcPorts', { ports: ports.join(', ') }) : '',
+      str(item, 'executable') ? t('as_wProcPath', { path: str(item, 'executable') }) : '',
     ]
       .filter(Boolean)
-      .join(en ? ', ' : '，')
+      .join(t('as_listCommaSep'))
     setRequested((prev) => ({ ...prev, [rowKey]: true }))
-    onActionPrompt(
-      en
-        ? `Add process "${name}" (${details || 'detected'}) as an lgmon monitor using add_monitor after verifying its match condition.`
-        : `请把进程「${name}」（${details || '已探测到'}）添加到 lgmon 监控：先确认它的匹配条件与用途，再直接调用 add_monitor 完成添加。`,
-    )
+    onActionPrompt(t('as_wProcAddPrompt', { name, details: details || t('as_wProcDetected') }))
   }
 
   if (!expanded) {
-    const sub = widget.subtitle || (en ? `${items.length} items` : `共 ${items.length} 项`)
+    const sub = widget.subtitle || t('as_wProcTotalItems', { count: items.length })
     const previewUnmon = unmonitoredItems.slice(0, 2).map((u) => str(u, 'name', 'process', 'displayName')).filter(Boolean)
     return (
       <button type="button" className="ai-w-strip" aria-expanded={false} onClick={() => setExpanded(true)}>
@@ -588,13 +584,13 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
         <span className="ai-w-strip-sub">{sub}</span>
         {previewUnmon.length > 0 && (
           <span className="ai-w-strip-note">
-            {en ? 'Unmonitored: ' : '未监控：'}
-            {previewUnmon.join('、')}
+            {t('as_wProcUnmonitoredPrefix')}
+            {previewUnmon.join(t('as_listSep'))}
             {unmonitoredItems.length > 2 ? ` +${unmonitoredItems.length - 2}` : ''}
           </span>
         )}
         <span className="ai-w-strip-act">
-          {en ? 'Expand' : '展开'}
+          {t('as_expand')}
           <Glyph name="chevron" size={11} />
         </span>
       </button>
@@ -613,7 +609,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
         </div>
         {!widget.deviceId && (
           <a className="ai-w-head-link" href="#/explore" onClick={onNavigate}>
-            {en ? 'Explore ↗' : '探索本机 ↗'}
+            {t('as_wProcExploreLink')}
           </a>
         )}
         <button
@@ -622,7 +618,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
           aria-expanded={true}
           onClick={() => setExpanded(false)}
         >
-          <span>{en ? 'Hide' : '收起'}</span>
+          <span>{t('as_hide')}</span>
         </button>
       </header>
       {(items.length > 3 || hasMonitoredInfo) && (
@@ -634,22 +630,22 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={en ? 'Filter by name, PID, port…' : '筛选进程名、PID 或端口…'}
-                aria-label={en ? 'Filter processes' : '筛选进程或端口'}
+                placeholder={t('as_wProcSearchPlaceholder')}
+                aria-label={t('as_wProcSearchAria')}
               />
             </div>
           )}
           <select
             className="ai-w-sort"
             value={sortBy}
-            aria-label={en ? 'Sort processes' : '排序方式'}
+            aria-label={t('as_wSortAria')}
             onChange={(e) => setSortBy(e.target.value as ProcSort)}
           >
-            <option value="default">{en ? 'Default' : '默认顺序'}</option>
-            <option value="rss">{en ? 'Memory' : '按内存'}</option>
-            <option value="cpu">{en ? 'CPU' : '按 CPU'}</option>
-            <option value="port">{en ? 'Port' : '按端口'}</option>
-            <option value="name">{en ? 'Name' : '按名称'}</option>
+            <option value="default">{t('as_wSortDefault')}</option>
+            <option value="rss">{t('as_wSortByMem')}</option>
+            <option value="cpu">{t('as_wSortByCpu')}</option>
+            <option value="port">{t('as_wSortByPort')}</option>
+            <option value="name">{t('as_wSortByName')}</option>
           </select>
           {hasMonitoredInfo && (
             <button
@@ -658,9 +654,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
               aria-pressed={onlyUnmonitored}
               onClick={() => setOnlyUnmonitored((v) => !v)}
             >
-              {en
-                ? `Unmonitored (${unmonitoredItems.length})`
-                : `未监控 (${unmonitoredItems.length})`}
+              {t('as_wProcUnmonitoredBtn', { count: unmonitoredItems.length })}
             </button>
           )}
         </div>
@@ -707,7 +701,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
                   {lastResult && <span className="ai-w-tag is-mono">{lastResult}</span>}
                   {monitoredBy && monitoredHref && (
                     <a className="ai-w-tag is-monitored" href={monitoredHref} onClick={onNavigate}>
-                      {en ? 'Monitored' : '已监控'}
+                      {t('as_wProcMonitoredTag')}
                     </a>
                   )}
                 </div>
@@ -734,7 +728,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
                     disabled={requested[rowKey]}
                     onClick={() => handleAddMonitor(item, rowKey)}
                   >
-                    {requested[rowKey] ? (en ? 'Queued' : '已发起') : en ? '+ Monitor' : '+ 加入监控'}
+                    {requested[rowKey] ? t('as_wProcQueued') : t('as_wProcAddBtn')}
                   </button>
                 )}
               </div>
@@ -742,18 +736,18 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
           )
         })}
         {visible.length === 0 && (
-          <li className="ai-w-empty">{en ? 'No matching processes or ports' : '没有匹配的进程或端口'}</li>
+          <li className="ai-w-empty">{t('as_wProcEmpty')}</li>
         )}
       </ul>
       {(hiddenCount > 0 || (showAll && visible.length > INITIAL_ROW_CAP)) && (
         <footer className="ai-w-foot">
           {hiddenCount > 0 ? (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(true)}>
-              {en ? `Show all ${Math.min(visible.length, 48)} items` : `展开全部 ${Math.min(visible.length, 48)} 项`}
+              {t('as_wShowAllItems', { count: Math.min(visible.length, 48) })}
             </button>
           ) : (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAll(false)}>
-              {en ? 'Show fewer' : '只看前 6 项'}
+              {t('as_wShowFewerTop6')}
             </button>
           )}
         </footer>
@@ -766,8 +760,7 @@ function ProcessPortWidget({ widget, defaultCollapsed = false, onActionPrompt, o
 
 function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPrompt, onNavigate }: WidgetProps) {
   const { api, guest, now } = useApp()
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const items = useMemo(() => asArray(widget.data.items ?? widget.data.alerts), [widget.data.items, widget.data.alerts])
   const diag = useMemo(() => asRecord(widget.data.diagnostics), [widget.data.diagnostics])
   const firingCount = items.filter((item) => str(item, 'state') !== 'resolved').length
@@ -791,7 +784,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
       await api.request(`/alerts/${encodeURIComponent(id)}/ack`, { method: 'POST' })
       setAcked((prev) => ({ ...prev, [id]: true }))
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : en ? 'Acknowledge failed' : '确认告警失败')
+      setErrMsg(err instanceof Error ? err.message : t('as_wAlertAckFailed'))
     } finally {
       setBusyId('')
     }
@@ -803,9 +796,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
     try {
       const payload: Record<string, string> = {
         for: silenceFor,
-        reason: en
-          ? `Silenced for ${silenceFor} from Bohemia alert widget`
-          : `通过波西米亚告警卡片静音 ${silenceFor}`,
+        reason: t('as_wAlertSilenceReason', { duration: silenceFor }),
       }
       if (targetId) payload.target = targetId
       else if (ruleId) payload.rule = ruleId
@@ -815,7 +806,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
       })
       setSilenced((prev) => ({ ...prev, [id]: silenceFor }))
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : en ? 'Silence failed' : '创建静音失败')
+      setErrMsg(err instanceof Error ? err.message : t('as_wAlertSilenceFailed'))
     } finally {
       setBusyId('')
     }
@@ -835,7 +826,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
         <b className="ai-w-strip-title">{widget.title}</b>
         <span className="ai-w-strip-sub">{widget.subtitle || `${items.length}`}</span>
         <span className="ai-w-strip-act">
-          {en ? 'Expand' : '展开'}
+          {t('as_expand')}
           <Glyph name="chevron" size={11} />
         </span>
       </button>
@@ -861,7 +852,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
           <select
             className="ai-w-sort"
             value={silenceFor}
-            aria-label={en ? 'Silence duration' : '静音时长'}
+            aria-label={t('as_wAlertSilenceDurAria')}
             onChange={(e) => setSilenceFor(e.target.value as '15m' | '1h' | '4h' | '24h')}
           >
             <option value="15m">15m</option>
@@ -872,11 +863,11 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
         )}
         {!isRemote && (
           <a className="ai-w-head-link" href="#/alerts" onClick={onNavigate}>
-            {en ? 'All alerts ↗' : '全部告警 ↗'}
+            {t('as_wAlertAllLink')}
           </a>
         )}
         <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
-          <span>{en ? 'Hide' : '收起'}</span>
+          <span>{t('as_hide')}</span>
         </button>
       </header>
       <ul className="ai-w-list">
@@ -896,9 +887,9 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
             <li key={`${id}-${idx}`} className={`ai-w-alert-row is-${sev}`}>
               <div className="ai-w-alert-top">
                 <span className={`ai-w-pill is-${state === 'firing' ? (sev === 'critical' ? 'down' : 'warn') : 'up'}`}>
-                  {state === 'firing' ? (en ? 'Firing' : '触发中') : en ? 'Resolved' : '已恢复'}
+                  {state === 'firing' ? t('as_wAlertFiring') : t('as_wAlertResolved')}
                 </span>
-                {flapping && <span className="ai-w-pill is-warn">{en ? 'Flapping' : '抖动'}</span>}
+                {flapping && <span className="ai-w-pill is-warn">{t('as_wAlertFlapping')}</span>}
                 {targetId && <span className="ai-w-tag">{targetId}</span>}
                 {startedAt && state === 'firing' && (
                   <span className="ai-w-mono">{formatDurationMs(startedAt, now())}</span>
@@ -914,7 +905,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
                       disabled={isAcked || busyId === 'ack:' + id}
                       onClick={() => void ackAlert(id)}
                     >
-                      {isAcked ? (en ? 'Acknowledged' : '已确认') : en ? 'Acknowledge' : '确认告警'}
+                      {isAcked ? t('as_wAlertAcked') : t('as_wAlertAckBtn')}
                     </button>
                     <button
                       type="button"
@@ -923,12 +914,8 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
                       onClick={() => void silenceAlert(id, targetId, ruleId)}
                     >
                       {silencedDur
-                        ? en
-                          ? `Silenced ${silencedDur}`
-                          : `已静音 ${silencedDur}`
-                        : en
-                          ? `Silence ${silenceFor}`
-                          : `静音 ${silenceFor}`}
+                        ? t('as_wAlertSilenced', { duration: silencedDur })
+                        : t('as_wAlertSilenceBtn', { duration: silenceFor })}
                     </button>
                   </>
                 )}
@@ -937,14 +924,10 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
                     type="button"
                     className="ai-w-act-btn is-subtle"
                     onClick={() =>
-                      onActionPrompt(
-                        en
-                          ? `Deep-dive into alert "${summary}" (${targetId || id}): inspect diagnostics, recent logs, and propose remediation.`
-                          : `请深度分析告警「${summary}」（${targetId || id}）：查看诊断证据、最近日志并给出修复方案。`,
-                      )
+                      onActionPrompt(t('as_wAlertDeepDivePrompt', { summary, target: targetId || id }))
                     }
                   >
-                    {en ? 'Deep-dive' : '深度分析'}
+                    {t('as_wAlertDeepDiveBtn')}
                   </button>
                 )}
                 {!isRemote && hasRealID && (
@@ -953,7 +936,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
                     href={`#/alerts/${encodeURIComponent(id)}/diagnostics`}
                     onClick={onNavigate}
                   >
-                    {en ? 'Diagnostics ↗' : '查看诊断 ↗'}
+                    {t('as_wAlertDiagLink')}
                   </a>
                 )}
               </div>
@@ -961,36 +944,28 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
           )
         })}
         {items.length === 0 && !diag && (
-          <li className="ai-w-empty">{en ? 'No alerts in this window' : '当前时间范围内无告警'}</li>
+          <li className="ai-w-empty">{t('as_wAlertEmpty')}</li>
         )}
       </ul>
       {diag && (
         <div className="ai-w-diag-box">
           <div className="ai-w-diag-head">
-            <b>{en ? 'Diagnostic Evidence' : '诊断证据快照'}</b>
+            <b>{t('as_wAlertDiagHeading')}</b>
             {str(diag, 'hostname') && <span className="ai-w-tag">{str(diag, 'hostname')}</span>}
           </div>
           {str(diag, 'reason') && <p className="ai-w-diag-reason">{str(diag, 'reason')}</p>}
           <div className="ai-w-diag-chips">
             {diagProcs.length > 0 && (
-              <span className="ai-w-tag">
-                {en ? `${diagProcs.length} processes` : `${diagProcs.length} 个相关进程`}
-              </span>
+              <span className="ai-w-tag">{t('as_wAlertDiagProcs', { count: diagProcs.length })}</span>
             )}
             {diagEvents.length > 0 && (
-              <span className="ai-w-tag">
-                {en ? `${diagEvents.length} events` : `${diagEvents.length} 条系统事件`}
-              </span>
+              <span className="ai-w-tag">{t('as_wAlertDiagEvents', { count: diagEvents.length })}</span>
             )}
             {diagProbes.length > 0 && (
-              <span className="ai-w-tag">
-                {en ? `${diagProbes.length} probes` : `${diagProbes.length} 条探测记录`}
-              </span>
+              <span className="ai-w-tag">{t('as_wAlertDiagProbes', { count: diagProbes.length })}</span>
             )}
             {diagLogs.length > 0 && (
-              <span className="ai-w-tag">
-                {en ? `${diagLogs.length} log entries` : `${diagLogs.length} 条日志`}
-              </span>
+              <span className="ai-w-tag">{t('as_wAlertDiagLogs', { count: diagLogs.length })}</span>
             )}
           </div>
         </div>
@@ -1007,8 +982,7 @@ function AlertDiagnosticWidget({ widget, defaultCollapsed = false, onActionPromp
 /* ---------- 4. Device Telemetry Widget ---------- */
 
 function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: WidgetProps) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const devices = useMemo(() => asArray(widget.data.devices ?? widget.data.items), [widget.data.devices, widget.data.items])
   const [expanded, setExpanded] = useWidgetExpanded(!defaultCollapsed, defaultCollapsed)
   const [openDisks, setOpenDisks] = useState<Record<string, boolean>>({})
@@ -1029,7 +1003,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
     const quick = [
       widget.subtitle,
       cpu !== undefined ? `CPU ${cpu.toFixed(0)}%` : '',
-      mem !== undefined ? `${en ? 'Mem' : '内存'} ${mem.toFixed(0)}%` : '',
+      mem !== undefined ? `${t('as_wDevMemShort')} ${mem.toFixed(0)}%` : '',
     ]
       .filter(Boolean)
       .join(' · ')
@@ -1041,7 +1015,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
         <b className="ai-w-strip-title">{widget.title}</b>
         <span className="ai-w-strip-sub">{quick}</span>
         <span className="ai-w-strip-act">
-          {en ? 'Expand' : '展开'}
+          {t('as_expand')}
           <Glyph name="chevron" size={11} />
         </span>
       </button>
@@ -1063,10 +1037,10 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
           href={resolveWidgetHref('#/devices', widget.deviceId) || '#/devices'}
           onClick={onNavigate}
         >
-          {en ? 'Devices ↗' : '设备监控 ↗'}
+          {t('as_wDevLink')}
         </a>
         <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
-          <span>{en ? 'Hide' : '收起'}</span>
+          <span>{t('as_hide')}</span>
         </button>
       </header>
       <div className="ai-w-dev-grid">
@@ -1076,7 +1050,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
           const os = str(dev, 'os')
           const online = dev.online !== false
           const uptimeStr =
-            str(dev, 'uptime') || formatUptimeSec(num(dev, 'uptimeSeconds', 'uptimeSec'), en)
+            str(dev, 'uptime') || formatUptimeSec(num(dev, 'uptimeSeconds', 'uptimeSec'), t)
           const cpu = readPct(dev.cpu)
           const mem = readPct(dev.memory)
           const swap = readPct(dev.swap)
@@ -1089,9 +1063,9 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
           }, undefined)
           const gauges = [
             cpu !== undefined ? { label: 'CPU', pct: cpu } : null,
-            mem !== undefined ? { label: en ? 'Memory' : '内存', pct: mem } : null,
+            mem !== undefined ? { label: t('as_wDevMemLabel'), pct: mem } : null,
             swap !== undefined && swap > 0 ? { label: 'Swap', pct: swap } : null,
-            maxDisk !== undefined ? { label: en ? 'Disk' : '磁盘', pct: maxDisk } : null,
+            maxDisk !== undefined ? { label: t('as_wDevDiskLabel'), pct: maxDisk } : null,
           ].filter((g): g is { label: string; pct: number } => !!g)
           const topProcs = asArray(dev.processes).slice(0, 4)
           const disksExpanded = !!openDisks[cardKey]
@@ -1101,11 +1075,11 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
               <div className="ai-w-dev-head">
                 <i className={`ai-w-dot is-${online ? 'up' : 'down'}`} aria-hidden="true" />
                 <b>{host}</b>
-                {!online && <span className="ai-w-pill is-down">{en ? 'Offline' : '离线'}</span>}
+                {!online && <span className="ai-w-pill is-down">{t('as_offline')}</span>}
                 {os && <span className="ai-w-tag">{os}</span>}
                 {uptimeStr && (
                   <span className="ai-w-tag is-mono">
-                    {en ? 'Up ' : '运行 '}
+                    {t('as_wDevUpPrefix')}
                     {uptimeStr}
                   </span>
                 )}
@@ -1132,13 +1106,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
                     aria-expanded={disksExpanded}
                     onClick={() => setOpenDisks((prev) => ({ ...prev, [cardKey]: !prev[cardKey] }))}
                   >
-                    {disksExpanded
-                      ? en
-                        ? 'Hide mounts'
-                        : '收起磁盘分区'
-                      : en
-                        ? `Show ${disks.length} mounts`
-                        : `展开 ${disks.length} 个磁盘分区`}
+                    {disksExpanded ? t('as_wDevHideMounts') : t('as_wDevShowMounts', { count: disks.length })}
                   </button>
                   {disksExpanded && (
                     <div className="ai-w-disk-list">
@@ -1185,7 +1153,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
           )
         })}
         {devices.length === 0 && (
-          <div className="ai-w-empty">{en ? 'No device telemetry available' : '暂无设备遥测数据'}</div>
+          <div className="ai-w-empty">{t('as_wDevEmpty')}</div>
         )}
       </div>
     </div>
@@ -1195,8 +1163,7 @@ function DeviceMetricsWidget({ widget, defaultCollapsed = false, onNavigate }: W
 /* ---------- 5. Metric & SQL Query Widget (Interactive SVG Sparkline + Sort + CSV/MD/JSON Export) ---------- */
 
 function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const columns = useMemo(
     () => (Array.isArray(widget.data.columns) ? widget.data.columns.map(String) : []),
     [widget.data.columns],
@@ -1311,10 +1278,10 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
         </span>
         <b className="ai-w-strip-title">{widget.title}</b>
         <span className="ai-w-strip-sub">
-          {widget.subtitle || (en ? `${columns.length} cols · ${rows.length} rows` : `${columns.length} 列 · ${rows.length} 行`)}
+          {widget.subtitle || t('as_wQueryColsRows', { cols: columns.length, rows: rows.length })}
         </span>
         <span className="ai-w-strip-act">
-          {en ? 'Expand' : '展开'}
+          {t('as_expand')}
           <Glyph name="chevron" size={11} />
         </span>
       </button>
@@ -1334,18 +1301,18 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
         {columns.length > 0 && (
           <div className="ai-w-chips">
             <button type="button" onClick={() => copyAs('csv')}>
-              {copied === 'csv' ? (en ? 'Copied' : '已复制') : 'CSV'}
+              {copied === 'csv' ? t('as_copied') : 'CSV'}
             </button>
             <button type="button" onClick={() => copyAs('md')}>
-              {copied === 'md' ? (en ? 'Copied' : '已复制') : 'MD'}
+              {copied === 'md' ? t('as_copied') : 'MD'}
             </button>
             <button type="button" onClick={() => copyAs('json')}>
-              {copied === 'json' ? (en ? 'Copied' : '已复制') : 'JSON'}
+              {copied === 'json' ? t('as_copied') : 'JSON'}
             </button>
           </div>
         )}
         <button type="button" className="ai-w-collapse-btn" aria-expanded={true} onClick={() => setExpanded(false)}>
-          <span>{en ? 'Hide' : '收起'}</span>
+          <span>{t('as_hide')}</span>
         </button>
       </header>
       {series && (
@@ -1405,9 +1372,7 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
         </div>
       )}
       {truncated && (
-        <div className="ai-w-trunc-banner">
-          {en ? 'Result set was capped by the server limit.' : '查询结果已达到上限，仅展示前段记录。'}
-        </div>
+        <div className="ai-w-trunc-banner">{t('as_wQueryTruncated')}</div>
       )}
       {columns.length > 0 && (
         <div className="ai-w-table-wrap">
@@ -1439,7 +1404,7 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
               {displayedRows.length === 0 && (
                 <tr>
                   <td colSpan={columns.length} className="ai-w-empty">
-                    {en ? 'Query returned 0 rows' : '查询返回 0 行结果'}
+                    {t('as_wQueryEmptyRows')}
                   </td>
                 </tr>
               )}
@@ -1451,11 +1416,11 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
         <footer className="ai-w-foot">
           {hiddenRowCount > 0 ? (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAllRows(true)}>
-              {en ? `Show all ${sortedRows.length} rows` : `展开全部 ${sortedRows.length} 行`}
+              {t('as_wQueryShowAllRows', { count: sortedRows.length })}
             </button>
           ) : (
             <button type="button" className="ai-w-more-btn" onClick={() => setShowAllRows(false)}>
-              {en ? `Show first ${QUERY_ROW_CAP} rows` : `只看前 ${QUERY_ROW_CAP} 行`}
+              {t('as_wQueryShowFirstRows', { count: QUERY_ROW_CAP })}
             </button>
           )}
         </footer>
@@ -1473,7 +1438,7 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
                 copyAs('sql')
               }}
             >
-              {copied === 'sql' ? (en ? 'Copied' : '已复制') : en ? 'Copy SQL' : '复制 SQL'}
+              {copied === 'sql' ? t('as_copied') : t('as_wQueryCopySql')}
             </button>
           </summary>
           <pre>
@@ -1503,8 +1468,7 @@ function MetricQueryWidget({ widget, defaultCollapsed = false }: WidgetProps) {
 /* ---------- 6. Action Receipt Widget ---------- */
 
 function ActionReceiptWidget({ widget, onNavigate }: WidgetProps) {
-  const { lang } = useI18n()
-  const en = lang === 'en'
+  const { t } = useI18n()
   const href = resolveWidgetHref(str(widget.data, 'href'), widget.deviceId)
   const badges = asArray(widget.data.badges)
   const toolName = str(widget.data, 'tool')
@@ -1529,7 +1493,7 @@ function ActionReceiptWidget({ widget, onNavigate }: WidgetProps) {
       </div>
       {href && (
         <a className="ai-w-act-btn" href={href} onClick={onNavigate}>
-          {en ? 'Open ↗' : '前往查看 ↗'}
+          {t('as_wReceiptOpenLink')}
         </a>
       )}
     </div>

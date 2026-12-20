@@ -372,7 +372,7 @@
   height: 20px;
   border-radius: 50%;
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent, #fff);
   box-shadow: 0 0 0 2px var(--card);
 }
 @media (max-width: 560px) {

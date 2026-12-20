@@ -189,8 +189,9 @@ h3 {
     border-color 0.15s,
     box-shadow 0.15s;
 }
-:where(input::placeholder, textarea::placeholder) {
-  color: var(--t4);
+:where(input)::placeholder,
+:where(textarea)::placeholder {
+  color: var(--t3);
 }
 :where(input:not([type='checkbox']):not([type='radio']):focus, select:focus, textarea:focus) {
   outline: 0;
@@ -277,6 +278,7 @@ kbd {
 .button.primary:hover:not(:disabled) {
   background: var(--ink);
   border-color: transparent;
+  color: var(--on-ink);
   opacity: 0.88;
 }
 .button.ghost {
@@ -456,7 +458,7 @@ tbody tr:hover {
 }
 .badge-info {
   background: var(--tint-sky);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .badge-paused {
   background: var(--fill-2);
@@ -638,7 +640,7 @@ tbody tr:hover {
 }
 .lg-rail-label {
   margin: 14px 10px 6px;
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.12em;
@@ -909,7 +911,11 @@ tbody tr:hover {
 }
 .chip .n {
   font-variant-numeric: tabular-nums;
-  opacity: 0.7;
+  color: var(--t3);
+}
+.chip[aria-pressed='true'] .n {
+  color: inherit;
+  opacity: 0.9;
 }
 .tag {
   display: inline-flex;
@@ -966,7 +972,7 @@ tbody tr:hover {
 .copy-box button:hover {
   background: var(--card);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, var(--sep-2));
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .section-title {
   display: flex;
@@ -1081,7 +1087,10 @@ tbody tr:hover {
 }
 .seg button .n {
   font-variant-numeric: tabular-nums;
-  opacity: 0.65;
+}
+.seg button[aria-pressed='true'] .n,
+.seg button[aria-selected='true'] .n {
+  color: var(--t3);
 }
 .seg button[data-tone='down'][aria-pressed='true'] {
   color: var(--red);
@@ -1209,7 +1218,7 @@ tbody tr:hover {
   white-space: nowrap;
 }
 .ov-kpis dd small {
-  color: var(--t4);
+  color: var(--t3);
   font-size: 14px;
   font-weight: 500;
 }
@@ -1336,7 +1345,7 @@ a.journey-step:hover {
 }
 .ov-foot {
   margin: 30px 0 0;
-  color: var(--t4);
+  color: var(--t3);
   font-size: 12px;
   text-align: center;
 }
@@ -1473,7 +1482,7 @@ tr[data-state='down'] .mon-pill::before {
   min-width: 0;
 }
 .mon-stats dt {
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11px;
 }
 .mon-stats dd {
@@ -1669,7 +1678,7 @@ tr[data-state='down'] .mon-why {
 }
 .vital-card .mono {
   overflow: hidden;
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1748,7 +1757,7 @@ tr[data-state='down'] .mon-why {
   white-space: nowrap;
 }
 .board-row > svg {
-  color: var(--t4);
+  color: var(--t3);
 }
 .board-icon {
   display: grid;
@@ -1939,7 +1948,7 @@ a.board-card:hover {
   --board-bg: #05070f;
   --board-surface: #0d1222;
   --board-text: #dfe6ff;
-  --board-muted: #7c88ab;
+  --board-muted: #8a96ba;
   --c1: #5b8cff;
   --c2: #a37bff;
   --c3: #37d6c0;
@@ -1996,7 +2005,7 @@ a.board-card:hover {
   --board-surface: #fffdf8;
   --board-border: #e4dece;
   --board-text: #2a2620;
-  --board-muted: #857c6c;
+  --board-muted: #625b4f;
   --c1: #c2410c;
   --c2: #0f766e;
   --c3: #6d28d9;
@@ -2010,22 +2019,97 @@ a.board-card:hover {
 }
 /* A board that names a theme re-points the app tokens; without one it simply follows the app. */
 .board-view[data-board-theme] {
+  color-scheme: dark;
+  --bg: var(--board-bg);
   --background: var(--board-bg);
+  --card: var(--board-surface);
+  --raised: var(--board-surface);
   --elev: var(--board-surface);
   --surface: var(--board-surface);
+  --surface-2: color-mix(in srgb, var(--board-surface) 80%, var(--board-text) 6%);
+  --line: var(--board-border);
+  --line-2: color-mix(in srgb, var(--board-border) 60%, var(--board-text) 18%);
+  --border: var(--board-border);
+  --border-strong: color-mix(in srgb, var(--board-border) 60%, var(--board-text) 18%);
   --sep: var(--board-border);
   --sep-2: color-mix(in srgb, var(--board-border) 60%, var(--board-text) 18%);
+  --text: var(--board-text);
+  --text-2: color-mix(in srgb, var(--board-text) 78%, var(--board-muted));
+  --muted: var(--board-muted);
+  --faint: color-mix(in srgb, var(--board-muted) 70%, var(--board-bg));
   --t1: var(--board-text);
-  --t2: color-mix(in srgb, var(--board-text) 78%, var(--board-muted));
+  --t2: var(--text-2);
   --t3: var(--board-muted);
-  --t4: color-mix(in srgb, var(--board-muted) 70%, var(--board-bg));
+  --t4: var(--faint);
+  --ink: var(--board-text);
+  --on-ink: var(--board-bg);
   --fill: color-mix(in srgb, var(--board-text) 6%, transparent);
   --fill-2: color-mix(in srgb, var(--board-text) 11%, transparent);
+  --hover: var(--fill);
   --track: color-mix(in srgb, var(--board-text) 8%, transparent);
   --accent: var(--c1);
+  --accent-ink: var(--c1);
+  --accent-soft: color-mix(in srgb, var(--c1) 16%, transparent);
+  --tint-sky: color-mix(in srgb, var(--c1) 16%, transparent);
+  --on-accent: #14161f;
+  --btn-accent: var(--c1);
+  --btn-accent-ink: var(--c1);
+  --btn-on-accent: #14161f;
   --primary: var(--c1);
+  --brand: var(--c1);
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%23bfbcb3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 8l4.5 4.5L14.5 8'/%3E%3C/svg%3E");
+  --chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%23faf9f5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 12.5L10 8l4.5 4.5'/%3E%3C/svg%3E");
+  --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23bfbcb3' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
+  --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%23bfbcb3' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
+  --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%23bfbcb3' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
+  --up: #4bd07d;
+  --up-ink: #6fe39a;
+  --up-soft: rgb(92 221 139 / 14%);
+  --green: var(--up-ink);
+  --green-soft: var(--up-soft);
+  --green-border: rgb(92 221 139 / 34%);
+  --down: #cf333a;
+  --down-ink: #ff8a8f;
+  --down-soft: rgb(229 72 77 / 16%);
+  --red: var(--down-ink);
+  --red-soft: var(--down-soft);
+  --red-border: rgb(229 72 77 / 34%);
+  --pending: #f0a82e;
+  --pending-ink: #ffc35a;
+  --pending-soft: rgb(240 168 46 / 16%);
+  --amber: var(--pending-ink);
+  --amber-soft: var(--pending-soft);
+  --amber-border: rgb(240 168 46 / 34%);
+  --warn: var(--pending-ink);
+  --warn-soft: var(--pending-soft);
   background: var(--board-bg);
   color: var(--board-text);
+}
+.board-view[data-board-theme='paper'] {
+  color-scheme: light;
+  --accent-ink: #a93708;
+  --accent-soft: color-mix(in srgb, var(--c1) 10%, transparent);
+  --tint-sky: color-mix(in srgb, var(--c1) 10%, transparent);
+  --on-accent: #ffffff;
+  --btn-accent-ink: #a93708;
+  --btn-on-accent: #ffffff;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%235e5d57' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 8l4.5 4.5L14.5 8'/%3E%3C/svg%3E");
+  --chevron-up: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 20 20' fill='none' stroke='%232a2620' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 12.5L10 8l4.5 4.5'/%3E%3C/svg%3E");
+  --summary-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%235e5d57' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 3.5L10.5 8 6 12.5'/%3E%3C/svg%3E");
+  --clear-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%235e5d57' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M4.5 4.5l7 7M11.5 4.5l-7 7'/%3E%3C/svg%3E");
+  --clock-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 20 20' fill='none' stroke='%235e5d57' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='10' cy='10' r='6.8'/%3E%3Cpath d='M10 6.5V10l2.4 1.6'/%3E%3C/svg%3E");
+  --up: #5cdd8b;
+  --up-ink: #18763f;
+  --up-soft: rgb(92 221 139 / 16%);
+  --green-border: rgb(92 221 139 / 40%);
+  --down: #dc3545;
+  --down-ink: #be2535;
+  --down-soft: rgb(220 53 69 / 8%);
+  --red-border: rgb(220 53 69 / 28%);
+  --pending: #f8a306;
+  --pending-ink: #8a5800;
+  --pending-soft: rgb(248 163 6 / 12%);
+  --amber-border: rgb(248 163 6 / 35%);
 }
 .board-view[data-board-theme='terminal'] {
   font-family: var(--mono);
@@ -2132,7 +2216,7 @@ a.board-card:hover {
 }
 .panel-hint {
   margin: 2px 16px 0;
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11.5px;
 }
 .board-view .chart {
@@ -2342,7 +2426,7 @@ a.board-card:hover {
   display: flex;
   justify-content: space-between;
   margin-left: calc(min(160px, 30%) + 12px);
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11px;
 }
 .seg-up {
@@ -2416,7 +2500,7 @@ a.board-card:hover {
   font-size: 12.5px;
 }
 .dashboard-log time {
-  color: var(--t4);
+  color: var(--t3);
   font-size: 11.5px;
   white-space: nowrap;
 }
@@ -2615,11 +2699,16 @@ a.board-card:hover {
   left: 0;
   right: 0;
   height: var(--vvh, 100dvh);
+  box-sizing: border-box;
   z-index: 140;
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding: max(12vh, env(safe-area-inset-top, 0px)) 16px 16px;
+  padding:
+    max(12vh, var(--android-inset-top, env(safe-area-inset-top, 0px)))
+    max(16px, var(--android-inset-right, env(safe-area-inset-right, 0px)))
+    max(16px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+    max(16px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
   overflow-y: auto;
   overscroll-behavior: contain;
   background: rgb(10 11 14 / 42%);
@@ -2662,7 +2751,11 @@ a.board-card:hover {
 }
 @media (max-width: 820px) {
   .palette-backdrop {
-    padding: max(12px, env(safe-area-inset-top, 0px)) 10px 10px;
+    padding:
+      max(12px, var(--android-inset-top, env(safe-area-inset-top, 0px)))
+      max(10px, var(--android-inset-right, env(safe-area-inset-right, 0px)))
+      max(10px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+      max(10px, var(--android-inset-left, env(safe-area-inset-left, 0px)));
   }
   .palette {
     border-radius: 16px;
@@ -2671,12 +2764,21 @@ a.board-card:hover {
     min-height: 48px !important;
   }
   .palette-results {
-    max-height: calc(var(--vvh, 100dvh) - 84px);
+    max-height: calc(
+      var(--vvh, 100dvh) - 84px - max(12px, var(--android-inset-top, env(safe-area-inset-top, 0px))) -
+        max(10px, var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)))
+    );
+  }
+  :root[data-kb='open'] .palette-backdrop {
+    padding-bottom: 8px;
+  }
+  :root[data-kb='open'] .palette-results {
+    max-height: calc(var(--vvh, 100dvh) - 92px - max(12px, var(--android-inset-top, env(safe-area-inset-top, 0px))));
   }
 }
 .palette-group {
   padding: 8px 10px 4px;
-  color: var(--t4);
+  color: var(--muted);
   font-size: 11px;
   font-weight: 600;
   letter-spacing: 0.1em;
@@ -2829,7 +2931,7 @@ a.board-card:hover {
     display: grid;
     grid-auto-columns: 1fr;
     grid-auto-flow: column;
-    padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+    padding: 6px 6px calc(6px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
     border-top: 1px solid var(--sep);
     background: color-mix(in srgb, var(--elev) 92%, transparent);
     backdrop-filter: blur(14px);

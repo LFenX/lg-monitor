@@ -5,7 +5,10 @@
  * streaming markdown fence stabilizer, plain-text stripper, and Markdown turn exporter.
  */
 
+import { resolveAssistantLang, translateAssistant } from './assistant-ansi'
 import type { Turn } from './assistant-types'
+import { getLocaleOption } from './locales/meta'
+import type { Lang } from './locales/meta'
 
 export type SyntaxToken = {
   text: string
@@ -65,9 +68,9 @@ export function normalizeCodeLang(raw?: string): string {
   return LANG_ALIASES[cleaned] || cleaned
 }
 
-export function displayCodeLang(raw: string, en: boolean): string {
+export function displayCodeLang(raw: string, langOrEn: Lang | boolean): string {
   const norm = normalizeCodeLang(raw)
-  if (!norm) return en ? 'Text' : '代码'
+  if (!norm) return translateAssistant(langOrEn, 'as_codeDefaultLang')
   return LANG_DISPLAY[norm] || raw.toUpperCase()
 }
 
@@ -329,10 +332,11 @@ export function stripMarkdownToPlainText(md: string): string {
 }
 
 /* Format a single Bohemia turn into structured Markdown for archival or sharing. */
-export function formatTurnAsMarkdown(turn: Turn, en: boolean): string {
+export function formatTurnAsMarkdown(turn: Turn, langOrEn: Lang | boolean): string {
+  const lang = resolveAssistantLang(langOrEn)
   const lines: string[] = []
-  const stamp = turn.at ? new Date(turn.at).toLocaleString(en ? 'en-US' : 'zh-CN') : ''
-  lines.push(`### ${en ? 'Prompt' : '提问'}${stamp ? ` (${stamp})` : ''}`)
+  const stamp = turn.at ? new Date(turn.at).toLocaleString(getLocaleOption(lang).intlLocale) : ''
+  lines.push(`### ${translateAssistant(lang, 'as_mdPromptHeading')}${stamp ? ` (${stamp})` : ''}`)
   lines.push('', turn.question.trim(), '')
 
   const traceSummary: string[] = []
@@ -346,23 +350,23 @@ export function formatTurnAsMarkdown(turn: Turn, en: boolean): string {
         traceSummary.push(`- ${ch.kind.toUpperCase()} \`${ch.path}\``)
       }
     } else if (item.kind === 'steer') {
-      traceSummary.push(`- ${en ? 'Follow-up' : '接续引导'}: ${item.text}`)
+      traceSummary.push(`- ${translateAssistant(lang, 'as_mdFollowUp')}: ${item.text}`)
     }
   }
   if (traceSummary.length > 0) {
-    lines.push(`#### ${en ? 'Steps' : '执行过程'}`, '', ...traceSummary, '')
+    lines.push(`#### ${translateAssistant(lang, 'as_mdStepsHeading')}`, '', ...traceSummary, '')
   }
 
   if (turn.answer.trim()) {
-    lines.push(`#### ${en ? 'Bohemia' : '波西米亚回复'}`, '', turn.answer.trim(), '')
+    lines.push(`#### ${translateAssistant(lang, 'as_mdReplyHeading')}`, '', turn.answer.trim(), '')
   }
   if (turn.error) {
-    lines.push(`> ${en ? 'Error' : '错误'}: ${turn.error}`, '')
+    lines.push(`> ${translateAssistant(lang, 'as_mdErrorLabel')}: ${turn.error}`, '')
   }
   return lines.join('\n').trim()
 }
 
-export function formatConversationAsMarkdown(turns: Turn[], title: string, en: boolean): string {
-  const header = `# ${title || (en ? 'Bohemia Session' : '波西米亚排查记录')}\n\n`
-  return header + turns.map((turn) => formatTurnAsMarkdown(turn, en)).join('\n\n---\n\n')
+export function formatConversationAsMarkdown(turns: Turn[], title: string, langOrEn: Lang | boolean): string {
+  const header = `# ${title || translateAssistant(langOrEn, 'as_mdDefaultTitle')}\n\n`
+  return header + turns.map((turn) => formatTurnAsMarkdown(turn, langOrEn)).join('\n\n---\n\n')
 }

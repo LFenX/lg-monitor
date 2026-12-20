@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-const warning =
-  '正在通过不加密的 HTTP 在局域网提供面板，同一网络里的人可能截获令牌。建议改为只监听 Tailscale 地址'
+import { useI18n } from './i18n'
 
 function safeHost(host: string): boolean {
   if (host === 'localhost' || host === '::1' || host.startsWith('fd7a:115c:a1e0:')) return true
@@ -27,6 +26,7 @@ export function HTTPWarning({
   address?: string
   hidden?: boolean
 }) {
+  const { t } = useI18n()
   if (hidden) return null
   const url = new URL(address),
     host = url.hostname
@@ -36,7 +36,7 @@ export function HTTPWarning({
   if (url.protocol !== 'http:' || safeHost(host)) return null
   return (
     <div className="notice notice-warning" role="alert">
-      {warning}
+      {t('sh_httpWarning')}
     </div>
   )
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/desktop"
+	"github.com/LFenX/lg-monitor/internal/update"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -39,23 +40,10 @@ func systemProxyURL() *url.URL {
 		return nil
 	}
 	server, _, err := key.GetStringValue("ProxyServer")
-	if err != nil || strings.TrimSpace(server) == "" {
+	if err != nil {
 		return nil
 	}
-	for _, part := range strings.Split(server, ";") {
-		if value, ok := strings.CutPrefix(strings.TrimSpace(part), "https="); ok {
-			server = value
-			break
-		}
-	}
-	if !strings.Contains(server, "://") {
-		server = "http://" + server
-	}
-	address, err := url.Parse(server)
-	if err != nil || address.Host == "" {
-		return nil
-	}
-	return address
+	return update.ParseWindowsProxyServer(server)
 }
 
 func psSingleQuote(value string) string {

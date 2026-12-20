@@ -84,7 +84,7 @@ function stepIndex(state?: StorageMigrationState['state']): number {
 
 export function StorageSettings() {
   const { api, scope, guest } = useApp()
-  const { t, lang } = useI18n()
+  const { t } = useI18n()
   const gate = useGate()
   const [status, setStatus] = useState<StorageStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -132,12 +132,12 @@ export function StorageSettings() {
         const migratingNow = !!next.migration && ACTIVE_STATES.has(next.migration.state)
         if (includeArchives && !migratingNow) void loadArchives()
       } catch (err: unknown) {
-        setLoadError(err instanceof Error ? err.message : '读取存储信息失败')
+        setLoadError(err instanceof Error ? err.message : t('st_storageErrLoad'))
       } finally {
         setLoading(false)
       }
     },
-    [api, loadArchives],
+    [api, loadArchives, t],
   )
 
   useEffect(() => {
@@ -200,7 +200,7 @@ export function StorageSettings() {
           void loadArchives()
         })
         .catch((err: unknown) => {
-          setSubmitError(err instanceof Error ? err.message : '压缩存储空间失败')
+          setSubmitError(err instanceof Error ? err.message : t('st_storageErrCompact'))
         })
         .finally(() => setCompacting(false))
     })
@@ -222,7 +222,7 @@ export function StorageSettings() {
       const res = await api.request<ArchiveExtractResult>('/storage/archives/extract' + (query ? `?${query}` : ''))
       setExtracted(res)
     } catch (err: unknown) {
-      setExtractError(err instanceof Error ? err.message : '提取历史归档失败')
+      setExtractError(err instanceof Error ? err.message : t('st_storageErrExtract'))
     } finally {
       setExtracting(false)
     }
@@ -245,7 +245,7 @@ export function StorageSettings() {
       })
       setStatus(next)
     } catch (err: unknown) {
-      setSubmitError(err instanceof Error ? err.message : '启动迁移失败')
+      setSubmitError(err instanceof Error ? err.message : t('st_storageErrStartMigrate'))
     } finally {
       setSubmitting(false)
     }
@@ -512,7 +512,7 @@ export function StorageSettings() {
                   id="st-extract-target"
                   type="text"
                   value={extractTarget}
-                  placeholder={lang === 'en' ? 'e.g. web-api' : '例如：web-api'}
+                  placeholder={t('st_storageArchiveTargetPlaceholder')}
                   onChange={(e) => setExtractTarget(e.target.value)}
                 />
               </div>
@@ -552,7 +552,7 @@ export function StorageSettings() {
                     <table className="st-extract-table">
                       <thead>
                         <tr>
-                          <th>{lang === 'en' ? 'Time' : '时间'}</th>
+                          <th>{t('st_storageArchiveColTime')}</th>
                           <th>{t('storageArchiveTable')}</th>
                           <th>Target</th>
                           <th>Row</th>
@@ -581,12 +581,8 @@ export function StorageSettings() {
                           onClick={() => setShowAllExtracted((v) => !v)}
                         >
                           {showAllExtracted
-                            ? lang === 'en'
-                              ? 'Show first 50'
-                              : '仅显示前 50 条'
-                            : lang === 'en'
-                              ? `Show all ${extracted.records.length} rows`
-                              : `展开全部 ${extracted.records.length} 条记录`}
+                            ? t('st_storageArchiveShowFirst50')
+                            : t('st_storageArchiveShowAll', { count: extracted.records.length })}
                         </button>
                       </div>
                     )}
