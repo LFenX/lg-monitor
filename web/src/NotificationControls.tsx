@@ -706,17 +706,7 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
   }
 
   return (
-    <section
-      style={{
-        border: '1px solid var(--line)',
-        borderRadius: 12,
-        background: 'var(--card)',
-        padding: '14px 16px',
-        display: 'grid',
-        gap: 10,
-      }}
-      aria-label={t('silencesActiveTitle')}
-    >
+    <section className="lm-nt-card" aria-label={t('silencesActiveTitle')}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Glyph name="bellOff" size={16} />
@@ -810,17 +800,7 @@ export function NotificationHistoryPanel() {
   if (guest) return null
 
   return (
-    <section
-      style={{
-        border: '1px solid var(--line)',
-        borderRadius: 12,
-        background: 'var(--card)',
-        padding: '14px 16px',
-        display: 'grid',
-        gap: 10,
-      }}
-      aria-label={t('st_ncHistAria')}
-    >
+    <section className="lm-nt-card" aria-label={t('st_ncHistAria')}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <h3 style={{ margin: 0, fontSize: 14.5 }}>{t('st_ncHistTitle')}</h3>

@@ -42,8 +42,54 @@ export function SideToggle({ rail, toggle }: { rail: boolean; toggle: () => void
   const { t } = useI18n()
   const label = t(rail ? 'sideExpand' : 'sideCollapse')
   return (
-    <button type="button" className="lm-side-toggle" aria-label={label} title={label} onClick={toggle}>
-      <Glyph name="sidebar" size={17} />
+    <button
+      type="button"
+      className="lm-side-toggle"
+      data-collapsed={rail ? 'true' : undefined}
+      aria-expanded={!rail}
+      aria-label={label}
+      title={`${label} ([)`}
+      onClick={toggle}
+    >
+      <svg
+        className="lm-st-icon"
+        width="18"
+        height="18"
+        viewBox="0 0 20 20"
+        fill="none"
+        aria-hidden="true"
+        focusable="false"
+      >
+        <rect className="lm-st-pane" x="3.2" y="3.8" width="4.8" height="12.4" rx="1.5" fill="currentColor" />
+        <rect
+          className="lm-st-frame"
+          x="2.5"
+          y="3.2"
+          width="15"
+          height="13.6"
+          rx="3.4"
+          stroke="currentColor"
+          strokeWidth="1.45"
+        />
+        <line
+          className="lm-st-divider"
+          x1="8.2"
+          y1="3.8"
+          x2="8.2"
+          y2="16.2"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="round"
+        />
+        <path
+          className="lm-st-arrow"
+          d="M14.2 7.6 11.7 10l2.5 2.4"
+          stroke="currentColor"
+          strokeWidth="1.5"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
     </button>
   )
 }

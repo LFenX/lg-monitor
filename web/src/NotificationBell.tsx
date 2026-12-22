@@ -249,11 +249,11 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
       const rect = triggerRef.current?.getBoundingClientRect()
       if (!rect) return
       const vp = getVisualViewportRect()
-      const width = Math.min(400, vp.width - 24)
+      const width = Math.min(416, vp.width - 24)
       if (placement === 'top') {
         const left = Math.max(vp.left + 12, Math.min(vp.right - width - 12, rect.right - width))
         const top = rect.bottom + 8
-        const maxHeight = Math.max(180, Math.min(600, Math.round(vp.bottom - top - 12)))
+        const maxHeight = Math.max(180, Math.min(620, Math.round(vp.bottom - top - 12)))
         setPos({ top: Math.round(top), left: Math.round(left), maxHeight })
       } else {
         const openRight = rect.left + width + 16 < vp.right
@@ -262,7 +262,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
           : Math.max(vp.left + 12, vp.right - width - 12)
         const layoutH = window.innerHeight || document.documentElement.clientHeight || vp.bottom
         const bottom = Math.max(12, layoutH - rect.top + 8)
-        const maxHeight = Math.max(180, Math.min(600, Math.round(rect.top - vp.top - 16)))
+        const maxHeight = Math.max(180, Math.min(620, Math.round(rect.top - vp.top - 16)))
         setPos({ left: Math.round(left), bottom: Math.round(bottom), maxHeight })
       }
     }
@@ -470,13 +470,23 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
             aria-label={label}
           >
             <header className="lm-nc-head">
-              <h2>{label}</h2>
               <span
-                className="lm-nc-status"
+                className="lm-nc-head-icon"
                 data-tone={paused ? 'warn' : firing.length > 0 ? 'down' : 'up'}
+                aria-hidden="true"
               >
-                {statusText}
+                <Glyph name={paused ? 'bellOff' : 'bell'} size={15} />
               </span>
+              <div className="lm-nc-head-copy">
+                <h2>{label}</h2>
+                <span
+                  className="lm-nc-status"
+                  data-tone={paused ? 'warn' : firing.length > 0 ? 'down' : 'up'}
+                >
+                  <i className="lm-nc-status-dot" aria-hidden="true" />
+                  {statusText}
+                </span>
+              </div>
               <div className="lm-nc-head-actions">
                 {!guest && (
                   <a
@@ -506,15 +516,18 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
             {canEdit &&
               (paused ? (
                 <div className="lm-nc-pause" data-paused="true">
-                  <span>
-                    {t('st_nbMutedUntil', { time: formatClock(data?.pause?.until ?? null) })}
-                    {data?.pause?.suppressed
-                      ? t('st_nbSuppressedSuffix', { count: data.pause.suppressed })
-                      : ''}
+                  <span className="lm-nc-pause-label">
+                    <Glyph name="bellOff" size={14} />
+                    <span>
+                      {t('st_nbMutedUntil', { time: formatClock(data?.pause?.until ?? null) })}
+                      {data?.pause?.suppressed
+                        ? t('st_nbSuppressedSuffix', { count: data.pause.suppressed })
+                        : ''}
+                    </span>
                   </span>
                   <button
                     type="button"
-                    className="lm-nc-chip"
+                    className="lm-nc-chip is-resume"
                     disabled={busy === 'resume'}
                     onClick={resume}
                   >
@@ -523,39 +536,44 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                 </div>
               ) : (
                 <div className="lm-nc-pause">
-                  <span>{t('st_nbSnoozeLabel')}</span>
-                  <button
-                    type="button"
-                    className="lm-nc-chip"
-                    disabled={!!busy}
-                    onClick={() => pauseFor('15m', t('st_nbDur15m'))}
-                  >
-                    {t('st_nbDur15mShort')}
-                  </button>
-                  <button
-                    type="button"
-                    className="lm-nc-chip"
-                    disabled={!!busy}
-                    onClick={() => pauseFor('1h', t('st_nbDur1h'))}
-                  >
-                    {t('st_nbDur1hShort')}
-                  </button>
-                  <button
-                    type="button"
-                    className="lm-nc-chip"
-                    disabled={!!busy}
-                    onClick={() => pauseFor('4h', t('st_nbDur4h'))}
-                  >
-                    {t('st_nbDur4hShort')}
-                  </button>
-                  <button
-                    type="button"
-                    className="lm-nc-chip"
-                    disabled={!!busy}
-                    onClick={() => pauseFor(minutesUntilTomorrowNine(now()), t('st_nbDur9am'))}
-                  >
-                    {t('st_nbDur9amShort')}
-                  </button>
+                  <span className="lm-nc-pause-label">
+                    <Glyph name="bellOff" size={13} />
+                    <span>{t('st_nbSnoozeLabel')}</span>
+                  </span>
+                  <div className="lm-nc-snooze-chips">
+                    <button
+                      type="button"
+                      className="lm-nc-chip"
+                      disabled={!!busy}
+                      onClick={() => pauseFor('15m', t('st_nbDur15m'))}
+                    >
+                      {t('st_nbDur15mShort')}
+                    </button>
+                    <button
+                      type="button"
+                      className="lm-nc-chip"
+                      disabled={!!busy}
+                      onClick={() => pauseFor('1h', t('st_nbDur1h'))}
+                    >
+                      {t('st_nbDur1hShort')}
+                    </button>
+                    <button
+                      type="button"
+                      className="lm-nc-chip"
+                      disabled={!!busy}
+                      onClick={() => pauseFor('4h', t('st_nbDur4h'))}
+                    >
+                      {t('st_nbDur4hShort')}
+                    </button>
+                    <button
+                      type="button"
+                      className="lm-nc-chip"
+                      disabled={!!busy}
+                      onClick={() => pauseFor(minutesUntilTomorrowNine(now()), t('st_nbDur9am'))}
+                    >
+                      {t('st_nbDur9amShort')}
+                    </button>
+                  </div>
                 </div>
               ))}
 
@@ -600,15 +618,18 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                         <span className="lm-nc-item-time">{ago(alert.startedAt, now(), lang, t)}</span>
                       </div>
                       <div className="lm-nc-item-meta">
-                        <span>
+                        <span
+                          className="lm-nc-sev-pill"
+                          data-severity={alert.severity}
+                        >
                           {alert.severity === 'critical'
                             ? t('st_tplSevCritical')
                             : alert.severity === 'warning'
                               ? t('st_tplSevWarning')
                               : t('st_tplSevInfo')}
                         </span>
-                        {alert.targetId && <span>· {alert.targetId}</span>}
-                        {alert.acknowledgedAt ? <span>· {t('st_nbAckedTag')}</span> : null}
+                        {alert.targetId && <span className="lm-nc-target">{alert.targetId}</span>}
+                        {alert.acknowledgedAt ? <span className="lm-nc-acked-pill">{t('st_nbAckedTag')}</span> : null}
                       </div>
                       <div className="lm-nc-item-actions">
                         {canEdit && !alert.acknowledgedAt && (
@@ -632,8 +653,7 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                           </button>
                         )}
                         <a
-                          className="lm-nc-chip"
-                          style={{ textDecoration: 'none' }}
+                          className="lm-nc-chip is-primary"
                           href={'#/alerts/' + encodeURIComponent(alert.id) + '/diagnostics'}
                           onClick={() => setOpen(false)}
                         >
@@ -644,8 +664,11 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                   ))
                 ) : (
                   <div className="lm-nc-empty">
+                    <span className="lm-nc-empty-icon is-ok" aria-hidden="true">
+                      <Glyph name="check" size={18} />
+                    </span>
                     <strong>{t('st_nbEmptyTitle')}</strong>
-                    {android ? t('st_nbEmptyAndroid') : t('st_nbEmptyDesktop')}
+                    <p>{android ? t('st_nbEmptyAndroid') : t('st_nbEmptyDesktop')}</p>
                   </div>
                 ))}
 
@@ -697,7 +720,12 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
                     </article>
                   ))
                 ) : (
-                  <div className="lm-nc-empty">{t('st_nbHistoryEmpty')}</div>
+                  <div className="lm-nc-empty">
+                    <span className="lm-nc-empty-icon" aria-hidden="true">
+                      <Glyph name="bell" size={17} />
+                    </span>
+                    <p>{t('st_nbHistoryEmpty')}</p>
+                  </div>
                 ))}
 
               {tab === 'prefs' && (
@@ -742,12 +770,14 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
             </div>
 
             <footer className="lm-nc-foot">
-              <a href="#/alerts" onClick={() => setOpen(false)}>
-                {t('st_nbFootAllAlerts')}
+              <a className="lm-nc-foot-link" href="#/alerts" onClick={() => setOpen(false)}>
+                <span>{t('st_nbFootAllAlerts')}</span>
+                <Glyph name="chevron" size={12} />
               </a>
               {!guest && (
-                <a href="#/notifications" onClick={() => setOpen(false)}>
-                  {android ? t('st_nbFootSettingsAndroid') : t('st_nbFootSettingsDesktop')}
+                <a className="lm-nc-foot-link" href="#/notifications" onClick={() => setOpen(false)}>
+                  <Glyph name="settings" size={13} />
+                  <span>{android ? t('st_nbFootSettingsAndroid') : t('st_nbFootSettingsDesktop')}</span>
                 </a>
               )}
             </footer>

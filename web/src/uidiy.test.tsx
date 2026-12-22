@@ -26,6 +26,9 @@ import {
   APPEARANCE_VARS_KEY,
   BACKGROUNDS,
   BUTTON_PRESETS,
+  BUTTON_STYLES,
+  CANVAS_AURORAS,
+  CANVAS_TEXTURES,
   CARD_STYLES,
   COLOR_PRESETS,
   COMPONENT_PRESETS,
@@ -33,6 +36,7 @@ import {
   LEGACY_DENSITY_KEY,
   SHELL_STYLES,
   STYLE_PRESETS,
+  SYSTEM_FONTS,
   applyAppearance,
   computeCustomCssVars,
   countCustomizations,
@@ -109,21 +113,41 @@ describe('UIDIY theme model, presets, migration, and recipes', () => {
     expect(migrated.density).toBe('compact')
   })
 
-  it('validates all 32 curated presets, expanded palettes/shell styles, and 3x8 sub-presets cleanly', () => {
-    expect(ACCENTS.length).toBe(10)
-    expect(BACKGROUNDS.length).toBe(12)
-    expect(SHELL_STYLES.length).toBe(6)
-    expect(CARD_STYLES.length).toBe(9)
-    expect(STYLE_PRESETS.length).toBeGreaterThanOrEqual(32)
-    expect(COLOR_PRESETS.length).toBe(8)
-    expect(BUTTON_PRESETS.length).toBe(8)
-    expect(COMPONENT_PRESETS.length).toBe(8)
+  it('validates all 44 curated presets, expanded palettes/shell styles, and sub-presets cleanly', () => {
+    expect(ACCENTS.length).toBe(16)
+    expect(BACKGROUNDS.length).toBe(16)
+    expect(SHELL_STYLES.length).toBe(10)
+    expect(CANVAS_AURORAS.length).toBe(8)
+    expect(CANVAS_TEXTURES.length).toBe(8)
+    expect(BUTTON_STYLES.length).toBe(18)
+    expect(CARD_STYLES.length).toBe(12)
+    expect(SYSTEM_FONTS.length).toBe(8)
+    expect(STYLE_PRESETS.length).toBeGreaterThanOrEqual(44)
+    expect(COLOR_PRESETS.length).toBe(12)
+    expect(BUTTON_PRESETS.length).toBe(10)
+    expect(COMPONENT_PRESETS.length).toBe(10)
     for (const preset of STYLE_PRESETS) {
       const normalized = normalizeAppearance(preset.patch)
       expect(normalized.accent).toBeTruthy()
       expect(normalized.shellStyle).toBeTruthy()
       expect(normalized.buttonStyle).toBeTruthy()
     }
+  })
+
+  it('skips redundant DOM CSS variable writes when applyAppearance is called with identical state', () => {
+    const sample = normalizeAppearance({
+      accent: 'cobalt',
+      bg: 'matcha',
+      shellStyle: 'dock-island',
+      buttonStyle: 'aurora-edge',
+      cardStyle: 'gradient-border',
+    })
+    applyAppearance(sample, false)
+    const setPropSpy = vi.spyOn(document.documentElement.style, 'setProperty')
+    const removePropSpy = vi.spyOn(document.documentElement.style, 'removeProperty')
+    applyAppearance(sample, false)
+    expect(setPropSpy).not.toHaveBeenCalled()
+    expect(removePropSpy).not.toHaveBeenCalled()
   })
 
   it('harmonizes shell surface tokens, updates dynamic favicon SVG, and syncs desktop WebView2 shell appearance', () => {
@@ -268,6 +292,20 @@ describe('ColorPicker & StyleStudio UI flows', () => {
     const studio = await screen.findByTestId('uidiy-studio')
     expect(studio).toBeInTheDocument()
 
+    // Instant preset search filters presets, clears via Escape without closing Studio, and restores focus on clear button
+    const searchInput = within(studio).getByLabelText('搜索主题预设')
+    await user.type(searchInput, '蓝图')
+    expect(within(studio).getByRole('button', { name: /蔚蓝蓝图/ })).toBeInTheDocument()
+    expect(studio.querySelectorAll('.el-studio-preset-card').length).toBeLessThan(STYLE_PRESETS.length)
+    await user.keyboard('{Escape}')
+    expect(studio).toBeInTheDocument()
+    expect(searchInput).toHaveValue('')
+    expect(studio.querySelectorAll('.el-studio-preset-card').length).toBe(STYLE_PRESETS.length)
+    await user.type(searchInput, '抹茶')
+    await user.click(within(studio).getByRole('button', { name: '清除搜索' }))
+    expect(searchInput).toHaveValue('')
+    expect(document.activeElement).toBe(searchInput)
+
     // Switch to Buttons tab and apply a material
     await user.click(within(studio).getByRole('tab', { name: /按钮/ }))
     const glassBtn = within(studio).getByRole('button', { name: /液态玻璃.*晶体折射/ })
@@ -284,11 +322,14 @@ describe('ColorPicker & StyleStudio UI flows', () => {
     await user.click(redoBtn)
     expect(document.documentElement.dataset.btnStyle).toBe('glass')
 
-    // Switch to Components tab and pick a Shell Chrome style
+    // Switch to Components tab and pick Shell Chrome styles (including newly added neon-frame)
     await user.click(within(studio).getByRole('tab', { name: /组件/ }))
     const accentBarBtn = within(studio).getByRole('radio', { name: /炫彩主题顶栏/ })
     await user.click(accentBarBtn)
     expect(document.documentElement.dataset.shellStyle).toBe('accent-bar')
+    const neonFrameBtn = within(studio).getByRole('radio', { name: /霓虹光框壳/ })
+    await user.click(neonFrameBtn)
+    expect(document.documentElement.dataset.shellStyle).toBe('neon-frame')
 
     // Save to Local Scheme Vault
     await user.click(within(studio).getByRole('tab', { name: /方案/ }))

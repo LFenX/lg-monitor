@@ -3,24 +3,103 @@
 /* The fold button, and the sidebar folded to a strip of icons. This sheet loads before lgmon.css. */
 
 .lm-app .lm-side-toggle {
-  display: grid;
+  position: relative;
+  display: inline-grid;
   place-items: center;
   flex: none;
-  width: 30px;
+  width: 32px;
   height: 30px;
   padding: 0;
-  border: 0;
-  border-radius: 8px;
+  border: 1px solid transparent;
+  border-radius: 9px;
   background: transparent;
-  color: var(--muted);
+  color: var(--text-2);
   cursor: pointer;
   transition:
-    background 0.14s ease,
-    color 0.14s ease;
+    background-color var(--uidiy-dur, 160ms) var(--uidiy-ease, ease),
+    border-color var(--uidiy-dur, 160ms) var(--uidiy-ease, ease),
+    color var(--uidiy-dur, 160ms) var(--uidiy-ease, ease),
+    transform 110ms ease,
+    box-shadow var(--uidiy-dur, 160ms) var(--uidiy-ease, ease);
 }
 .lm-app .lm-side-toggle:hover {
-  background: var(--fill);
-  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 10%, var(--fill));
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  color: var(--accent-ink, var(--accent));
+}
+.lm-app .lm-side-toggle:active {
+  transform: scale(0.92);
+}
+.lm-app .lm-side-toggle[data-collapsed='true'] {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 26%, var(--line));
+  color: var(--accent-ink, var(--accent));
+}
+.lm-app .lm-side-toggle[data-collapsed='true']:hover {
+  background: color-mix(in srgb, var(--accent) 17%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+}
+.lm-st-icon {
+  display: block;
+  overflow: visible;
+}
+.lm-st-pane {
+  opacity: 0.2;
+  transform-origin: 3.2px 10px;
+  transition:
+    transform var(--uidiy-dur, 180ms) var(--uidiy-ease, ease),
+    opacity var(--uidiy-dur, 180ms) var(--uidiy-ease, ease);
+}
+.lm-st-divider {
+  transition: transform var(--uidiy-dur, 180ms) var(--uidiy-ease, ease);
+}
+.lm-st-arrow {
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform var(--uidiy-dur, 180ms) var(--uidiy-ease, ease);
+}
+.lm-side-toggle:hover .lm-st-pane {
+  opacity: 0.3;
+}
+.lm-side-toggle:hover .lm-st-arrow {
+  transform: translateX(-1.3px);
+}
+.lm-side-toggle[data-collapsed='true'] .lm-st-pane {
+  transform: scaleX(0.48);
+  opacity: 0.36;
+}
+.lm-side-toggle[data-collapsed='true'] .lm-st-divider {
+  transform: translateX(-2px);
+}
+.lm-side-toggle[data-collapsed='true'] .lm-st-arrow {
+  transform: translateX(-0.6px) rotate(180deg);
+}
+.lm-side-toggle[data-collapsed='true']:hover .lm-st-arrow {
+  transform: translateX(0.9px) rotate(180deg);
+}
+@keyframes lm-side-content-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+.lm-app .lm-side-scroll,
+.lm-app .lm-rail-scroll {
+  animation: lm-side-content-in 140ms var(--uidiy-ease, ease-out);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lm-app .lm-side-scroll,
+  .lm-app .lm-rail-scroll {
+    animation: none;
+  }
+}
+:root[data-motion='none'] .lm-app .lm-side-scroll,
+:root[data-motion='none'] .lm-app .lm-rail-scroll {
+  animation: none;
 }
 .lm-app .lm-side-head {
   display: flex;

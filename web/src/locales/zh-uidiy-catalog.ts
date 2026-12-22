@@ -12,6 +12,12 @@ export const zhUidiyCatalog = {
   ucAccentRose: '蔷薇玫',
   ucAccentTeal: '碧波青',
   ucAccentSlate: '曜石岩',
+  ucAccentCobalt: '钴钻蓝',
+  ucAccentEmerald: '祖母绿',
+  ucAccentCrimson: '绯焰红',
+  ucAccentPlum: '暮梅紫',
+  ucAccentBronze: '古铜褐',
+  ucAccentCyan: '苍海青',
 
   // Backgrounds
   ucBgPaper: '暖纸',
@@ -38,8 +44,16 @@ export const zhUidiyCatalog = {
   ucBgSandHint: '柔暖 · 鎏金沙',
   ucBgObsidian: '曜石',
   ucBgObsidianHint: '深邃 · 珍珠灰/曜黑',
+  ucBgMatcha: '抹茶',
+  ucBgMatchaHint: '京都 · 舒缓茶绿',
+  ucBgIvory: '象牙',
+  ucBgIvoryHint: '典雅 · 丝缎象牙白',
+  ucBgTwilight: '暮蓝',
+  ucBgTwilightHint: '静谧 · 靛紫夜幕',
+  ucBgEspresso: '焙咖',
+  ucBgEspressoHint: '醇厚 · 浅烘/深烘咖',
 
-  // Shell chrome styles (6)
+  // Shell chrome styles (10)
   ucShellClassic: '经典框架',
   ucShellClassicHint: '贴合画布色调的柔和顶栏与侧栏',
   ucShellGlass: '晶透玻璃壳',
@@ -48,12 +62,20 @@ export const zhUidiyCatalog = {
   ucShellTintedHint: '顶栏与侧栏融入主题色轻染与细边',
   ucShellFloating: '悬浮浮岛壳',
   ucShellFloatingHint: '圆角独立浮岛顶栏与侧栏，留白呼吸',
+  ucShellDockIsland: '贴顶双岛壳',
+  ucShellDockIslandHint: '全宽稳固顶栏 + 圆角独立悬浮侧栏',
+  ucShellMinimalLine: '极简白纸线',
+  ucShellMinimalLineHint: '顶栏与侧栏融入画布，仅留极细发丝分割',
   ucShellStudio: '深舱工作台',
   ucShellStudioHint: '高对比曜石深色顶栏与侧栏专业壳',
   ucShellAccentBar: '炫彩主题顶栏',
   ucShellAccentBarHint: '主题渐变顶栏 + 轻染侧栏，辨识度拉满',
+  ucShellNeonFrame: '霓虹光框壳',
+  ucShellNeonFrameHint: '深色光边顶栏与侧栏，主色能量线勾勒',
+  ucShellGradientRail: '渐变彩带壳',
+  ucShellGradientRailHint: '顶缘 3px 主题渐变冠带 + 侧栏彩边点缀',
 
-  // Auroras
+  // Auroras (8)
   ucAuroraOff: '纯净无晕',
   ucAuroraOffHint: '利落干净极简画布',
   ucAuroraFlowing: '流动极光',
@@ -64,8 +86,14 @@ export const zhUidiyCatalog = {
   ucAuroraSpotlightHint: '顶部聚焦柔和天光',
   ucAuroraPrism: '四色棱镜',
   ucAuroraPrismHint: '四角微光虹彩映照',
+  ucAuroraHorizon: '地平暮光',
+  ucAuroraHorizonHint: '底部地平线渐升暖/冷光幕',
+  ucAuroraMesh: '流体网光',
+  ucAuroraMeshHint: '四点非对称画室丝绒氛围光',
+  ucAuroraHalo: '双核星环',
+  ucAuroraHaloHint: '对角双焦点柔光环，轻盈零动画',
 
-  // Textures
+  // Textures (8)
   ucTexClean: '纯净面',
   ucTexCleanHint: '丝滑零纹理底面',
   ucTexGrain: '微颗粒',
@@ -76,8 +104,14 @@ export const zhUidiyCatalog = {
   ucTexGridHint: '28px 极细制图线格',
   ucTexDiagonal: '丝绸斜纹',
   ucTexDiagonalHint: '45° 暗纹典雅肌理',
+  ucTexCrosshatch: '织布细格',
+  ucTexCrosshatchHint: '正反 45° 亚麻交错微纹理',
+  ucTexBlueprint: '工程蓝图',
+  ucTexBlueprintHint: '主副双尺度精密制图坐标格',
+  ucTexWaves: '微光扫描线',
+  ucTexWavesHint: '6px 水平精密暗纹质感',
 
-  // System font stacks
+  // System font stacks (8)
   ucFontEditorial: '暖纸书卷',
   ucFontEditorialHint: '默认 · 衬线标题 + 清晰无衬线正文',
   ucFontModern: '现代精密',
@@ -90,6 +124,10 @@ export const zhUidiyCatalog = {
   ucFontBookHint: '楷体与宋体搭配的古典书卷气质',
   ucFontTerminal: '极客终端',
   ucFontTerminalHint: '等宽代码字体主导的硬核运维视觉',
+  ucFontHumanist: '人文手韵',
+  ucFontHumanistHint: '优雅人文比例 + 温润阅读节奏',
+  ucFontDisplay: '画报标题',
+  ucFontDisplayHint: '醒目现代几何字形 + 强视觉层级',
 
   // Button styles (14)
   ucBtnSolid: '包豪斯纯色',
@@ -100,12 +138,16 @@ export const zhUidiyCatalog = {
   ucBtnGlassHint: '晶体折射 + 顶弧高光膜',
   ucBtnMetallic: '液态钛金',
   ucBtnMetallicHint: '拉丝金属 + 车削倒角质感',
+  ucBtnVelvet: '丝绒微光',
+  ucBtnVelvetHint: '哑光缎面渐变 + 顶部微高光线',
   ucBtnGloss: '陶瓷糖釉',
   ucBtnGlossHint: '半弧镜面反光 + 釉面厚底',
   ucBtnPress3d: '机械键帽',
   ucBtnPress3dHint: '4px 实体键壁 + 真键程按压',
   ucBtnClay: '软陶雕塑',
   ucBtnClayHint: '无硬框双内光 + 空气软陶',
+  ucBtnBevel: '精雕斜边',
+  ucBtnBevelHint: 'CNC 双重亮暗倒角 + 利落按压',
   ucBtnNeon: '暗核霓虹',
   ucBtnNeonHint: '曜黑内核 + 荧光灯管外晕',
   ucBtnDuo: '波普版画',
@@ -114,12 +156,16 @@ export const zhUidiyCatalog = {
   ucBtnHologramHint: '珍珠丝缎底 + 彩虹棱镜边',
   ucBtnCyber: '机甲切角',
   ucBtnCyberHint: '45° 斜切几何 + 侧翼能量条',
+  ucBtnAuroraEdge: '极光描边',
+  ucBtnAuroraEdgeHint: '深浅衬底 + 双色流光渐变边框',
   ucBtnSoft: '柔雾水彩',
   ucBtnSoftHint: '轻盈双色雾染 + 清透墨字',
   ucBtnOutline: '精工双线',
   ucBtnOutlineHint: '建筑中空细框 + 悬停注色',
   ucBtnStamp: '东方篆印',
   ucBtnStampHint: '内外双线印框 + 悬停落印',
+  ucBtnGhostTint: '澄澈透彩',
+  ucBtnGhostTintHint: '羽毛级轻染底 + 悬停精致亮框',
 
   // Button shapes
   ucBtnShapeDefault: '跟随圆角',
@@ -146,6 +192,12 @@ export const zhUidiyCatalog = {
   ucCardNeubrutalHint: '粗墨描边 + 利落偏移版画影',
   ucCardVelvet: '丝绒微雕',
   ucCardVelvetHint: '内柔光边 + 丝缎微凹深感',
+  ucCardInset: '内凹槽面',
+  ucCardInsetHint: '柔和内陷层次 + 护眼低眩光',
+  ucCardGradientBorder: '流光细边',
+  ucCardGradientBorderHint: '纯净内底 + 双色主题微光边框',
+  ucCardFloatingDepth: '深影悬浮',
+  ucCardFloatingDepthHint: '轻盈无压悬浮层 + 柔和环境投影',
 
   // Card strips
   ucStripNone: '隐藏装饰',
@@ -332,8 +384,32 @@ export const zhUidiyCatalog = {
   ucPresetVelvetNoirDesc: '深舱暗壳 + 琥珀鎏金钛金微雕',
   ucPresetSunlitSand: '暖沙浮岛',
   ucPresetSunlitSandDesc: '悬浮圆角壳 + 暖沙蔷薇软陶交互',
+  ucPresetKyotoMatcha: '京都抹茶',
+  ucPresetKyotoMatchaDesc: '极简白纸线 + 抹茶亚麻织纹与人文排版',
+  ucPresetIvoryAtelier: '象牙画坊',
+  ucPresetIvoryAtelierDesc: '渐变彩带壳 + 古铜丝绒与内凹槽卡',
+  ucPresetAzureBlueprint: '蔚蓝蓝图',
+  ucPresetAzureBlueprintDesc: '贴顶双岛壳 + 钴蓝工程坐标格与流光边',
+  ucPresetTwilightPlum: '暮紫星幕',
+  ucPresetTwilightPlumDesc: '霓虹光框壳 + 暮梅流体网光与极光描边',
+  ucPresetCrimsonOps: '绯红战情室',
+  ucPresetCrimsonOpsDesc: '霓虹光框壳 + 绯焰扫描线高密暗舱',
+  ucPresetLagoonRibbon: '苍海彩带',
+  ucPresetLagoonRibbonDesc: '渐变冠带壳 + 苍青薄荷深影浮卡',
+  ucPresetRoastEspresso: '手冲烘豆室',
+  ucPresetRoastEspressoDesc: '贴顶双岛壳 + 深烘咖地平光与古铜丝绒',
+  ucPresetAuroraCyberdeck: '极光终端舱',
+  ucPresetAuroraCyberdeckDesc: '霓虹光框壳 + 双核星环蓝图等宽台',
+  ucPresetPaperHairline: '白纸发丝',
+  ucPresetPaperHairlineDesc: '极简白纸线 + 象牙曜石零影极致专注',
+  ucPresetBerryRibbon: '莓果彩带',
+  ucPresetBerryRibbonDesc: '渐变彩带壳 + 樱粉暮梅糖釉弹性交互',
+  ucPresetEmeraldIsland: '翡翠深岛',
+  ucPresetEmeraldIslandDesc: '贴顶双岛壳 + 暗抹茶祖母绿精雕斜边',
+  ucPresetCinnabarEditorial: '朱印画报',
+  ucPresetCinnabarEditorialDesc: '炫彩绯红顶栏 + 粗墨波普画报视觉',
 
-  // Sub-presets (8 Color / 8 Button / 8 Component)
+  // Sub-presets (12 Color / 10 Button / 10 Component)
   ucSubColPaper: '暖纸陶土',
   ucSubColAurora: '极光紫雾',
   ucSubColOcean: '海湾晴空',
@@ -342,6 +418,10 @@ export const zhUidiyCatalog = {
   ucSubColAmber: '杏光琥珀',
   ucSubColCyber: '赛博棱镜',
   ucSubColMint: '薄荷翡翠',
+  ucSubColMatcha: '京都抹茶',
+  ucSubColTwilight: '暮蓝星紫',
+  ucSubColCobalt: '蔚蓝蓝图',
+  ucSubColBronze: '象牙古铜',
 
   ucSubBtnClean: '极简默认',
   ucSubBtnGlass: '液态玻璃',
@@ -351,6 +431,8 @@ export const zhUidiyCatalog = {
   ucSubBtnNeon: '暗核霓虹',
   ucSubBtnPop: '波普版画',
   ucSubBtnStamp: '东方篆印',
+  ucSubBtnBevel: '精雕斜边',
+  ucSubBtnAurora: '极光描边',
 
   ucSubCmpPaper: '默认纸韵',
   ucSubCmpGlass: '晶透磨砂',
@@ -360,6 +442,8 @@ export const zhUidiyCatalog = {
   ucSubCmpTonal: '柔和轻染',
   ucSubCmpCyber: '暗核脉冲',
   ucSubCmpCards: '彩条浮岛',
+  ucSubCmpDockIsland: '贴顶双岛',
+  ucSubCmpNeonFrame: '霓虹光框',
 } as const
 
 export type UidiyCatalogKey = keyof typeof zhUidiyCatalog

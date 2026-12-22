@@ -166,10 +166,10 @@ test('UIDIY Studio, 2D ColorPicker, Endonym LanguageSwitcher, and Version Rollba
   expect(newApiFailures).toEqual([])
 })
 
-test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudio tabs, recipe import/export, and routes in English across viewports', async ({
+test('Exhaustive live DOM matrix audit: all 44 presets × light/dark, 10 shell styles, SideToggle, Notification Center, and routes across viewports', async ({
   page,
 }) => {
-  test.setTimeout(45_000)
+  test.setTimeout(60_000)
   page.setDefaultTimeout(5_000)
   const pageErrors: string[] = []
   const consoleErrors: string[] = []
@@ -211,11 +211,11 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
     expect(text, `Broken template in studio tab ${i}`).not.toMatch(/undefined|\[object Object\]|\bNaN\b/)
   }
 
-  // Test all 32 presets in BOTH Light and Dark themes (64 rendered theme states!)
+  // Test all 44 presets in BOTH Light and Dark themes (88 rendered theme states!)
   await studio.locator('.el-studio-tabs [role="tab"]').nth(1).click()
   const presetCards = studio.locator('.el-studio-preset-card')
   const presetCount = await presetCards.count()
-  expect(presetCount).toBeGreaterThanOrEqual(32)
+  expect(presetCount).toBeGreaterThanOrEqual(44)
 
   for (let i = 0; i < presetCount; i++) {
     await presetCards.nth(i).click()
@@ -274,7 +274,7 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
         const menubarTextRgb = menubar ? toRgb(getComputedStyle(menubar).getPropertyValue('--text').trim()) : null
         const sideEl = document.querySelector('.lm-side')
         const sideBottomOverhang =
-          root.dataset.shellStyle === 'floating' && sideEl
+          (root.dataset.shellStyle === 'floating' || root.dataset.shellStyle === 'dock-island') && sideEl
             ? sideEl.getBoundingClientRect().bottom - window.innerHeight
             : 0
         return {
@@ -326,21 +326,32 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
     }
   }
 
-  // Exercise all 6 Shell Chrome styles explicitly in the Components tab across desktop (1440px) & mobile (390px)
+  // Exercise all 10 Shell Chrome styles explicitly in the Components tab across desktop (1440px)
   await studio.locator('.el-studio-tabs [role="tab"]').nth(4).click()
   const shellStyles = [
     { id: 'classic', label: /Classic Frame/i },
     { id: 'glass', label: /Frosted Glass Shell/i },
     { id: 'tinted', label: /Accent Tinted Shell/i },
     { id: 'floating', label: /Floating Islands/i },
+    { id: 'dock-island', label: /Split Island/i },
+    { id: 'minimal-line', label: /Hairline Minimal/i },
     { id: 'studio', label: /Studio Dark Deck/i },
     { id: 'accent-bar', label: /Vibrant Header/i },
+    { id: 'neon-frame', label: /Neon Frame/i },
+    { id: 'gradient-rail', label: /Ribbon Crown/i },
   ] as const
   for (const s of shellStyles) {
     await studio.getByRole('radio', { name: s.label }).click()
     await expect(page.locator('html')).toHaveAttribute('data-shell-style', s.id)
-    const noDeskOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
-    expect(noDeskOverflow, `desktop overflow in shellStyle=${s.id}`).toBe(true)
+    const shellMetrics = await page.evaluate(() => {
+      const side = document.querySelector('.lm-side')
+      return {
+        noOverflow: document.documentElement.scrollWidth <= window.innerWidth + 1,
+        sideOverhang: side ? side.getBoundingClientRect().bottom - window.innerHeight : 0,
+      }
+    })
+    expect(shellMetrics.noOverflow, `desktop overflow in shellStyle=${s.id}`).toBe(true)
+    expect(shellMetrics.sideOverhang, `sidebar overhang in shellStyle=${s.id}`).toBeLessThanOrEqual(2)
   }
 
   // Test Compare-Default, Random Inspiration, and Recipe Import (malicious JSON rejection + valid apply)
@@ -366,6 +377,36 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
 
   await studio.getByRole('button', { name: 'Close UIDIY' }).click()
   await page.setViewportSize({ width: 1440, height: 1000 })
+
+  // Verify redesigned SideToggle collapse/expand interaction and animated icon state
+  const sideToggle = page.locator('.lm-side-toggle').first()
+  await expect(sideToggle).toBeVisible()
+  await expect(sideToggle).toHaveAttribute('aria-expanded', 'true')
+  await sideToggle.click()
+  await expect(page.locator('.lm-app')).toHaveAttribute('data-side', 'rail')
+  await expect(sideToggle).toHaveAttribute('aria-expanded', 'false')
+  await expect(sideToggle).toHaveAttribute('data-collapsed', 'true')
+  await sideToggle.click()
+  await expect(sideToggle).toHaveAttribute('aria-expanded', 'true')
+
+  // Verify redesigned Notification Center popover layout, bounds, tabs, and keyboard close
+  const bellBtn = page.locator('.lm-bell-btn').first()
+  await expect(bellBtn).toBeVisible()
+  await bellBtn.click()
+  const ncPanel = page.locator('.lm-nc-panel')
+  await expect(ncPanel).toBeVisible()
+  const ncBox = await ncPanel.boundingBox()
+  expect(ncBox).not.toBeNull()
+  if (ncBox) {
+    expect(ncBox.x, 'notification panel left edge').toBeGreaterThanOrEqual(0)
+    expect(ncBox.x + ncBox.width, 'notification panel right edge').toBeLessThanOrEqual(1441)
+  }
+  await expect(ncPanel.locator('.lm-nc-head-icon')).toBeVisible()
+  await expect(ncPanel.locator('.lm-nc-tabs [role="tab"]')).toHaveCount(3)
+  await ncPanel.locator('.lm-nc-tabs [role="tab"]').nth(2).click()
+  await expect(ncPanel.locator('.lm-nc-prefs')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(ncPanel).toHaveCount(0)
 
   // Audit major routes in English at desktop (1440) and mobile (390)
   const routes = [

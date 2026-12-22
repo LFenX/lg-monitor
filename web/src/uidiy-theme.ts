@@ -53,6 +53,12 @@ export const ACCENTS = [
   { id: 'rose', from: '#be185d', to: '#9d174d', darkFrom: '#f472b6', darkTo: '#fb7185' },
   { id: 'teal', from: '#0f766e', to: '#0d9488', darkFrom: '#2dd4bf', darkTo: '#38bdf8' },
   { id: 'slate', from: '#334155', to: '#475569', darkFrom: '#94a3b8', darkTo: '#cbd5e1' },
+  { id: 'cobalt', from: '#1d4ed8', to: '#2563eb', darkFrom: '#60a5fa', darkTo: '#38bdf8' },
+  { id: 'emerald', from: '#047857', to: '#059669', darkFrom: '#34d399', darkTo: '#2dd4bf' },
+  { id: 'crimson', from: '#b91c1c', to: '#dc2626', darkFrom: '#f87171', darkTo: '#fb7185' },
+  { id: 'plum', from: '#7e22ce', to: '#9333ea', darkFrom: '#c084fc', darkTo: '#e879f9' },
+  { id: 'bronze', from: '#8c5228', to: '#a86432', darkFrom: '#d49b6a', darkTo: '#e5b98e' },
+  { id: 'cyan', from: '#0369a1', to: '#0e7490', darkFrom: '#22d3ee', darkTo: '#38bdf8' },
 ] as const
 
 export const BACKGROUNDS = [
@@ -68,6 +74,10 @@ export const BACKGROUNDS = [
   { id: 'fjord', dot: '#5ea6c8', light: ['#eaf3f8', '#edf6f9'], dark: ['#0c1720', '#0f1e28'] },
   { id: 'sand', dot: '#d8b787', light: ['#f8f3e8', '#f5eee0'], dark: ['#1b1812', '#211c15'] },
   { id: 'obsidian', dot: '#64748b', light: ['#f1f3f6', '#eceff4'], dark: ['#0c0e14', '#11141c'] },
+  { id: 'matcha', dot: '#88b36c', light: ['#eef4ea', '#e6f0e4'], dark: ['#0f1812', '#131f17'] },
+  { id: 'ivory', dot: '#e2d7be', light: ['#fbfaf4', '#f7f3e8'], dark: ['#1b1915', '#211e18'] },
+  { id: 'twilight', dot: '#7c8ce0', light: ['#eceffb', '#f1ecfb'], dark: ['#0d1022', '#141129'] },
+  { id: 'espresso', dot: '#a8846a', light: ['#f6f0ea', '#f3e8df'], dark: ['#181210', '#201714'] },
 ] as const
 
 export const SHELL_STYLES = [
@@ -75,8 +85,12 @@ export const SHELL_STYLES = [
   { id: 'glass' },
   { id: 'tinted' },
   { id: 'floating' },
+  { id: 'dock-island' },
+  { id: 'minimal-line' },
   { id: 'studio' },
   { id: 'accent-bar' },
+  { id: 'neon-frame' },
+  { id: 'gradient-rail' },
 ] as const
 
 export const RADII = [
@@ -101,6 +115,9 @@ export const CANVAS_AURORAS = [
   { id: 'still' },
   { id: 'spotlight' },
   { id: 'prism' },
+  { id: 'horizon' },
+  { id: 'mesh' },
+  { id: 'halo' },
 ] as const
 
 export const CANVAS_TEXTURES = [
@@ -109,6 +126,9 @@ export const CANVAS_TEXTURES = [
   { id: 'dots' },
   { id: 'grid' },
   { id: 'diagonal' },
+  { id: 'crosshatch' },
+  { id: 'blueprint' },
+  { id: 'waves' },
 ] as const
 
 export const BUTTON_COLOR_MODES = [{ id: 'accent' }, { id: 'custom' }] as const
@@ -137,16 +157,20 @@ export const BUTTON_STYLES = [
   { id: 'gradient', category: 'light' },
   { id: 'glass', category: 'light' },
   { id: 'metallic', category: 'light' },
+  { id: 'velvet', category: 'light' },
   { id: 'gloss', category: 'tactile' },
   { id: 'press3d', category: 'tactile' },
   { id: 'clay', category: 'tactile' },
+  { id: 'bevel', category: 'tactile' },
   { id: 'neon', category: 'avant' },
   { id: 'duo', category: 'avant' },
   { id: 'hologram', category: 'avant' },
   { id: 'cyber', category: 'avant' },
+  { id: 'aurora-edge', category: 'avant' },
   { id: 'soft', category: 'minimal' },
   { id: 'outline', category: 'minimal' },
   { id: 'stamp', category: 'minimal' },
+  { id: 'ghost-tint', category: 'minimal' },
 ] as const
 
 export const BUTTON_SHAPES = [
@@ -166,6 +190,9 @@ export const CARD_STYLES = [
   { id: 'glow' },
   { id: 'neubrutal' },
   { id: 'velvet' },
+  { id: 'inset' },
+  { id: 'gradient-border' },
+  { id: 'floating-depth' },
 ] as const
 
 export const CARD_STRIPS = [{ id: 'none' }, { id: 'glow' }, { id: 'full' }] as const
@@ -280,6 +307,18 @@ export const SYSTEM_FONTS = [
     id: 'terminal',
     sans: "'Cascadia Code', 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Microsoft YaHei UI', monospace",
     serif: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+    mono: "'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace",
+  },
+  {
+    id: 'humanist',
+    sans: "'Optima', 'Candara', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', sans-serif",
+    serif: "Georgia, 'Palatino Linotype', 'Noto Serif SC', 'Songti SC', serif",
+    mono: "'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace",
+  },
+  {
+    id: 'display',
+    sans: "'Bahnschrift', 'DIN Alternate', 'Avenir Next', 'PingFang SC', 'Microsoft YaHei UI', sans-serif",
+    serif: "'Bahnschrift', 'Avenir Next', 'PingFang SC', sans-serif",
     mono: "'Cascadia Code', 'JetBrains Mono', Consolas, ui-monospace, monospace",
   },
 ] as const
@@ -1127,6 +1166,281 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       motion: 'spring',
     },
   },
+  {
+    id: 'kyoto-matcha',
+    mood: 'editorial',
+    recommendedTheme: 'light',
+    swatches: ['#eef4ea', '#047857', '#88b36c'],
+    patch: {
+      accent: 'emerald',
+      bg: 'matcha',
+      canvasAurora: 'horizon',
+      canvasTexture: 'crosshatch',
+      radius: 'balanced',
+      buttonStyle: 'ghost-tint',
+      shellStyle: 'minimal-line',
+      cardStyle: 'paper',
+      cardStrip: 'none',
+      navStyle: 'underline',
+      inputStyle: 'underlined',
+      tagStyle: 'soft',
+      inkTone: 'warm',
+      fontFamily: 'humanist',
+    },
+  },
+  {
+    id: 'ivory-atelier',
+    mood: 'editorial',
+    recommendedTheme: 'light',
+    swatches: ['#fbfaf4', '#8c5228', '#d49b6a'],
+    patch: {
+      accent: 'bronze',
+      bg: 'ivory',
+      canvasAurora: 'still',
+      canvasTexture: 'grain',
+      radius: 'crisp',
+      buttonStyle: 'velvet',
+      shellStyle: 'gradient-rail',
+      cardStyle: 'inset',
+      cardStrip: 'none',
+      navStyle: 'bracket',
+      inputStyle: 'filled',
+      tagStyle: 'outline',
+      inkTone: 'warm',
+      fontFamily: 'humanist',
+    },
+  },
+  {
+    id: 'azure-blueprint',
+    mood: 'modern',
+    recommendedTheme: 'light',
+    swatches: ['#eaf3f8', '#1d4ed8', '#38bdf8'],
+    patch: {
+      accent: 'cobalt',
+      bg: 'fjord',
+      canvasAurora: 'halo',
+      canvasTexture: 'blueprint',
+      radius: 'crisp',
+      buttonStyle: 'bevel',
+      buttonShape: 'squircle',
+      shellStyle: 'dock-island',
+      cardStyle: 'gradient-border',
+      cardStrip: 'glow',
+      navStyle: 'capsule',
+      inputStyle: 'outlined',
+      tableStyle: 'bordered',
+      inkTone: 'cool',
+      fontFamily: 'display',
+    },
+  },
+  {
+    id: 'twilight-plum',
+    mood: 'modern',
+    recommendedTheme: 'dark',
+    swatches: ['#0d1022', '#c084fc', '#e879f9'],
+    patch: {
+      accent: 'plum',
+      bg: 'twilight',
+      canvasAurora: 'mesh',
+      canvasTexture: 'clean',
+      radius: 'round',
+      buttonStyle: 'aurora-edge',
+      buttonShape: 'pill',
+      shellStyle: 'neon-frame',
+      cardStyle: 'floating-depth',
+      cardStrip: 'glow',
+      navStyle: 'pill-rail',
+      inputStyle: 'glass',
+      tagStyle: 'glass',
+      fontFamily: 'modern',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'crimson-ops',
+    mood: 'cyber',
+    recommendedTheme: 'dark',
+    swatches: ['#0c0e14', '#f87171', '#fb7185'],
+    patch: {
+      accent: 'crimson',
+      bg: 'obsidian',
+      canvasAurora: 'horizon',
+      canvasTexture: 'waves',
+      radius: 'sharp',
+      buttonStyle: 'bevel',
+      buttonShape: 'sharp',
+      shellStyle: 'neon-frame',
+      cardStyle: 'inset',
+      cardStrip: 'full',
+      navStyle: 'bracket',
+      inputStyle: 'tinted-line',
+      tagStyle: 'outline',
+      tagShape: 'square',
+      controlStyle: 'cyber',
+      fontFamily: 'display',
+      density: 'compact',
+    },
+  },
+  {
+    id: 'lagoon-ribbon',
+    mood: 'modern',
+    recommendedTheme: 'light',
+    swatches: ['#e9f5f0', '#0369a1', '#22d3ee'],
+    patch: {
+      accent: 'cyan',
+      bg: 'mint',
+      canvasAurora: 'mesh',
+      canvasTexture: 'clean',
+      radius: 'balanced',
+      buttonStyle: 'velvet',
+      buttonShape: 'squircle',
+      shellStyle: 'gradient-rail',
+      cardStyle: 'floating-depth',
+      cardStrip: 'glow',
+      navStyle: 'soft',
+      inputStyle: 'filled',
+      tagStyle: 'soft',
+      inkTone: 'cool',
+      fontFamily: 'modern',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'roast-espresso',
+    mood: 'editorial',
+    recommendedTheme: 'dark',
+    swatches: ['#181210', '#d49b6a', '#e5b98e'],
+    patch: {
+      accent: 'bronze',
+      bg: 'espresso',
+      canvasAurora: 'horizon',
+      canvasTexture: 'crosshatch',
+      radius: 'balanced',
+      buttonStyle: 'velvet',
+      shellStyle: 'dock-island',
+      cardStyle: 'velvet',
+      cardStrip: 'none',
+      navStyle: 'underline',
+      inputStyle: 'underlined',
+      tagStyle: 'soft',
+      inkTone: 'warm',
+      fontFamily: 'humanist',
+    },
+  },
+  {
+    id: 'aurora-cyberdeck',
+    mood: 'cyber',
+    recommendedTheme: 'dark',
+    swatches: ['#0d1022', '#22d3ee', '#c084fc'],
+    patch: {
+      accent: 'cyan',
+      bg: 'twilight',
+      canvasAurora: 'halo',
+      canvasTexture: 'blueprint',
+      radius: 'crisp',
+      buttonStyle: 'aurora-edge',
+      buttonShape: 'sharp',
+      shellStyle: 'neon-frame',
+      cardStyle: 'gradient-border',
+      cardStrip: 'glow',
+      navStyle: 'minimal',
+      inputStyle: 'tinted-line',
+      controlStyle: 'cyber',
+      tableStyle: 'striped',
+      fontFamily: 'terminal',
+    },
+  },
+  {
+    id: 'paper-hairline',
+    mood: 'editorial',
+    recommendedTheme: 'light',
+    swatches: ['#fbfaf4', '#334155', '#64748b'],
+    patch: {
+      accent: 'slate',
+      bg: 'ivory',
+      canvasAurora: 'off',
+      canvasTexture: 'clean',
+      radius: 'crisp',
+      buttonStyle: 'ghost-tint',
+      shellStyle: 'minimal-line',
+      cardStyle: 'outlined',
+      cardStrip: 'none',
+      navStyle: 'minimal',
+      inputStyle: 'outlined',
+      tagStyle: 'outline',
+      tableStyle: 'clean',
+      elevation: 'flat',
+      inkTone: 'contrast',
+      fontFamily: 'swiss',
+    },
+  },
+  {
+    id: 'berry-ribbon',
+    mood: 'playful',
+    recommendedTheme: 'light',
+    swatches: ['#faeff3', '#7e22ce', '#f472b6'],
+    patch: {
+      accent: 'plum',
+      bg: 'blossom',
+      canvasAurora: 'halo',
+      canvasTexture: 'dots',
+      radius: 'round',
+      buttonStyle: 'gloss',
+      buttonShape: 'pill',
+      shellStyle: 'gradient-rail',
+      cardStyle: 'floating-depth',
+      cardStrip: 'glow',
+      navStyle: 'pill-rail',
+      inputStyle: 'pill',
+      tagStyle: 'gradient',
+      fontFamily: 'rounded',
+      motion: 'spring',
+    },
+  },
+  {
+    id: 'emerald-island',
+    mood: 'modern',
+    recommendedTheme: 'dark',
+    swatches: ['#0f1812', '#34d399', '#2dd4bf'],
+    patch: {
+      accent: 'emerald',
+      bg: 'matcha',
+      canvasAurora: 'mesh',
+      canvasTexture: 'grain',
+      radius: 'round',
+      buttonStyle: 'bevel',
+      buttonShape: 'squircle',
+      shellStyle: 'dock-island',
+      cardStyle: 'inset',
+      cardStrip: 'glow',
+      navStyle: 'capsule',
+      inputStyle: 'filled',
+      tagStyle: 'soft',
+      fontFamily: 'modern',
+    },
+  },
+  {
+    id: 'cinnabar-editorial',
+    mood: 'playful',
+    recommendedTheme: 'light',
+    swatches: ['#f6f0ea', '#b91c1c', '#dc2626'],
+    patch: {
+      accent: 'crimson',
+      bg: 'espresso',
+      canvasAurora: 'spotlight',
+      canvasTexture: 'crosshatch',
+      radius: 'crisp',
+      buttonStyle: 'duo',
+      shellStyle: 'accent-bar',
+      cardStyle: 'neubrutal',
+      cardStrip: 'full',
+      navStyle: 'solid',
+      inputStyle: 'outlined',
+      tagStyle: 'solid',
+      fontFamily: 'display',
+      elevation: 'crisp',
+    },
+  },
 ] as const
 
 export type SubPreset = {
@@ -1191,6 +1505,26 @@ export const COLOR_PRESETS: readonly SubPreset[] = [
       canvasTexture: 'clean',
     },
   },
+  {
+    id: 'col-matcha',
+    swatches: ['#eef4ea', '#047857', '#88b36c'],
+    patch: { accent: 'emerald', bg: 'matcha', canvasAurora: 'horizon', canvasTexture: 'crosshatch' },
+  },
+  {
+    id: 'col-twilight',
+    swatches: ['#0d1022', '#c084fc', '#e879f9'],
+    patch: { accent: 'plum', bg: 'twilight', canvasAurora: 'mesh', canvasTexture: 'clean' },
+  },
+  {
+    id: 'col-cobalt',
+    swatches: ['#eaf3f8', '#1d4ed8', '#38bdf8'],
+    patch: { accent: 'cobalt', bg: 'fjord', canvasAurora: 'halo', canvasTexture: 'blueprint' },
+  },
+  {
+    id: 'col-bronze',
+    swatches: ['#fbfaf4', '#8c5228', '#d49b6a'],
+    patch: { accent: 'bronze', bg: 'ivory', canvasAurora: 'still', canvasTexture: 'grain' },
+  },
 ] as const
 
 export const BUTTON_PRESETS: readonly SubPreset[] = [
@@ -1233,6 +1567,16 @@ export const BUTTON_PRESETS: readonly SubPreset[] = [
     id: 'btn-stamp',
     swatches: ['#d9483b', '#faf9f5', '#2d231b'],
     patch: { buttonColorMode: 'accent', buttonStyle: 'stamp', buttonShape: 'sharp', inputStyle: 'underlined' },
+  },
+  {
+    id: 'btn-bevel',
+    swatches: ['#1d4ed8', '#38bdf8', '#eaf3f8'],
+    patch: { buttonColorMode: 'accent', buttonStyle: 'bevel', buttonShape: 'squircle', inputStyle: 'outlined' },
+  },
+  {
+    id: 'btn-aurora',
+    swatches: ['#0d1022', '#22d3ee', '#c084fc'],
+    patch: { buttonColorMode: 'accent', buttonStyle: 'aurora-edge', buttonShape: 'pill', inputStyle: 'glass' },
   },
 ] as const
 
@@ -1375,6 +1719,42 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
       tableStyle: 'cards',
       radius: 'round',
       density: 'comfortable',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'cmp-dock-island',
+    swatches: ['#eaf3f8', '#1d4ed8', '#38bdf8'],
+    patch: {
+      shellStyle: 'dock-island',
+      cardStyle: 'gradient-border',
+      cardStrip: 'glow',
+      navStyle: 'capsule',
+      tagStyle: 'soft',
+      tagShape: 'pill',
+      controlStyle: 'ios',
+      tabStyle: 'pill',
+      tableStyle: 'striped',
+      radius: 'round',
+      density: 'comfortable',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'cmp-neon-frame',
+    swatches: ['#0d1022', '#22d3ee', '#c084fc'],
+    patch: {
+      shellStyle: 'neon-frame',
+      cardStyle: 'floating-depth',
+      cardStrip: 'glow',
+      navStyle: 'minimal',
+      tagStyle: 'outline',
+      tagShape: 'square',
+      controlStyle: 'cyber',
+      tabStyle: 'underline',
+      tableStyle: 'bordered',
+      radius: 'crisp',
+      density: 'compact',
       elevation: 'floating',
     },
   },
@@ -1726,10 +2106,10 @@ function syncDynamicFavicon(accentHex: string, onAccentHex: string) {
   if (!link) return
   const fill = encodeURIComponent(accentHex)
   const bar = encodeURIComponent(onAccentHex)
-  link.setAttribute(
-    'href',
-    `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='${fill}'/%3E%3Crect x='7' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.42'/%3E%3Crect x='12' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.6'/%3E%3Crect x='17' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.8'/%3E%3Crect x='22' y='9.5' width='3' height='13' rx='1.5' fill='${bar}'/%3E%3C/svg%3E`,
-  )
+  const nextHref = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='${fill}'/%3E%3Crect x='7' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.42'/%3E%3Crect x='12' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.6'/%3E%3Crect x='17' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.8'/%3E%3Crect x='22' y='9.5' width='3' height='13' rx='1.5' fill='${bar}'/%3E%3C/svg%3E`
+  if (link.getAttribute('href') !== nextHref) {
+    link.setAttribute('href', nextHref)
+  }
 }
 
 function syncNativeDesktopShell(theme: 'light' | 'dark', bg: string, accent: string, onAccent: string) {
@@ -1746,49 +2126,59 @@ function syncNativeDesktopShell(theme: 'light' | 'dark', bg: string, accent: str
   }
 }
 
+function setDataAttr(dataset: DOMStringMap, key: string, value: string | undefined) {
+  if (value === undefined) {
+    if (key in dataset) delete dataset[key]
+  } else if (dataset[key] !== value) {
+    dataset[key] = value
+  }
+}
+
 export function applyAppearance(appearance: Appearance, darkOverride?: boolean) {
   if (typeof document === 'undefined') return
   const root = document.documentElement
   const dark = darkOverride ?? root.getAttribute('data-theme') === 'dark'
 
-  if (appearance.accent === 'terracotta') delete root.dataset.accent
-  else root.dataset.accent = appearance.accent
+  setDataAttr(root.dataset, 'accent', appearance.accent === 'terracotta' ? undefined : appearance.accent)
+  setDataAttr(root.dataset, 'density', appearance.density === 'comfortable' ? undefined : appearance.density)
+  setDataAttr(root.dataset, 'bg', appearance.bg)
+  setDataAttr(root.dataset, 'radius', appearance.radius)
+  setDataAttr(root.dataset, 'canvasAurora', appearance.canvasAurora)
+  setDataAttr(root.dataset, 'canvasTexture', appearance.canvasTexture)
+  setDataAttr(root.dataset, 'btnColor', appearance.buttonColorMode)
+  setDataAttr(root.dataset, 'btnStyle', appearance.buttonStyle)
+  setDataAttr(root.dataset, 'btnShape', appearance.buttonShape)
+  setDataAttr(root.dataset, 'shellStyle', appearance.shellStyle)
+  setDataAttr(root.dataset, 'cardStyle', appearance.cardStyle)
+  setDataAttr(root.dataset, 'cardStrip', appearance.cardStrip)
+  setDataAttr(root.dataset, 'navStyle', appearance.navStyle)
+  setDataAttr(root.dataset, 'inputStyle', appearance.inputStyle)
+  setDataAttr(root.dataset, 'tagStyle', appearance.tagStyle)
+  setDataAttr(root.dataset, 'tagShape', appearance.tagShape)
+  setDataAttr(root.dataset, 'controlStyle', appearance.controlStyle)
+  setDataAttr(root.dataset, 'tabStyle', appearance.tabStyle)
+  setDataAttr(root.dataset, 'tableStyle', appearance.tableStyle)
+  setDataAttr(root.dataset, 'inkTone', appearance.inkTone)
+  setDataAttr(root.dataset, 'font', appearance.fontFamily)
+  setDataAttr(root.dataset, 'elevation', appearance.elevation)
+  setDataAttr(root.dataset, 'motion', appearance.motion)
 
-  if (appearance.density === 'comfortable') delete root.dataset.density
-  else root.dataset.density = appearance.density
-
-  root.dataset.bg = appearance.bg
-  root.dataset.radius = appearance.radius
-  root.dataset.canvasAurora = appearance.canvasAurora
-  root.dataset.canvasTexture = appearance.canvasTexture
-  root.dataset.btnColor = appearance.buttonColorMode
-  root.dataset.btnStyle = appearance.buttonStyle
-  root.dataset.btnShape = appearance.buttonShape
-  root.dataset.shellStyle = appearance.shellStyle
-  root.dataset.cardStyle = appearance.cardStyle
-  root.dataset.cardStrip = appearance.cardStrip
-  root.dataset.navStyle = appearance.navStyle
-  root.dataset.inputStyle = appearance.inputStyle
-  root.dataset.tagStyle = appearance.tagStyle
-  root.dataset.tagShape = appearance.tagShape
-  root.dataset.controlStyle = appearance.controlStyle
-  root.dataset.tabStyle = appearance.tabStyle
-  root.dataset.tableStyle = appearance.tableStyle
-  root.dataset.inkTone = appearance.inkTone
-  root.dataset.font = appearance.fontFamily
-  root.dataset.elevation = appearance.elevation
-  root.dataset.motion = appearance.motion
-
+  // Diff inline CSS custom properties before mutating :root to avoid redundant style recalculations.
   const vars = computeCustomCssVars(appearance, dark)
+  const style = root.style
   for (const key of ALL_MANAGED_CSS_KEYS) {
-    if (key in vars) root.style.setProperty(key, vars[key]!)
-    else root.style.removeProperty(key)
+    const next = vars[key]
+    if (next !== undefined) {
+      if (style.getPropertyValue(key) !== next) style.setProperty(key, next)
+    } else if (style.getPropertyValue(key) !== '') {
+      style.removeProperty(key)
+    }
   }
   const bgColor = vars['--bg'] || (dark ? '#262624' : '#faf9f5')
   const accentColor = vars['--accent'] || (dark ? '#d97757' : '#b85332')
   const onAccentColor = vars['--on-accent'] || (dark ? '#14161f' : '#ffffff')
   const meta = document.querySelector('meta[name="theme-color"]')
-  if (meta) {
+  if (meta && meta.getAttribute('content') !== bgColor) {
     meta.setAttribute('content', bgColor)
   }
   syncDynamicFavicon(accentColor, onAccentColor)
@@ -2133,16 +2523,22 @@ export function isSubPresetMatched(appearance: Appearance, patch: Partial<Appear
   return (Object.keys(patch) as (keyof Appearance)[]).every((key) => appearance[key] === patch[key])
 }
 
+const APPEARANCE_KEYS = Object.keys(DEFAULT_APPEARANCE) as (keyof Appearance)[]
+const NORMALIZED_STYLE_PRESETS = STYLE_PRESETS.map((preset) => ({
+  id: preset.id,
+  full: normalizeAppearance({ ...DEFAULT_APPEARANCE, ...preset.patch }),
+}))
+
 export function findMatchingPresetId(appearance: Appearance): string | null {
-  for (const preset of STYLE_PRESETS) {
-    const full = normalizeAppearance({ ...DEFAULT_APPEARANCE, ...preset.patch })
-    const allMatch = (Object.keys(DEFAULT_APPEARANCE) as (keyof Appearance)[]).every((k) => {
+  for (const entry of NORMALIZED_STYLE_PRESETS) {
+    const full = entry.full
+    const allMatch = APPEARANCE_KEYS.every((k) => {
       if (k.startsWith('customAccent') && full.accent !== 'custom') return true
       if (k.startsWith('customBg') && full.bg !== 'custom') return true
       if (k.startsWith('customButton') && full.buttonColorMode !== 'custom') return true
       return appearance[k] === full[k]
     })
-    if (allMatch) return preset.id
+    if (allMatch) return entry.id
   }
   return null
 }

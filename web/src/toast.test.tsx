@@ -1,10 +1,25 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useState } from 'react'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { API } from './api'
+import { I18nProvider } from './i18n'
+import { SideToggle } from './rail'
 import { ToastProvider, useToast } from './toast'
-import { minutesUntilTomorrowNine } from './NotificationBell'
+import { NotificationBell, minutesUntilTomorrowNine } from './NotificationBell'
+
+const mockApi = new API('tok', vi.fn(() => Promise.resolve(new Response('[]', { status: 200 }))))
+vi.mock('./state', () => ({
+  useApp: () => ({
+    api: mockApi,
+    data: { alerts: [], pause: { paused: false, until: null } },
+    scope: 'config',
+    guest: false,
+    now: () => Date.now(),
+    refresh: vi.fn(),
+  }),
+}))
 
 function Trigger() {
   const toast = useToast()
@@ -101,5 +116,48 @@ describe('ToastProvider & NotificationBell helpers', () => {
     expect(toastNode).toBeInTheDocument()
     expect(document.body.contains(toastNode)).toBe(true)
     expect(toastNode.closest('dialog')).toBeNull()
+  })
+
+  it('renders SideToggle with animated dual-pane SVG, aria-expanded, and shortcut tooltip', () => {
+    function ToggleHarness() {
+      const [rail, setRail] = useState(false)
+      return <SideToggle rail={rail} toggle={() => setRail((v) => !v)} />
+    }
+    render(
+      <I18nProvider initialLocale="zh">
+        <ToggleHarness />
+      </I18nProvider>,
+    )
+    const btn = screen.getByRole('button', { name: '收起侧边栏' })
+    expect(btn).toHaveAttribute('aria-expanded', 'true')
+    expect(btn).not.toHaveAttribute('data-collapsed')
+    expect(btn.getAttribute('title')).toContain('[')
+    expect(btn.querySelector('.lm-st-pane')).not.toBeNull()
+    expect(btn.querySelector('.lm-st-divider')).not.toBeNull()
+    expect(btn.querySelector('.lm-st-arrow')).not.toBeNull()
+
+    fireEvent.click(btn)
+    expect(btn).toHaveAttribute('aria-expanded', 'false')
+    expect(btn).toHaveAttribute('data-collapsed', 'true')
+    expect(btn).toHaveAttribute('aria-label', '展开侧边栏')
+  })
+
+  it('renders redesigned NotificationBell popover with header emblem, snooze chips, segmented tabs, and empty emblem', () => {
+    render(
+      <I18nProvider initialLocale="zh">
+        <ToastProvider>
+          <NotificationBell placement="top" />
+        </ToastProvider>
+      </I18nProvider>,
+    )
+    const trigger = screen.getByRole('button', { name: /通知中心/ })
+    fireEvent.click(trigger)
+    const dialog = screen.getByRole('dialog', { name: '通知中心' })
+    expect(dialog.querySelector('.lm-nc-head-icon')).not.toBeNull()
+    expect(dialog.querySelector('.lm-nc-status-dot')).not.toBeNull()
+    expect(dialog.querySelector('.lm-nc-snooze-chips')).not.toBeNull()
+    expect(dialog.querySelector('.lm-nc-empty-icon.is-ok')).not.toBeNull()
+    expect(within(dialog).getAllByRole('tab')).toHaveLength(3)
+    expect(dialog.querySelectorAll('.lm-nc-foot-link').length).toBeGreaterThanOrEqual(2)
   })
 })

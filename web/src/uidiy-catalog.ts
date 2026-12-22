@@ -41,6 +41,12 @@ export const UIDIY_ACCENT_KEY: Record<AccentPresetId, MessageKey> = {
   rose: 'ucAccentRose',
   teal: 'ucAccentTeal',
   slate: 'ucAccentSlate',
+  cobalt: 'ucAccentCobalt',
+  emerald: 'ucAccentEmerald',
+  crimson: 'ucAccentCrimson',
+  plum: 'ucAccentPlum',
+  bronze: 'ucAccentBronze',
+  cyan: 'ucAccentCyan',
 }
 
 export const UIDIY_BG_KEYS: Record<BackgroundPresetId, { label: MessageKey; hint: MessageKey }> = {
@@ -56,6 +62,10 @@ export const UIDIY_BG_KEYS: Record<BackgroundPresetId, { label: MessageKey; hint
   fjord: { label: 'ucBgFjord', hint: 'ucBgFjordHint' },
   sand: { label: 'ucBgSand', hint: 'ucBgSandHint' },
   obsidian: { label: 'ucBgObsidian', hint: 'ucBgObsidianHint' },
+  matcha: { label: 'ucBgMatcha', hint: 'ucBgMatchaHint' },
+  ivory: { label: 'ucBgIvory', hint: 'ucBgIvoryHint' },
+  twilight: { label: 'ucBgTwilight', hint: 'ucBgTwilightHint' },
+  espresso: { label: 'ucBgEspresso', hint: 'ucBgEspressoHint' },
 }
 
 export const UIDIY_SHELL_KEYS: Record<ShellStyleId, { label: MessageKey; hint: MessageKey }> = {
@@ -63,8 +73,12 @@ export const UIDIY_SHELL_KEYS: Record<ShellStyleId, { label: MessageKey; hint: M
   glass: { label: 'ucShellGlass', hint: 'ucShellGlassHint' },
   tinted: { label: 'ucShellTinted', hint: 'ucShellTintedHint' },
   floating: { label: 'ucShellFloating', hint: 'ucShellFloatingHint' },
+  'dock-island': { label: 'ucShellDockIsland', hint: 'ucShellDockIslandHint' },
+  'minimal-line': { label: 'ucShellMinimalLine', hint: 'ucShellMinimalLineHint' },
   studio: { label: 'ucShellStudio', hint: 'ucShellStudioHint' },
   'accent-bar': { label: 'ucShellAccentBar', hint: 'ucShellAccentBarHint' },
+  'neon-frame': { label: 'ucShellNeonFrame', hint: 'ucShellNeonFrameHint' },
+  'gradient-rail': { label: 'ucShellGradientRail', hint: 'ucShellGradientRailHint' },
 }
 
 export const UIDIY_AURORA_KEYS: Record<CanvasAuroraId, { label: MessageKey; hint: MessageKey }> = {
@@ -73,6 +87,9 @@ export const UIDIY_AURORA_KEYS: Record<CanvasAuroraId, { label: MessageKey; hint
   still: { label: 'ucAuroraStill', hint: 'ucAuroraStillHint' },
   spotlight: { label: 'ucAuroraSpotlight', hint: 'ucAuroraSpotlightHint' },
   prism: { label: 'ucAuroraPrism', hint: 'ucAuroraPrismHint' },
+  horizon: { label: 'ucAuroraHorizon', hint: 'ucAuroraHorizonHint' },
+  mesh: { label: 'ucAuroraMesh', hint: 'ucAuroraMeshHint' },
+  halo: { label: 'ucAuroraHalo', hint: 'ucAuroraHaloHint' },
 }
 
 export const UIDIY_TEXTURE_KEYS: Record<CanvasTextureId, { label: MessageKey; hint: MessageKey }> = {
@@ -81,6 +98,9 @@ export const UIDIY_TEXTURE_KEYS: Record<CanvasTextureId, { label: MessageKey; hi
   dots: { label: 'ucTexDots', hint: 'ucTexDotsHint' },
   grid: { label: 'ucTexGrid', hint: 'ucTexGridHint' },
   diagonal: { label: 'ucTexDiagonal', hint: 'ucTexDiagonalHint' },
+  crosshatch: { label: 'ucTexCrosshatch', hint: 'ucTexCrosshatchHint' },
+  blueprint: { label: 'ucTexBlueprint', hint: 'ucTexBlueprintHint' },
+  waves: { label: 'ucTexWaves', hint: 'ucTexWavesHint' },
 }
 
 export const UIDIY_FONT_KEYS: Record<FontFamilyId, { label: MessageKey; hint: MessageKey }> = {
@@ -90,6 +110,8 @@ export const UIDIY_FONT_KEYS: Record<FontFamilyId, { label: MessageKey; hint: Me
   rounded: { label: 'ucFontRounded', hint: 'ucFontRoundedHint' },
   book: { label: 'ucFontBook', hint: 'ucFontBookHint' },
   terminal: { label: 'ucFontTerminal', hint: 'ucFontTerminalHint' },
+  humanist: { label: 'ucFontHumanist', hint: 'ucFontHumanistHint' },
+  display: { label: 'ucFontDisplay', hint: 'ucFontDisplayHint' },
 }
 
 export const UIDIY_BUTTON_KEYS: Record<ButtonStyleId, { label: MessageKey; hint: MessageKey }> = {
@@ -97,16 +119,20 @@ export const UIDIY_BUTTON_KEYS: Record<ButtonStyleId, { label: MessageKey; hint:
   gradient: { label: 'ucBtnGradient', hint: 'ucBtnGradientHint' },
   glass: { label: 'ucBtnGlass', hint: 'ucBtnGlassHint' },
   metallic: { label: 'ucBtnMetallic', hint: 'ucBtnMetallicHint' },
+  velvet: { label: 'ucBtnVelvet', hint: 'ucBtnVelvetHint' },
   gloss: { label: 'ucBtnGloss', hint: 'ucBtnGlossHint' },
   press3d: { label: 'ucBtnPress3d', hint: 'ucBtnPress3dHint' },
   clay: { label: 'ucBtnClay', hint: 'ucBtnClayHint' },
+  bevel: { label: 'ucBtnBevel', hint: 'ucBtnBevelHint' },
   neon: { label: 'ucBtnNeon', hint: 'ucBtnNeonHint' },
   duo: { label: 'ucBtnDuo', hint: 'ucBtnDuoHint' },
   hologram: { label: 'ucBtnHologram', hint: 'ucBtnHologramHint' },
   cyber: { label: 'ucBtnCyber', hint: 'ucBtnCyberHint' },
+  'aurora-edge': { label: 'ucBtnAuroraEdge', hint: 'ucBtnAuroraEdgeHint' },
   soft: { label: 'ucBtnSoft', hint: 'ucBtnSoftHint' },
   outline: { label: 'ucBtnOutline', hint: 'ucBtnOutlineHint' },
   stamp: { label: 'ucBtnStamp', hint: 'ucBtnStampHint' },
+  'ghost-tint': { label: 'ucBtnGhostTint', hint: 'ucBtnGhostTintHint' },
 }
 
 export const UIDIY_BUTTON_SHAPE_KEY: Record<ButtonShapeId, MessageKey> = {
@@ -139,6 +165,9 @@ export const UIDIY_CARD_KEYS: Record<CardStyleId, { label: MessageKey; hint: Mes
   glow: { label: 'ucCardGlow', hint: 'ucCardGlowHint' },
   neubrutal: { label: 'ucCardNeubrutal', hint: 'ucCardNeubrutalHint' },
   velvet: { label: 'ucCardVelvet', hint: 'ucCardVelvetHint' },
+  inset: { label: 'ucCardInset', hint: 'ucCardInsetHint' },
+  'gradient-border': { label: 'ucCardGradientBorder', hint: 'ucCardGradientBorderHint' },
+  'floating-depth': { label: 'ucCardFloatingDepth', hint: 'ucCardFloatingDepthHint' },
 }
 
 export const UIDIY_STRIP_KEY: Record<CardStripId, MessageKey> = {
@@ -349,6 +378,18 @@ export const UIDIY_PRESET_KEYS: Record<string, { label: MessageKey; desc: Messag
   'jade-atelier': { label: 'ucPresetJadeAtelier', desc: 'ucPresetJadeAtelierDesc' },
   'velvet-noir': { label: 'ucPresetVelvetNoir', desc: 'ucPresetVelvetNoirDesc' },
   'sunlit-sand': { label: 'ucPresetSunlitSand', desc: 'ucPresetSunlitSandDesc' },
+  'kyoto-matcha': { label: 'ucPresetKyotoMatcha', desc: 'ucPresetKyotoMatchaDesc' },
+  'ivory-atelier': { label: 'ucPresetIvoryAtelier', desc: 'ucPresetIvoryAtelierDesc' },
+  'azure-blueprint': { label: 'ucPresetAzureBlueprint', desc: 'ucPresetAzureBlueprintDesc' },
+  'twilight-plum': { label: 'ucPresetTwilightPlum', desc: 'ucPresetTwilightPlumDesc' },
+  'crimson-ops': { label: 'ucPresetCrimsonOps', desc: 'ucPresetCrimsonOpsDesc' },
+  'lagoon-ribbon': { label: 'ucPresetLagoonRibbon', desc: 'ucPresetLagoonRibbonDesc' },
+  'roast-espresso': { label: 'ucPresetRoastEspresso', desc: 'ucPresetRoastEspressoDesc' },
+  'aurora-cyberdeck': { label: 'ucPresetAuroraCyberdeck', desc: 'ucPresetAuroraCyberdeckDesc' },
+  'paper-hairline': { label: 'ucPresetPaperHairline', desc: 'ucPresetPaperHairlineDesc' },
+  'berry-ribbon': { label: 'ucPresetBerryRibbon', desc: 'ucPresetBerryRibbonDesc' },
+  'emerald-island': { label: 'ucPresetEmeraldIsland', desc: 'ucPresetEmeraldIslandDesc' },
+  'cinnabar-editorial': { label: 'ucPresetCinnabarEditorial', desc: 'ucPresetCinnabarEditorialDesc' },
 }
 
 export const UIDIY_SUBPRESET_KEY: Record<string, MessageKey> = {
@@ -360,6 +401,10 @@ export const UIDIY_SUBPRESET_KEY: Record<string, MessageKey> = {
   'col-amber': 'ucSubColAmber',
   'col-cyber': 'ucSubColCyber',
   'col-mint': 'ucSubColMint',
+  'col-matcha': 'ucSubColMatcha',
+  'col-twilight': 'ucSubColTwilight',
+  'col-cobalt': 'ucSubColCobalt',
+  'col-bronze': 'ucSubColBronze',
   'btn-clean': 'ucSubBtnClean',
   'btn-glass': 'ucSubBtnGlass',
   'btn-silk': 'ucSubBtnSilk',
@@ -368,6 +413,8 @@ export const UIDIY_SUBPRESET_KEY: Record<string, MessageKey> = {
   'btn-neon': 'ucSubBtnNeon',
   'btn-pop': 'ucSubBtnPop',
   'btn-stamp': 'ucSubBtnStamp',
+  'btn-bevel': 'ucSubBtnBevel',
+  'btn-aurora': 'ucSubBtnAurora',
   'cmp-paper': 'ucSubCmpPaper',
   'cmp-glass': 'ucSubCmpGlass',
   'cmp-swiss': 'ucSubCmpSwiss',
@@ -376,4 +423,6 @@ export const UIDIY_SUBPRESET_KEY: Record<string, MessageKey> = {
   'cmp-tonal': 'ucSubCmpTonal',
   'cmp-cyber': 'ucSubCmpCyber',
   'cmp-cards': 'ucSubCmpCards',
+  'cmp-dock-island': 'ucSubCmpDockIsland',
+  'cmp-neon-frame': 'ucSubCmpNeonFrame',
 }

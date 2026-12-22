@@ -239,12 +239,12 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
     expect(readBack).toHaveLength(30)
     expect(readBack.every((s) => s.name.length <= 28 && s.description.length <= 120)).toBe(true)
 
-    // 60 rounds: Execute real public/assets/boot-v2.js in isolated node:vm against all 32 presets, tampered, corrupt & legacy storage
+    // 72 rounds: Execute real public/assets/boot-v2.js in isolated node:vm against all 44 presets, tampered, corrupt & legacy storage
     const bootSource = fs.readFileSync(path.resolve(__dirname, '../public/assets/boot-v2.js'), 'utf8')
     const bootScript = new vm.Script(bootSource)
     const presetCount = STYLE_PRESETS.length
-    expect(presetCount).toBeGreaterThanOrEqual(32)
-    for (let i = 0; i < 60; i += 1) {
+    expect(presetCount).toBeGreaterThanOrEqual(44)
+    for (let i = 0; i < 72; i += 1) {
       const store = new Map<string, string>()
       if (i < presetCount) {
         const preset = normalizeAppearance(STYLE_PRESETS[i]!.patch)

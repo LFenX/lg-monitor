@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { ColorPicker } from './ColorPicker'
@@ -323,7 +323,7 @@ export function StyleStudioTrigger({ compact = false }: { compact?: boolean }) {
   )
 }
 
-function LiveMiniStage({
+const LiveMiniStage = memo(function LiveMiniStage({
   appearance,
   dark,
   comparing,
@@ -493,7 +493,7 @@ function LiveMiniStage({
       </div>
     </div>
   )
-}
+})
 
 export function StyleStudio({
   theme,
@@ -516,6 +516,7 @@ export function StyleStudio({
   const [comparing, setComparing] = useState(false)
   const [hoverButtonStyle, setHoverButtonStyle] = useState<ButtonStyleId | null>(null)
   const [moodFilter, setMoodFilter] = useState<PresetMood>('all')
+  const [presetQuery, setPresetQuery] = useState('')
   const [btnCatFilter, setBtnCatFilter] = useState<ButtonStyleCategory>('all')
   const [accentPickerOpen, setAccentPickerOpen] = useState(false)
   const [bgPickerOpen, setBgPickerOpen] = useState(false)
@@ -545,6 +546,7 @@ export function StyleStudio({
   const openerRef = useRef<HTMLElement | null>(null)
   const openRef = useRef(false)
   const importTriggerRef = useRef<HTMLButtonElement | null>(null)
+  const presetSearchRef = useRef<HTMLInputElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
 
   const flashNotice = useCallback((msg: string) => {
@@ -629,6 +631,7 @@ export function StyleStudio({
       setResetBackup(null)
       setConfirmDeleteId(null)
       setImportOpen(false)
+      setPresetQuery('')
       applyAppearance(readAppearance(), dark)
       dispatchAppearancePreview(null)
     }
@@ -784,6 +787,10 @@ export function StyleStudio({
           return
         }
         event.preventDefault()
+        if (target instanceof HTMLInputElement && target.classList.contains('el-studio-search') && target.value) {
+          setPresetQuery('')
+          return
+        }
         if (importOpen) {
           closeImport()
           return
@@ -1066,19 +1073,26 @@ export function StyleStudio({
     flashNotice(t('uidiySchemeDeleted', { name: scheme.name }))
   }
 
-  const filteredPresets = useMemo(
-    () => (moodFilter === 'all' ? STYLE_PRESETS : STYLE_PRESETS.filter((p) => p.mood === moodFilter)),
-    [moodFilter],
-  )
+  const filteredPresets = useMemo(() => {
+    const byMood = moodFilter === 'all' ? STYLE_PRESETS : STYLE_PRESETS.filter((p) => p.mood === moodFilter)
+    const q = presetQuery.trim().toLowerCase()
+    if (!q) return byMood
+    return byMood.filter((p) => {
+      const keys = UIDIY_PRESET_KEYS[p.id]
+      const label = keys ? t(keys.label).toLowerCase() : ''
+      const desc = keys ? t(keys.desc).toLowerCase() : ''
+      return p.id.toLowerCase().includes(q) || label.includes(q) || desc.includes(q)
+    })
+  }, [moodFilter, presetQuery, t])
   const filteredButtons = useMemo(
     () => (btnCatFilter === 'all' ? BUTTON_STYLES : BUTTON_STYLES.filter((b) => b.category === btnCatFilter)),
     [btnCatFilter],
   )
 
-  const totalCustom = countCustomizations(appearance)
-  const colorCustom = countSectionCustomizations(appearance, 'colors')
-  const buttonCustom = countSectionCustomizations(appearance, 'buttons')
-  const compCustom = countSectionCustomizations(appearance, 'components')
+  const totalCustom = useMemo(() => countCustomizations(appearance), [appearance])
+  const colorCustom = useMemo(() => countSectionCustomizations(appearance, 'colors'), [appearance])
+  const buttonCustom = useMemo(() => countSectionCustomizations(appearance, 'buttons'), [appearance])
+  const compCustom = useMemo(() => countSectionCustomizations(appearance, 'components'), [appearance])
   const activePresetId = useMemo(() => findMatchingPresetId(appearance), [appearance])
 
   const tabCustomCount = (id: StudioTab) => {
@@ -1595,7 +1609,7 @@ export function StyleStudio({
               </div>
             )}
 
-            {/* TAB 2: PRESETS (Theme + System Fonts + 26 Curated Themes) */}
+            {/* TAB 2: PRESETS (Theme + System Fonts + Curated Themes) */}
             {tab === 'presets' && (
               <div className="el-studio-pane" role="tabpanel" aria-label={t('uidiyTabPresets')}>
                 <section className="el-studio-sec">
@@ -1679,34 +1693,74 @@ export function StyleStudio({
                       </button>
                     ))}
                   </div>
-                  <div className="el-studio-preset-grid" role="tabpanel" aria-label={t('uidiyPresetsMoodFilterAria')}>
-                    {filteredPresets.map((preset) => {
-                      const active = activePresetId === preset.id
-                      const keys = UIDIY_PRESET_KEYS[preset.id]!
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          className={'el-studio-preset-card' + (active ? ' is-active' : '')}
-                          aria-pressed={active}
-                          onClick={() => {
-                            if (preset.recommendedTheme) {
-                              onSetTheme(preset.recommendedTheme)
-                            }
-                            commitAppearance({ ...DEFAULT_APPEARANCE, ...preset.patch })
-                            flashNotice(t('uidiyToastPresetApplied', { label: t(keys.label) }))
-                          }}
-                        >
-                          <div className="el-studio-preset-dots" aria-hidden="true">
-                            {preset.swatches.map((hex, i) => (
-                              <span key={i} style={{ backgroundColor: hex }} />
-                            ))}
-                          </div>
-                          <strong>{t(keys.label)}</strong>
-                          <small>{t(keys.desc)}</small>
-                        </button>
-                      )
-                    })}
+                  <div className="el-studio-search-wrap">
+                    <Glyph name="search" size={13} />
+                    <input
+                      ref={presetSearchRef}
+                      type="search"
+                      className="el-studio-search"
+                      value={presetQuery}
+                      placeholder={t('uidiyPresetsSearchPlaceholder')}
+                      aria-label={t('uidiyPresetsSearchAria')}
+                      onChange={(e) => setPresetQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape' && presetQuery && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          setPresetQuery('')
+                        }
+                      }}
+                    />
+                    {presetQuery && (
+                      <button
+                        type="button"
+                        className="el-studio-search-clear"
+                        aria-label={t('uidiyPresetsSearchClearAria')}
+                        onClick={() => {
+                          setPresetQuery('')
+                          presetSearchRef.current?.focus({ preventScroll: true })
+                        }}
+                      >
+                        <Glyph name="close" size={11} />
+                      </button>
+                    )}
+                  </div>
+                  <div role="tabpanel" aria-label={t('uidiyPresetsMoodFilterAria')}>
+                    {filteredPresets.length === 0 ? (
+                      <div className="el-studio-empty">
+                        <p>{t('uidiyPresetsSearchEmpty')}</p>
+                      </div>
+                    ) : (
+                      <div className="el-studio-preset-grid">
+                        {filteredPresets.map((preset) => {
+                          const active = activePresetId === preset.id
+                          const keys = UIDIY_PRESET_KEYS[preset.id]!
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              className={'el-studio-preset-card' + (active ? ' is-active' : '')}
+                              aria-pressed={active}
+                              onClick={() => {
+                                if (preset.recommendedTheme) {
+                                  onSetTheme(preset.recommendedTheme)
+                                }
+                                commitAppearance({ ...DEFAULT_APPEARANCE, ...preset.patch })
+                                flashNotice(t('uidiyToastPresetApplied', { label: t(keys.label) }))
+                              }}
+                            >
+                              <div className="el-studio-preset-dots" aria-hidden="true">
+                                {preset.swatches.map((hex, i) => (
+                                  <span key={i} style={{ backgroundColor: hex }} />
+                                ))}
+                              </div>
+                              <strong>{t(keys.label)}</strong>
+                              <small>{t(keys.desc)}</small>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
                 </section>
               </div>
