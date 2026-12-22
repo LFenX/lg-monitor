@@ -30,6 +30,7 @@ import {
   UIDIY_NAV_KEYS,
   UIDIY_PRESET_KEYS,
   UIDIY_RADIUS_KEY,
+  UIDIY_SHELL_KEYS,
   UIDIY_STRIP_KEY,
   UIDIY_SUBPRESET_KEY,
   UIDIY_SWATCH_KEY,
@@ -69,6 +70,7 @@ import {
   OPEN_STUDIO_EVENT,
   PRESET_MOODS,
   RADII,
+  SHELL_STYLES,
   STYLE_PRESETS,
   SYSTEM_FONTS,
   TABLE_STYLES,
@@ -132,6 +134,7 @@ const TABS: readonly { id: StudioTab; labelKey: MessageKey; hintKey: MessageKey 
 
 const COMPONENT_ANCHORS: ReadonlyArray<{ id: string; labelKey: MessageKey }> = [
   { id: 'cmp-presets', labelKey: 'uidiyAnchorPresets' },
+  { id: 'cmp-shell', labelKey: 'uidiyAnchorShell' },
   { id: 'cmp-cards', labelKey: 'uidiyAnchorCards' },
   { id: 'cmp-nav', labelKey: 'uidiyAnchorNav' },
   { id: 'cmp-tags', labelKey: 'uidiyAnchorTags' },
@@ -351,6 +354,7 @@ function LiveMiniStage({
       className="el-stage"
       data-aurora={effective.canvasAurora}
       data-texture={effective.canvasTexture}
+      data-shell-style={effective.shellStyle}
       data-card-style={effective.cardStyle}
       data-card-strip={effective.cardStrip}
       data-nav-style={effective.navStyle}
@@ -365,6 +369,7 @@ function LiveMiniStage({
         ['--stage-accent' as string]: accent.from,
         ['--stage-accent-2' as string]: accent.to,
         ['--stage-accent-ink' as string]: stageAccentTokens.accentInk,
+        ['--stage-on-accent' as string]: stageAccentTokens.onAccent,
         ['--stage-btn' as string]: btn.from,
         ['--stage-btn-2' as string]: btn.to,
         ['--stage-btn-on-accent' as string]: stageBtnTokens.onAccent,
@@ -376,6 +381,33 @@ function LiveMiniStage({
           {t('uidiyStageHoverTry', { label: t(UIDIY_BUTTON_KEYS[hoverButtonStyle].label) })}
         </span>
       )}
+
+      <div
+        className="el-stage-topbar"
+        role="button"
+        tabIndex={0}
+        onClick={() => onJumpTab('components')}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault()
+            onJumpTab('components')
+          }
+        }}
+        title={t('uidiyStageShellTitle')}
+      >
+        <span className="el-stage-brand">
+          <i className="el-stage-mark" aria-hidden="true" />
+          <span>lgmon</span>
+        </span>
+        <span className="el-stage-top-pills" aria-hidden="true">
+          <i className="is-active" />
+          <i />
+        </span>
+        <span className="el-stage-top-dots" aria-hidden="true">
+          <i />
+          <i />
+        </span>
+      </div>
 
       <div className="el-stage-shell">
         <div
@@ -2243,6 +2275,33 @@ export function StyleStudio({
                             ))}
                           </span>
                           <span>{label}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                </section>
+
+                <section className="el-studio-sec" data-anchor="cmp-shell">
+                  <div className="el-studio-sec-head">
+                    <h4>{t('uidiyShellStyleTitle', { count: SHELL_STYLES.length })}</h4>
+                    <span>{t('uidiyShellStyleHint')}</span>
+                  </div>
+                  <div className="el-studio-opt-grid" role="radiogroup" aria-label={t('uidiyShellStyleAria')} onKeyDown={onRadioGroupKeyDown}>
+                    {SHELL_STYLES.map((item) => {
+                      const active = appearance.shellStyle === item.id
+                      const keys = UIDIY_SHELL_KEYS[item.id]
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          tabIndex={active ? 0 : -1}
+                          className={'el-studio-opt-card' + (active ? ' is-active' : '')}
+                          onClick={() => patchAppearance({ shellStyle: item.id })}
+                        >
+                          <strong>{t(keys.label)}</strong>
+                          <small>{t(keys.hint)}</small>
                         </button>
                       )
                     })}

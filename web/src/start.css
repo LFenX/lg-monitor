@@ -29,10 +29,10 @@ body:has(.lm-start) {
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(260px 220px at 6% 26%, rgb(255 186 140 / 30%), transparent 72%),
-    radial-gradient(240px 200px at 96% 14%, rgb(168 226 190 / 28%), transparent 72%),
-    radial-gradient(300px 240px at 10% 96%, rgb(206 186 246 / 28%), transparent 72%),
-    radial-gradient(300px 260px at 98% 82%, rgb(160 200 250 / 30%), transparent 72%);
+    radial-gradient(260px 220px at 6% 26%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 72%),
+    radial-gradient(240px 200px at 96% 14%, rgb(168 226 190 / 26%), transparent 72%),
+    radial-gradient(300px 240px at 10% 96%, color-mix(in srgb, var(--accent-2) 22%, transparent), transparent 72%),
+    radial-gradient(300px 260px at 98% 82%, rgb(160 200 250 / 26%), transparent 72%);
 }
 :root[data-theme='dark'] .lm-start-glow {
   opacity: 0.45;
@@ -485,8 +485,8 @@ li[data-state='down'] > .lm-start-row .lm-start-fold small {
   width: 34px;
   height: 34px;
   border-radius: 11px;
-  background: linear-gradient(135deg, rgb(255 196 160 / 70%), rgb(206 186 246 / 70%));
-  color: #141413;
+  background: var(--accent-grad, linear-gradient(135deg, var(--accent), var(--accent-2)));
+  color: var(--on-accent, #ffffff);
 }
 .lm-start-update-t {
   display: grid;

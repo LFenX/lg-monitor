@@ -53,6 +53,8 @@ describe('Windows desktop host bridge helpers', () => {
     expect(inLauncher()).toBe(true)
     expect(hasCustomChrome()).toBe(true)
     syncHostTheme('dark')
+    syncHostTheme('dark', { bg: '#0c1720', accent: '#2dd4bf', onAccent: '#14161f' })
+    syncHostTheme('light', { bg: 'bad-color', accent: '#0f766e', onAccent: 'javascript:1' })
     syncHostTitle('核心服务总览')
     syncHostTitle('lgmon')
     setHostWindowMode('compact')
@@ -67,6 +69,8 @@ describe('Windows desktop host bridge helpers', () => {
 
     expect(sent).toEqual([
       { type: 'theme', theme: 'dark' },
+      { type: 'theme', theme: 'dark', bg: '#0c1720', accent: '#2dd4bf', onAccent: '#14161f' },
+      { type: 'theme', theme: 'light', accent: '#0f766e' },
       { type: 'title', title: '核心服务总览 — lgmon' },
       { type: 'title', title: 'lgmon' },
       { type: 'window-mode', mode: 'compact' },

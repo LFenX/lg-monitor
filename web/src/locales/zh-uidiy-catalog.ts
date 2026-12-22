@@ -9,6 +9,9 @@ export const zhUidiyCatalog = {
   ucAccentAmber: '琥珀金',
   ucAccentViolet: '声波紫',
   ucAccentCoral: '珊瑚绯',
+  ucAccentRose: '蔷薇玫',
+  ucAccentTeal: '碧波青',
+  ucAccentSlate: '曜石岩',
 
   // Backgrounds
   ucBgPaper: '暖纸',
@@ -29,6 +32,26 @@ export const zhUidiyCatalog = {
   ucBgMintHint: '清新 · 青绿',
   ucBgSage: '苔青',
   ucBgSageHint: '沉静 · 灰绿',
+  ucBgFjord: '峡湾',
+  ucBgFjordHint: '北欧 · 冰青蓝',
+  ucBgSand: '暖沙',
+  ucBgSandHint: '柔暖 · 鎏金沙',
+  ucBgObsidian: '曜石',
+  ucBgObsidianHint: '深邃 · 珍珠灰/曜黑',
+
+  // Shell chrome styles (6)
+  ucShellClassic: '经典框架',
+  ucShellClassicHint: '贴合画布色调的柔和顶栏与侧栏',
+  ucShellGlass: '晶透玻璃壳',
+  ucShellGlassHint: '半透磨砂顶栏与侧栏，映出画布光晕',
+  ucShellTinted: '主题轻染壳',
+  ucShellTintedHint: '顶栏与侧栏融入主题色轻染与细边',
+  ucShellFloating: '悬浮浮岛壳',
+  ucShellFloatingHint: '圆角独立浮岛顶栏与侧栏，留白呼吸',
+  ucShellStudio: '深舱工作台',
+  ucShellStudioHint: '高对比曜石深色顶栏与侧栏专业壳',
+  ucShellAccentBar: '炫彩主题顶栏',
+  ucShellAccentBarHint: '主题渐变顶栏 + 轻染侧栏，辨识度拉满',
 
   // Auroras
   ucAuroraOff: '纯净无晕',
@@ -119,6 +142,10 @@ export const zhUidiyCatalog = {
   ucCardPaperHint: '书页内光 + 典雅影',
   ucCardGlow: '顶光浮雕',
   ucCardGlowHint: '顶部主题天光映照',
+  ucCardNeubrutal: '粗墨波普',
+  ucCardNeubrutalHint: '粗墨描边 + 利落偏移版画影',
+  ucCardVelvet: '丝绒微雕',
+  ucCardVelvetHint: '内柔光边 + 丝缎微凹深感',
 
   // Card strips
   ucStripNone: '隐藏装饰',
@@ -293,6 +320,18 @@ export const zhUidiyCatalog = {
   ucPresetObsidianLaserDesc: '激光洋红霓虹 + 斜纹暗黑高对比',
   ucPresetNordicMinimal: '北欧极简',
   ucPresetNordicMinimalDesc: '黑白纯墨细线 + 零影瑞士排版',
+  ucPresetTokyoDusk: '东京暮光',
+  ucPresetTokyoDuskDesc: '曜石深舱外壳 + 蔷薇丝绒流动光晕',
+  ucPresetNordicFjord: '北欧峡湾',
+  ucPresetNordicFjordDesc: '悬浮浮岛壳 + 碧波冰青玻璃卡',
+  ucPresetRoyalCobalt: '皇家钴蓝',
+  ucPresetRoyalCobaltDesc: '炫彩海蓝顶栏 + 金属质感高效看板',
+  ucPresetJadeAtelier: '翡翠画室',
+  ucPresetJadeAtelierDesc: '晶透磨砂壳 + 碧青纸韵书卷格调',
+  ucPresetVelvetNoir: '黑金丝绒',
+  ucPresetVelvetNoirDesc: '深舱暗壳 + 琥珀鎏金钛金微雕',
+  ucPresetSunlitSand: '暖沙浮岛',
+  ucPresetSunlitSandDesc: '悬浮圆角壳 + 暖沙蔷薇软陶交互',
 
   // Sub-presets (8 Color / 8 Button / 8 Component)
   ucSubColPaper: '暖纸陶土',

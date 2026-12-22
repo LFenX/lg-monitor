@@ -2,9 +2,9 @@
 
 /* 波西米亚's mark in lgmon. Every moving part turns about the core at (120, 120) of the 240-unit box. */
 .bh {
-  --bh-ink: #262624;
-  --bh-paper: #ffffff;
-  --bh-tint: #d4613b;
+  --bh-ink: var(--text, #262624);
+  --bh-paper: var(--card, #ffffff);
+  --bh-tint: var(--accent, #b85332);
   position: relative;
   display: inline-grid;
   place-items: center;
@@ -12,9 +12,9 @@
   line-height: 0;
 }
 [data-theme='dark'] .bh {
-  --bh-ink: #ecebe6;
-  --bh-paper: #30302e;
-  --bh-tint: #e07a52;
+  --bh-ink: var(--text, #ecebe6);
+  --bh-paper: var(--card, #30302e);
+  --bh-tint: var(--accent, #d97757);
 }
 .bh svg {
   width: 100%;
@@ -32,7 +32,7 @@
   fill: var(--bh-tint);
 }
 .bh .bh-page {
-  fill: #fff;
+  fill: var(--on-accent, #fff);
 }
 .bh .bh-core {
   stroke: var(--card, #fff);

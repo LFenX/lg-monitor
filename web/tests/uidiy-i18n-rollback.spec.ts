@@ -54,6 +54,9 @@ test('UIDIY Studio, 2D ColorPicker, Endonym LanguageSwitcher, and Version Rollba
   await hexInput.fill('#4f46e5')
   await hexInput.blur()
   await expect(page.locator('html')).toHaveAttribute('data-accent', 'custom')
+  const faviconHref = await page.locator('link[rel="icon"]').getAttribute('href')
+  expect(faviconHref).toContain('%234f46e5')
+  expect(faviconHref).not.toContain('%23c96442')
 
   // Activate Aurora + Canvas Texture and verify body does not occlude canvas layers
   await studio.getByRole('radio', { name: /流动极光/ }).click()
@@ -208,11 +211,11 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
     expect(text, `Broken template in studio tab ${i}`).not.toMatch(/undefined|\[object Object\]|\bNaN\b/)
   }
 
-  // Test all 26 presets in BOTH Light and Dark themes (52 rendered theme states!)
+  // Test all 32 presets in BOTH Light and Dark themes (64 rendered theme states!)
   await studio.locator('.el-studio-tabs [role="tab"]').nth(1).click()
   const presetCards = studio.locator('.el-studio-preset-card')
   const presetCount = await presetCards.count()
-  expect(presetCount).toBeGreaterThanOrEqual(26)
+  expect(presetCount).toBeGreaterThanOrEqual(32)
 
   for (let i = 0; i < presetCount; i++) {
     await presetCards.nth(i).click()
@@ -257,13 +260,27 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
           return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05)
         }
         const bgRgb = toRgb(cs.getPropertyValue('--bg').trim())
+        const sideRgb = toRgb(cs.getPropertyValue('--side').trim())
         const textRgb = toRgb(cs.getPropertyValue('--text').trim())
         const accentRgb = toRgb(cs.getPropertyValue('--accent').trim())
+        const brandRgb = toRgb(cs.getPropertyValue('--brand').trim())
         const accentInkRgb = toRgb(cs.getPropertyValue('--accent-ink').trim())
         const onAccentRaw =
           cs.getPropertyValue('--on-accent').trim() || cs.getPropertyValue('--accent-fg').trim()
         const onAccentRgb = toRgb(onAccentRaw)
+        const bhEl = document.querySelector('.bh')
+        const bhTintRgb = bhEl ? toRgb(getComputedStyle(bhEl).getPropertyValue('--bh-tint').trim()) : null
+        const menubar = document.querySelector('.lm-menubar')
+        const menubarTextRgb = menubar ? toRgb(getComputedStyle(menubar).getPropertyValue('--text').trim()) : null
+        const sideEl = document.querySelector('.lm-side')
+        const sideBottomOverhang =
+          root.dataset.shellStyle === 'floating' && sideEl
+            ? sideEl.getBoundingClientRect().bottom - window.innerHeight
+            : 0
         return {
+          accent: root.dataset.accent || 'terracotta',
+          bg: root.dataset.bg || 'paper',
+          shellStyle: root.dataset.shellStyle || 'classic',
           bodyBg,
           hasCanvasAtmosphere:
             (root.dataset.bg && root.dataset.bg !== 'paper') ||
@@ -273,17 +290,57 @@ test('Exhaustive live DOM matrix audit: all 26 presets × light/dark, StyleStudi
           textOnBg: cr(textRgb, bgRgb),
           inkOnBg: cr(accentInkRgb, bgRgb),
           fgOnAccent: cr(onAccentRgb, accentRgb),
+          brandMatchesAccent:
+            !!brandRgb &&
+            !!accentRgb &&
+            brandRgb[0] === accentRgb[0] &&
+            brandRgb[1] === accentRgb[1] &&
+            brandRgb[2] === accentRgb[2],
+          bhTintNotStuckOrange:
+            !bhTintRgb ||
+            root.dataset.shellStyle === 'accent-bar' ||
+            (bhTintRgb[0] === accentRgb?.[0] && bhTintRgb[1] === accentRgb?.[1] && bhTintRgb[2] === accentRgb?.[2]),
+          sideRgb: sideRgb ? sideRgb.join(',') : '',
+          hasMenubarText: !!menubarTextRgb,
+          sideBottomOverhang,
         }
       })
       expect(metrics.overflow, `preset #${i} (${theme}) horizontal overflow`).toBe(false)
       if (metrics.hasCanvasAtmosphere) {
         expect(metrics.bodyBg, `preset #${i} (${theme}) body occludes aurora/texture`).toBe('rgba(0, 0, 0, 0)')
       }
+      expect(metrics.brandMatchesAccent, `preset #${i} (${theme}) --brand must follow --accent`).toBe(true)
+      expect(metrics.bhTintNotStuckOrange, `preset #${i} (${theme}) BohemiaMark --bh-tint stuck orange`).toBe(true)
+      if (metrics.bg !== 'paper') {
+        // Non-paper canvases must harmonize --side instead of staying stuck on warm paper #f2f0e8 / #1f1e1d.
+        expect(metrics.sideRgb, `preset #${i} (${theme}) --side stayed stuck on warm paper`).not.toBe(
+          theme === 'dark' ? '31,30,29' : '242,240,232',
+        )
+      }
+      expect(metrics.sideBottomOverhang, `preset #${i} (${theme}) floating sidebar overhangs viewport`).toBeLessThanOrEqual(2)
+      expect(metrics.hasMenubarText).toBe(true)
       expect(metrics.textOnBg, `preset #${i} (${theme}) text/bg contrast`).toBeGreaterThanOrEqual(4.5)
       expect(metrics.inkOnBg, `preset #${i} (${theme}) accent-ink/bg contrast`).toBeGreaterThanOrEqual(4.5)
       // Bold button labels (14-15px semibold) require >= 3.5:1 (lgmon brand terracotta #c96442 is 3.88:1 on #fff).
       expect(metrics.fgOnAccent, `preset #${i} (${theme}) on-accent/accent contrast`).toBeGreaterThanOrEqual(3.5)
     }
+  }
+
+  // Exercise all 6 Shell Chrome styles explicitly in the Components tab across desktop (1440px) & mobile (390px)
+  await studio.locator('.el-studio-tabs [role="tab"]').nth(4).click()
+  const shellStyles = [
+    { id: 'classic', label: /Classic Frame/i },
+    { id: 'glass', label: /Frosted Glass Shell/i },
+    { id: 'tinted', label: /Accent Tinted Shell/i },
+    { id: 'floating', label: /Floating Islands/i },
+    { id: 'studio', label: /Studio Dark Deck/i },
+    { id: 'accent-bar', label: /Vibrant Header/i },
+  ] as const
+  for (const s of shellStyles) {
+    await studio.getByRole('radio', { name: s.label }).click()
+    await expect(page.locator('html')).toHaveAttribute('data-shell-style', s.id)
+    const noDeskOverflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)
+    expect(noDeskOverflow, `desktop overflow in shellStyle=${s.id}`).toBe(true)
   }
 
   // Test Compare-Default, Random Inspiration, and Recipe Import (malicious JSON rejection + valid apply)

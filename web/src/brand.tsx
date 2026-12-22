@@ -21,7 +21,7 @@ export function BrandMark({ size = 28 }: { size?: number }) {
           width="3"
           height="13"
           rx="1.5"
-          fill="#faf9f5"
+          fill="var(--on-accent, #faf9f5)"
           opacity={opacity}
         />
       ))}

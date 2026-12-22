@@ -26,6 +26,7 @@ import {
   deriveAccentTokens,
   deriveCanvasPair,
   deriveHarmonySecondary,
+  deriveSurfaceTokens,
   generateShadeRamp,
   hexToHsl,
   hexToHsv,
@@ -130,9 +131,16 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
         expect(bg1).toMatch(/^#[0-9a-f]{6}$/)
         expect(bg2).toMatch(/^#[0-9a-f]{6}$/)
         const ink = dark ? '#faf9f5' : '#141413'
-        // Canvas background MUST preserve crisp >= 7:1 AAA contrast with primary ink.
+        // Canvas background and harmonized shell surfaces MUST preserve crisp contrast with primary & accent ink.
         expect(contrastRatio(bg1, ink)).toBeGreaterThanOrEqual(7)
         expect(contrastRatio(bg2, ink)).toBeGreaterThanOrEqual(7)
+        const surfaces = deriveSurfaceTokens(bg1, bg2, dark)
+        expect(contrastRatio(surfaces.side, ink)).toBeGreaterThanOrEqual(7)
+        expect(contrastRatio(surfaces.card, ink)).toBeGreaterThanOrEqual(7)
+        expect(contrastRatio(surfaces.raised, ink)).toBeGreaterThanOrEqual(7)
+        expect(contrastRatio(tokens.accentInk, surfaces.side)).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(tokens.accentInk, surfaces.card)).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(tokens.accentInk, surfaces.raised)).toBeGreaterThanOrEqual(4.5)
       }
     }
 
@@ -200,13 +208,14 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
     for (let i = 0; i < 100; i += 1) {
       const poison = maliciousStrings[i % maliciousStrings.length]!
       const raw = JSON.parse(
-        `{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"accent":${JSON.stringify(poison)},"customAccentPrimary":${JSON.stringify(poison)},"bg":${JSON.stringify(poison)},"customBgColor":${JSON.stringify(poison)},"buttonStyle":${JSON.stringify(poison)},"fontFamily":${JSON.stringify(poison)},"canvasAurora":${JSON.stringify(poison)},"canvasTexture":${JSON.stringify(poison)}}`,
+        `{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"accent":${JSON.stringify(poison)},"customAccentPrimary":${JSON.stringify(poison)},"bg":${JSON.stringify(poison)},"customBgColor":${JSON.stringify(poison)},"shellStyle":${JSON.stringify(poison)},"buttonStyle":${JSON.stringify(poison)},"fontFamily":${JSON.stringify(poison)},"canvasAurora":${JSON.stringify(poison)},"canvasTexture":${JSON.stringify(poison)}}`,
       )
       const norm = normalizeAppearance(raw)
       expect(({} as { polluted?: boolean }).polluted).toBeUndefined()
       expect(norm.accent).toBe(DEFAULT_APPEARANCE.accent)
       expect(norm.customAccentPrimary).toMatch(/^#[0-9a-f]{6}$/)
       expect(norm.bg).toBe(DEFAULT_APPEARANCE.bg)
+      expect(norm.shellStyle).toBe(DEFAULT_APPEARANCE.shellStyle)
       expect(norm.buttonStyle).toBe(DEFAULT_APPEARANCE.buttonStyle)
       expect(norm.fontFamily).toBe(DEFAULT_APPEARANCE.fontFamily)
 
@@ -230,12 +239,14 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
     expect(readBack).toHaveLength(30)
     expect(readBack.every((s) => s.name.length <= 28 && s.description.length <= 120)).toBe(true)
 
-    // 50 rounds: Execute real public/assets/boot-v2.js in isolated node:vm against valid, corrupt, & poisoned storage
+    // 60 rounds: Execute real public/assets/boot-v2.js in isolated node:vm against all 32 presets, tampered, corrupt & legacy storage
     const bootSource = fs.readFileSync(path.resolve(__dirname, '../public/assets/boot-v2.js'), 'utf8')
     const bootScript = new vm.Script(bootSource)
-    for (let i = 0; i < 50; i += 1) {
+    const presetCount = STYLE_PRESETS.length
+    expect(presetCount).toBeGreaterThanOrEqual(32)
+    for (let i = 0; i < 60; i += 1) {
       const store = new Map<string, string>()
-      if (i < 26) {
+      if (i < presetCount) {
         const preset = normalizeAppearance(STYLE_PRESETS[i]!.patch)
         store.set('lgmon-theme', i % 2 === 0 ? 'dark' : 'light')
         store.set('lgmon.appearance.v1', JSON.stringify(preset))
@@ -244,14 +255,20 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
           JSON.stringify({ light: computeCustomCssVars(preset, false), dark: computeCustomCssVars(preset, true) }),
         )
         store.set('lgmon-lang', i % 3 === 0 ? 'en-GB' : 'zh-CN')
-      } else if (i < 35) {
+      } else if (i < presetCount + 10) {
         // Malicious localStorage tampering test: boot-v2.js must enforce strict var allowlist and block CSS escapes & image-set!
-        store.set('lgmon.appearance.v1', JSON.stringify({ accent: 'bad;color:red', buttonStyle: 'glass', bg: 'url(evil)' }))
+        store.set(
+          'lgmon.appearance.v1',
+          JSON.stringify({ accent: 'bad;color:red', buttonStyle: 'glass', shellStyle: 'bad;shell', bg: 'url(evil)' }),
+        )
         store.set(
           'lgmon.appearance.vars.v1',
           JSON.stringify({
             light: {
               '--bg': 'url(https://evil.example/x)',
+              '--side': 'url(https://evil.example/side)',
+              '--card': 'expression(1)',
+              '--line': '\\75 rl(/api/v1/secret)',
               '--accent': '#2563eb; background: red',
               '--accent-2': '\\75 rl(/api/v1/secret)',
               '--canvas': 'image-set("x.png" 1x)',
@@ -262,11 +279,11 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
             dark: {},
           }),
         )
-      } else if (i < 43) {
+      } else if (i < presetCount + 18) {
         // Corrupt JSON / non-object JSON
         const badPayloads = ['{broken', 'null', '[]', '123', '"hello"', 'undefined', '{"accent":123}', '']
-        store.set('lgmon.appearance.v1', badPayloads[i - 35]!)
-        store.set('lgmon.appearance.vars.v1', badPayloads[(i - 34) % badPayloads.length]!)
+        store.set('lgmon.appearance.v1', badPayloads[i - (presetCount + 10)]!)
+        store.set('lgmon.appearance.vars.v1', badPayloads[(i - (presetCount + 9)) % badPayloads.length]!)
       } else {
         // Legacy keys only
         store.set('lgmon-accent', i % 2 === 0 ? 'ocean' : 'invalid-accent')
@@ -277,6 +294,7 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
       const styleMap = new Map<string, string>()
       const dataset: Record<string, string> = {}
       const metaAttrs: Record<string, string> = {}
+      const iconAttrs: Record<string, string> = {}
       const root = {
         dataset,
         lang: 'zh-CN',
@@ -288,29 +306,42 @@ describe('1,050+ automated stress & fuzz rounds across UIDIY, boot-v1.js, and i1
       const sandbox = {
         document: {
           documentElement: root,
-          querySelector: () => ({ setAttribute: (k: string, v: string) => (metaAttrs[k] = v) }),
+          querySelector: (sel: string) => {
+            if (sel === 'link[rel="icon"]') return { setAttribute: (k: string, v: string) => (iconAttrs[k] = v) }
+            return { setAttribute: (k: string, v: string) => (metaAttrs[k] = v) }
+          },
         },
         window: { matchMedia: () => ({ matches: false }) },
         localStorage: { getItem: (k: string) => store.get(k) ?? null },
       }
       expect(() => bootScript.runInNewContext(sandbox)).not.toThrow()
-      if (i < 26) {
-        const expectedVars = computeCustomCssVars(normalizeAppearance(STYLE_PRESETS[i]!.patch), i % 2 === 0)
+      if (i < presetCount) {
+        const preset = normalizeAppearance(STYLE_PRESETS[i]!.patch)
+        const expectedVars = computeCustomCssVars(preset, i % 2 === 0)
+        expect(dataset.shellStyle).toBe(preset.shellStyle)
         for (const [k, v] of Object.entries(expectedVars)) {
           expect(styleMap.get(k), `boot-v2.js must allow and restore ${k}`).toBe(v)
         }
+        const expectedAccent = expectedVars['--accent'] || (i % 2 === 0 ? '#d97757' : '#b85332')
+        expect(iconAttrs.href).toContain(encodeURIComponent(expectedAccent))
       }
-      if (i >= 26 && i < 35) {
+      if (i >= presetCount && i < presetCount + 10) {
         expect(dataset.accent).toBeUndefined()
         expect(dataset.bg).toBeUndefined()
+        expect(dataset.shellStyle).toBeUndefined()
         expect(dataset.btnStyle).toBe('glass')
         expect(styleMap.has('--bg')).toBe(false)
+        expect(styleMap.has('--side')).toBe(false)
+        expect(styleMap.has('--card')).toBe(false)
+        expect(styleMap.has('--line')).toBe(false)
         expect(styleMap.has('--accent')).toBe(false)
         expect(styleMap.has('--accent-2')).toBe(false)
         expect(styleMap.has('--canvas')).toBe(false)
         expect(styleMap.has('background-image')).toBe(false)
         expect(styleMap.has('--unlisted-var')).toBe(false)
         expect(styleMap.get('--brand')).toBe('#10b981')
+        // Tampered non-hex accent must fall back to safe default hex in favicon SVG.
+        expect(iconAttrs.href).toContain('%23b85332')
       }
     }
   })

@@ -39,6 +39,7 @@
       '--accent-hover': 1,
       '--accent-soft': 1,
       '--accent-ink': 1,
+      '--accent-ink-dark': 1,
       '--accent-glow': 1,
       '--on-accent': 1,
       '--on-accent-pill': 1,
@@ -62,6 +63,17 @@
       '--canvas-2': 1,
       '--bg': 1,
       '--background': 1,
+      '--side': 1,
+      '--card': 1,
+      '--raised': 1,
+      '--surface-2': 1,
+      '--elev': 1,
+      '--line': 1,
+      '--line-2': 1,
+      '--border': 1,
+      '--border-strong': 1,
+      '--sep': 1,
+      '--sep-2': 1,
       '--sans': 1,
       '--serif': 1,
       '--mono': 1,
@@ -75,6 +87,7 @@
       buttonColorMode: 'btnColor',
       buttonStyle: 'btnStyle',
       buttonShape: 'btnShape',
+      shellStyle: 'shellStyle',
       cardStyle: 'cardStyle',
       cardStrip: 'cardStrip',
       navStyle: 'navStyle',
@@ -128,12 +141,48 @@
     }
 
     var bgColor = (root.style.getPropertyValue('--bg') || (dark ? '#262624' : '#faf9f5')).trim()
+    var accentColor = (root.style.getPropertyValue('--accent') || (dark ? '#d97757' : '#b85332')).trim()
+    var onAccentColor = (root.style.getPropertyValue('--on-accent') || (dark ? '#14161f' : '#ffffff')).trim()
+    var hexRe = /^#[0-9a-f]{6}$/i
+    if (!hexRe.test(bgColor)) bgColor = dark ? '#262624' : '#faf9f5'
+    if (!hexRe.test(accentColor)) accentColor = dark ? '#d97757' : '#b85332'
+    if (!hexRe.test(onAccentColor)) onAccentColor = dark ? '#14161f' : '#ffffff'
     if (meta) {
       meta.setAttribute('content', bgColor)
     }
     try {
-      if (window.lgmonAndroid && window.LgmonAndroid && typeof window.LgmonAndroid.setTheme === 'function') {
-        window.LgmonAndroid.setTheme(theme, bgColor)
+      var iconLink = document.querySelector('link[rel="icon"]')
+      if (iconLink) {
+        var fill = encodeURIComponent(accentColor)
+        var bar = encodeURIComponent(onAccentColor)
+        iconLink.setAttribute(
+          'href',
+          "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='" +
+            fill +
+            "'/%3E%3Crect x='7' y='9.5' width='3' height='13' rx='1.5' fill='" +
+            bar +
+            "' opacity='.42'/%3E%3Crect x='12' y='9.5' width='3' height='13' rx='1.5' fill='" +
+            bar +
+            "' opacity='.6'/%3E%3Crect x='17' y='9.5' width='3' height='13' rx='1.5' fill='" +
+            bar +
+            "' opacity='.8'/%3E%3Crect x='22' y='9.5' width='3' height='13' rx='1.5' fill='" +
+            bar +
+            "'/%3E%3C/svg%3E",
+        )
+      }
+    } catch (e) {}
+    try {
+      if (window.lgmonAndroid && window.LgmonAndroid) {
+        if (typeof window.LgmonAndroid.setAppearance === 'function') {
+          window.LgmonAndroid.setAppearance(theme, bgColor, accentColor, onAccentColor)
+        } else if (typeof window.LgmonAndroid.setTheme === 'function') {
+          window.LgmonAndroid.setTheme(theme, bgColor)
+        }
+      }
+      if (window.lgmonLauncher && window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+        window.chrome.webview.postMessage(
+          JSON.stringify({ type: 'theme', theme: theme, bg: bgColor, accent: accentColor, onAccent: onAccentColor }),
+        )
       }
     } catch (e) {}
 

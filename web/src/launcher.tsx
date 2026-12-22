@@ -49,9 +49,19 @@ function postHost(payload: Record<string, unknown>) {
   }
 }
 
-export function syncHostTheme(theme: 'light' | 'dark') {
-  postHost({ type: 'theme', theme })
-  syncAndroidTheme(theme)
+export type HostThemeColors = {
+  bg?: string
+  accent?: string
+  onAccent?: string
+}
+
+export function syncHostTheme(theme: 'light' | 'dark', colors?: HostThemeColors) {
+  const payload: Record<string, unknown> = { type: 'theme', theme }
+  if (colors?.bg && /^#[0-9a-f]{6}$/i.test(colors.bg)) payload.bg = colors.bg
+  if (colors?.accent && /^#[0-9a-f]{6}$/i.test(colors.accent)) payload.accent = colors.accent
+  if (colors?.onAccent && /^#[0-9a-f]{6}$/i.test(colors.onAccent)) payload.onAccent = colors.onAccent
+  postHost(payload)
+  syncAndroidTheme(theme, colors?.bg, colors?.accent, colors?.onAccent)
 }
 
 export function syncHostTitle(pageTitle: string) {

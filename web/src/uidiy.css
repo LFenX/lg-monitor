@@ -25,6 +25,8 @@
   --accent-hover: color-mix(in srgb, var(--accent) 88%, #000000);
   /* Terracotta brand accent #b85332 (4.86:1 with #ffffff); darkened ink #933f22 (>= 5.0:1 on --side & soft buttons). */
   --accent-ink: #933f22;
+  /* Dark-surface-legible accent ink used inside dark Studio shell chrome even in light mode. */
+  --accent-ink-dark: #f4aa8e;
   --accent-glow: color-mix(in srgb, var(--accent) 28%, transparent);
   --on-accent: #ffffff;
   --on-accent-pill: rgb(0 0 0 / 24%);
@@ -97,17 +99,28 @@
   --radius: 20px;
 }
 
-/* Apply non-default global radius presets to primary app surfaces without disturbing default balanced geometry. */
-:root[data-radius]:not([data-radius='balanced']) body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+/* Apply non-default global radius presets across app cards, shell tracks, popovers, and dialogs. */
+:root[data-radius]:not([data-radius='balanced']) body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   border-radius: var(--radius-lg);
 }
-:root[data-radius]:not([data-radius='balanced']) .lm-dialog {
+:root[data-radius]:not([data-radius='balanced']) :is(.lm-dialog, .lm-me-menu, .lm-mb-menu, .lm-select-pop, .palette, .el-studio) {
   border-radius: var(--radius-xl);
+}
+@media (min-width: 821px) {
+  :root[data-radius]:not([data-radius='balanced']) .ai-panel {
+    border-radius: var(--radius-xl);
+  }
+}
+:root[data-radius]:not([data-radius='balanced']) :is(.lm-mb-nav, .lm-mb-search, .lm-nav a, .lm-nav button, .set-nav a, .lm-rail-tile, .lm-dept-card) {
+  border-radius: var(--radius-sm);
+}
+:root[data-radius]:not([data-radius='balanced']) .lm-mb-item {
+  border-radius: var(--radius-xs);
 }
 :root[data-radius]:not([data-radius='balanced']):not([data-input-style='underlined']):not([data-input-style='pill']) :is(.lm-input, .lm-search-input, select:not([multiple])) {
   border-radius: var(--radius-sm);
 }
-:root[data-radius]:not([data-radius='balanced'])[data-btn-shape='default'] :is(.lm-btn:not(.lm-lang-pill), .set-btn, .el-studio-save-btn) {
+:root[data-radius]:not([data-radius='balanced'])[data-btn-shape='default'] :is(.lm-btn:not(.lm-lang-pill), .set-btn, .el-studio-save-btn, .lm-start-board) {
   border-radius: var(--radius-sm);
 }
 
@@ -189,6 +202,384 @@
 :root[data-motion='snappy'] { --uidiy-dur: 110ms; --uidiy-ease: cubic-bezier(0.25, 0.9, 0.3, 1); }
 :root[data-motion='smooth'] { --uidiy-dur: 200ms; --uidiy-ease: cubic-bezier(0.2, 0.8, 0.2, 1); }
 :root[data-motion='spring'] { --uidiy-dur: 260ms; --uidiy-ease: cubic-bezier(0.2, 1.35, 0.35, 1); }
+
+/* ========================================================================
+ * 2B. Outer App Shell & Chrome Styles (6 Variants)
+ *     Transforms TopMenuBar, Sidebar/Rail, MobileBottomNav, Bohemia Dock/Panel,
+ *     Dialogs, Popovers, CommandPalette & Start Shell seamlessly.
+ * ======================================================================== */
+
+/* 2B.1 Frosted Glass Shell — translucent chrome letting canvas gradient, aurora & texture shine through */
+:root[data-shell-style='glass'] .lm-menubar {
+  background: color-mix(in srgb, var(--card) 68%, transparent);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 38%), 0 6px 20px -14px rgb(16 18 24 / 16%);
+}
+:root[data-theme='dark'][data-shell-style='glass'] .lm-menubar,
+:root[data-theme='dark'][data-shell-style='glass'] .lm-menubar.is-mobile {
+  background: color-mix(in srgb, var(--side) 66%, transparent);
+  border-bottom: 1px solid rgb(255 255 255 / 11%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 8%), 0 10px 26px -14px rgb(0 0 0 / 56%);
+}
+:root[data-shell-style='glass'] .lm-side {
+  background: color-mix(in srgb, var(--side) 64%, transparent);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border-right: 1px solid color-mix(in srgb, var(--text) 11%, transparent);
+}
+:root[data-shell-style='glass'] :is(.lm-side-bottom, .lm-side-microfoot, .lm-rail-bottom) {
+  background: color-mix(in srgb, var(--side) 52%, transparent);
+}
+:root[data-shell-style='glass'] :is(.ai-dock, .ai-panel, .lm-dialog, .lm-me-menu, .lm-mb-menu, .lm-select-pop, .el-studio, .palette) {
+  background: color-mix(in srgb, var(--card) 78%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border-color: color-mix(in srgb, var(--text) 14%, transparent);
+}
+:root[data-shell-style='glass'] .lm-android-tabbar,
+:root[data-android='1'][data-shell-style='glass'] .lm-android-tabbar {
+  background: color-mix(in srgb, var(--card) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+}
+:root[data-android='1'][data-theme='dark'][data-shell-style='glass'] .lm-android-tabbar {
+  background: color-mix(in srgb, var(--side) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+}
+
+/* 2B.2 Accent Tinted Shell — outer frame subtly infused with active theme accent */
+:root[data-shell-style='tinted'] .lm-menubar {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 11%, var(--side)) 0%,
+    color-mix(in srgb, var(--accent-2) 8%, var(--side)) 100%
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+}
+:root[data-theme='dark'][data-shell-style='tinted'] .lm-menubar,
+:root[data-theme='dark'][data-shell-style='tinted'] .lm-menubar.is-mobile {
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--accent) 16%, var(--side)) 0%,
+    color-mix(in srgb, var(--accent-2) 12%, var(--side)) 100%
+  );
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 30%, var(--line));
+}
+:root[data-shell-style='tinted'] .lm-side {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 8%, var(--side)) 0%,
+    color-mix(in srgb, var(--accent-2) 5%, var(--side)) 100%
+  );
+  border-right: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line));
+}
+:root[data-shell-style='tinted'] :is(.lm-side-bottom, .lm-side-microfoot, .lm-rail-bottom) {
+  background: color-mix(in srgb, var(--accent) 9%, var(--side));
+  border-top-color: color-mix(in srgb, var(--accent) 20%, var(--line));
+}
+:root[data-shell-style='tinted'] .lm-mb-nav {
+  background: color-mix(in srgb, var(--accent) 9%, var(--card));
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--line));
+}
+:root[data-shell-style='tinted'] :is(.ai-dock, .ai-panel) {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+:root[data-shell-style='tinted'] .lm-android-tabbar,
+:root[data-android='1'][data-shell-style='tinted'] .lm-android-tabbar,
+:root[data-android='1'][data-theme='dark'][data-shell-style='tinted'] .lm-android-tabbar {
+  background: color-mix(in srgb, var(--accent) 10%, var(--side));
+  border-top-color: color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+:root[data-shell-style='tinted'] .el-studio-head {
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface-raised));
+}
+
+/* 2B.3 Floating Islands Shell — detached rounded topbar, sidebar & dock hovering above canvas */
+@media (min-width: 821px) {
+  :root[data-shell-style='floating'] .lm-app {
+    box-sizing: border-box;
+    padding: 8px;
+    gap: 8px;
+  }
+  :root[data-shell-style='floating'] .lm-menubar,
+  :root[data-theme='dark'][data-shell-style='floating'] .lm-menubar {
+    top: 0;
+    background: transparent;
+    border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
+    border-radius: var(--radius-lg);
+    box-shadow: 0 6px 22px -12px rgb(16 18 24 / 18%), var(--shadow);
+  }
+  /* Paint frosted blur on ::before so .lm-menubar never traps position: fixed .lm-win-resize-top inside the 8px inset. */
+  :root[data-shell-style='floating'] .lm-menubar::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    z-index: -1;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--card) 86%, transparent);
+    backdrop-filter: blur(14px) saturate(150%);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+  }
+  /* Keep Win32 frameless window controls cleanly flush against top-right corner without clipping resize strip. */
+  :root[data-shell-style='floating'] .lm-menubar.has-chrome {
+    border-top-right-radius: 6px;
+  }
+  :root[data-shell-style='floating'] .lm-menubar.has-chrome .lm-win-btn.is-close {
+    border-top-right-radius: 5px;
+    border-bottom-right-radius: calc(var(--radius-lg) - 1px);
+  }
+  :root[data-shell-style='floating'] .lm-side {
+    top: 0;
+    height: 100%;
+    border: 1px solid color-mix(in srgb, var(--accent) 15%, var(--line));
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--card) 84%, transparent);
+    backdrop-filter: blur(14px) saturate(150%);
+    -webkit-backdrop-filter: blur(14px) saturate(150%);
+    box-shadow: 0 10px 28px -16px rgb(16 18 24 / 18%), var(--shadow);
+  }
+  :root[data-shell-style='floating'] :is(.lm-side-bottom, .lm-side-microfoot, .lm-rail-bottom) {
+    background: transparent;
+  }
+  :root[data-shell-style='floating'] .ai-dock {
+    top: 0;
+    height: 100%;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
+    border-radius: var(--radius-lg);
+    box-shadow: 0 12px 32px -16px rgb(16 18 24 / 22%);
+  }
+}
+/* Align fixed-overlay Bohemia dock on narrower desktop widths cleanly beneath the floating topbar. */
+@media (min-width: 821px) and (max-width: 1120px) {
+  :root[data-shell-style='floating'] .lm-app:not([data-side='rail']) > .ai-dock {
+    top: calc(var(--vv-top, 0px) + var(--topbar-h, 50px) + 16px);
+    right: 8px;
+    height: calc(var(--vvh, 100dvh) - var(--topbar-h, 50px) - 24px);
+  }
+}
+@media (min-width: 821px) and (max-width: 1080px) {
+  :root[data-shell-style='floating'] .lm-app > .ai-dock {
+    top: calc(var(--vv-top, 0px) + var(--topbar-h, 50px) + 16px);
+    right: 8px;
+    height: calc(var(--vvh, 100dvh) - var(--topbar-h, 50px) - 24px);
+  }
+}
+@media (max-width: 820px) {
+  :root[data-android='1'][data-shell-style='floating'] .lm-android-tabbar,
+  :root[data-android='1'][data-theme='dark'][data-shell-style='floating'] .lm-android-tabbar {
+    left: max(10px, var(--android-inset-left, 0px));
+    right: max(10px, var(--android-inset-right, 0px));
+    bottom: calc(8px + var(--android-inset-bottom, env(safe-area-inset-bottom, 0px)));
+    height: var(--android-tabbar-h, 58px);
+    padding: 4px 6px;
+    border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+    border-radius: 20px;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    backdrop-filter: blur(16px) saturate(160%);
+    box-shadow: 0 10px 28px -10px rgb(16 18 24 / 28%);
+  }
+}
+
+/* 2B.4 Studio Dark Deck — rich obsidian-tinted editorial chrome with WCAG AAA light text */
+:root[data-shell-style='studio'] .lm-menubar,
+:root[data-shell-style='studio'] .lm-side,
+:root[data-shell-style='studio'] .lm-android-tabbar {
+  --shell-bg: color-mix(in srgb, var(--accent) 9%, #141720);
+  --shell-bg-2: color-mix(in srgb, var(--accent-2) 7%, #1b1f2c);
+  --shell-surface: color-mix(in srgb, #ffffff 8%, var(--shell-bg));
+  --shell-line: rgb(255 255 255 / 12%);
+  --shell-line-2: rgb(255 255 255 / 20%);
+  --text: #f3f5fa;
+  --text-2: #d4daea;
+  --muted: #a6b0c8;
+  --faint: #7b86a1;
+  --fill: rgb(255 255 255 / 8%);
+  --fill-2: rgb(255 255 255 / 14%);
+  --line: var(--shell-line);
+  --line-2: var(--shell-line-2);
+  --card: var(--shell-bg-2);
+  --side: var(--shell-bg);
+  --accent-ink: var(--accent-ink-dark, #f4aa8e);
+  --accent-soft: color-mix(in srgb, var(--accent) 24%, transparent);
+  --up-ink: #6fe39a;
+  --up-soft: rgb(92 221 139 / 16%);
+  --down-ink: #ff8a8f;
+  --down-soft: rgb(229 72 77 / 18%);
+  --pending-ink: #ffc35a;
+  --pending-soft: rgb(240 168 46 / 16%);
+  color: #f3f5fa;
+}
+:root[data-shell-style='studio'] .lm-menubar,
+:root[data-theme='dark'][data-shell-style='studio'] .lm-menubar.is-mobile {
+  background: linear-gradient(180deg, var(--shell-bg-2) 0%, var(--shell-bg) 100%);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 32%, rgb(255 255 255 / 12%));
+  box-shadow: 0 8px 24px -14px rgb(0 0 0 / 60%);
+}
+:root[data-shell-style='studio'] .lm-side {
+  background: var(--shell-bg);
+  border-right: 1px solid rgb(255 255 255 / 11%);
+}
+:root[data-shell-style='studio'] :is(.lm-side-bottom, .lm-side-microfoot, .lm-rail-bottom) {
+  background: color-mix(in srgb, #000000 18%, var(--shell-bg));
+  border-top-color: rgb(255 255 255 / 10%);
+}
+:root[data-shell-style='studio'] .lm-mb-nav {
+  background: rgb(0 0 0 / 26%);
+  border-color: rgb(255 255 255 / 12%);
+}
+:root[data-shell-style='studio'] .lm-mb-item[aria-current='page']:not(.lm-mb-set-link),
+:root[data-shell-style='studio'] .lm-mb-set-group[data-active='true'],
+:root[data-shell-style='studio'] .lm-nav a[aria-current='page'] {
+  background: var(--shell-surface);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 44%, rgb(255 255 255 / 14%));
+}
+:root[data-shell-style='studio'] :is(.lm-mb-search, .lm-uidiy-trigger, .lm-lang-pill) {
+  background: rgb(255 255 255 / 8%);
+  border-color: rgb(255 255 255 / 14%);
+  color: #e6ebf7;
+}
+:root[data-shell-style='studio'] :is(.lm-mb-search, .lm-uidiy-trigger, .lm-lang-pill):hover {
+  background: rgb(255 255 255 / 14%);
+  border-color: color-mix(in srgb, var(--accent) 55%, rgb(255 255 255 / 20%));
+  color: #ffffff;
+}
+:root[data-shell-style='studio'] .lm-win-btn {
+  color: #d4daea;
+}
+:root[data-shell-style='studio'] .lm-win-btn:hover {
+  background: rgb(255 255 255 / 12%);
+  color: #ffffff;
+}
+:root[data-shell-style='studio'] .lm-win-btn.is-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+:root[data-shell-style='studio'] .lm-android-tabbar,
+:root[data-android='1'][data-shell-style='studio'] .lm-android-tabbar,
+:root[data-android='1'][data-theme='dark'][data-shell-style='studio'] .lm-android-tabbar {
+  background: var(--shell-bg);
+  border-top: 1px solid color-mix(in srgb, var(--accent) 30%, rgb(255 255 255 / 12%));
+}
+
+/* 2B.5 Vibrant Accent Header — bold theme-gradient TopMenuBar with WCAG-adaptive controls + tinted sidebar */
+:root[data-shell-style='accent-bar'] .lm-menubar,
+:root[data-theme='dark'][data-shell-style='accent-bar'] .lm-menubar.is-mobile {
+  background: var(--accent-grad);
+  border-bottom: 1px solid color-mix(in srgb, var(--on-accent) 22%, transparent);
+  box-shadow: 0 8px 24px -14px var(--accent-glow);
+  color: var(--on-accent);
+  --text: var(--on-accent);
+  --text-2: var(--on-accent);
+  --muted: color-mix(in srgb, var(--on-accent) 92%, transparent);
+  --fill: color-mix(in srgb, var(--on-accent) 14%, transparent);
+  --fill-2: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  --line: color-mix(in srgb, var(--on-accent) 22%, transparent);
+  --line-2: color-mix(in srgb, var(--on-accent) 32%, transparent);
+  --accent-ink: var(--on-accent);
+  --accent-soft: color-mix(in srgb, var(--on-accent) 20%, transparent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .brand-mark {
+  border-radius: 7px;
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--on-accent) 42%, transparent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .bh {
+  --bh-ink: var(--on-accent);
+  --bh-tint: var(--on-accent);
+  --bh-paper: var(--accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .bh .bh-core {
+  stroke: var(--accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .bh .bh-page {
+  fill: var(--accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-nav {
+  background: color-mix(in srgb, var(--on-accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 22%, transparent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-item:hover,
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-set-group:hover {
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent);
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-item[aria-current='page']:not(.lm-mb-set-link),
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-set-group[data-active='true'] {
+  background: color-mix(in srgb, var(--on-accent) 24%, transparent);
+  color: var(--on-accent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-accent) 32%, transparent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar :is(.lm-mb-search, .lm-uidiy-trigger, .lm-lang-pill, .lm-visitors-pill, .lm-cloud-pill, .lm-side-agents, .lm-web-update, .lm-web-update.is-available, .lm-android-remote-chip) {
+  background: color-mix(in srgb, var(--on-accent) 14%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 26%, transparent);
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar :is(.lm-mb-search, .lm-uidiy-trigger, .lm-lang-pill, .lm-visitors-pill, .lm-cloud-pill, .lm-side-agents, .lm-web-update, .lm-web-update.is-available, .lm-android-remote-chip):hover {
+  background: color-mix(in srgb, var(--on-accent) 24%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 42%, transparent);
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-web-update-dot {
+  background: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-web-update-cta {
+  background: var(--on-accent);
+  color: var(--accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-visitors-count {
+  background: var(--on-accent-pill, color-mix(in srgb, var(--on-accent) 22%, transparent));
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-nav-dot.is-busy {
+  background: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-bohemia-dot.is-busy {
+  background: var(--on-accent);
+  border-color: var(--accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-search kbd {
+  background: color-mix(in srgb, var(--on-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--on-accent) 26%, transparent);
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-win-btn {
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-win-btn:hover {
+  background: color-mix(in srgb, var(--on-accent) 18%, transparent);
+  color: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-win-btn.is-close:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-uidiy-dot {
+  background: var(--on-accent);
+}
+:root[data-shell-style='accent-bar'] .lm-menubar .lm-mb-badge.is-bad {
+  background: var(--down);
+  color: #ffffff;
+  box-shadow: none;
+}
+:root[data-shell-style='accent-bar'] .lm-side {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--accent) 9%, var(--side)) 0%,
+    var(--side) 100%
+  );
+  border-right: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
+}
+:root[data-shell-style='accent-bar'] .lm-android-tabbar,
+:root[data-android='1'][data-shell-style='accent-bar'] .lm-android-tabbar,
+:root[data-android='1'][data-theme='dark'][data-shell-style='accent-bar'] .lm-android-tabbar {
+  background: color-mix(in srgb, var(--accent) 10%, var(--card));
+  border-top: 2px solid color-mix(in srgb, var(--accent) 48%, var(--line));
+}
 
 /* ========================================================================
  * 2. Canvas Base, 5 Auroras x 5 Textures (Never occluded by body)
@@ -528,37 +919,55 @@
 }
 
 /* ========================================================================
- * 4. Card Surface Materials (7 Styles x 3 Strips)
+ * 4. Card Surface Materials (9 Styles x 3 Strips, across all primary surfaces)
  * ======================================================================== */
-:root[data-card-style='glass'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='glass'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   background: color-mix(in srgb, var(--card) 74%, transparent);
   backdrop-filter: blur(14px) saturate(140%);
   border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
   box-shadow: var(--shadow);
 }
-:root[data-card-style='outlined'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='outlined'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   background: var(--card);
   border: 1px solid var(--line-2);
   box-shadow: none;
 }
-:root[data-card-style='tonal'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='tonal'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   background: color-mix(in srgb, var(--accent) 5.5%, var(--card));
   border: 1px solid color-mix(in srgb, var(--accent) 16%, var(--line));
   box-shadow: var(--shadow);
 }
-:root[data-card-style='prism'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='prism'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-2) 14%, transparent), var(--shadow);
 }
-:root[data-card-style='paper'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='paper'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   background: color-mix(in srgb, var(--bg) 35%, var(--card));
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 45%), var(--shadow);
 }
-:root[data-card-style='glow'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card) {
+:root[data-card-style='glow'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
   box-shadow:
     inset 0 2px 0 color-mix(in srgb, var(--accent) 55%, transparent),
     0 -2px 16px -10px var(--accent-glow),
     var(--shadow);
+}
+:root[data-card-style='neubrutal'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
+  background: var(--card);
+  border: 2px solid color-mix(in srgb, var(--text) 82%, transparent);
+  box-shadow: 4px 4px 0 color-mix(in srgb, var(--text) 78%, transparent);
+}
+:root[data-card-style='velvet'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
+  background: linear-gradient(
+    160deg,
+    color-mix(in srgb, var(--card) 94%, var(--accent)) 0%,
+    var(--card) 58%,
+    color-mix(in srgb, var(--side) 36%, var(--card)) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 14%),
+    inset 0 -1px 0 rgb(0 0 0 / 12%),
+    0 12px 28px -18px rgb(0 0 0 / 32%);
 }
 
 /* Preserve failing/unknown/paused service cues across all card styles. */
@@ -577,6 +986,51 @@
 :root[data-card-style] body .lm-card[data-overall='paused']:hover {
   background: var(--card);
 }
+:root[data-card-style] body .lm-mtile {
+  border-left: 3px solid var(--up);
+}
+:root[data-card-style] body .lm-mtile[data-state='down'] {
+  border-color: color-mix(in srgb, var(--down) 42%, var(--line));
+  border-left: 3px solid var(--down);
+  background: color-mix(in srgb, var(--down) 6%, var(--card));
+}
+:root[data-card-style] body .lm-mtile[data-state='unknown'] {
+  border-left: 3px solid var(--pending);
+  background: color-mix(in srgb, var(--pending) 5%, var(--card));
+}
+:root[data-card-style] body .lm-mtile[data-state='paused'] {
+  border-style: dashed;
+  border-left: 3px solid var(--line-2);
+  background: color-mix(in srgb, var(--fill) 65%, var(--card));
+}
+:root[data-card-style] body .lm-mtile[data-state='paused']:hover {
+  background: var(--card);
+}
+:root[data-card-style] body .lm-mcard[data-state='down'] {
+  border-color: color-mix(in srgb, var(--down) 45%, var(--line));
+  box-shadow: inset 3px 0 0 var(--down), var(--shadow);
+}
+:root[data-card-style] body .lm-mcard[data-state='paused'] {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--fill) 60%, var(--card));
+}
+:root[data-card-style] body .lm-mcard[data-state='paused']:hover {
+  background: var(--card);
+}
+/* Keep borderless embedded agent-cards and nested start lists frameless under all card materials. */
+:root[data-card-style] body :is(.lm-dialog .agent-card, .ai-hello .agent-card) {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+:root[data-card-style] body .lm-start-local > .lm-start-list {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+}
 
 /* Preserve Devices metric category top bars when card-strip is 'none'. */
 :root[data-card-style][data-card-strip='none'] body .dv-card:not([data-risk='bad']) {
@@ -592,10 +1046,10 @@
   border-top-color: var(--dv-disk);
 }
 
-:root[data-card-strip='glow'] body :is(.lm-card, .lm-srv-card, .dv-card) {
+:root[data-card-strip='glow'] body :is(.lm-card, .lm-srv-card, .dv-card, .lm-stats, .lm-section, .lm-mcard) {
   border-top: 2px solid color-mix(in srgb, var(--accent) 65%, transparent);
 }
-:root[data-card-strip='full'] body :is(.lm-card, .lm-srv-card, .dv-card) {
+:root[data-card-strip='full'] body :is(.lm-card, .lm-srv-card, .dv-card, .lm-stats, .lm-section, .lm-mcard) {
   border-top: 3px solid var(--accent);
 }
 
@@ -609,20 +1063,20 @@
 /* ========================================================================
  * 5. Nav Active, Inputs, Tags, Controls, Tabs & Tables
  * ======================================================================== */
-:root[data-nav-style='capsule'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='capsule'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='capsule'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='capsule'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: var(--card);
   color: var(--accent-ink);
   box-shadow: inset 3px 0 0 var(--accent), var(--shadow);
 }
-:root[data-nav-style='solid'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='solid'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='solid'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='solid'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: var(--accent-grad);
   color: var(--on-accent);
   box-shadow: none;
 }
-:root[data-nav-style='solid'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, .lm-remote-copy .name, .note, .lm-side-kids b, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg),
-:root[data-theme='dark'][data-nav-style='solid'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, .lm-remote-copy .name, .note, .lm-side-kids b, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg) {
+:root[data-nav-style='solid'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, svg, .lm-remote-copy .name, .note, .lm-side-kids b, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg),
+:root[data-theme='dark'][data-nav-style='solid'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, svg, .lm-remote-copy .name, .note, .lm-side-kids b, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg) {
   color: var(--on-accent);
 }
 :root[data-nav-style='solid'] .lm-side [aria-current='page'] .lm-side-kids,
@@ -685,32 +1139,44 @@
   color: #ffffff;
   box-shadow: none;
 }
-:root[data-nav-style='minimal'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='minimal'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='minimal'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='minimal'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: transparent;
   color: var(--accent-ink);
   box-shadow: inset 2.5px 0 0 var(--accent);
   border-radius: 0;
 }
-:root[data-nav-style='bracket'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='bracket'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='bracket'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='bracket'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
   color: var(--accent-ink);
   box-shadow: inset 2px 0 0 var(--accent), inset -2px 0 0 var(--accent);
 }
-:root[data-nav-style='pill-rail'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='pill-rail'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='pill-rail'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='pill-rail'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: color-mix(in srgb, var(--accent) 13%, transparent);
   color: var(--accent-ink);
   box-shadow: none;
   border-radius: 999px;
 }
-:root[data-nav-style='underline'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
-:root[data-theme='dark'][data-nav-style='underline'] :is(.lm-side [aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+:root[data-nav-style='underline'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-nav-style='underline'] :is(.lm-side [aria-current='page'], .set-nav a[aria-current='page'], .lm-nav .lm-side-svcs a[aria-current='page'], .lm-nav a.lm-nav-remote.is-single[aria-current='page'], .lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
   background: transparent;
   color: var(--accent-ink);
   box-shadow: inset 0 -2px 0 var(--accent);
   border-radius: 0;
+}
+/* Ensure Vibrant Accent Header active nav tabs remain cleanly legible over the gradient topbar for every nav-style & theme. */
+:root[data-shell-style='accent-bar'][data-nav-style] header.lm-menubar.lm-menubar :is(.lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']),
+:root[data-theme='dark'][data-shell-style='accent-bar'][data-nav-style] header.lm-menubar.lm-menubar :is(.lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) {
+  background: color-mix(in srgb, var(--on-accent) 24%, transparent);
+  color: var(--on-accent);
+  border-radius: var(--radius-xs, 8px);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--on-accent) 34%, transparent);
+}
+:root[data-shell-style='accent-bar'][data-nav-style] header.lm-menubar.lm-menubar :is(.lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, svg, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg),
+:root[data-theme='dark'][data-shell-style='accent-bar'][data-nav-style] header.lm-menubar.lm-menubar :is(.lm-mb-item[aria-current='page']:not(.lm-mb-set-link), .lm-mb-set-group[data-active='true']) :is(.lm-glyph, svg, .lm-mb-set-link, .lm-mb-set-caret, .lm-mb-set-caret svg) {
+  color: var(--on-accent);
 }
 :root[data-nav-style='solid'] .lm-nav-board > a[aria-current='page'] ~ .lm-side-fold,
 :root[data-theme='dark'][data-nav-style='solid'] .lm-nav-board > a[aria-current='page'] ~ .lm-side-fold {
@@ -1403,6 +1869,103 @@
   background: var(--surface-raised);
   color: var(--accent-ink);
   border: 1px solid var(--line-2);
+}
+.el-stage-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface-raised) 88%, transparent);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.el-stage-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text);
+}
+.el-stage-mark {
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  background: var(--stage-accent, var(--accent));
+  display: inline-block;
+}
+.el-stage-top-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.el-stage-top-pills i {
+  width: 18px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  display: block;
+}
+.el-stage-top-pills i.is-active {
+  background: var(--stage-accent, var(--accent));
+}
+.el-stage-top-dots {
+  display: inline-flex;
+  gap: 3px;
+}
+.el-stage-top-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line-2);
+  display: block;
+}
+.el-stage[data-shell-style='glass'] :is(.el-stage-topbar, .el-stage-nav) {
+  background: color-mix(in srgb, var(--surface-raised) 56%, transparent);
+  backdrop-filter: blur(8px);
+}
+.el-stage[data-shell-style='tinted'] :is(.el-stage-topbar, .el-stage-nav) {
+  background: color-mix(in srgb, var(--stage-accent, var(--accent)) 14%, var(--surface-raised));
+  border-color: color-mix(in srgb, var(--stage-accent, var(--accent)) 30%, var(--line));
+}
+.el-stage[data-shell-style='floating'] .el-stage-topbar {
+  border-radius: 999px;
+  box-shadow: 0 3px 10px -5px rgb(0 0 0 / 26%);
+}
+.el-stage[data-shell-style='floating'] .el-stage-nav {
+  border-radius: 12px;
+  box-shadow: 0 3px 10px -5px rgb(0 0 0 / 24%);
+}
+.el-stage[data-shell-style='studio'] :is(.el-stage-topbar, .el-stage-nav) {
+  background: color-mix(in srgb, var(--stage-accent, var(--accent)) 12%, #141720);
+  border-color: rgb(255 255 255 / 14%);
+}
+.el-stage[data-shell-style='studio'] :is(.el-stage-brand, .el-stage-nav-item) {
+  color: #e6ebf7;
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-topbar {
+  background: linear-gradient(135deg, var(--stage-accent, var(--accent)), var(--stage-accent-2, var(--accent-2)));
+  border-color: transparent;
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-brand {
+  color: var(--stage-on-accent, var(--on-accent));
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-mark {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--stage-on-accent, #fff) 45%, transparent);
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-top-pills i,
+.el-stage[data-shell-style='accent-bar'] .el-stage-top-dots i {
+  background: color-mix(in srgb, var(--stage-on-accent, #fff) 45%, transparent);
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-top-pills i.is-active {
+  background: var(--stage-on-accent, #fff);
+}
+.el-stage[data-shell-style='accent-bar'] .el-stage-nav {
+  background: color-mix(in srgb, var(--stage-accent, var(--accent)) 10%, var(--surface-raised));
+  border-color: color-mix(in srgb, var(--stage-accent, var(--accent)) 24%, var(--line));
 }
 .el-stage-shell {
   display: grid;

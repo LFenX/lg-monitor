@@ -50,10 +50,13 @@
   width: 36px;
   height: 36px;
   border-radius: 12px;
-  background: linear-gradient(
-    135deg,
-    color-mix(in srgb, var(--brand) 88%, #fff),
-    color-mix(in srgb, var(--brand) 70%, #6b4cd6)
+  background: var(
+    --accent-grad,
+    linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--brand) 88%, #fff),
+      color-mix(in srgb, var(--brand) 70%, #6b4cd6)
+    )
   );
   box-shadow:
     0 6px 14px -6px color-mix(in srgb, var(--brand) 70%, transparent),
@@ -238,7 +241,7 @@
   fill: var(--brand);
 }
 .agent-art-tile rect:not(.agent-art-brand) {
-  fill: #faf9f5;
+  fill: var(--on-accent, #faf9f5);
 }
 .agent-art-bubble path {
   fill: var(--surface-2);

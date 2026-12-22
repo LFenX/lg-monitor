@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
@@ -27,6 +28,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -36,6 +38,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabColorSchemeParams
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.content.FileProvider
+import androidx.core.graphics.ColorUtils
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,8 +59,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
     private lateinit var loadingOverlay: LinearLayout
+    private lateinit var loadingTitle: TextView
+    private lateinit var loadingProgress: ProgressBar
     private lateinit var loadingSub: TextView
     private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorTitle: TextView
     private lateinit var errorDetail: TextView
     private lateinit var btnRetry: MaterialButton
     private lateinit var btnSwitchLocal: MaterialButton
@@ -71,7 +77,9 @@ class MainActivity : AppCompatActivity() {
     private var pendingRouteHash: String = ""
     private var firstFrameReady: Boolean = false
     private var currentThemeDark: Boolean = false
+    private var currentBgHex: String = "#faf9f5"
     private var lastAppliedThemeKey: String = ""
+    private var lastAppliedAccentKey: String = ""
     private var lastBackPressAt: Long = 0L
     @Volatile
     private var isActivityResumed: Boolean = false
@@ -122,8 +130,11 @@ class MainActivity : AppCompatActivity() {
         rootContainer = findViewById(R.id.root_container)
         webView = findViewById(R.id.webview)
         loadingOverlay = findViewById(R.id.loading_overlay)
+        loadingTitle = findViewById(R.id.loading_title)
+        loadingProgress = findViewById(R.id.loading_progress)
         loadingSub = findViewById(R.id.loading_sub)
         errorOverlay = findViewById(R.id.error_overlay)
+        errorTitle = findViewById(R.id.error_title)
         errorDetail = findViewById(R.id.error_detail)
         btnRetry = findViewById(R.id.btn_retry)
         btnSwitchLocal = findViewById(R.id.btn_switch_local)
@@ -179,6 +190,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         LgmonEngine.removeListener(engineListener)
+        mainHandler.removeCallbacksAndMessages(null)
         docStartScript?.remove()
         fileChooserCallback?.onReceiveValue(null)
         fileChooserCallback = null
@@ -199,22 +211,57 @@ class MainActivity : AppCompatActivity() {
         return mask == Configuration.UI_MODE_NIGHT_YES
     }
 
-    private fun applySystemBars(dark: Boolean, bgHex: String) {
-        val key = "$dark|$bgHex"
+    private fun parseOpaqueHexColor(raw: String?): Int? {
+        val clean = raw?.trim().orEmpty()
+        if (!HEX6_REGEX.matches(clean)) return null
+        return runCatching { Color.parseColor(clean) }.getOrNull()
+    }
+
+    private fun applySystemBars(dark: Boolean, bgHex: String?) {
+        if (isFinishing || isDestroyed) return
+        val defaultHex = if (dark) "#262624" else "#faf9f5"
+        val cleanBg = bgHex?.trim().orEmpty()
+        val parsed = parseOpaqueHexColor(cleanBg)
+        val normalizedBg = if (parsed != null) cleanBg else defaultHex
+        val key = "$dark|$normalizedBg"
         if (::webView.isInitialized && key == lastAppliedThemeKey) return
         if (::webView.isInitialized) {
             lastAppliedThemeKey = key
         }
         currentThemeDark = dark
-        val parsed = runCatching { Color.parseColor(bgHex) }.getOrDefault(
-            if (dark) Color.parseColor("#262624") else Color.parseColor("#faf9f5")
-        )
-        window.decorView.setBackgroundColor(parsed)
+        val resolvedBg = parsed ?: Color.parseColor(defaultHex)
+        currentBgHex = normalizedBg
+        val textPrimary = Color.parseColor(if (dark) "#FAF9F5" else "#141413")
+        val textMuted = Color.parseColor(if (dark) "#BFBCB3" else "#5E5D57")
+        val lineColor = Color.parseColor(if (dark) "#3D3D39" else "#E8E6DC")
+        window.decorView.setBackgroundColor(resolvedBg)
         if (::rootContainer.isInitialized) {
-            rootContainer.setBackgroundColor(parsed)
+            rootContainer.setBackgroundColor(resolvedBg)
+        }
+        if (::loadingOverlay.isInitialized) {
+            loadingOverlay.setBackgroundColor(resolvedBg)
+        }
+        if (::loadingTitle.isInitialized) {
+            loadingTitle.setTextColor(textPrimary)
+        }
+        if (::loadingSub.isInitialized) {
+            loadingSub.setTextColor(textMuted)
+        }
+        if (::errorOverlay.isInitialized) {
+            errorOverlay.setBackgroundColor(resolvedBg)
+        }
+        if (::errorTitle.isInitialized) {
+            errorTitle.setTextColor(textPrimary)
+        }
+        if (::errorDetail.isInitialized) {
+            errorDetail.setTextColor(textMuted)
+        }
+        if (::btnSwitchLocal.isInitialized) {
+            btnSwitchLocal.setTextColor(textPrimary)
+            btnSwitchLocal.strokeColor = ColorStateList.valueOf(lineColor)
         }
         if (::webView.isInitialized) {
-            webView.setBackgroundColor(parsed)
+            webView.setBackgroundColor(resolvedBg)
         }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.isAppearanceLightStatusBars = !dark
@@ -222,6 +269,26 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             // Prevent Android 10–16 from drawing a dark contrast scrim over light 3-button nav bars.
             window.isNavigationBarContrastEnforced = false
+        }
+    }
+
+    private fun applyNativeAccent(accentHex: String?, onAccentHex: String?) {
+        if (isFinishing || isDestroyed) return
+        val accent = parseOpaqueHexColor(accentHex) ?: return
+        val onAccent = parseOpaqueHexColor(onAccentHex) ?: if (ColorUtils.calculateLuminance(accent) > 0.45) {
+            Color.parseColor("#14161F")
+        } else {
+            Color.WHITE
+        }
+        val key = "$accent|$onAccent"
+        if (key == lastAppliedAccentKey) return
+        lastAppliedAccentKey = key
+        if (::loadingProgress.isInitialized) {
+            loadingProgress.indeterminateTintList = ColorStateList.valueOf(accent)
+        }
+        if (::btnRetry.isInitialized) {
+            btnRetry.backgroundTintList = ColorStateList.valueOf(accent)
+            btnRetry.setTextColor(onAccent)
         }
     }
 
@@ -587,7 +654,8 @@ class MainActivity : AppCompatActivity() {
         val uri = runCatching { Uri.parse(rawUrl) }.getOrNull() ?: return
         val scheme = uri.scheme?.lowercase().orEmpty()
         if (scheme != "http" && scheme != "https") return
-        val bg = Color.parseColor(if (currentThemeDark) "#262624" else "#faf9f5")
+        val bg = parseOpaqueHexColor(currentBgHex)
+            ?: Color.parseColor(if (currentThemeDark) "#262624" else "#faf9f5")
         val customTabs = CustomTabsIntent.Builder()
             .setDefaultColorSchemeParams(
                 CustomTabColorSchemeParams.Builder().setToolbarColor(bg).build()
@@ -674,9 +742,19 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun setTheme(theme: String, bgHex: String) {
+        fun setTheme(theme: String?, bgHex: String?) {
             mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
                 applySystemBars(theme.equals("dark", ignoreCase = true), bgHex)
+            }
+        }
+
+        @JavascriptInterface
+        fun setAppearance(theme: String?, bgHex: String?, accentHex: String?, onAccentHex: String?) {
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                applySystemBars(theme.equals("dark", ignoreCase = true), bgHex)
+                applyNativeAccent(accentHex, onAccentHex)
             }
         }
 
@@ -838,5 +916,9 @@ class MainActivity : AppCompatActivity() {
                 webView.clearCache(true)
             }
         }
+    }
+
+    companion object {
+        private val HEX6_REGEX = Regex("^#[0-9a-fA-F]{6}$")
     }
 }

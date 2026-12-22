@@ -34,6 +34,7 @@ export type AndroidUpdateEvent = {
 export interface LgmonAndroidBridge {
   getHostInfo?: () => string
   setTheme?: (theme: string, bgHex: string) => void
+  setAppearance?: (theme: string, bgHex: string, accentHex: string, onAccentHex: string) => void
   setHealthSummary?: (down: number, total: number, summary: string) => void
   haptic?: (kind: string) => void
   openExternal?: (url: string) => void
@@ -156,15 +157,30 @@ export function useAndroidApkUpdate(): AndroidUpdateEvent {
   return state
 }
 
-export function syncAndroidTheme(theme: 'light' | 'dark', bgColor?: string) {
+export function syncAndroidTheme(
+  theme: 'light' | 'dark',
+  bgColor?: string,
+  accentColor?: string,
+  onAccentColor?: string,
+) {
   const bridge = getBridge()
-  if (!bridge?.setTheme) return
+  if (!bridge?.setTheme && !bridge?.setAppearance) return
   try {
-    const liveBg =
-      bgColor ||
-      (typeof document !== 'undefined' ? document.documentElement.style.getPropertyValue('--bg').trim() : '')
-    const fallback = theme === 'dark' ? '#262624' : '#faf9f5'
-    bridge.setTheme(theme, /^#[0-9a-f]{6}$/i.test(liveBg) ? liveBg : fallback)
+    const style = typeof document !== 'undefined' ? document.documentElement.style : null
+    const liveBg = bgColor || (style ? style.getPropertyValue('--bg').trim() : '')
+    const fallbackBg = theme === 'dark' ? '#262624' : '#faf9f5'
+    const resolvedBg = /^#[0-9a-f]{6}$/i.test(liveBg) ? liveBg : fallbackBg
+    if (bridge.setAppearance) {
+      const liveAccent = accentColor || (style ? style.getPropertyValue('--accent').trim() : '')
+      const fallbackAccent = theme === 'dark' ? '#d97757' : '#b85332'
+      const resolvedAccent = /^#[0-9a-f]{6}$/i.test(liveAccent) ? liveAccent : fallbackAccent
+      const liveOnAccent = onAccentColor || (style ? style.getPropertyValue('--on-accent').trim() : '')
+      const fallbackOnAccent = theme === 'dark' ? '#14161f' : '#ffffff'
+      const resolvedOnAccent = /^#[0-9a-f]{6}$/i.test(liveOnAccent) ? liveOnAccent : fallbackOnAccent
+      bridge.setAppearance(theme, resolvedBg, resolvedAccent, resolvedOnAccent)
+    } else if (bridge.setTheme) {
+      bridge.setTheme(theme, resolvedBg)
+    }
   } catch {
     /* Ignore transient bridge detach. */
   }

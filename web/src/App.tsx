@@ -193,11 +193,12 @@ function initialThemeChoice(): ThemeChoice {
 }
 function applyDocumentTheme(theme: Theme) {
   document.documentElement.dataset.theme = theme
-  const bgColor = document.documentElement.style.getPropertyValue('--bg').trim()
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', bgColor || (theme === 'dark' ? '#262624' : '#faf9f5'))
-  syncHostTheme(theme)
+  const style = document.documentElement.style
+  const bgColor = style.getPropertyValue('--bg').trim() || (theme === 'dark' ? '#262624' : '#faf9f5')
+  const accentColor = style.getPropertyValue('--accent').trim() || (theme === 'dark' ? '#d97757' : '#b85332')
+  const onAccentColor = style.getPropertyValue('--on-accent').trim() || (theme === 'dark' ? '#14161f' : '#ffffff')
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bgColor)
+  syncHostTheme(theme, { bg: bgColor, accent: accentColor, onAccent: onAccentColor })
 }
 
 export function App() {

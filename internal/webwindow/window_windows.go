@@ -128,8 +128,10 @@ const (
 
 	dwmwaUseImmersiveDarkMode   = 20
 	dwmwaWindowCornerPreference = 33
+	dwmwaBorderColor            = 34
 	dwmwaCaptionColor           = 35
 	dwmwaTextColor              = 36
+	dwmwaColorDefault           = 0xffffffff
 	dwmwcpRound                 = 2
 )
 
@@ -227,6 +229,9 @@ type Window struct {
 	style        uintptr
 	customChrome bool
 	view         *edge.Chromium
+	dynBigIcon   uintptr
+	dynSmallIcon uintptr
+	lastIconKey  string
 	mu           sync.Mutex
 	queue        []func()
 }
@@ -469,11 +474,63 @@ func (w *Window) startNCHit(hit uintptr) {
 
 // SetTheme dynamically recolours the Windows 11 title bar and WebView2 background to match the page theme.
 func (w *Window) SetTheme(dark bool) {
+	w.SetAppearance(dark, "", "", "")
+}
+
+// SetAppearance updates the Windows 11 DWM frame (dark mode, caption, outer border), WebView2 background,
+// and live taskbar/titlebar window icon to match the active UIDIY canvas and accent colors.
+func (w *Window) SetAppearance(dark bool, bgHex, accentHex, onAccentHex string) {
 	w.Dispatch(func() {
+		if w.handle == 0 {
+			return
+		}
 		bg, fg := themePalette(dark)
-		applyTitlebarTheme(w.handle, dark, bg, fg)
+		if customBg, ok := parseHexRGB(bgHex); ok {
+			bg = customBg
+		}
+		border := uint32(dwmwaColorDefault)
+		tileRGB := markTile
+		barRGB := markBar
+		hasAccent := false
+		if customAccent, ok := parseHexRGB(accentHex); ok {
+			hasAccent = true
+			tileRGB = customAccent
+			if customBar, okBar := parseHexRGB(onAccentHex); okBar {
+				barRGB = customBar
+			}
+			// Softly blend the outer 1px Windows 11 border between canvas and accent so it feels native yet cohesive.
+			borderMix := 0.34
+			if dark {
+				borderMix = 0.42
+			}
+			border = uint32(colorRef(mixRGB(bg, customAccent, borderMix)))
+		}
+		applyTitlebarTheme(w.handle, dark, bg, fg, border)
 		if w.view != nil {
 			w.view.SetBackgroundColour(bg[0], bg[1], bg[2], 255)
+		}
+		if hasAccent {
+			key := fmt.Sprintf("%02x%02x%02x|%02x%02x%02x", tileRGB[0], tileRGB[1], tileRGB[2], barRGB[0], barRGB[1], barRGB[2])
+			if key != w.lastIconKey {
+				dpi := windowDPI(w.handle)
+				nextBig := createIconColored(int(scaled(32, dpi)), tileRGB, barRGB)
+				nextSmall := createIconColored(int(scaled(16, dpi)), tileRGB, barRGB)
+				if nextBig != 0 {
+					procSendMessageW.Call(w.handle, wmSetIcon, 1, nextBig)
+					if w.dynBigIcon != 0 {
+						procDestroyIcon.Call(w.dynBigIcon)
+					}
+					w.dynBigIcon = nextBig
+				}
+				if nextSmall != 0 {
+					procSendMessageW.Call(w.handle, wmSetIcon, 0, nextSmall)
+					if w.dynSmallIcon != 0 {
+						procDestroyIcon.Call(w.dynSmallIcon)
+					}
+					w.dynSmallIcon = nextSmall
+				}
+				w.lastIconKey = key
+			}
 		}
 	})
 }
@@ -587,8 +644,8 @@ func themePalette(dark bool) ([3]uint8, [3]uint8) {
 	return lightBackground, lightText
 }
 
-func applyTitlebarTheme(handle uintptr, dark bool, background, foreground [3]uint8) {
-	// Windows 11 colours the title bar like the page; older systems ignore these and keep their own.
+func applyTitlebarTheme(handle uintptr, dark bool, background, foreground [3]uint8, border uint32) {
+	// Windows 11 colours the title bar and 1px outer border like the page; older systems ignore these and keep their own.
 	darkMode := uint32(0)
 	if dark {
 		darkMode = 1
@@ -597,6 +654,7 @@ func applyTitlebarTheme(handle uintptr, dark bool, background, foreground [3]uin
 	procDwmSetWindowAttribute.Call(handle, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&darkMode)), 4)
 	procDwmSetWindowAttribute.Call(handle, dwmwaCaptionColor, uintptr(unsafe.Pointer(&caption)), 4)
 	procDwmSetWindowAttribute.Call(handle, dwmwaTextColor, uintptr(unsafe.Pointer(&text)), 4)
+	procDwmSetWindowAttribute.Call(handle, dwmwaBorderColor, uintptr(unsafe.Pointer(&border)), 4)
 }
 
 func windowDPI(handle uintptr) uint32 {
@@ -837,6 +895,14 @@ func Run(opts Options) error {
 			ready = false
 			procKillTimer.Call(handle, settleMemoryTimerID)
 			procKillTimer.Call(handle, minTrimTimerID)
+			if window.dynBigIcon != 0 {
+				procDestroyIcon.Call(window.dynBigIcon)
+				window.dynBigIcon = 0
+			}
+			if window.dynSmallIcon != 0 {
+				procDestroyIcon.Call(window.dynSmallIcon)
+				window.dynSmallIcon = 0
+			}
 			if window.view != nil {
 				window.view.ShuttingDown()
 			}
@@ -884,7 +950,7 @@ func Run(opts Options) error {
 	window.handle = handle
 	procSendMessageW.Call(handle, wmSetIcon, 1, bigIcon)
 	procSendMessageW.Call(handle, wmSetIcon, 0, smallIcon)
-	applyTitlebarTheme(handle, dark, background, foreground)
+	applyTitlebarTheme(handle, dark, background, foreground, dwmwaColorDefault)
 	if customChrome {
 		applyCustomChromeFrame(handle)
 	}
@@ -964,8 +1030,13 @@ type iconInfo struct {
 	Mask, Color        uintptr
 }
 
-// createIcon draws lgmon's mark into a 32-bit icon, so the window and taskbar show it without a resource file.
+// createIcon draws lgmon's default mark into a 32-bit icon, so the window and taskbar show it without a resource file.
 func createIcon(size int) uintptr {
+	return createIconColored(size, markTile, markBar)
+}
+
+// createIconColored draws lgmon's mark in the given accent tile and bar colors into a 32-bit Win32 HICON.
+func createIconColored(size int, tileRGB, barRGB [3]uint8) uintptr {
 	if size < 16 {
 		size = 16
 	}
@@ -977,7 +1048,7 @@ func createIcon(size int) uintptr {
 		return 0
 	}
 	defer procDeleteObject.Call(color)
-	pixels := DrawMark(size)
+	pixels := DrawMarkColored(size, tileRGB, barRGB)
 	target := unsafe.Slice((*byte)(bits), size*size*4)
 	for index := 0; index < size*size; index++ {
 		target[index*4+0] = pixels[index*4+2]

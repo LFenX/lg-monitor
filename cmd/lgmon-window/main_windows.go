@@ -180,6 +180,9 @@ func run(args []string, stderr io.Writer) int {
 				Reveal    string `json:"reveal"`
 				Type      string `json:"type"`
 				Theme     string `json:"theme"`
+				Bg        string `json:"bg"`
+				Accent    string `json:"accent"`
+				OnAccent  string `json:"onAccent"`
 				Title     string `json:"title"`
 				Mode      string `json:"mode"`
 				Edge      string `json:"edge"`
@@ -211,7 +214,7 @@ func run(args []string, stderr io.Writer) int {
 				return
 			case "theme":
 				if request.Theme == "dark" || request.Theme == "light" {
-					window.SetTheme(request.Theme == "dark")
+					window.SetAppearance(request.Theme == "dark", request.Bg, request.Accent, request.OnAccent)
 				}
 				return
 			case "title":

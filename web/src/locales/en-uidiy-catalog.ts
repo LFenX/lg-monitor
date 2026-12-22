@@ -11,6 +11,9 @@ export const enUidiyCatalog: Record<UidiyCatalogKey, string> = {
   ucAccentAmber: 'Amber',
   ucAccentViolet: 'Sonic Violet',
   ucAccentCoral: 'Coral',
+  ucAccentRose: 'Velvet Rose',
+  ucAccentTeal: 'Lagoon Teal',
+  ucAccentSlate: 'Graphite Slate',
 
   // Backgrounds
   ucBgPaper: 'Warm Paper',
@@ -31,6 +34,26 @@ export const enUidiyCatalog: Record<UidiyCatalogKey, string> = {
   ucBgMintHint: 'Fresh teal whisper',
   ucBgSage: 'Sage',
   ucBgSageHint: 'Calm botanical gray-green',
+  ucBgFjord: 'Nordic Fjord',
+  ucBgFjordHint: 'Crisp icy coastal blue',
+  ucBgSand: 'Sunlit Sand',
+  ucBgSandHint: 'Soft golden desert warmth',
+  ucBgObsidian: 'Obsidian',
+  ucBgObsidianHint: 'Neutral pearl / deep obsidian',
+
+  // Shell chrome styles (6)
+  ucShellClassic: 'Classic Frame',
+  ucShellClassicHint: 'Harmonized canvas-matched top bar & sidebar',
+  ucShellGlass: 'Frosted Glass Shell',
+  ucShellGlassHint: 'Translucent chrome revealing canvas aurora & grid',
+  ucShellTinted: 'Accent Tinted Shell',
+  ucShellTintedHint: 'Top bar & sidebar washed with active theme hue',
+  ucShellFloating: 'Floating Islands',
+  ucShellFloatingHint: 'Detached rounded top bar & sidebar over canvas',
+  ucShellStudio: 'Studio Dark Deck',
+  ucShellStudioHint: 'High-contrast obsidian top bar & sidebar chrome',
+  ucShellAccentBar: 'Vibrant Header',
+  ucShellAccentBarHint: 'Gradient accent top bar + tinted sidebar frame',
 
   // Auroras
   ucAuroraOff: 'Pure',
@@ -121,6 +144,10 @@ export const enUidiyCatalog: Record<UidiyCatalogKey, string> = {
   ucCardPaperHint: 'Inner page highlight + classic depth',
   ucCardGlow: 'Top Relief',
   ucCardGlowHint: 'Accent skylight along the top edge',
+  ucCardNeubrutal: 'Pop Ink Outline',
+  ucCardNeubrutalHint: 'Bold ink border + crisp offset print shadow',
+  ucCardVelvet: 'Velvet Sculpt',
+  ucCardVelvetHint: 'Soft inner sheen + sculpted satin depth',
 
   // Card strips
   ucStripNone: 'None',
@@ -295,6 +322,18 @@ export const enUidiyCatalog: Record<UidiyCatalogKey, string> = {
   ucPresetObsidianLaserDesc: 'Laser magenta neon on high-contrast dark silk',
   ucPresetNordicMinimal: 'Nordic Minimal',
   ucPresetNordicMinimalDesc: 'Monochrome flat outlines with Swiss clarity',
+  ucPresetTokyoDusk: 'Tokyo Dusk',
+  ucPresetTokyoDuskDesc: 'Obsidian studio shell with velvet rose aurora',
+  ucPresetNordicFjord: 'Nordic Fjord',
+  ucPresetNordicFjordDesc: 'Floating island shell with icy teal glass',
+  ucPresetRoyalCobalt: 'Royal Cobalt',
+  ucPresetRoyalCobaltDesc: 'Vibrant ocean header with brushed metallic craft',
+  ucPresetJadeAtelier: 'Jade Atelier',
+  ucPresetJadeAtelierDesc: 'Frosted glass shell over archival teal paper',
+  ucPresetVelvetNoir: 'Velvet Noir',
+  ucPresetVelvetNoirDesc: 'Dark studio deck with gilded amber satin cards',
+  ucPresetSunlitSand: 'Sunlit Sand',
+  ucPresetSunlitSandDesc: 'Floating rounded shell with warm sand clay pills',
 
   // Sub-presets
   ucSubColPaper: 'Warm Paper',

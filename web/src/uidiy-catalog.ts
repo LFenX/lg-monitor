@@ -22,6 +22,7 @@ import type {
   NavStyleId,
   PresetMood,
   RadiusId,
+  ShellStyleId,
   TabStyleId,
   TableStyleId,
   TagShapeId,
@@ -37,6 +38,9 @@ export const UIDIY_ACCENT_KEY: Record<AccentPresetId, MessageKey> = {
   amber: 'ucAccentAmber',
   violet: 'ucAccentViolet',
   coral: 'ucAccentCoral',
+  rose: 'ucAccentRose',
+  teal: 'ucAccentTeal',
+  slate: 'ucAccentSlate',
 }
 
 export const UIDIY_BG_KEYS: Record<BackgroundPresetId, { label: MessageKey; hint: MessageKey }> = {
@@ -49,6 +53,18 @@ export const UIDIY_BG_KEYS: Record<BackgroundPresetId, { label: MessageKey; hint
   peach: { label: 'ucBgPeach', hint: 'ucBgPeachHint' },
   mint: { label: 'ucBgMint', hint: 'ucBgMintHint' },
   sage: { label: 'ucBgSage', hint: 'ucBgSageHint' },
+  fjord: { label: 'ucBgFjord', hint: 'ucBgFjordHint' },
+  sand: { label: 'ucBgSand', hint: 'ucBgSandHint' },
+  obsidian: { label: 'ucBgObsidian', hint: 'ucBgObsidianHint' },
+}
+
+export const UIDIY_SHELL_KEYS: Record<ShellStyleId, { label: MessageKey; hint: MessageKey }> = {
+  classic: { label: 'ucShellClassic', hint: 'ucShellClassicHint' },
+  glass: { label: 'ucShellGlass', hint: 'ucShellGlassHint' },
+  tinted: { label: 'ucShellTinted', hint: 'ucShellTintedHint' },
+  floating: { label: 'ucShellFloating', hint: 'ucShellFloatingHint' },
+  studio: { label: 'ucShellStudio', hint: 'ucShellStudioHint' },
+  'accent-bar': { label: 'ucShellAccentBar', hint: 'ucShellAccentBarHint' },
 }
 
 export const UIDIY_AURORA_KEYS: Record<CanvasAuroraId, { label: MessageKey; hint: MessageKey }> = {
@@ -121,6 +137,8 @@ export const UIDIY_CARD_KEYS: Record<CardStyleId, { label: MessageKey; hint: Mes
   prism: { label: 'ucCardPrism', hint: 'ucCardPrismHint' },
   paper: { label: 'ucCardPaper', hint: 'ucCardPaperHint' },
   glow: { label: 'ucCardGlow', hint: 'ucCardGlowHint' },
+  neubrutal: { label: 'ucCardNeubrutal', hint: 'ucCardNeubrutalHint' },
+  velvet: { label: 'ucCardVelvet', hint: 'ucCardVelvetHint' },
 }
 
 export const UIDIY_STRIP_KEY: Record<CardStripId, MessageKey> = {
@@ -325,6 +343,12 @@ export const UIDIY_PRESET_KEYS: Record<string, { label: MessageKey; desc: Messag
   'glacier-frost': { label: 'ucPresetGlacierFrost', desc: 'ucPresetGlacierFrostDesc' },
   'obsidian-laser': { label: 'ucPresetObsidianLaser', desc: 'ucPresetObsidianLaserDesc' },
   'nordic-minimal': { label: 'ucPresetNordicMinimal', desc: 'ucPresetNordicMinimalDesc' },
+  'tokyo-dusk': { label: 'ucPresetTokyoDusk', desc: 'ucPresetTokyoDuskDesc' },
+  'nordic-fjord': { label: 'ucPresetNordicFjord', desc: 'ucPresetNordicFjordDesc' },
+  'royal-cobalt': { label: 'ucPresetRoyalCobalt', desc: 'ucPresetRoyalCobaltDesc' },
+  'jade-atelier': { label: 'ucPresetJadeAtelier', desc: 'ucPresetJadeAtelierDesc' },
+  'velvet-noir': { label: 'ucPresetVelvetNoir', desc: 'ucPresetVelvetNoirDesc' },
+  'sunlit-sand': { label: 'ucPresetSunlitSand', desc: 'ucPresetSunlitSandDesc' },
 }
 
 export const UIDIY_SUBPRESET_KEY: Record<string, MessageKey> = {

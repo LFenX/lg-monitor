@@ -5,6 +5,7 @@ import {
   deriveAccentTokens,
   deriveCanvasPair,
   deriveHarmonySecondary,
+  deriveSurfaceTokens,
   GRADIENT_ANGLES,
   hslToHex,
   normalizeHex,
@@ -49,6 +50,9 @@ export const ACCENTS = [
   { id: 'amber', from: '#b87414', to: '#d68f1e', darkFrom: '#e8aa42', darkTo: '#f5c266' },
   { id: 'violet', from: '#6644f0', to: '#2660d8', darkFrom: '#9b82ff', darkTo: '#6ba0ff' },
   { id: 'coral', from: '#ff6b5b', to: '#f472b6', darkFrom: '#ff8a7d', darkTo: '#f46a8f' },
+  { id: 'rose', from: '#be185d', to: '#9d174d', darkFrom: '#f472b6', darkTo: '#fb7185' },
+  { id: 'teal', from: '#0f766e', to: '#0d9488', darkFrom: '#2dd4bf', darkTo: '#38bdf8' },
+  { id: 'slate', from: '#334155', to: '#475569', darkFrom: '#94a3b8', darkTo: '#cbd5e1' },
 ] as const
 
 export const BACKGROUNDS = [
@@ -61,6 +65,18 @@ export const BACKGROUNDS = [
   { id: 'peach', dot: '#f4a77c', light: ['#fbf1ea', '#faefee'], dark: ['#1b1512', '#1f1615'] },
   { id: 'mint', dot: '#62c7a0', light: ['#e9f5f0', '#eef6f6'], dark: ['#0e1917', '#101d1d'] },
   { id: 'sage', dot: '#9db487', light: ['#eef2ea', '#f1f3ee'], dark: ['#131712', '#161a14'] },
+  { id: 'fjord', dot: '#5ea6c8', light: ['#eaf3f8', '#edf6f9'], dark: ['#0c1720', '#0f1e28'] },
+  { id: 'sand', dot: '#d8b787', light: ['#f8f3e8', '#f5eee0'], dark: ['#1b1812', '#211c15'] },
+  { id: 'obsidian', dot: '#64748b', light: ['#f1f3f6', '#eceff4'], dark: ['#0c0e14', '#11141c'] },
+] as const
+
+export const SHELL_STYLES = [
+  { id: 'classic' },
+  { id: 'glass' },
+  { id: 'tinted' },
+  { id: 'floating' },
+  { id: 'studio' },
+  { id: 'accent-bar' },
 ] as const
 
 export const RADII = [
@@ -148,6 +164,8 @@ export const CARD_STYLES = [
   { id: 'prism' },
   { id: 'paper' },
   { id: 'glow' },
+  { id: 'neubrutal' },
+  { id: 'velvet' },
 ] as const
 
 export const CARD_STRIPS = [{ id: 'none' }, { id: 'glow' }, { id: 'full' }] as const
@@ -270,6 +288,7 @@ export type AccentPresetId = (typeof ACCENTS)[number]['id']
 export type AccentId = AccentPresetId | 'custom'
 export type BackgroundPresetId = (typeof BACKGROUNDS)[number]['id']
 export type BackgroundId = BackgroundPresetId | 'custom'
+export type ShellStyleId = (typeof SHELL_STYLES)[number]['id']
 export type RadiusId = (typeof RADII)[number]['id']
 export type CanvasAuroraId = (typeof CANVAS_AURORAS)[number]['id']
 export type CanvasTextureId = (typeof CANVAS_TEXTURES)[number]['id']
@@ -313,6 +332,7 @@ export type Appearance = {
   customButtonAngle: GradientAngle
   buttonStyle: ButtonStyleId
   buttonShape: ButtonShapeId
+  shellStyle: ShellStyleId
   cardStyle: CardStyleId
   cardStrip: CardStripId
   navStyle: NavStyleId
@@ -350,6 +370,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   customButtonAngle: '135deg',
   buttonStyle: 'solid',
   buttonShape: 'default',
+  shellStyle: 'classic',
   cardStyle: 'elevated',
   cardStrip: 'none',
   navStyle: 'soft',
@@ -404,6 +425,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'grain',
       buttonStyle: 'glass',
       buttonShape: 'squircle',
+      shellStyle: 'glass',
       cardStyle: 'glass',
       cardStrip: 'glow',
       navStyle: 'capsule',
@@ -424,6 +446,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'still',
       canvasTexture: 'clean',
       buttonStyle: 'gradient',
+      shellStyle: 'glass',
       cardStyle: 'glass',
       cardStrip: 'glow',
       navStyle: 'capsule',
@@ -446,6 +469,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'crisp',
       buttonStyle: 'solid',
       buttonShape: 'sharp',
+      shellStyle: 'classic',
       cardStyle: 'outlined',
       cardStrip: 'none',
       navStyle: 'minimal',
@@ -471,6 +495,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'still',
       canvasTexture: 'grain',
       buttonStyle: 'stamp',
+      shellStyle: 'tinted',
       cardStyle: 'paper',
       cardStrip: 'none',
       navStyle: 'bracket',
@@ -491,6 +516,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'still',
       canvasTexture: 'grain',
       buttonStyle: 'soft',
+      shellStyle: 'tinted',
       cardStyle: 'tonal',
       navStyle: 'soft',
       inputStyle: 'filled',
@@ -512,6 +538,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'grain',
       radius: 'crisp',
       buttonStyle: 'stamp',
+      shellStyle: 'tinted',
       cardStyle: 'paper',
       cardStrip: 'full',
       navStyle: 'bracket',
@@ -538,6 +565,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'sharp',
       buttonStyle: 'neon',
       buttonShape: 'sharp',
+      shellStyle: 'studio',
       cardStyle: 'glow',
       cardStrip: 'glow',
       navStyle: 'bracket',
@@ -567,6 +595,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'sharp',
       buttonStyle: 'cyber',
       buttonShape: 'sharp',
+      shellStyle: 'studio',
       cardStyle: 'outlined',
       cardStrip: 'full',
       navStyle: 'minimal',
@@ -593,6 +622,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'clean',
       radius: 'crisp',
       buttonStyle: 'metallic',
+      shellStyle: 'studio',
       cardStyle: 'prism',
       cardStrip: 'glow',
       navStyle: 'capsule',
@@ -614,6 +644,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'round',
       buttonStyle: 'clay',
       buttonShape: 'pill',
+      shellStyle: 'floating',
       cardStyle: 'elevated',
       navStyle: 'pill-rail',
       inputStyle: 'pill',
@@ -638,7 +669,8 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'dots',
       radius: 'crisp',
       buttonStyle: 'duo',
-      cardStyle: 'outlined',
+      shellStyle: 'accent-bar',
+      cardStyle: 'neubrutal',
       cardStrip: 'full',
       navStyle: 'solid',
       tagStyle: 'solid',
@@ -659,6 +691,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'balanced',
       buttonStyle: 'press3d',
       buttonShape: 'squircle',
+      shellStyle: 'floating',
       cardStyle: 'outlined',
       navStyle: 'capsule',
       inputStyle: 'filled',
@@ -682,6 +715,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'round',
       buttonStyle: 'hologram',
       buttonShape: 'pill',
+      shellStyle: 'glass',
       cardStyle: 'prism',
       cardStrip: 'glow',
       navStyle: 'pill-rail',
@@ -704,6 +738,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'round',
       buttonStyle: 'gloss',
       buttonShape: 'pill',
+      shellStyle: 'floating',
       cardStyle: 'glass',
       navStyle: 'pill-rail',
       inputStyle: 'pill',
@@ -721,6 +756,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'spotlight',
       canvasTexture: 'grain',
       buttonStyle: 'gradient',
+      shellStyle: 'tinted',
       cardStyle: 'paper',
       cardStrip: 'glow',
       navStyle: 'underline',
@@ -741,6 +777,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'still',
       canvasTexture: 'grain',
       buttonStyle: 'soft',
+      shellStyle: 'tinted',
       cardStyle: 'tonal',
       navStyle: 'soft',
       inputStyle: 'filled',
@@ -761,6 +798,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'sharp',
       buttonStyle: 'outline',
       buttonShape: 'sharp',
+      shellStyle: 'studio',
       cardStyle: 'outlined',
       cardStrip: 'glow',
       navStyle: 'bracket',
@@ -786,7 +824,8 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'flowing',
       canvasTexture: 'grain',
       buttonStyle: 'glass',
-      cardStyle: 'glass',
+      shellStyle: 'glass',
+      cardStyle: 'velvet',
       cardStrip: 'glow',
       navStyle: 'capsule',
       inputStyle: 'glass',
@@ -808,6 +847,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'grid',
       radius: 'crisp',
       buttonStyle: 'gradient',
+      shellStyle: 'accent-bar',
       cardStyle: 'glow',
       cardStrip: 'glow',
       navStyle: 'solid',
@@ -829,6 +869,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'off',
       canvasTexture: 'diagonal',
       buttonStyle: 'soft',
+      shellStyle: 'classic',
       cardStyle: 'outlined',
       navStyle: 'underline',
       inputStyle: 'underlined',
@@ -848,6 +889,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'still',
       canvasTexture: 'grain',
       buttonStyle: 'stamp',
+      shellStyle: 'tinted',
       cardStyle: 'paper',
       cardStrip: 'none',
       navStyle: 'underline',
@@ -869,6 +911,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       radius: 'round',
       buttonStyle: 'gradient',
       buttonShape: 'pill',
+      shellStyle: 'accent-bar',
       cardStyle: 'tonal',
       cardStrip: 'full',
       navStyle: 'pill-rail',
@@ -889,6 +932,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasAurora: 'prism',
       canvasTexture: 'clean',
       buttonStyle: 'glass',
+      shellStyle: 'glass',
       cardStyle: 'glass',
       cardStrip: 'glow',
       navStyle: 'capsule',
@@ -913,6 +957,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'diagonal',
       radius: 'crisp',
       buttonStyle: 'neon',
+      shellStyle: 'studio',
       cardStyle: 'prism',
       cardStrip: 'glow',
       navStyle: 'solid',
@@ -935,6 +980,7 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       canvasTexture: 'clean',
       radius: 'crisp',
       buttonStyle: 'outline',
+      shellStyle: 'classic',
       cardStyle: 'outlined',
       cardStrip: 'none',
       navStyle: 'minimal',
@@ -944,6 +990,141 @@ export const STYLE_PRESETS: readonly StylePreset[] = [
       elevation: 'flat',
       inkTone: 'contrast',
       fontFamily: 'swiss',
+    },
+  },
+  {
+    id: 'tokyo-dusk',
+    mood: 'modern',
+    recommendedTheme: 'dark',
+    swatches: ['#0c0e14', '#f472b6', '#fb7185'],
+    patch: {
+      accent: 'rose',
+      bg: 'obsidian',
+      canvasAurora: 'flowing',
+      canvasTexture: 'grain',
+      radius: 'balanced',
+      buttonStyle: 'gradient',
+      shellStyle: 'studio',
+      cardStyle: 'velvet',
+      cardStrip: 'glow',
+      navStyle: 'capsule',
+      inputStyle: 'glass',
+      tagStyle: 'glass',
+      fontFamily: 'modern',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'nordic-fjord',
+    mood: 'modern',
+    recommendedTheme: 'light',
+    swatches: ['#eaf3f8', '#0f766e', '#2dd4bf'],
+    patch: {
+      accent: 'teal',
+      bg: 'fjord',
+      canvasAurora: 'still',
+      canvasTexture: 'clean',
+      radius: 'round',
+      buttonStyle: 'glass',
+      buttonShape: 'squircle',
+      shellStyle: 'floating',
+      cardStyle: 'glass',
+      cardStrip: 'glow',
+      navStyle: 'pill-rail',
+      inputStyle: 'glass',
+      inkTone: 'cool',
+      fontFamily: 'modern',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'royal-cobalt',
+    mood: 'modern',
+    recommendedTheme: 'light',
+    swatches: ['#eaf3f8', '#246f8f', '#1c5f7d'],
+    patch: {
+      accent: 'ocean',
+      bg: 'fjord',
+      canvasAurora: 'spotlight',
+      canvasTexture: 'grid',
+      radius: 'crisp',
+      buttonStyle: 'metallic',
+      shellStyle: 'accent-bar',
+      cardStyle: 'elevated',
+      cardStrip: 'full',
+      navStyle: 'solid',
+      inputStyle: 'filled',
+      tabStyle: 'segmented',
+      inkTone: 'cool',
+      fontFamily: 'swiss',
+    },
+  },
+  {
+    id: 'jade-atelier',
+    mood: 'editorial',
+    recommendedTheme: 'light',
+    swatches: ['#e9f5f0', '#0f766e', '#0d9488'],
+    patch: {
+      accent: 'teal',
+      bg: 'mint',
+      canvasAurora: 'still',
+      canvasTexture: 'grain',
+      radius: 'balanced',
+      buttonStyle: 'soft',
+      shellStyle: 'glass',
+      cardStyle: 'paper',
+      cardStrip: 'none',
+      navStyle: 'bracket',
+      inputStyle: 'underlined',
+      tagStyle: 'outline',
+      fontFamily: 'book',
+    },
+  },
+  {
+    id: 'velvet-noir',
+    mood: 'cyber',
+    recommendedTheme: 'dark',
+    swatches: ['#0c0e14', '#e8aa42', '#f5c266'],
+    patch: {
+      accent: 'amber',
+      bg: 'obsidian',
+      canvasAurora: 'spotlight',
+      canvasTexture: 'diagonal',
+      radius: 'crisp',
+      buttonStyle: 'metallic',
+      shellStyle: 'studio',
+      cardStyle: 'velvet',
+      cardStrip: 'glow',
+      navStyle: 'minimal',
+      inputStyle: 'tinted-line',
+      tagStyle: 'outline',
+      inkTone: 'warm',
+      fontFamily: 'modern',
+      elevation: 'floating',
+    },
+  },
+  {
+    id: 'sunlit-sand',
+    mood: 'playful',
+    recommendedTheme: 'light',
+    swatches: ['#f8f3e8', '#be185d', '#f472b6'],
+    patch: {
+      accent: 'rose',
+      bg: 'sand',
+      canvasAurora: 'flowing',
+      canvasTexture: 'dots',
+      radius: 'round',
+      buttonStyle: 'clay',
+      buttonShape: 'pill',
+      shellStyle: 'floating',
+      cardStyle: 'tonal',
+      cardStrip: 'none',
+      navStyle: 'pill-rail',
+      inputStyle: 'pill',
+      tagStyle: 'soft',
+      inkTone: 'warm',
+      fontFamily: 'rounded',
+      motion: 'spring',
     },
   },
 ] as const
@@ -1060,6 +1241,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-paper',
     swatches: ['#ffffff', '#e8e5db', '#c96442'],
     patch: {
+      shellStyle: 'classic',
       cardStyle: 'elevated',
       cardStrip: 'none',
       navStyle: 'soft',
@@ -1077,6 +1259,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-glass',
     swatches: ['#eef2ff', '#7c5cff', '#ffffff'],
     patch: {
+      shellStyle: 'glass',
       cardStyle: 'glass',
       cardStrip: 'glow',
       navStyle: 'capsule',
@@ -1093,6 +1276,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-swiss',
     swatches: ['#ffffff', '#cbd5e1', '#1e293b'],
     patch: {
+      shellStyle: 'classic',
       cardStyle: 'outlined',
       cardStrip: 'none',
       navStyle: 'minimal',
@@ -1110,6 +1294,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-prism',
     swatches: ['#f5f3ff', '#8b5cf6', '#06b6d4'],
     patch: {
+      shellStyle: 'floating',
       cardStyle: 'prism',
       cardStrip: 'glow',
       navStyle: 'pill-rail',
@@ -1126,6 +1311,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-editorial',
     swatches: ['#faf9f5', '#d9d5c8', '#b87414'],
     patch: {
+      shellStyle: 'tinted',
       cardStyle: 'paper',
       cardStrip: 'none',
       navStyle: 'bracket',
@@ -1143,6 +1329,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-tonal',
     swatches: ['#eef5fb', '#2b7a9b', '#ffffff'],
     patch: {
+      shellStyle: 'tinted',
       cardStyle: 'tonal',
       cardStrip: 'full',
       navStyle: 'soft',
@@ -1159,6 +1346,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-cyber',
     swatches: ['#0f172a', '#06b6d4', '#7c3aed'],
     patch: {
+      shellStyle: 'studio',
       cardStyle: 'glow',
       cardStrip: 'glow',
       navStyle: 'bracket',
@@ -1176,6 +1364,7 @@ export const COMPONENT_PRESETS: readonly SubPreset[] = [
     id: 'cmp-cards',
     swatches: ['#ffffff', '#268055', '#eef2ea'],
     patch: {
+      shellStyle: 'accent-bar',
       cardStyle: 'elevated',
       cardStrip: 'full',
       navStyle: 'solid',
@@ -1212,6 +1401,7 @@ const enumSets = {
   buttonColorMode: new Set<string>(BUTTON_COLOR_MODES.map((x) => x.id)),
   buttonStyle: new Set<string>(BUTTON_STYLES.map((x) => x.id)),
   buttonShape: new Set<string>(BUTTON_SHAPES.map((x) => x.id)),
+  shellStyle: new Set<string>(SHELL_STYLES.map((x) => x.id)),
   cardStyle: new Set<string>(CARD_STYLES.map((x) => x.id)),
   cardStrip: new Set<string>(CARD_STRIPS.map((x) => x.id)),
   navStyle: new Set<string>(NAV_STYLES.map((x) => x.id)),
@@ -1304,6 +1494,7 @@ export function normalizeAppearance(raw: unknown): Appearance {
     ),
     buttonStyle: pickEnum<ButtonStyleId>(input.buttonStyle, enumSets.buttonStyle, DEFAULT_APPEARANCE.buttonStyle),
     buttonShape: pickEnum<ButtonShapeId>(input.buttonShape, enumSets.buttonShape, DEFAULT_APPEARANCE.buttonShape),
+    shellStyle: pickEnum<ShellStyleId>(input.shellStyle, enumSets.shellStyle, DEFAULT_APPEARANCE.shellStyle),
     cardStyle: pickEnum<CardStyleId>(input.cardStyle, enumSets.cardStyle, DEFAULT_APPEARANCE.cardStyle),
     cardStrip: pickEnum<CardStripId>(input.cardStrip, enumSets.cardStrip, DEFAULT_APPEARANCE.cardStrip),
     navStyle: pickEnum<NavStyleId>(input.navStyle, enumSets.navStyle, DEFAULT_APPEARANCE.navStyle),
@@ -1373,6 +1564,7 @@ const CUSTOM_ACCENT_CSS_KEYS = [
   '--accent-hover',
   '--accent-soft',
   '--accent-ink',
+  '--accent-ink-dark',
   '--accent-glow',
   '--on-accent',
   '--on-accent-pill',
@@ -1397,7 +1589,23 @@ const CUSTOM_BUTTON_CSS_KEYS = [
   '--btn-depth-mix',
 ] as const
 
-const CUSTOM_CANVAS_CSS_KEYS = ['--canvas', '--canvas-2', '--bg', '--background'] as const
+const CUSTOM_CANVAS_CSS_KEYS = [
+  '--canvas',
+  '--canvas-2',
+  '--bg',
+  '--background',
+  '--side',
+  '--card',
+  '--raised',
+  '--surface-2',
+  '--elev',
+  '--line',
+  '--line-2',
+  '--border',
+  '--border-strong',
+  '--sep',
+  '--sep-2',
+] as const
 
 const ALL_MANAGED_CSS_KEYS = [
   ...CUSTOM_ACCENT_CSS_KEYS,
@@ -1420,6 +1628,9 @@ export function computeCustomCssVars(appearance: Appearance, dark: boolean): Rec
 
   if (appearance.accent === 'custom') {
     const tokens = deriveAccentTokens(appearance.customAccentPrimary, appearance.customAccentSecondary, dark)
+    const darkInkTokens = dark
+      ? tokens
+      : deriveAccentTokens(appearance.customAccentPrimary, appearance.customAccentSecondary, true)
     vars['--accent'] = tokens.accent
     vars['--accent-2'] = tokens.accent2
     vars['--accent-angle'] = appearance.customAccentAngle
@@ -1427,6 +1638,7 @@ export function computeCustomCssVars(appearance: Appearance, dark: boolean): Rec
     vars['--accent-hover'] = tokens.accentHover
     vars['--accent-soft'] = tokens.accentSoft
     vars['--accent-ink'] = tokens.accentInk
+    vars['--accent-ink-dark'] = darkInkTokens.accentInk
     vars['--accent-glow'] = tokens.accentGlow
     vars['--on-accent'] = tokens.onAccent
     vars['--on-accent-pill'] = tokens.onAccent === '#ffffff' ? 'rgb(0 0 0 / 24%)' : 'rgb(255 255 255 / 32%)'
@@ -1439,6 +1651,7 @@ export function computeCustomCssVars(appearance: Appearance, dark: boolean): Rec
   } else if (appearance.accent !== DEFAULT_APPEARANCE.accent) {
     const preset = ACCENTS.find((item) => item.id === appearance.accent) ?? ACCENTS[0]
     const tokens = deriveAccentTokens(dark ? preset.darkFrom : preset.from, dark ? preset.darkTo : preset.to, dark)
+    const darkInkTokens = dark ? tokens : deriveAccentTokens(preset.darkFrom, preset.darkTo, true)
     vars['--accent'] = tokens.accent
     vars['--accent-2'] = tokens.accent2
     vars['--accent-angle'] = '135deg'
@@ -1446,6 +1659,7 @@ export function computeCustomCssVars(appearance: Appearance, dark: boolean): Rec
     vars['--accent-hover'] = tokens.accentHover
     vars['--accent-soft'] = tokens.accentSoft
     vars['--accent-ink'] = tokens.accentInk
+    vars['--accent-ink-dark'] = darkInkTokens.accentInk
     vars['--accent-glow'] = tokens.accentGlow
     vars['--on-accent'] = tokens.onAccent
     vars['--on-accent-pill'] = tokens.onAccent === '#ffffff' ? 'rgb(0 0 0 / 24%)' : 'rgb(255 255 255 / 32%)'
@@ -1471,27 +1685,65 @@ export function computeCustomCssVars(appearance: Appearance, dark: boolean): Rec
     vars['--btn-depth-mix'] = tokens.onAccent === '#ffffff' ? '#000000' : '#ffffff'
   }
 
+  let canvasPair: [string, string] | null = null
   if (appearance.bg === 'custom') {
-    const [c1, c2] = deriveCanvasPair(
+    canvasPair = deriveCanvasPair(
       appearance.customBgColor,
       appearance.customBgSecondary,
       appearance.customBgIntensity,
       dark,
     )
-    vars['--canvas'] = c1
-    vars['--canvas-2'] = c2
-    vars['--bg'] = c1
-    vars['--background'] = c1
   } else if (appearance.bg !== DEFAULT_APPEARANCE.bg) {
     const preset = BACKGROUNDS.find((item) => item.id === appearance.bg) ?? BACKGROUNDS[0]
-    const [c1, c2] = dark ? preset.dark : preset.light
+    canvasPair = dark ? [preset.dark[0], preset.dark[1]] : [preset.light[0], preset.light[1]]
+  }
+  if (canvasPair) {
+    const [c1, c2] = canvasPair
+    const surfaces = deriveSurfaceTokens(c1, c2, dark)
     vars['--canvas'] = c1
     vars['--canvas-2'] = c2
     vars['--bg'] = c1
     vars['--background'] = c1
+    vars['--side'] = surfaces.side
+    vars['--card'] = surfaces.card
+    vars['--raised'] = surfaces.raised
+    vars['--surface-2'] = surfaces.surface2
+    vars['--elev'] = surfaces.card
+    vars['--line'] = surfaces.line
+    vars['--line-2'] = surfaces.line2
+    vars['--border'] = surfaces.line
+    vars['--border-strong'] = surfaces.line2
+    vars['--sep'] = surfaces.line
+    vars['--sep-2'] = surfaces.line2
   }
 
   return vars
+}
+
+function syncDynamicFavicon(accentHex: string, onAccentHex: string) {
+  if (typeof document === 'undefined') return
+  const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!link) return
+  const fill = encodeURIComponent(accentHex)
+  const bar = encodeURIComponent(onAccentHex)
+  link.setAttribute(
+    'href',
+    `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='${fill}'/%3E%3Crect x='7' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.42'/%3E%3Crect x='12' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.6'/%3E%3Crect x='17' y='9.5' width='3' height='13' rx='1.5' fill='${bar}' opacity='.8'/%3E%3Crect x='22' y='9.5' width='3' height='13' rx='1.5' fill='${bar}'/%3E%3C/svg%3E`,
+  )
+}
+
+function syncNativeDesktopShell(theme: 'light' | 'dark', bg: string, accent: string, onAccent: string) {
+  if (typeof window === 'undefined') return
+  const host = window as unknown as {
+    lgmonLauncher?: boolean
+    chrome?: { webview?: { postMessage: (msg: string) => void } }
+  }
+  if (!host.lgmonLauncher || !host.chrome?.webview) return
+  try {
+    host.chrome.webview.postMessage(JSON.stringify({ type: 'theme', theme, bg, accent, onAccent }))
+  } catch {
+    /* Ignore transient detach during window close. */
+  }
 }
 
 export function applyAppearance(appearance: Appearance, darkOverride?: boolean) {
@@ -1512,6 +1764,7 @@ export function applyAppearance(appearance: Appearance, darkOverride?: boolean) 
   root.dataset.btnColor = appearance.buttonColorMode
   root.dataset.btnStyle = appearance.buttonStyle
   root.dataset.btnShape = appearance.buttonShape
+  root.dataset.shellStyle = appearance.shellStyle
   root.dataset.cardStyle = appearance.cardStyle
   root.dataset.cardStrip = appearance.cardStrip
   root.dataset.navStyle = appearance.navStyle
@@ -1532,11 +1785,16 @@ export function applyAppearance(appearance: Appearance, darkOverride?: boolean) 
     else root.style.removeProperty(key)
   }
   const bgColor = vars['--bg'] || (dark ? '#262624' : '#faf9f5')
+  const accentColor = vars['--accent'] || (dark ? '#d97757' : '#b85332')
+  const onAccentColor = vars['--on-accent'] || (dark ? '#14161f' : '#ffffff')
   const meta = document.querySelector('meta[name="theme-color"]')
   if (meta) {
     meta.setAttribute('content', bgColor)
   }
-  syncAndroidTheme(dark ? 'dark' : 'light', bgColor)
+  syncDynamicFavicon(accentColor, onAccentColor)
+  const mode = dark ? 'dark' : 'light'
+  syncAndroidTheme(mode, bgColor, accentColor, onAccentColor)
+  syncNativeDesktopShell(mode, bgColor, accentColor, onAccentColor)
 }
 
 // In-memory mirrors activate only when localStorage throws (restricted context or QuotaExceededError)
@@ -1823,6 +2081,7 @@ const SECTION_KEYS: Record<'colors' | 'buttons' | 'components', readonly (keyof 
     'inputStyle',
   ],
   components: [
+    'shellStyle',
     'cardStyle',
     'cardStrip',
     'navStyle',
@@ -1906,6 +2165,7 @@ export function createRandomInspiration(current: Appearance): Appearance {
     canvasTexture: pick(CANVAS_TEXTURES).id,
     buttonStyle: pick(BUTTON_STYLES).id,
     buttonShape: pick(BUTTON_SHAPES).id,
+    shellStyle: pick(SHELL_STYLES).id,
     cardStyle: pick(CARD_STYLES).id,
     cardStrip: pick(CARD_STRIPS).id,
     navStyle: pick(NAV_STYLES).id,

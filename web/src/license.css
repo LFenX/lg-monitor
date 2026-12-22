@@ -27,10 +27,10 @@
   z-index: -1;
   pointer-events: none;
   background:
-    radial-gradient(420px 320px at 12% 18%, rgb(255 186 140 / 32%), transparent 70%),
-    radial-gradient(380px 300px at 90% 12%, rgb(168 226 190 / 28%), transparent 70%),
-    radial-gradient(440px 340px at 14% 92%, rgb(206 186 246 / 30%), transparent 70%),
-    radial-gradient(460px 360px at 92% 86%, rgb(160 200 250 / 32%), transparent 70%);
+    radial-gradient(420px 320px at 12% 18%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    radial-gradient(380px 300px at 90% 12%, rgb(168 226 190 / 26%), transparent 70%),
+    radial-gradient(440px 340px at 14% 92%, color-mix(in srgb, var(--accent-2) 22%, transparent), transparent 70%),
+    radial-gradient(460px 360px at 92% 86%, rgb(160 200 250 / 28%), transparent 70%);
 }
 :root[data-theme='dark'] .lm-gate-glow {
   opacity: 0.45;

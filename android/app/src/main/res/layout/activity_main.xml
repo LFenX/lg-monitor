@@ -48,6 +48,7 @@
             android:textSize="13sp" />
 
         <ProgressBar
+            android:id="@+id/loading_progress"
             android:layout_width="28dp"
             android:layout_height="28dp"
             android:layout_marginTop="20dp"

@@ -13,6 +13,7 @@ import {
   deriveAccentTokens,
   deriveCanvasPair,
   deriveHarmonySecondary,
+  deriveSurfaceTokens,
   generateShadeRamp,
   hexToHsv,
   hsvToHex,
@@ -20,15 +21,20 @@ import {
   readableOnColor,
 } from './uidiy-color'
 import {
+  ACCENTS,
   APPEARANCE_KEY,
   APPEARANCE_VARS_KEY,
+  BACKGROUNDS,
   BUTTON_PRESETS,
+  CARD_STYLES,
   COLOR_PRESETS,
   COMPONENT_PRESETS,
   LEGACY_ACCENT_KEY,
   LEGACY_DENSITY_KEY,
+  SHELL_STYLES,
   STYLE_PRESETS,
   applyAppearance,
+  computeCustomCssVars,
   countCustomizations,
   createRandomInspiration,
   exportAppearanceRecipe,
@@ -103,15 +109,72 @@ describe('UIDIY theme model, presets, migration, and recipes', () => {
     expect(migrated.density).toBe('compact')
   })
 
-  it('validates all 26 curated presets and 3x8 sub-presets cleanly', () => {
-    expect(STYLE_PRESETS.length).toBeGreaterThanOrEqual(26)
+  it('validates all 32 curated presets, expanded palettes/shell styles, and 3x8 sub-presets cleanly', () => {
+    expect(ACCENTS.length).toBe(10)
+    expect(BACKGROUNDS.length).toBe(12)
+    expect(SHELL_STYLES.length).toBe(6)
+    expect(CARD_STYLES.length).toBe(9)
+    expect(STYLE_PRESETS.length).toBeGreaterThanOrEqual(32)
     expect(COLOR_PRESETS.length).toBe(8)
     expect(BUTTON_PRESETS.length).toBe(8)
     expect(COMPONENT_PRESETS.length).toBe(8)
     for (const preset of STYLE_PRESETS) {
       const normalized = normalizeAppearance(preset.patch)
       expect(normalized.accent).toBeTruthy()
+      expect(normalized.shellStyle).toBeTruthy()
       expect(normalized.buttonStyle).toBeTruthy()
+    }
+  })
+
+  it('harmonizes shell surface tokens, updates dynamic favicon SVG, and syncs desktop WebView2 shell appearance', () => {
+    const lightSurfaces = deriveSurfaceTokens('#eaf3f8', '#edf6f9', false)
+    const darkSurfaces = deriveSurfaceTokens('#0c1720', '#0f1e28', true)
+    expect(lightSurfaces.side).not.toBe('#f2f0e8')
+    expect(darkSurfaces.card).not.toBe('#30302e')
+
+    const link = document.createElement('link')
+    link.setAttribute('rel', 'icon')
+    link.setAttribute('href', 'data:image/svg+xml,%23c96442')
+    document.head.appendChild(link)
+
+    const sent: Record<string, unknown>[] = []
+    const hostWin = window as unknown as {
+      lgmonLauncher?: boolean
+      chrome?: { webview?: { postMessage: (msg: string) => void } }
+    }
+    hostWin.lgmonLauncher = true
+    hostWin.chrome = { webview: { postMessage: (msg: string) => sent.push(JSON.parse(msg)) } }
+
+    try {
+      const appearance = normalizeAppearance({
+        accent: 'teal',
+        bg: 'fjord',
+        shellStyle: 'studio',
+        cardStyle: 'velvet',
+      })
+      const vars = computeCustomCssVars(appearance, false)
+      expect(vars['--side']).toBeTruthy()
+      expect(vars['--card']).toBeTruthy()
+      expect(vars['--line']).toBeTruthy()
+      expect(vars['--accent-ink-dark']).toMatch(/^#[0-9a-f]{6}$/)
+
+      applyAppearance(appearance, false)
+      expect(document.documentElement.dataset.shellStyle).toBe('studio')
+      expect(document.documentElement.dataset.cardStyle).toBe('velvet')
+      const href = link.getAttribute('href') || ''
+      expect(href).toContain('%230f766e')
+      expect(href).not.toContain('%23c96442')
+      expect(sent).toContainEqual({
+        type: 'theme',
+        theme: 'light',
+        bg: '#eaf3f8',
+        accent: '#0f766e',
+        onAccent: '#ffffff',
+      })
+    } finally {
+      link.remove()
+      delete hostWin.lgmonLauncher
+      delete hostWin.chrome
     }
   })
 
@@ -220,6 +283,12 @@ describe('ColorPicker & StyleStudio UI flows', () => {
     const redoBtn = within(studio).getByRole('button', { name: '重做下一步' })
     await user.click(redoBtn)
     expect(document.documentElement.dataset.btnStyle).toBe('glass')
+
+    // Switch to Components tab and pick a Shell Chrome style
+    await user.click(within(studio).getByRole('tab', { name: /组件/ }))
+    const accentBarBtn = within(studio).getByRole('radio', { name: /炫彩主题顶栏/ })
+    await user.click(accentBarBtn)
+    expect(document.documentElement.dataset.shellStyle).toBe('accent-bar')
 
     // Save to Local Scheme Vault
     await user.click(within(studio).getByRole('tab', { name: /方案/ }))

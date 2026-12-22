@@ -86,6 +86,14 @@ describe('Android host bridge & UI parity', () => {
     expect(setTheme).toHaveBeenCalledWith('dark', '#262624')
     syncAndroidTheme('light')
     expect(setTheme).toHaveBeenCalledWith('light', '#faf9f5')
+
+    // When the newer Android APK bridge exposes setAppearance, prefer passing live bg + accent + onAccent.
+    const setAppearance = vi.fn()
+    installAndroidBridge({ setTheme, setAppearance })
+    syncAndroidTheme('dark', '#0c1720', '#2dd4bf', '#14161f')
+    expect(setAppearance).toHaveBeenCalledWith('dark', '#0c1720', '#2dd4bf', '#14161f')
+    syncAndroidTheme('light', 'not-a-hex', '#0f766e', '#ffffff')
+    expect(setAppearance).toHaveBeenCalledWith('light', '#faf9f5', '#0f766e', '#ffffff')
   })
 
   it('delegates file download and clipboard copy to Android bridge', async () => {

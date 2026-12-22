@@ -107,6 +107,15 @@ export type DerivedAccentTokens = {
   railActiveRing: string
 }
 
+export type DerivedSurfaceTokens = {
+  side: string
+  card: string
+  raised: string
+  surface2: string
+  line: string
+  line2: string
+}
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
 const wrapHue = (hue: number) => ((hue % 360) + 360) % 360
 
@@ -343,9 +352,9 @@ export function deriveHarmonySecondary(
 
 function ensureLegibleInk(hex: string, darkSurface: boolean): string {
   const hsl = hexToHsl(hex)
-  // Verify against BOTH the tightest possible canvas/neutral surface (#e5e5f7 vivid light blue / #383835 dark --raised)
-  // AND 18%/24%-tinted soft pill/button surfaces so WCAG AA holds across every built-in, custom canvas, and raised popover.
-  const surfaceBg = darkSurface ? '#383835' : '#e5e5f7'
+  // Verify against BOTH the tightest possible canvas/side surface (#dcdef2 vivid light side / #383835 dark --raised)
+  // AND 18%/24%-tinted soft pill/button surfaces so WCAG AA holds across every built-in, custom canvas, and shell chrome.
+  const surfaceBg = darkSurface ? '#383835' : '#dcdef2'
   const softBg18 = mixHex(surfaceBg, hex, 0.18)
   const softBg24 = mixHex(surfaceBg, hex, 0.24)
   const minSurface = 5.0
@@ -458,6 +467,44 @@ export function deriveCanvasPair(
     hslToHex({ h: first.h, s: s1, l: profile.l1 }),
     hslToHex({ h: second.h, s: s2, l: profile.l2 }),
   ]
+}
+
+export function deriveSurfaceTokens(bg1: string, bg2: string, dark: boolean): DerivedSurfaceTokens {
+  const h1 = hexToHsl(normalizeHex(bg1) ?? (dark ? '#262624' : '#faf9f5'))
+  const h2 = hexToHsl(normalizeHex(bg2) ?? bg1)
+  const hue = h1.s >= 4 ? h1.h : h2.h
+  const sat = Math.max(h1.s, h2.s)
+
+  if (dark) {
+    const sCard = sat < 6 ? sat : clamp(Math.round(sat * 0.78), 8, 26)
+    const sSide = sat < 6 ? sat : clamp(Math.round(sat * 0.85), 8, 28)
+    const sideL = clamp(h1.l - 1.8, 6.5, 11.5)
+    const cardL = clamp(h1.l + 4.4, 13.5, 17.5)
+    const raisedL = clamp(h1.l + 7.2, 17, 20.5)
+    const surface2L = clamp(h1.l + 2.2, 11, 14.5)
+    const lineRgb = hslToRgb({ h: hue, s: sat < 6 ? 4 : clamp(Math.round(sat * 0.42), 8, 26), l: 84 })
+    return {
+      side: hslToHex({ h: hue, s: sSide, l: sideL }),
+      card: hslToHex({ h: hue, s: sCard, l: cardL }),
+      raised: hslToHex({ h: hue, s: clamp(sCard - 2, 0, 24), l: raisedL }),
+      surface2: hslToHex({ h: hue, s: sCard, l: surface2L }),
+      line: `rgb(${lineRgb.r} ${lineRgb.g} ${lineRgb.b} / 14%)`,
+      line2: `rgb(${lineRgb.r} ${lineRgb.g} ${lineRgb.b} / 24%)`,
+    }
+  }
+
+  const sSide = sat < 6 ? sat : clamp(Math.round(sat * 0.68), 8, 30)
+  const sCard = sat < 6 ? 0 : clamp(Math.round(sat * 0.35), 4, 18)
+  const sLine = sat < 6 ? 6 : clamp(Math.round(sat * 0.42), 10, 24)
+  const sideL = clamp(h1.l - 2.6, 90.8, 95)
+  return {
+    side: hslToHex({ h: hue, s: sSide, l: sideL }),
+    card: hslToHex({ h: hue, s: sCard, l: 99.4 }),
+    raised: '#ffffff',
+    surface2: hslToHex({ h: hue, s: clamp(Math.round(sSide * 0.82), 0, 26), l: clamp(h1.l - 1.2, 92.5, 96.5) }),
+    line: hslToHex({ h: hue, s: sLine, l: 87.5 }),
+    line2: hslToHex({ h: hue, s: sLine, l: 80.5 }),
+  }
 }
 
 export function generateShadeRamp(hex: string): ShadeStep[] {

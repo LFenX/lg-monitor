@@ -75,8 +75,9 @@
   --warn: var(--pending-ink);
   --warn-soft: var(--pending-soft);
   --blue-soft: var(--accent-soft);
-  --blue-border: rgb(201 100 66 / 25%);
-  --c1: #c96442;
+  --blue-border: color-mix(in srgb, var(--accent) 28%, transparent);
+  --tint-sky: var(--accent-soft);
+  --c1: var(--accent);
   --c2: #248f54;
   --c3: #d4891a;
   --c4: #7b61b8;
@@ -148,13 +149,13 @@
   --warn: var(--pending-ink);
   --warn-soft: var(--pending-soft);
   --blue-soft: var(--accent-soft);
-  --blue-border: rgb(217 119 87 / 30%);
-  --tint-sky: rgb(217 119 87 / 16%);
+  --blue-border: color-mix(in srgb, var(--accent) 32%, transparent);
+  --tint-sky: var(--accent-soft);
   --tint-mint: rgb(92 221 139 / 14%);
   --tint-yellow: rgb(240 168 46 / 15%);
   --tint-rose: rgb(229 72 77 / 15%);
   --tint-lilac: rgb(180 156 235 / 16%);
-  --c1: #d97757;
+  --c1: var(--accent);
   --c2: #6fe39a;
   --c3: #f0b45c;
   --c4: #b89ef2;
@@ -595,12 +596,12 @@ a {
   background: var(--accent);
   border-color: transparent;
   color: var(--on-accent, #fff);
-  box-shadow: 0 1px 2px rgb(201 100 66 / 24%);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--btn-accent, var(--accent)) 26%, transparent);
 }
 .lm-btn.primary:hover:not(:disabled) {
   background: var(--accent-2);
   border-color: transparent;
-  box-shadow: 0 3px 10px -4px rgb(201 100 66 / 48%);
+  box-shadow: 0 3px 10px -4px color-mix(in srgb, var(--btn-accent, var(--accent)) 46%, transparent);
 }
 .lm-btn.ghost {
   background: transparent;
@@ -2588,8 +2589,8 @@ select.lm-input {
   min-height: 72vh;
   border-radius: 28px;
   background:
-    radial-gradient(380px 300px at 12% 20%, rgb(201 100 66 / 9%), transparent 70%),
-    radial-gradient(420px 320px at 88% 80%, rgb(120 140 190 / 10%), transparent 70%);
+    radial-gradient(380px 300px at 12% 20%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 70%),
+    radial-gradient(420px 320px at 88% 80%, color-mix(in srgb, var(--accent-2) 10%, transparent), transparent 70%);
   text-align: center;
 }
 .lm-welcome > div {
@@ -3681,6 +3682,72 @@ select.lm-input {
   --accent-depth-mix: #ffffff;
   --brand: #ff8a7d;
   --c1: #ff8a7d;
+}
+:root[data-accent='rose'] {
+  --accent: #be185d;
+  --accent-2: #9d174d;
+  --accent-soft: rgb(190 24 93 / 11%);
+  --accent-ink: #9d174d;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #be185d;
+  --c1: #be185d;
+}
+:root[data-theme='dark'][data-accent='rose'] {
+  --accent: #f472b6;
+  --accent-2: #fb7185;
+  --accent-soft: rgb(244 114 182 / 16%);
+  --accent-ink: #f9a8d4;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #f472b6;
+  --c1: #f472b6;
+}
+:root[data-accent='teal'] {
+  --accent: #0f766e;
+  --accent-2: #0d9488;
+  --accent-soft: rgb(15 118 110 / 11%);
+  --accent-ink: #0f5f59;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #0f766e;
+  --c1: #0f766e;
+}
+:root[data-theme='dark'][data-accent='teal'] {
+  --accent: #2dd4bf;
+  --accent-2: #38bdf8;
+  --accent-soft: rgb(45 212 191 / 16%);
+  --accent-ink: #5eead4;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #2dd4bf;
+  --c1: #2dd4bf;
+}
+:root[data-accent='slate'] {
+  --accent: #334155;
+  --accent-2: #475569;
+  --accent-soft: rgb(51 65 85 / 11%);
+  --accent-ink: #1e293b;
+  --on-accent: #ffffff;
+  --on-accent-pill: rgb(0 0 0 / 24%);
+  --accent-depth-mix: #000000;
+  --brand: #334155;
+  --c1: #334155;
+}
+:root[data-theme='dark'][data-accent='slate'] {
+  --accent: #94a3b8;
+  --accent-2: #cbd5e1;
+  --accent-soft: rgb(148 163 184 / 16%);
+  --accent-ink: #cbd5e1;
+  --on-accent: #14161f;
+  --on-accent-pill: rgb(255 255 255 / 32%);
+  --accent-depth-mix: #ffffff;
+  --brand: #94a3b8;
+  --c1: #94a3b8;
 }
 
 /* Accent swatch picker */
