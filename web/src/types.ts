@@ -616,6 +616,7 @@ export type CodexStatus = {
   workDir?: string
   sandbox: 'read-only' | 'workspace-write' | 'danger-full-access'
   approvalPolicy: 'on-request' | 'untrusted' | 'never'
+  questionNotify?: boolean
   reasoningEffort?: string
   proxy?: string
   connectPrompt: string

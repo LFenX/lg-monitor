@@ -33,6 +33,8 @@ export const zhShell = {
   sh_topShortcuts: '键盘快捷键',
   sh_topBohemiaWaiting: '波西米亚正在等待你的确认',
   sh_topBohemiaWaitingCount: '波西米亚有 {count} 项操作待确认',
+  sh_topBohemiaQuestionWaiting: '波西米亚正在等待你的回答',
+  sh_topBohemiaQuestionWaitingCount: '波西米亚有 {count} 条提问等你回答',
   sh_topBohemiaBusy: '波西米亚正在后台执行中',
   sh_topBohemiaBusyEllipsis: '波西米亚正在后台处理中…',
   sh_topSetGeneral: '通用与外观',

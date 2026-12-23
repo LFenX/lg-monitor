@@ -143,6 +143,7 @@ const TOOL_CATALOG: Record<string, ToolMeta> = {
   open_page: { category: 'ui', glyph: 'compass', tone: 'violet', labelKey: 'as_tool_open_page', risk: 'low' },
   control_ui: { category: 'ui', glyph: 'computer', tone: 'violet', labelKey: 'as_tool_control_ui', risk: 'medium' },
   render_ui_widget: { category: 'ui', glyph: 'cards', tone: 'violet', labelKey: 'as_tool_render_ui_widget', risk: 'low' },
+  ask_user: { category: 'ui', glyph: 'chat', tone: 'sky', labelKey: 'as_tool_ask_user', risk: 'low' },
   lgmon_list_tools: { category: 'search', glyph: 'search', tone: 'neutral', labelKey: 'as_tool_lgmon_list_tools', risk: 'low' },
 }
 

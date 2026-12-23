@@ -12,6 +12,7 @@ import (
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/cloud"
+	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/osinfo"
 )
@@ -242,6 +243,17 @@ func (b *APIBackend) runRemoteAssistant(
 					}
 				}
 				_ = emit("confirm", attachRemoteConfirm(ev.Data, targetDeviceID, created.TargetName))
+			case "question":
+				var qp struct {
+					ID        string                    `json:"id"`
+					Title     string                    `json:"title"`
+					ExpiresAt int64                     `json:"expiresAt"`
+					Questions []codex.UserInputQuestion `json:"questions"`
+				}
+				if json.Unmarshal(ev.Data, &qp) == nil && qp.ID != "" {
+					b.notifyAssistantQuestion(b.options.Config.Snapshot(), strings.TrimSpace(input.Lang), qp.ID, qp.Title, qp.Questions, created.TargetName, qp.ExpiresAt)
+				}
+				_ = emit("question", attachRemoteConfirm(ev.Data, targetDeviceID, created.TargetName))
 			case "widget":
 				_ = emit("widget", attachWidgetDeviceID(ev.Data, targetDeviceID))
 			case "navigate":

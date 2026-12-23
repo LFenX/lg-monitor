@@ -10,27 +10,28 @@ import (
 // Intent-level operations: each one completes a whole task in a single call,
 // so an agent does not have to assemble targets, rules and pages by hand.
 const (
-	GetGuide               Operation = "get_guide"
-	Explore                Operation = "explore"
-	ListMonitors           Operation = "list_monitors"
-	AddMonitor             Operation = "add_monitor"
-	RemoveMonitor          Operation = "remove_monitor"
-	EditMonitor            Operation = "edit_monitor"
-	ListDashboardTemplates Operation = "list_dashboard_templates"
-	CreateDashboard        Operation = "create_dashboard"
-	PutDashboard           Operation = "put_dashboard"
-	DeleteDashboard        Operation = "delete_dashboard"
-	GetAssistant           Operation = "get_assistant"
-	ConfigureAssistant     Operation = "configure_assistant"
-	AssistantChat          Operation = "assistant_chat"
-	GetKnowledge           Operation = "assistant_knowledge"
-	PutKnowledge           Operation = "assistant_knowledge_update"
-	AssistantConfirmStep   Operation = "assistant_confirm"
-	AssistantRunEvents     Operation = "assistant_run_events"
-	AssistantRunCancel     Operation = "assistant_run_cancel"
-	AssistantRunSteer      Operation = "assistant_run_steer"
-	ListAgents             Operation = "list_agents"
-	AgentPresence          Operation = "agent_presence"
+	GetGuide                Operation = "get_guide"
+	Explore                 Operation = "explore"
+	ListMonitors            Operation = "list_monitors"
+	AddMonitor              Operation = "add_monitor"
+	RemoveMonitor           Operation = "remove_monitor"
+	EditMonitor             Operation = "edit_monitor"
+	ListDashboardTemplates  Operation = "list_dashboard_templates"
+	CreateDashboard         Operation = "create_dashboard"
+	PutDashboard            Operation = "put_dashboard"
+	DeleteDashboard         Operation = "delete_dashboard"
+	GetAssistant            Operation = "get_assistant"
+	ConfigureAssistant      Operation = "configure_assistant"
+	AssistantChat           Operation = "assistant_chat"
+	GetKnowledge            Operation = "assistant_knowledge"
+	PutKnowledge            Operation = "assistant_knowledge_update"
+	AssistantConfirmStep    Operation = "assistant_confirm"
+	AssistantAnswerQuestion Operation = "assistant_answer_question"
+	AssistantRunEvents      Operation = "assistant_run_events"
+	AssistantRunCancel      Operation = "assistant_run_cancel"
+	AssistantRunSteer       Operation = "assistant_run_steer"
+	ListAgents              Operation = "list_agents"
+	AgentPresence           Operation = "agent_presence"
 )
 
 type GuideStep struct {
@@ -283,6 +284,7 @@ type CodexStatus struct {
 	WorkDir         string `json:"workDir,omitempty" jsonschema_description:"Codex 默认工作目录。"`
 	Sandbox         string `json:"sandbox" jsonschema:"enum=read-only,enum=workspace-write,enum=danger-full-access"`
 	ApprovalPolicy  string `json:"approvalPolicy" jsonschema:"enum=on-request,enum=untrusted,enum=never"`
+	QuestionNotify  bool   `json:"questionNotify" jsonschema_description:"波西米亚提问时是否弹出系统桌面通知。"`
 	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 	Proxy           string `json:"proxy,omitempty"`
 	ConnectPrompt   string `json:"connectPrompt" jsonschema_description:"粘贴给本机 Codex 即可自动完成接入的完整提示词。"`
@@ -370,6 +372,7 @@ type AssistantConfigInput struct {
 	ReasoningEffort *string `json:"reasoningEffort,omitempty" jsonschema:"enum=,enum=none,enum=minimal,enum=low,enum=medium,enum=high,enum=xhigh,enum=max,enum=ultra,enum=persistent" jsonschema_description:"Codex 推理强度；空字符串沿用默认。"`
 	Sandbox         *string `json:"sandbox,omitempty" jsonschema:"enum=,enum=read-only,enum=workspace-write,enum=danger-full-access" jsonschema_description:"Codex 沙箱权限策略。"`
 	ApprovalPolicy  *string `json:"approvalPolicy,omitempty" jsonschema:"enum=,enum=on-request,enum=untrusted,enum=never" jsonschema_description:"Codex 敏感命令确认策略。"`
+	QuestionNotify  *bool   `json:"questionNotify,omitempty" jsonschema_description:"波西米亚提问时是否弹出系统桌面通知提醒。"`
 	Proxy           *string `json:"proxy,omitempty" jsonschema:"maxLength=500" jsonschema_description:"可选代理地址（http:// 或 https://）。"`
 	DashScopeKey    string  `json:"dashscopeKey,omitempty" jsonschema:"writeOnly=true,maxLength=8192" jsonschema_description:"选配的百炼 API Key（增强文档向量检索）；省略时沿用已保存的。只写不读。"`
 	Region          *string `json:"region,omitempty" jsonschema:"enum=beijing,enum=singapore,enum=" jsonschema_description:"百炼地域（选配）。"`
@@ -428,12 +431,13 @@ func agentRoutes() []Route {
 		{ConfigureAssistant, "PUT", "/api/v1/assistant", "配置或接入波西米亚：绑定本机 Codex CLI（路径、目录、模型、权限策略）及选配百炼向量模型", ScopeConfig, AssistantConfigInput{}, AssistantStatus{}, nil},
 		{GetKnowledge, "GET", "/api/v1/assistant/knowledge", "波西米亚的知识库：使用说明、服务资料和服务文档各有多少段、已向量化多少；每篇文档是否纳入向量检索", ScopeRead, nil, AssistantKnowledge{}, nil},
 		{PutKnowledge, "PUT", "/api/v1/assistant/knowledge", "选择哪些服务文档纳入向量检索（默认只按关键词检索）；改动后只重新向量化改了的段落", ScopeConfig, AssistantKnowledgeInput{}, AssistantKnowledge{}, nil},
-		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机或远端 Codex CLI 与波西米亚对话；SSE 返回 run、meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、usage、navigate、ui_action、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
+		{AssistantChat, "POST", "/api/v1/assistant/chat", "通过本机或远端 Codex CLI 与波西米亚对话；SSE 返回 run、meta、reasoning、commentary、command、tool、file_change、plan、widget、text、change、confirm、question、question_answered、usage、navigate、ui_action、done 或 error 事件", ScopeRead, AssistantInput{}, "", nil},
 		{AssistantRunEvents, "GET", "/api/v1/assistant/runs/{id}/events", "重连并继续订阅后台运行的波西米亚会话事件流（支持 after 断点续传）", ScopeRead, nil, "", []Parameter{{"after", "已收到的最后一条事件序号，只返回之后的事件"}}},
 		{AssistantRunCancel, "POST", "/api/v1/assistant/runs/{id}/cancel", "主动停止一个正在后台运行的波西米亚会话", ScopeRead, nil, Confirmation{}, nil},
 		{AssistantRunSteer, "POST", "/api/v1/assistant/runs/{id}/steer", "向正在运行中的波西米亚回合实时发送引导消息，直接接续当前上下文而不中断会话", ScopeRead, AssistantSteerInput{}, Confirmation{}, nil},
 		{ListAgents, "GET", "/api/v1/agents", "接入过的 Agent（Claude Code、Codex、Cursor 等）：现在连着的在前，最近 24 小时断开的在后", ScopeRead, nil, []AgentSession{}, nil},
 		{AgentPresence, "POST", "/api/v1/agents/presence", "lgmon mcp 为它服务的 Agent 报到：连上、仍连着或断开；身份来自请求头，不由 Agent 调用", ScopeRead, AgentPresenceInput{}, Confirmation{}, nil},
 		{AssistantConfirmStep, "POST", "/api/v1/assistant/confirm", "回答波西米亚在对话里提出、需要本人确认的一步（confirm 事件）；同意后它才执行", ScopeRead, AssistantDecision{}, Confirmation{}, nil},
+		{AssistantAnswerQuestion, "POST", "/api/v1/assistant/question", "提交用户对波西米亚提问卡片（question 事件）的回答或跳过操作，让当前回合继续执行", ScopeRead, AssistantQuestionReply{}, Confirmation{}, nil},
 	}
 }

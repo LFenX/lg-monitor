@@ -24,7 +24,7 @@ import { useIsMobile } from './TopMenuBar'
 import { isCoarsePointer, isIMEEvent, useIMEComposition } from './viewport'
 import type { AssistantModelInfo, AssistantStatus, AssistantTarget } from './types'
 import { Icon } from './ui'
-import { AgentTimeline, ApprovalCard, UsageTelemetry } from './AssistantTimeline'
+import { AgentTimeline, AnsweredQuestionCard, ApprovalCard, QuestionCard, UsageTelemetry } from './AssistantTimeline'
 import { resolveWidgetHref } from './AssistantWidgets'
 import {
   displayCodeLang,
@@ -38,6 +38,7 @@ import {
 import { classifyTurnError, getToolMeta, resolveInternalLinkMeta } from './assistant-tools-ui'
 import {
   answerAssistantConfirm,
+  answerAssistantQuestion,
   dropSavedAssistantChat,
   flushAssistantSession,
   interjectAssistantMessage,
@@ -1095,6 +1096,7 @@ const TurnSection = memo(function TurnSection({
   onEditPrompt,
   onNavigate,
   onAnswerConfirm,
+  onAnswerQuestion,
   onContinue,
   onRetry,
   onCopy,
@@ -1112,6 +1114,7 @@ const TurnSection = memo(function TurnSection({
   onEditPrompt: (prompt: string) => void
   onNavigate?: () => void
   onAnswerConfirm: (askId: string, approve: boolean, scope?: 'once' | 'session') => void
+  onAnswerQuestion: (questionId: string, answers: Record<string, string[]>, cancel?: boolean) => void
   onContinue: () => void
   onRetry: (index: number, question: string) => void
   onCopy: (index: number, text: string) => void
@@ -1160,6 +1163,15 @@ const TurnSection = memo(function TurnSection({
     () => turn.asks.filter((a) => a.state === 'waiting' || a.state === 'sending'),
     [turn.asks],
   )
+  const { pendingQuestions, answeredQuestions } = useMemo(() => {
+    const pending: NonNullable<Turn['questions']> = []
+    const answered: NonNullable<Turn['questions']> = []
+    for (const q of turn.questions || []) {
+      if (q.state === 'waiting' || q.state === 'sending') pending.push(q)
+      else answered.push(q)
+    }
+    return { pendingQuestions: pending, answeredQuestions: answered }
+  }, [turn.questions])
   const classifiedErr = useMemo(() => {
     if (!turn.error) return null
     const kind = classifyTurnError(turn.error, t('aiStopped'))
@@ -1269,6 +1281,22 @@ const TurnSection = memo(function TurnSection({
           onActionPrompt={onActionPrompt}
           onNavigate={onNavigate}
         />
+        {answeredQuestions.length > 0 && (
+          <div className="ai-qcard-done-stack">
+            {answeredQuestions.map((q) => (
+              <AnsweredQuestionCard key={q.id} question={q} />
+            ))}
+          </div>
+        )}
+        {pendingQuestions.map((q, qIdx) => (
+          <QuestionCard
+            key={q.id}
+            question={q}
+            index={qIdx}
+            totalPending={pendingQuestions.length}
+            onSubmit={(answers, cancel) => onAnswerQuestion(q.id, answers, cancel)}
+          />
+        ))}
         {pendingAsks.map((ask, askIdx) => (
           <ApprovalCard
             key={ask.id}
@@ -1889,6 +1917,13 @@ export function Assistant({
     [api],
   )
 
+  const handleAnswerQuestion = useCallback(
+    (questionId: string, answers: Record<string, string[]>, cancel?: boolean) => {
+      void answerAssistantQuestion(api, questionId, answers, cancel)
+    },
+    [api],
+  )
+
   const handleContinueTurn = useCallback(() => {
     send(t('as_continue'))
   }, [send, t])
@@ -1933,6 +1968,15 @@ export function Assistant({
       .filter(({ turn }) => {
         if (turn.question.toLowerCase().includes(q)) return true
         if (turn.answer.toLowerCase().includes(q)) return true
+        if (
+          (turn.questions || []).some(
+            (uq) =>
+              (uq.title || '').toLowerCase().includes(q) ||
+              uq.questions.some((p) => `${p.header || ''} ${p.question}`.toLowerCase().includes(q)),
+          )
+        ) {
+          return true
+        }
         return turn.items.some((item) => {
           if (item.kind === 'tool') return `${item.name} ${item.label} ${item.detail || ''}`.toLowerCase().includes(q)
           if (item.kind === 'command') return `${item.command} ${item.output || ''}`.toLowerCase().includes(q)
@@ -2319,6 +2363,7 @@ export function Assistant({
                   onEditPrompt={handleEditPrompt}
                   onNavigate={isPage || isDock ? undefined : close}
                   onAnswerConfirm={handleAnswerConfirm}
+                  onAnswerQuestion={handleAnswerQuestion}
                   onContinue={handleContinueTurn}
                   onRetry={handleRetryTurn}
                   onCopy={copy}

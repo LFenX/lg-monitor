@@ -16,6 +16,7 @@ import (
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/codex"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/notify"
 )
 
 const (
@@ -243,6 +244,7 @@ func (b *APIBackend) assistantStatus(ctx context.Context, cfg *config.Config) ap
 		WorkDir:         firstOf(settings.WorkDir, codex.DiscoverWorkDir(settings.WorkDir, firstOf(settings.CodexHome, probe.CodexHome))),
 		Sandbox:         settings.EffectiveSandbox(),
 		ApprovalPolicy:  settings.EffectiveApprovalPolicy(),
+		QuestionNotify:  settings.ShouldNotifyQuestion(),
 		ReasoningEffort: settings.EffectiveReasoningEffort(),
 		Proxy:           settings.Proxy,
 		ConnectPrompt:   b.codexConnectPrompt(),
@@ -339,6 +341,10 @@ func (b *APIBackend) configureAssistant(ctx context.Context, cfg *config.Config,
 	}
 	if input.ApprovalPolicy != nil {
 		settings.ApprovalPolicy = strings.TrimSpace(*input.ApprovalPolicy)
+	}
+	if input.QuestionNotify != nil {
+		v := *input.QuestionNotify
+		settings.QuestionNotify = &v
 	}
 	if input.Proxy != nil {
 		settings.Proxy = strings.TrimSpace(*input.Proxy)
@@ -490,6 +496,9 @@ func (b *APIBackend) assistantTools(toolbox api.AssistantToolbox, turn *assistan
 		turn.controlUITool(),
 		turn.renderWidgetTool(),
 	}
+	if turn.canAskUser() {
+		tools = append(tools, turn.askUserTool())
+	}
 
 	if toolbox != nil {
 		for _, tool := range toolbox.Tools() {
@@ -561,10 +570,19 @@ type assistantTurn struct {
 	toolbox         api.AssistantToolbox
 	emit            func(string, any) error
 	lang            string
+	remoteJob       bool
 	monitors        map[string]string
 	boards          map[string]string
 	sessionApproved map[string]bool
 	mu              sync.Mutex
+}
+
+func (t *assistantTurn) canAskUser() bool {
+	if t == nil || t.remoteJob || t.toolbox == nil {
+		return false
+	}
+	_, ok := t.toolbox.(api.AssistantQuestioner)
+	return ok
 }
 
 // AssistantChat executes a turn via the local Codex CLI, streaming coding-agent steps, live terminal output,
@@ -604,11 +622,17 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 		}
 	}
 
+	isRemoteJob := false
+	if principal, ok := api.CurrentPrincipal(ctx); ok && principal.Name == "remote-bohemia" {
+		isRemoteJob = true
+	}
+
 	turn := &assistantTurn{
 		backend:         b,
 		toolbox:         toolbox,
 		emit:            emit,
 		lang:            strings.TrimSpace(input.Lang),
+		remoteJob:       isRemoteJob,
 		monitors:        map[string]string{},
 		boards:          map[string]string{},
 		sessionApproved: map[string]bool{},
@@ -850,6 +874,10 @@ func (b *APIBackend) AssistantChat(ctx context.Context, input api.AssistantInput
 			_ = emit("confirmed", map[string]any{"id": id, "approved": ans.Approved, "scope": ans.Scope})
 			return codex.ApprovalResponse{Approved: ans.Approved, Scope: ans.Scope}
 		},
+		OnUserInput: func(inputCtx context.Context, req codex.UserInputRequest) codex.UserInputResponse {
+			res := turn.askUser(inputCtx, req, "codex")
+			return codex.UserInputResponse{Answers: res.Answers, Cancelled: res.Cancelled || res.TimedOut}
+		},
 	}
 
 	if err := b.options.Codex.RunTurn(ctx, req, callbacks); err != nil {
@@ -1037,6 +1065,480 @@ func (t *assistantTurn) renderWidgetTool() assistantTool {
 	}
 }
 
+func (t *assistantTurn) askUserTool() assistantTool {
+	return assistantTool{
+		name: "ask_user", label: assistantLabel("ask_user"), readOnly: true, direct: true,
+		description: "向用户弹出一个交互式提问卡片并阻塞等待用户回答（同时触发系统桌面通知提醒）。当你确实需要用户做决策、选择方案或补充关键信息才能继续当前任务时调用它，不要只在正文里留个问题就结束回合。支持单个或多个问题，每个问题可提供 2~5 个具体选项并默认允许用户自定义输入。",
+		properties: map[string]any{
+			"title": map[string]any{"type": "string", "description": "可选卡片标题，例如「需要你确认部署方式」"},
+			"questions": map[string]any{
+				"type":        "array",
+				"description": "1~6 个结构化问题；简单单问也可以直接填顶层 question/options 字段",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"id":          map[string]any{"type": "string", "description": "问题短 ID，例如 mode、scope"},
+						"header":      map[string]any{"type": "string", "description": "简短标签（2~8 字），例如「部署方式」"},
+						"question":    map[string]any{"type": "string", "description": "清晰完整的问题正文"},
+						"multiSelect": map[string]any{"type": "boolean", "description": "是否允许同时选择多个选项，默认 false"},
+						"allowOther":  map[string]any{"type": "boolean", "description": "是否显示自定义输入框，默认 true"},
+						"isSecret":    map[string]any{"type": "boolean", "description": "是否以密文掩码输入，默认 false"},
+						"options": map[string]any{
+							"type":        "array",
+							"description": "可选的候选项列表（2~5 个最佳）",
+							"items": map[string]any{
+								"type": "object",
+								"properties": map[string]any{
+									"label":       map[string]any{"type": "string", "description": "选项主标签"},
+									"description": map[string]any{"type": "string", "description": "可选补充说明"},
+								},
+								"required": []string{"label"},
+							},
+						},
+					},
+					"required": []string{"question"},
+				},
+			},
+			"question":    map[string]any{"type": "string", "description": "单问题简写：直接写问题正文"},
+			"header":      map[string]any{"type": "string", "description": "单问题简写：简短标签"},
+			"multiSelect": map[string]any{"type": "boolean", "description": "单问题简写：是否支持多选"},
+			"allowOther":  map[string]any{"type": "boolean", "description": "单问题简写：是否允许自定义输入"},
+			"options": map[string]any{
+				"type":        "array",
+				"description": "单问题简写：候选项列表",
+				"items": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"label":       map[string]any{"type": "string"},
+						"description": map[string]any{"type": "string"},
+					},
+					"required": []string{"label"},
+				},
+			},
+		},
+		run: func(ctx context.Context, _ *config.Config, input map[string]any) (any, error) {
+			req, err := parseAskUserInput(input)
+			if err != nil {
+				return nil, invalidAPI(err.Error())
+			}
+			res := t.askUser(ctx, req, "tool")
+			if res.TimedOut {
+				return map[string]any{
+					"answered": false,
+					"timedOut": true,
+					"note":     "等待用户回答已超时。请保留当前进展，用简洁文字说明待确认事项并提示用户稍后回复继续，不要丢弃已完成的工作。",
+				}, nil
+			}
+			if res.Cancelled {
+				return map[string]any{
+					"answered":  false,
+					"cancelled": true,
+					"note":      "用户跳过了这次提问。请尊重用户选择：暂停依赖该决策的步骤或简短说明备选方案，不要立刻重复弹出相同问题。",
+				}, nil
+			}
+			lines := make([]string, 0, len(req.Questions))
+			for _, q := range req.Questions {
+				if vals := res.Answers[q.ID]; len(vals) > 0 {
+					label := firstOf(q.Header, q.Question, q.ID)
+					lines = append(lines, label+"："+strings.Join(vals, "、"))
+				}
+			}
+			return map[string]any{
+				"answered": true,
+				"answers":  res.Answers,
+				"summary":  strings.Join(lines, "；"),
+			}, nil
+		},
+	}
+}
+
+func parseAskUserOptions(raw any) []codex.UserInputOption {
+	items, ok := raw.([]any)
+	if !ok || len(items) == 0 {
+		return nil
+	}
+	opts := make([]codex.UserInputOption, 0, min(len(items), 12))
+	for _, entry := range items {
+		if len(opts) >= 12 {
+			break
+		}
+		switch v := entry.(type) {
+		case string:
+			if label := strings.TrimSpace(v); label != "" {
+				opts = append(opts, codex.UserInputOption{Label: label})
+			}
+		case map[string]any:
+			label := firstOf(text(v, "label"), text(v, "title"), text(v, "value"))
+			if label == "" {
+				continue
+			}
+			opts = append(opts, codex.UserInputOption{
+				Label:       label,
+				Description: firstOf(text(v, "description"), text(v, "desc"), text(v, "hint")),
+			})
+		}
+	}
+	return opts
+}
+
+func parseAskUserInput(input map[string]any) (codex.UserInputRequest, error) {
+	req := codex.UserInputRequest{
+		Title:      text(input, "title"),
+		IsBlocking: true,
+	}
+	if rawList, ok := input["questions"].([]any); ok && len(rawList) > 0 {
+		for _, entry := range rawList {
+			if len(req.Questions) >= 6 {
+				break
+			}
+			obj, ok := entry.(map[string]any)
+			if !ok {
+				continue
+			}
+			qText := firstOf(text(obj, "question"), text(obj, "prompt"), text(obj, "text"))
+			if qText == "" {
+				continue
+			}
+			opts := parseAskUserOptions(obj["options"])
+			allowOther := true
+			if v, ok := obj["allowOther"].(bool); ok {
+				allowOther = v
+			} else if v, ok := obj["isOther"].(bool); ok {
+				allowOther = v
+			}
+			if len(opts) == 0 {
+				allowOther = true
+			}
+			multi, _ := obj["multiSelect"].(bool)
+			secret, _ := obj["isSecret"].(bool)
+			req.Questions = append(req.Questions, codex.UserInputQuestion{
+				ID:          text(obj, "id"),
+				Header:      text(obj, "header"),
+				Question:    qText,
+				IsOther:     allowOther,
+				IsSecret:    secret,
+				MultiSelect: multi,
+				Options:     opts,
+			})
+		}
+	} else if qText := firstOf(text(input, "question"), text(input, "prompt")); qText != "" {
+		opts := parseAskUserOptions(input["options"])
+		allowOther := true
+		if v, ok := input["allowOther"].(bool); ok {
+			allowOther = v
+		} else if v, ok := input["isOther"].(bool); ok {
+			allowOther = v
+		}
+		if len(opts) == 0 {
+			allowOther = true
+		}
+		multi, _ := input["multiSelect"].(bool)
+		secret, _ := input["isSecret"].(bool)
+		req.Questions = append(req.Questions, codex.UserInputQuestion{
+			ID:          text(input, "id"),
+			Header:      text(input, "header"),
+			Question:    qText,
+			IsOther:     allowOther,
+			IsSecret:    secret,
+			MultiSelect: multi,
+			Options:     opts,
+		})
+	}
+	req.Questions = normalizeUserQuestions(req.Questions)
+	if len(req.Questions) == 0 {
+		return codex.UserInputRequest{}, fmt.Errorf("ask_user 至少需要提供一个非空的 question 问题内容")
+	}
+	return req, nil
+}
+
+func normalizeUserQuestions(raw []codex.UserInputQuestion) []codex.UserInputQuestion {
+	if len(raw) == 0 {
+		return nil
+	}
+	used := map[string]bool{}
+	out := make([]codex.UserInputQuestion, 0, min(len(raw), 6))
+	for _, q := range raw {
+		if len(out) >= 6 {
+			break
+		}
+		prompt := strings.TrimSpace(q.Question)
+		if prompt == "" {
+			continue
+		}
+		id := strings.TrimSpace(q.ID)
+		if id == "" || used[id] {
+			id = fmt.Sprintf("q%d", len(out)+1)
+			for used[id] {
+				id += "_"
+			}
+		}
+		used[id] = true
+		opts := make([]codex.UserInputOption, 0, min(len(q.Options), 12))
+		for _, o := range q.Options {
+			if len(opts) >= 12 {
+				break
+			}
+			label := strings.TrimSpace(o.Label)
+			if label == "" {
+				continue
+			}
+			opts = append(opts, codex.UserInputOption{
+				Label:       label,
+				Description: strings.TrimSpace(o.Description),
+			})
+		}
+		allowOther := q.IsOther || len(opts) == 0
+		out = append(out, codex.UserInputQuestion{
+			ID:          id,
+			Header:      strings.TrimSpace(q.Header),
+			Question:    prompt,
+			IsOther:     allowOther,
+			IsSecret:    q.IsSecret,
+			MultiSelect: q.MultiSelect,
+			Options:     opts,
+		})
+	}
+	return out
+}
+
+func (t *assistantTurn) askUser(ctx context.Context, req codex.UserInputRequest, source string) api.AssistantQuestionResult {
+	questions := normalizeUserQuestions(req.Questions)
+	if len(questions) == 0 || !t.canAskUser() {
+		return api.AssistantQuestionResult{Cancelled: true}
+	}
+	questioner := t.toolbox.(api.AssistantQuestioner)
+	id, expiresAt, wait := questioner.Question()
+	createdAt := t.backend.options.Now().UnixMilli()
+
+	wireQuestions := make([]map[string]any, 0, len(questions))
+	secretIDs := map[string]bool{}
+	for _, q := range questions {
+		if q.IsSecret {
+			secretIDs[q.ID] = true
+		}
+		item := map[string]any{
+			"id":          q.ID,
+			"question":    q.Question,
+			"allowOther":  q.IsOther,
+			"multiSelect": q.MultiSelect,
+		}
+		if q.Header != "" {
+			item["header"] = q.Header
+		}
+		if q.IsSecret {
+			item["isSecret"] = true
+		}
+		if len(q.Options) > 0 {
+			item["options"] = q.Options
+		}
+		wireQuestions = append(wireQuestions, item)
+	}
+
+	payload := map[string]any{
+		"id":        id,
+		"source":    source,
+		"questions": wireQuestions,
+		"createdAt": createdAt,
+		"expiresAt": expiresAt,
+	}
+	if req.CallID != "" {
+		payload["call"] = req.CallID
+	}
+	if strings.TrimSpace(req.Title) != "" {
+		payload["title"] = strings.TrimSpace(req.Title)
+	}
+	_ = t.emit("question", payload)
+
+	cfg := t.backend.options.Config.Snapshot()
+	t.backend.notifyAssistantQuestion(cfg, t.lang, id, strings.TrimSpace(req.Title), questions, "", expiresAt)
+
+	res := wait(ctx)
+	emittedAnswers := make(map[string][]string, len(res.Answers))
+	redacted := false
+	for qid, vals := range res.Answers {
+		if secretIDs[qid] {
+			emittedAnswers[qid] = []string{"••••••"}
+			redacted = true
+			continue
+		}
+		emittedAnswers[qid] = vals
+	}
+	answeredPayload := map[string]any{
+		"id":        id,
+		"answers":   emittedAnswers,
+		"cancelled": res.Cancelled,
+		"timedOut":  res.TimedOut,
+	}
+	if redacted {
+		answeredPayload["redacted"] = true
+	}
+	_ = t.emit("question_answered", answeredPayload)
+	return res
+}
+
+func (b *APIBackend) effectivePanelURL(cfg *config.Config) string {
+	if cfg != nil && strings.TrimSpace(cfg.Settings.PublicBaseURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(cfg.Settings.PublicBaseURL), "/")
+	}
+	if b.options.PanelURL != nil {
+		if live := strings.TrimRight(strings.TrimSpace(b.options.PanelURL()), "/"); live != "" {
+			return live
+		}
+	}
+	if cfg != nil {
+		return b.baseURL(cfg)
+	}
+	return ""
+}
+
+func buildAssistantQuestionToast(
+	lang string,
+	id string,
+	title string,
+	questions []codex.UserInputQuestion,
+	remoteDeviceName string,
+	panelURL string,
+	now time.Time,
+	expiresAt int64,
+) notify.Toast {
+	en := lang == "en"
+	first := codex.UserInputQuestion{}
+	if len(questions) > 0 {
+		first = questions[0]
+	}
+	heading := strings.TrimSpace(title)
+	if heading == "" {
+		heading = strings.TrimSpace(first.Header)
+	}
+	var toastTitle string
+	if en {
+		if heading != "" {
+			toastTitle = "Bohemia asks · " + heading
+		} else {
+			toastTitle = "Bohemia has a question"
+		}
+	} else {
+		if heading != "" {
+			toastTitle = "波西米亚提问 · " + heading
+		} else {
+			toastTitle = "波西米亚向你提问"
+		}
+	}
+
+	var lines []string
+	qLine := strings.TrimSpace(first.Question)
+	if qLine == "" {
+		if en {
+			qLine = "Waiting for your answer to continue the conversation."
+		} else {
+			qLine = "正在等待你的回答以继续当前对话。"
+		}
+	}
+	if len(questions) > 1 {
+		if en {
+			qLine = fmt.Sprintf("%s (%d questions)", qLine, len(questions))
+		} else {
+			qLine = fmt.Sprintf("%s（共 %d 个问题）", qLine, len(questions))
+		}
+	}
+	lines = append(lines, qLine)
+
+	if len(first.Options) > 0 {
+		labels := make([]string, 0, min(len(first.Options), 3))
+		for _, opt := range first.Options {
+			if len(labels) >= 3 {
+				break
+			}
+			if lbl := strings.TrimSpace(opt.Label); lbl != "" {
+				labels = append(labels, lbl)
+			}
+		}
+		if len(labels) > 0 {
+			optLine := strings.Join(labels, " / ")
+			if len(first.Options) > len(labels) {
+				optLine += " …"
+			}
+			if en {
+				lines = append(lines, "Options: "+optLine)
+			} else {
+				lines = append(lines, "选项："+optLine)
+			}
+		}
+	}
+
+	var attrParts []string
+	if en {
+		attrParts = append(attrParts, "Bohemia")
+	} else {
+		attrParts = append(attrParts, assistantName)
+	}
+	if strings.TrimSpace(remoteDeviceName) != "" {
+		attrParts = append(attrParts, strings.TrimSpace(remoteDeviceName))
+	}
+	attrParts = append(attrParts, now.Local().Format("15:04"))
+
+	expireSec := 1800
+	if expiresAt > 0 {
+		rem := int((expiresAt - now.UnixMilli()) / 1000)
+		if rem >= 60 && rem <= 3600 {
+			expireSec = rem
+		}
+	}
+	shortTag := id
+	if len(shortTag) > 16 {
+		shortTag = shortTag[:16]
+	}
+	launchURL := toastDashboardLink(panelURL, "#/assistant")
+	actionLabel := "立即回答"
+	if en {
+		actionLabel = "Reply now"
+	}
+	return notify.Toast{
+		Title:         toastTitle,
+		Message:       strings.Join(lines, "\n"),
+		Lines:         lines,
+		Attribution:   strings.Join(attrParts, " · "),
+		Tone:          "brand",
+		Tag:           "bohemia-q-" + shortTag,
+		Group:         "lgmon-bohemia",
+		Silent:        false,
+		Sound:         "im",
+		ExpireSeconds: expireSec,
+		LaunchURL:     launchURL,
+		ActionLabel:   actionLabel,
+		ActionURL:     launchURL,
+	}
+}
+
+// notifyAssistantQuestion pops a non-blocking OS system notification (Windows Toast / Android bridge)
+// whenever Bohemia pauses on a Question Card so the user is alerted even while working in another app.
+func (b *APIBackend) notifyAssistantQuestion(
+	cfg *config.Config,
+	lang string,
+	id string,
+	title string,
+	questions []codex.UserInputQuestion,
+	remoteDeviceName string,
+	expiresAt int64,
+) {
+	if b == nil || b.options.Toast == nil {
+		return
+	}
+	if cfg != nil && !cfg.Settings.Assistant.ShouldNotifyQuestion() {
+		return
+	}
+	toast := buildAssistantQuestionToast(lang, id, title, questions, remoteDeviceName, b.effectivePanelURL(cfg), b.options.Now(), expiresAt)
+	client := b.options.Toast
+	logger := b.options.Logger
+	go func() {
+		toastCtx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		defer cancel()
+		if _, err := client.Show(toastCtx, toast); err != nil && logger != nil {
+			logger.Warn("Bohemia question system notification failed", "error", err)
+		}
+	}()
+}
+
 func (t *assistantTurn) callByName(ctx context.Context, callID, name string, rawArgs json.RawMessage) (string, bool) {
 	var chosen *assistantTool
 	for index := range t.tools {
@@ -1136,8 +1638,13 @@ func (t *assistantTurn) callByName(ctx context.Context, callID, name string, raw
 	}
 
 	report("running", "")
-	toolCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-	defer cancel()
+	// Interactive ask_user waits for human input (up to 30m); do not cap it with the 90s regular tool timeout.
+	toolCtx := ctx
+	var cancel context.CancelFunc
+	if chosen.name != "ask_user" {
+		toolCtx, cancel = context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+	}
 
 	var output string
 	failed := false
@@ -1336,6 +1843,26 @@ func summarizeToolStat(name, raw string, lang ...string) string {
 					return fmt.Sprintf("%d triggers", len(trig))
 				}
 				return fmt.Sprintf("触发 %d 次", len(trig))
+			}
+		}
+		if name == "ask_user" {
+			if answered, ok := v["answered"].(bool); ok {
+				if answered {
+					if en {
+						return "Answered"
+					}
+					return "已回答"
+				}
+				if timedOut, _ := v["timedOut"].(bool); timedOut {
+					if en {
+						return "Timed out"
+					}
+					return "已超时"
+				}
+				if en {
+					return "Skipped"
+				}
+				return "已跳过"
 			}
 		}
 		if rows, ok := v["rows"].([]any); ok {

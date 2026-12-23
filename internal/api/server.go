@@ -101,6 +101,8 @@ type Server struct {
 	replay        chan struct{}
 	// approvals holds 波西米亚's proposed steps waiting for the person, keyed by an id sent only to the asking page.
 	approvals sync.Map
+	// questions holds 波西米亚's interactive question cards waiting for the person's reply.
+	questions sync.Map
 	runs      *assistantRunManager
 	// mcpClients maps a token name to the agent that last initialized MCP over HTTP with it.
 	mcpClients   sync.Map
@@ -138,7 +140,7 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 			return nil, fmt.Errorf("HTTP 路由 %s 必须有唯一编号、有效方法和最低权限", route.ID)
 		}
 		ids[route.ID] = true
-		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != AssistantRunEvents && route.ID != AssistantRunCancel && route.ID != AssistantRunSteer && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
+		if !isLANKeyOperation(route.ID) && route.ID != OpenAPI && route.ID != Stream && route.ID != AssistantChat && route.ID != AssistantConfirmStep && route.ID != AssistantAnswerQuestion && route.ID != AssistantRunEvents && route.ID != AssistantRunCancel && route.ID != AssistantRunSteer && route.ID != RevealPages && route.ID != ListLANVisitors && opts.Actions[route.ID] == nil {
 			return nil, fmt.Errorf("HTTP 路由 %s 缺少处理器", route.ID)
 		}
 		protected, err := opts.Auth.Protect(route.Scope, s.handle(route))
@@ -426,6 +428,10 @@ func (s *Server) handle(route Route) http.Handler {
 		}
 		if route.ID == AssistantConfirmStep {
 			s.assistantDecide(w, r, request)
+			return
+		}
+		if route.ID == AssistantAnswerQuestion {
+			s.assistantAnswerQuestion(w, r, request)
 			return
 		}
 		if route.ID == RevealPages {

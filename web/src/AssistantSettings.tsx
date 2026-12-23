@@ -98,6 +98,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
   const [effort, setEffort] = useState('')
   const [sandbox, setSandbox] = useState<'read-only' | 'workspace-write' | 'danger-full-access'>('workspace-write')
   const [approval, setApproval] = useState<'on-request' | 'untrusted' | 'never'>('on-request')
+  const [questionNotify, setQuestionNotify] = useState(true)
   const [codexPath, setCodexPath] = useState('')
   const [codexHome, setCodexHome] = useState('')
   const [workDir, setWorkDir] = useState('')
@@ -125,6 +126,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
     setEffort(value.codex.reasoningEffort || '')
     setSandbox(value.codex.sandbox || 'workspace-write')
     setApproval(value.codex.approvalPolicy || 'on-request')
+    setQuestionNotify(value.codex.questionNotify !== false)
     setCodexPath(value.codex.path || '')
     setCodexHome(value.codex.codexHome || '')
     setWorkDir(value.codex.workDir || '')
@@ -159,6 +161,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
           setEffort(next.codex.reasoningEffort || '')
           setSandbox(next.codex.sandbox || 'workspace-write')
           setApproval(next.codex.approvalPolicy || 'on-request')
+          setQuestionNotify(next.codex.questionNotify !== false)
           setCodexPath(next.codex.path || '')
           setCodexHome(next.codex.codexHome || '')
           setWorkDir(next.codex.workDir || '')
@@ -464,6 +467,7 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 reasoningEffort: effort.trim(),
                 sandbox,
                 approvalPolicy: approval,
+                questionNotify,
                 codexPath: codexPath.trim(),
                 codexHome: codexHome.trim(),
                 workDir: workDir.trim(),
@@ -556,6 +560,37 @@ export function AssistantSettings({ open }: { open: () => void }) {
                 onClick={() => setApproval('never')}
               >
                 {t('as_setApprovalNever')}
+              </button>
+            </div>
+          </div>
+
+          <div className="lm-field ai-set-field-full">
+            <span>{t('as_setQuestionNotifyTitle')}</span>
+            <small className="lm-muted">{t('as_setQuestionNotifyDesc')}</small>
+            <div className="ai-set-pills" role="group" aria-label={t('as_setQuestionNotifyTitle')}>
+              <button
+                type="button"
+                aria-pressed={questionNotify}
+                disabled={busy !== ''}
+                onClick={() => {
+                  if (questionNotify) return
+                  setQuestionNotify(true)
+                  runCodexAction('codex', { questionNotify: true }, () => t('as_setQuestionNotifySavedOn'))
+                }}
+              >
+                {t('as_setQuestionNotifyOn')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!questionNotify}
+                disabled={busy !== ''}
+                onClick={() => {
+                  if (!questionNotify) return
+                  setQuestionNotify(false)
+                  runCodexAction('codex', { questionNotify: false }, () => t('as_setQuestionNotifySavedOff'))
+                }}
+              >
+                {t('as_setQuestionNotifyOff')}
               </button>
             </div>
           </div>
@@ -706,6 +741,37 @@ export function AssistantSettings({ open }: { open: () => void }) {
               </button>
             </div>
           </div>
+          <div className="lm-field ai-set-field-full">
+            <span>{t('as_setQuestionNotifyTitle')}</span>
+            <small className="lm-muted">{t('as_setQuestionNotifyDesc')}</small>
+            <div className="ai-set-pills" role="group" aria-label={t('as_setQuestionNotifyTitle')}>
+              <button
+                type="button"
+                aria-pressed={questionNotify}
+                disabled={busy !== ''}
+                onClick={() => {
+                  if (questionNotify) return
+                  setQuestionNotify(true)
+                  runCodexAction('codex', { questionNotify: true }, () => t('as_setQuestionNotifySavedOn'))
+                }}
+              >
+                {t('as_setQuestionNotifyOn')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={!questionNotify}
+                disabled={busy !== ''}
+                onClick={() => {
+                  if (!questionNotify) return
+                  setQuestionNotify(false)
+                  runCodexAction('codex', { questionNotify: false }, () => t('as_setQuestionNotifySavedOff'))
+                }}
+              >
+                {t('as_setQuestionNotifyOff')}
+              </button>
+            </div>
+          </div>
+
           <button
             type="button"
             className="set-fold-link"

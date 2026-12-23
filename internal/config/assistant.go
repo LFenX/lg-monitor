@@ -23,6 +23,7 @@ type AssistantSettings struct {
 	ReasoningEffort string `yaml:"reasoningEffort,omitempty" json:"reasoningEffort,omitempty" jsonschema:"enum=,enum=none,enum=minimal,enum=low,enum=medium,enum=high,enum=xhigh,enum=max,enum=ultra,enum=persistent" jsonschema_description:"Codex 推理强度：留空沿用默认，可选 none、minimal、low、medium、high、xhigh、max、ultra、persistent。"`
 	Sandbox         string `yaml:"sandbox,omitempty" json:"sandbox,omitempty" jsonschema:"enum=,enum=read-only,enum=workspace-write,enum=danger-full-access" jsonschema_description:"Codex 本机沙箱策略：read-only、workspace-write（默认）或 danger-full-access。"`
 	ApprovalPolicy  string `yaml:"approvalPolicy,omitempty" json:"approvalPolicy,omitempty" jsonschema:"enum=,enum=on-request,enum=untrusted,enum=never" jsonschema_description:"Codex 执行敏感本机命令时的确认策略：on-request（默认，在对话中弹窗确认）、untrusted 或 never。"`
+	QuestionNotify  *bool  `yaml:"questionNotify,omitempty" json:"questionNotify,omitempty" jsonschema_description:"波西米亚在对话中主动向你提问时，弹出系统桌面通知提醒；省略时默认开启。"`
 	Proxy           string `yaml:"proxy,omitempty" json:"proxy,omitempty" jsonschema:"maxLength=500" jsonschema_description:"可选代理地址（http:// 或 https://），供系统服务模式下启动本机 Codex 时继承代理。"`
 
 	// Optional Alibaba Bailian (DashScope) semantic retrieval settings.
@@ -81,6 +82,11 @@ func (s AssistantSettings) EffectiveApprovalPolicy() string {
 	default:
 		return DefaultCodexApproval
 	}
+}
+
+// ShouldNotifyQuestion reports whether Bohemia should pop a system notification when asking a question.
+func (s AssistantSettings) ShouldNotifyQuestion() bool {
+	return s.QuestionNotify == nil || *s.QuestionNotify
 }
 
 func (s AssistantSettings) EffectiveRegion() string {

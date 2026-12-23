@@ -45,6 +45,7 @@ import type {
   TokenUsage,
   ToolItem,
   Turn,
+  UserQuestion,
 } from './assistant-types'
 
 /*
@@ -305,7 +306,19 @@ export function deriveLiveThinkingState(
   runningReason: ReasoningItem | undefined,
   langOrEn: Lang | boolean,
   waitingFallback: string,
+  waitingQuestion?: UserQuestion,
 ): LiveThinkingState {
+  if (waitingQuestion) {
+    const title = waitingQuestion.title || waitingQuestion.questions[0]?.header || waitingQuestion.questions[0]?.question || ''
+    return {
+      kind: 'waiting',
+      tag: translateAssistant(langOrEn, 'as_tlLiveTagQuestion'),
+      text: title
+        ? translateAssistant(langOrEn, 'as_tlLiveWaitingQuestion', { title: clipText(title, 38) })
+        : translateAssistant(langOrEn, 'as_tlLiveWaitingQuestionGeneric'),
+    }
+  }
+
   if (waitingAsk) {
     const label = waitingAsk.label ? clipText(waitingAsk.label, 38) : ''
     return {
@@ -2655,6 +2668,11 @@ export function AgentTimeline({
     return { answeredAsks: answered, waitingAsk: waiting }
   }, [turn.asks])
 
+  const waitingQuestion = useMemo(
+    () => (turn.questions || []).find((q) => q.state === 'waiting' || q.state === 'sending'),
+    [turn.questions],
+  )
+
   const { runningCmd, runningTool, runningReason } = useMemo(() => {
     let cmd: CommandItem | undefined
     let tool: ToolItem | undefined
@@ -2700,8 +2718,18 @@ export function AgentTimeline({
   const thinkDrawerRef = useRef<HTMLDivElement>(null)
 
   const liveState = useMemo(
-    () => deriveLiveThinkingState(turn, waitingAsk, runningCmd, runningTool, runningReason, lang, t('aiWaitingConfirm')),
-    [turn, waitingAsk, runningCmd, runningTool, runningReason, lang, t],
+    () =>
+      deriveLiveThinkingState(
+        turn,
+        waitingAsk,
+        runningCmd,
+        runningTool,
+        runningReason,
+        lang,
+        t('aiWaitingConfirm'),
+        waitingQuestion,
+      ),
+    [turn, waitingAsk, runningCmd, runningTool, runningReason, lang, t, waitingQuestion],
   )
 
   useEffect(() => {
@@ -3162,6 +3190,342 @@ export function ApprovalCard({
           {isCodexNative ? t('as_tlAllowOnceBtn') : t('aiConfirmAction', { label: ask.label })}
         </button>
       </div>
+    </div>
+  )
+}
+
+/* ---------- Interactive Question Card (Bohemia ask_user & Codex requestUserInput) ---------- */
+
+const DEFAULT_QUESTION_TTL_MS = 30 * 60 * 1000
+
+export function QuestionCard({
+  question,
+  index,
+  totalPending,
+  onSubmit,
+}: {
+  question: UserQuestion
+  index?: number
+  totalPending?: number
+  onSubmit: (answers: Record<string, string[]>, cancel?: boolean) => void
+}) {
+  const { t } = useI18n()
+  const waiting = question.state === 'waiting'
+  const sending = question.state === 'sending'
+
+  const [selected, setSelected] = useState<Record<string, string[]>>({})
+  const [otherText, setOtherText] = useState<Record<string, string>>({})
+  const [otherActive, setOtherActive] = useState<Record<string, boolean>>({})
+  const [showSecret, setShowSecret] = useState<Record<string, boolean>>({})
+  const [localError, setLocalError] = useState('')
+  const [remainingSec, setRemainingSec] = useState(() => {
+    const target = question.expiresAt || (question.createdAt ? question.createdAt + DEFAULT_QUESTION_TTL_MS : 0)
+    return target ? Math.max(0, Math.ceil((target - Date.now()) / 1000)) : 0
+  })
+
+  useEffect(() => {
+    if (!waiting) return
+    const target = question.expiresAt || (question.createdAt ? question.createdAt + DEFAULT_QUESTION_TTL_MS : 0)
+    if (!target) return
+    const tick = () => setRemainingSec(Math.max(0, Math.ceil((target - Date.now()) / 1000)))
+    tick()
+    const id = window.setInterval(tick, 1000)
+    return () => window.clearInterval(id)
+  }, [waiting, question.expiresAt, question.createdAt])
+
+  if (!waiting && !sending) {
+    return null
+  }
+
+  const cardTitle = question.title || t('as_qcardTitle')
+
+  const toggleOption = (qid: string, label: string, multi: boolean) => {
+    setLocalError('')
+    if (multi) {
+      setSelected((prev) => {
+        const cur = prev[qid] || []
+        const exists = cur.includes(label)
+        return { ...prev, [qid]: exists ? cur.filter((item) => item !== label) : [...cur, label] }
+      })
+      return
+    }
+    setSelected((prev) => ({ ...prev, [qid]: [label] }))
+    setOtherActive((prev) => ({ ...prev, [qid]: false }))
+  }
+
+  const updateOther = (qid: string, value: string, multi: boolean) => {
+    setLocalError('')
+    setOtherText((prev) => ({ ...prev, [qid]: value }))
+    const hasText = value.trim().length > 0
+    if (!multi && hasText) {
+      setSelected((prev) => ({ ...prev, [qid]: [] }))
+      setOtherActive((prev) => ({ ...prev, [qid]: true }))
+    } else if (!hasText) {
+      setOtherActive((prev) => ({ ...prev, [qid]: false }))
+    }
+  }
+
+  const collectAnswers = (): { payload: Record<string, string[]>; allAnswered: boolean } => {
+    const payload: Record<string, string[]> = {}
+    let allAnswered = true
+    for (const q of question.questions) {
+      const vals: string[] = []
+      for (const pick of selected[q.id] || []) {
+        if (pick.trim()) vals.push(pick.trim())
+      }
+      const typed = (otherText[q.id] || '').trim()
+      const hasOpts = (q.options?.length || 0) > 0
+      if (typed && (!hasOpts || q.multiSelect || otherActive[q.id] || vals.length === 0)) {
+        if (!vals.includes(typed)) vals.push(typed)
+      }
+      if (vals.length > 0) {
+        payload[q.id] = vals
+      } else {
+        allAnswered = false
+      }
+    }
+    return { payload, allAnswered }
+  }
+
+  const { payload, allAnswered } = collectAnswers()
+
+  const handleSubmit = () => {
+    if (sending) return
+    if (!allAnswered || Object.keys(payload).length === 0) {
+      setLocalError(t('as_qcardNeedAnswer'))
+      return
+    }
+    setLocalError('')
+    onSubmit(payload, false)
+  }
+
+  const countdownText =
+    remainingSec > 0
+      ? `${Math.floor(remainingSec / 60)}:${String(remainingSec % 60).padStart(2, '0')}`
+      : ''
+
+  return (
+    <div
+      className="ai-qcard"
+      data-state={question.state}
+      role="group"
+      aria-label={t('as_qcardAria', { title: cardTitle })}
+    >
+      <div className="ai-qcard-h">
+        <span className="ai-qcard-ic" aria-hidden="true">
+          <Glyph name="chat" size={14} />
+        </span>
+        <div className="ai-qcard-ht">
+          <b>{cardTitle}</b>
+          <span className="ai-qcard-notify-pill" title={t('as_qcardDesktopNotified')}>
+            <Glyph name="bell" size={10} />
+            {t('as_qcardDesktopNotified')}
+          </span>
+          {totalPending && totalPending > 1 && index !== undefined && (
+            <span className="ai-ask-count-pill">
+              {index + 1}/{totalPending}
+            </span>
+          )}
+          {question.remoteDeviceName && (
+            <span className="ai-ask-host-pill">
+              <Glyph name="computer" size={11} />
+              {question.remoteDeviceName}
+            </span>
+          )}
+        </div>
+        {countdownText && (
+          <span className="ai-ask-ttl" title={t('as_qcardTtlTitle')}>
+            <Icon name="clock" size={11} />
+            {countdownText}
+          </span>
+        )}
+      </div>
+
+      <div className="ai-qcard-body">
+        {question.questions.map((q, qIdx) => {
+          const opts = q.options || []
+          const picks = selected[q.id] || []
+          const multi = q.multiSelect === true
+          const showOther = q.allowOther !== false || opts.length === 0
+          const customVal = otherText[q.id] || ''
+          const secretShown = showSecret[q.id] === true
+
+          return (
+            <div key={q.id} className="ai-qcard-item">
+              <div className="ai-qcard-prompt-row">
+                {question.questions.length > 1 && (
+                  <span className="ai-qcard-num">{qIdx + 1}</span>
+                )}
+                {q.header && <span className="ai-qcard-tag">{q.header}</span>}
+                {multi && <span className="ai-qcard-multi">{t('as_qcardMultiHint')}</span>}
+              </div>
+              <p className="ai-qcard-prompt">
+                <RichInlineText text={q.question} />
+              </p>
+
+              {opts.length > 0 && (
+                <div
+                  className="ai-qcard-opts"
+                  role={multi ? 'group' : 'radiogroup'}
+                  aria-label={q.header || q.question}
+                >
+                  {opts.map((opt) => {
+                    const isSelected = picks.includes(opt.label)
+                    return (
+                      <button
+                        key={opt.label}
+                        type="button"
+                        role={multi ? 'checkbox' : 'radio'}
+                        aria-checked={isSelected}
+                        className={`ai-qcard-opt${isSelected ? ' is-selected' : ''}`}
+                        disabled={sending}
+                        onClick={() => toggleOption(q.id, opt.label, multi)}
+                      >
+                        <span className={`ai-qcard-check${multi ? ' is-multi' : ''}`} aria-hidden="true">
+                          {isSelected && <Glyph name="check" size={10} />}
+                        </span>
+                        <span className="ai-qcard-opt-copy">
+                          <span className="ai-qcard-opt-label">{opt.label}</span>
+                          {opt.description && <span className="ai-qcard-opt-desc">{opt.description}</span>}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
+              {showOther && (
+                <div className={`ai-qcard-other${customVal.trim() ? ' has-value' : ''}`}>
+                  <input
+                    type={q.isSecret && !secretShown ? 'password' : 'text'}
+                    className="ai-qcard-input"
+                    value={customVal}
+                    disabled={sending}
+                    autoComplete="off"
+                    placeholder={q.isSecret ? t('as_qcardSecretPlaceholder') : t('as_qcardOtherPlaceholder')}
+                    aria-label={q.header ? `${q.header} - ${t('as_qcardOtherLabel')}` : t('as_qcardOtherLabel')}
+                    onChange={(e) => updateOther(q.id, e.target.value, multi)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey && !isIMEEvent(e)) {
+                        e.preventDefault()
+                        handleSubmit()
+                      }
+                    }}
+                  />
+                  {q.isSecret && (
+                    <button
+                      type="button"
+                      className="ai-qcard-eye"
+                      aria-label={secretShown ? t('as_qcardHideSecret') : t('as_qcardShowSecret')}
+                      aria-pressed={secretShown}
+                      onClick={() => setShowSecret((prev) => ({ ...prev, [q.id]: !prev[q.id] }))}
+                    >
+                      <Glyph name="eye" size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+
+      {(localError || question.problem) && (
+        <p className="ai-ask-problem" role="alert">
+          {localError || question.problem}
+        </p>
+      )}
+
+      <div className="ai-qcard-foot">
+        <button
+          type="button"
+          className="ai-ask-no"
+          disabled={sending}
+          onClick={() => onSubmit({}, true)}
+        >
+          {t('as_qcardSkipBtn')}
+        </button>
+        <button
+          type="button"
+          className="ai-qcard-submit"
+          disabled={sending || !allAnswered}
+          onClick={handleSubmit}
+        >
+          {sending && <i className="ai-spin is-btn" aria-hidden="true" />}
+          {sending ? t('as_qcardSubmitting') : t('as_qcardSubmitBtn')}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+export function AnsweredQuestionCard({ question }: { question: UserQuestion }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+
+  if (question.state === 'waiting' || question.state === 'sending') {
+    return null
+  }
+
+  const statusText =
+    question.state === 'answered'
+      ? t('as_qcardAnsweredBadge')
+      : question.state === 'cancelled'
+        ? t('as_qcardSkippedBadge')
+        : t('as_qcardExpiredBadge')
+
+  const summaryParts: string[] = []
+  if (question.state === 'answered' && question.answers) {
+    for (const q of question.questions) {
+      const vals = question.answers[q.id]
+      if (!vals?.length) continue
+      const prefix = q.header ? `${q.header}: ` : ''
+      summaryParts.push(prefix + vals.join(', '))
+    }
+  }
+  const headline =
+    question.title ||
+    question.questions[0]?.header ||
+    clipText(question.questions[0]?.question || '', 48) ||
+    t('as_qcardTitle')
+
+  return (
+    <div className={`ai-qcard-done is-state-${question.state}`} data-state={question.state}>
+      <button
+        type="button"
+        className="ai-qcard-done-btn"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        <span className={`ai-qcard-done-ic is-${question.state}`} aria-hidden="true">
+          <Glyph name={question.state === 'answered' ? 'check' : 'chat'} size={11} />
+        </span>
+        <span className="ai-qcard-done-tag">{t('as_qcardAnsweredRowTag')}</span>
+        <span className="ai-qcard-done-head">{headline}</span>
+        {summaryParts.length > 0 && (
+          <span className="ai-qcard-done-ans">{clipText(summaryParts.join(' · '), 64)}</span>
+        )}
+        <span className={`ai-qcard-done-pill is-${question.state}`}>{statusText}</span>
+        <Glyph name="chevron" size={10} className={`ai-ca-chev${open ? ' is-open' : ''}`} />
+      </button>
+      {open && (
+        <div className="ai-qcard-done-body">
+          {question.questions.map((q) => {
+            const vals = question.answers?.[q.id]
+            return (
+              <div key={q.id} className="ai-qcard-done-item">
+                <div className="ai-qcard-done-q">
+                  {q.header && <span className="ai-qcard-tag">{q.header}</span>}
+                  <span>{q.question}</span>
+                </div>
+                <div className="ai-qcard-done-a">
+                  {vals && vals.length > 0 ? vals.join(' · ') : statusText}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

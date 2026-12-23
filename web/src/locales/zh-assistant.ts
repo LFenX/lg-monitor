@@ -231,6 +231,7 @@ export const zhAssistant = {
   as_tool_open_page: '打开站内页面',
   as_tool_control_ui: '操控左侧界面',
   as_tool_render_ui_widget: '渲染交互视图',
+  as_tool_ask_user: '向你提问',
   as_tool_lgmon_list_tools: '查找扩展工具',
 
   // assistant-tools-ui.ts (arg labels & internal link kinds)
@@ -1010,6 +1011,40 @@ export const zhAssistant = {
   as_hideDockTitle: '收起右侧波西米亚栏 (Ctrl+J)',
   as_dockColumnTitle: '固定到页面右侧单独一列',
   as_dockColumnAria: '固定到右侧分栏',
+
+  // Interactive Question Card & desktop question notifications
+  as_qcardTitle: '波西米亚向你提问',
+  as_qcardAria: '波西米亚提问卡片：{title}',
+  as_qcardDesktopNotified: '已发系统弹窗提醒',
+  as_qcardTtlTitle: '波西米亚将耐心等待你回答，超时前不会中止对话',
+  as_qcardMultiHint: '可多选',
+  as_qcardOtherLabel: '其他回答',
+  as_qcardOtherPlaceholder: '输入你的自定义回答…',
+  as_qcardSecretPlaceholder: '输入敏感内容（不会明文保存到对话记录）…',
+  as_qcardShowSecret: '显示输入内容',
+  as_qcardHideSecret: '隐藏输入内容',
+  as_qcardSkipBtn: '跳过',
+  as_qcardSubmitBtn: '提交回答',
+  as_qcardSubmitting: '提交中…',
+  as_qcardNeedAnswer: '请先选择选项或输入回答',
+  as_qcardAnsweredBadge: '已回答',
+  as_qcardSkippedBadge: '已跳过',
+  as_qcardExpiredBadge: '已超时',
+  as_qcardAnsweredRowTag: '提问',
+  as_qcardSendFailed: '提交回答失败，请重试',
+  as_tlLiveTagQuestion: '等你回答',
+  as_tlLiveWaitingQuestion: '正在等待你回答：{title}',
+  as_tlLiveWaitingQuestionGeneric: '正在等待你回答提问卡片…',
+  as_storeQuestionPaused: '波西米亚正在等待你的回答…',
+  as_storeQuestionPausedDetail: '等待回答：{title}',
+  as_qToastTitle: '波西米亚向你提问',
+  as_qToastReplyBtn: '立即回答',
+  as_setQuestionNotifyTitle: '提问系统弹窗通知',
+  as_setQuestionNotifyDesc: '波西米亚通过提问卡片等待你回答时，弹出系统桌面通知提醒并可一键跳回对话',
+  as_setQuestionNotifyOn: '已开启',
+  as_setQuestionNotifyOff: '已关闭',
+  as_setQuestionNotifySavedOn: '已开启波西米亚提问的系统弹窗通知',
+  as_setQuestionNotifySavedOff: '已关闭波西米亚提问的系统弹窗通知',
 } as const
 
 export type AssistantMessageKey = keyof typeof zhAssistant

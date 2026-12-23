@@ -64,6 +64,10 @@
           ],
           "description": "Codex 执行敏感本机命令时的确认策略：on-request（默认，在对话中弹窗确认）、untrusted 或 never。"
         },
+        "questionNotify": {
+          "type": "boolean",
+          "description": "波西米亚在对话中主动向你提问时，弹出系统桌面通知提醒；省略时默认开启。"
+        },
         "proxy": {
           "type": "string",
           "maxLength": 500,

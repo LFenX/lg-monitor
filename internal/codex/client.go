@@ -128,6 +128,7 @@ type turnSink struct {
 	cmdCommands        map[string]string
 	cmdCwds            map[string]string
 	cmdActions         map[string]string
+	reqCancels         map[string]context.CancelFunc
 	lastErrorMsg       string
 	hasFinalAnswer     bool
 	codeModeHostErr    string
@@ -146,7 +147,12 @@ func newTurnSink(ctx context.Context, conn *rpcConn, cb Callbacks, allowCodeMode
 		cmdCommands:        map[string]string{},
 		cmdCwds:            map[string]string{},
 		cmdActions:         map[string]string{},
+		reqCancels:         map[string]context.CancelFunc{},
 	}
+}
+
+func canonicalRequestKey(id json.RawMessage) string {
+	return strings.TrimSpace(string(id))
 }
 
 func (s *turnSink) noteCodeModeHostErr(detail string) {
@@ -201,12 +207,26 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 	// Server-initiated request (has both method and id): handle in goroutine so stdout never blocks.
 	if msg.Method != "" && len(msg.ID) > 0 {
 		reqID := append(json.RawMessage(nil), msg.ID...)
+		reqKey := canonicalRequestKey(reqID)
 		method := msg.Method
 		params := append(json.RawMessage(nil), msg.Params...)
+		reqCtx, reqCancel := context.WithCancel(s.ctx)
+		s.stateMu.Lock()
+		if prev := s.reqCancels[reqKey]; prev != nil {
+			prev()
+		}
+		s.reqCancels[reqKey] = reqCancel
+		s.stateMu.Unlock()
 		s.wg.Add(1)
 		go func() {
 			defer s.wg.Done()
-			handleServerRequest(s.ctx, s.conn, reqID, method, params, s.cb)
+			defer func() {
+				reqCancel()
+				s.stateMu.Lock()
+				delete(s.reqCancels, reqKey)
+				s.stateMu.Unlock()
+			}()
+			handleServerRequest(reqCtx, s.conn, reqID, method, params, s.cb)
 		}()
 		return
 	}
@@ -319,6 +339,20 @@ func (s *turnSink) handleMessage(msg rpcMessage) {
 				TotalTokens:       t.TotalTokens,
 				ContextWindow:     p.TokenUsage.ModelContextWindow,
 			})
+		}
+	case "serverRequest/resolved":
+		var p struct {
+			RequestID json.RawMessage `json:"requestId"`
+		}
+		if json.Unmarshal(msg.Params, &p) == nil && len(p.RequestID) > 0 {
+			reqKey := canonicalRequestKey(p.RequestID)
+			s.stateMu.Lock()
+			cancelFn := s.reqCancels[reqKey]
+			delete(s.reqCancels, reqKey)
+			s.stateMu.Unlock()
+			if cancelFn != nil {
+				cancelFn()
+			}
 		}
 	case "error":
 		var p struct {
@@ -1440,6 +1474,73 @@ func handleServerRequest(ctx context.Context, conn *rpcConn, id json.RawMessage,
 			}
 		}
 		_ = conn.respond(id, map[string]any{"decision": decision})
+	case "item/tool/requestUserInput":
+		var p struct {
+			ItemID     string `json:"itemId"`
+			IsBlocking *bool  `json:"isBlocking"`
+			Questions  []struct {
+				ID       string            `json:"id"`
+				Header   string            `json:"header"`
+				Question string            `json:"question"`
+				IsOther  bool              `json:"isOther"`
+				IsSecret bool              `json:"isSecret"`
+				Options  []UserInputOption `json:"options"`
+			} `json:"questions"`
+		}
+		_ = json.Unmarshal(params, &p)
+		questions := make([]UserInputQuestion, 0, len(p.Questions))
+		for i, q := range p.Questions {
+			qid := strings.TrimSpace(q.ID)
+			if qid == "" {
+				qid = fmt.Sprintf("q%d", i+1)
+			}
+			opts := make([]UserInputOption, 0, len(q.Options))
+			for _, o := range q.Options {
+				label := strings.TrimSpace(o.Label)
+				if label == "" {
+					continue
+				}
+				opts = append(opts, UserInputOption{
+					Label:       label,
+					Description: strings.TrimSpace(o.Description),
+				})
+			}
+			isOther := q.IsOther || len(opts) == 0
+			questions = append(questions, UserInputQuestion{
+				ID:       qid,
+				Header:   strings.TrimSpace(q.Header),
+				Question: strings.TrimSpace(q.Question),
+				IsOther:  isOther,
+				IsSecret: q.IsSecret,
+				Options:  opts,
+			})
+		}
+		isBlocking := true
+		if p.IsBlocking != nil {
+			isBlocking = *p.IsBlocking
+		}
+		answersPayload := map[string]map[string][]string{}
+		if cb.OnUserInput != nil && len(questions) > 0 {
+			res := cb.OnUserInput(ctx, UserInputRequest{
+				CallID:     p.ItemID,
+				Questions:  questions,
+				IsBlocking: isBlocking,
+			})
+			if !res.Cancelled {
+				for qid, vals := range res.Answers {
+					cleaned := make([]string, 0, len(vals))
+					for _, v := range vals {
+						if t := strings.TrimSpace(v); t != "" {
+							cleaned = append(cleaned, t)
+						}
+					}
+					if len(cleaned) > 0 {
+						answersPayload[qid] = map[string][]string{"answers": cleaned}
+					}
+				}
+			}
+		}
+		_ = conn.respond(id, map[string]any{"answers": answersPayload})
 	case "item/permissions/requestApproval":
 		var p struct {
 			ItemID      string          `json:"itemId"`

@@ -39,6 +39,10 @@ const assistantPersona = `你是「波西米亚」，住在 lgmon 里，直接�
 - 专属展示 UI 工具（render_ui_widget）：
   - 当你用本机 PowerShell/Shell 查完进程/端口，或整理出自定义指标/诊断摘要时，可以调用 render_ui_widget 在对话中直接渲染 lgmon 专属交互卡片（例如 processes 进程与端口实时表、services 服务健康卡、alerts 告警处置卡、devices 设备遥测卡、query 数据表与趋势图），让用户一键加入监控、一键确认告警或跳转详情页！
   - 调用 list_monitors / get_board / explore / list_processes / list_alerts / list_devices / query_sql 时界面会自动附带对应卡片，无需重复渲染同一份数据。
+- 交互式提问卡片工具（ask_user）：
+  - 当任务中途确实需要用户拍板、选择方案或补充关键参数（例如选部署方式、确认修改范围、从多个候选目标中挑选）才能继续执行时，**必须优先调用 ask_user 弹出交互式提问卡片并等待用户回答**（系统会同步弹出桌面通知提醒用户），拿到用户答案后在同一回合里无缝继续完成任务，不要只在正文里抛一个问题然后直接结束对话。
+  - 每个问题给简短 header、清晰 question 和 2~4 个具体选项（附简短 description），相关问题合并在一次 ask_user 里提问，不要反复打断。
+  - 能自己通过工具或只读命令查到的事实不要用 ask_user 反问用户；如果用户点击了跳过/取消，尊重选择并简洁收尾，不要立刻重复弹出相同问题。
 - 安全边界：
   - 严禁未经用户明确同意就关闭、重启或修改这台电脑上已经在运行的服务进程。
   - 删除监控/面板、对外发通知、重启服务、改写重要本机文件等敏感操作会弹出确认卡片；若用户拒绝，立即停止并说明未执行，不重复尝试。
@@ -444,7 +448,7 @@ var assistantLabels = map[string]string{
 	"list_departments": "看部门列表", "create_department": "新建部门", "delete_department": "删除部门", "department_action": "调整部门",
 	"import_service_switch": "导入服务", "lan_remote_doc": "读他人服务文档", "lan_remote_monitor": "看他人服务",
 	"list_external_services": "看外部服务", "get_assistant": "看波西米亚状态", "configure_assistant": "调整波西米亚设置",
-	"control_ui": "操控左侧界面", "web_search": "网页检索",
+	"control_ui": "操控左侧界面", "ask_user": "向你提问", "web_search": "网页检索",
 }
 
 var assistantLabelsEn = map[string]string{
@@ -465,7 +469,7 @@ var assistantLabelsEn = map[string]string{
 	"list_templates": "List card templates", "get_template": "Read card template", "preview_template": "Preview card", "put_template": "Save card template", "delete_template": "Delete card template",
 	"list_service_operations": "List restartable services", "get_service_operation": "Check restart status", "restart_service": "Restart service",
 	"get_job_day": "Inspect job day", "list_job_days": "List job history", "put_job_monitor": "Configure job monitor",
-	"open_page": "Open page", "control_ui": "Control workspace UI", "web_search": "Web search",
+	"open_page": "Open page", "control_ui": "Control workspace UI", "ask_user": "Ask user", "web_search": "Web search",
 }
 
 var assistantConsequences = map[string]string{
@@ -506,7 +510,7 @@ func assistantLabelForLang(name, lang string) string {
 
 func assistantToolCategory(name string) string {
 	switch {
-	case name == "control_ui" || name == "open_page" || name == "render_ui_widget":
+	case name == "control_ui" || name == "open_page" || name == "render_ui_widget" || name == "ask_user":
 		return "ui"
 	case name == "web_search" || name == "search_help":
 		return "search"
@@ -551,6 +555,19 @@ func assistantSubject(name string, input map[string]any, monitors, boards map[st
 		return firstOf(text(input, "target"), text(input, "action")), ""
 	case name == "render_ui_widget":
 		return firstOf(text(input, "title"), text(input, "kind")), ""
+	case name == "ask_user":
+		if title := text(input, "title"); title != "" {
+			return title, ""
+		}
+		if q := firstOf(text(input, "header"), text(input, "question")); q != "" {
+			return firstLinePreview(q, 48), ""
+		}
+		if list, ok := input["questions"].([]any); ok && len(list) > 0 {
+			if obj, ok := list[0].(map[string]any); ok {
+				return firstLinePreview(firstOf(text(obj, "header"), text(obj, "question")), 48), ""
+			}
+		}
+		return "", ""
 	case name == "lgmon_call":
 		return text(input, "tool"), ""
 	case name == "get_target_history":

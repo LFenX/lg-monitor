@@ -17,7 +17,7 @@ import (
 
 const (
 	assistantMaxConcurrentRuns = 4
-	assistantRunTimeout        = 20 * time.Minute
+	assistantRunTimeout        = 45 * time.Minute
 	assistantRunRetain         = 30 * time.Minute
 	assistantRunMaxStored      = 24
 	assistantRunMaxEvents      = 32768

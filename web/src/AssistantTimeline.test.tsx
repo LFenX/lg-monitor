@@ -3,8 +3,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from './i18n'
-import { AgentTimeline, ApprovalCard, UsageTelemetry, parseReasoningSummary } from './AssistantTimeline'
-import type { Ask, Turn } from './assistant-types'
+import {
+  AgentTimeline,
+  AnsweredQuestionCard,
+  ApprovalCard,
+  QuestionCard,
+  UsageTelemetry,
+  deriveLiveThinkingState,
+  parseReasoningSummary,
+} from './AssistantTimeline'
+import type { Ask, Turn, UserQuestion } from './assistant-types'
 
 function wrap(ui: React.ReactElement) {
   return render(<I18nProvider>{ui}</I18nProvider>)
@@ -112,5 +120,122 @@ describe('AssistantTimeline Codex UI standard', () => {
     expect(screen.getByText('gpt-5.4-codex')).toBeVisible()
     expect(screen.getByText(/缓存 50%/)).toBeVisible()
     expect(screen.getByText('650ms')).toBeVisible()
+  })
+
+  it('renders interactive QuestionCard with single/multi options, custom input, skip, answered card, and live waiting state', () => {
+    const onSubmit = vi.fn()
+    const question: UserQuestion = {
+      id: 'q-card-1',
+      title: '需要你确认部署参数',
+      source: 'tool',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 29 * 60 * 1000,
+      state: 'waiting',
+      questions: [
+        {
+          id: 'mode',
+          header: '部署方式',
+          question: '希望如何运行服务？',
+          options: [
+            { label: 'Docker 容器', description: '隔离且易回滚' },
+            { label: 'Windows 服务', description: '开机自启' },
+          ],
+          allowOther: true,
+        },
+        {
+          id: 'extras',
+          header: '附加项',
+          question: '需要同时开启哪些能力？',
+          multiSelect: true,
+          options: [{ label: '自动健康检查' }, { label: '飞书告警' }],
+          allowOther: true,
+        },
+      ],
+    }
+
+    const view = wrap(<QuestionCard question={question} index={0} totalPending={1} onSubmit={onSubmit} />)
+    expect(screen.getByText('需要你确认部署参数')).toBeVisible()
+    expect(screen.getByText('已发系统弹窗提醒')).toBeVisible()
+    const submitBtn = screen.getByRole('button', { name: '提交回答' })
+    expect(submitBtn).toBeDisabled()
+
+    // Select single option for Q1 and two options for Q2
+    fireEvent.click(screen.getByRole('radio', { name: /Docker 容器/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /自动健康检查/ }))
+    fireEvent.click(screen.getByRole('checkbox', { name: /飞书告警/ }))
+    expect(submitBtn).not.toBeDisabled()
+
+    fireEvent.click(submitBtn)
+    expect(onSubmit).toHaveBeenCalledWith(
+      {
+        mode: ['Docker 容器'],
+        extras: ['自动健康检查', '飞书告警'],
+      },
+      false,
+    )
+
+    // Skip button invokes cancel=true
+    fireEvent.click(screen.getByRole('button', { name: '跳过' }))
+    expect(onSubmit).toHaveBeenLastCalledWith({}, true)
+
+    // Live thinking indicator recognizes waitingQuestion
+    const turn: Turn = {
+      question: '部署博客',
+      answer: '',
+      items: [],
+      changes: [],
+      asks: [],
+      questions: [question],
+      at: Date.now(),
+    }
+    const live = deriveLiveThinkingState(turn, undefined, undefined, undefined, undefined, 'zh', '等待确认', question)
+    expect(live.kind).toBe('waiting')
+    expect(live.tag).toBe('等你回答')
+    expect(live.text).toContain('需要你确认部署参数')
+
+    // AnsweredQuestionCard renders collapsible summary
+    view.unmount()
+    const answered: UserQuestion = {
+      ...question,
+      state: 'answered',
+      answers: { mode: ['Docker 容器'], extras: ['飞书告警'] },
+    }
+    wrap(<AnsweredQuestionCard question={answered} />)
+    expect(screen.getByText('已回答')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /需要你确认部署参数/ }))
+    expect(screen.getByText('希望如何运行服务？')).toBeVisible()
+  })
+
+  it('supports custom text input, Enter submission, and secret visibility toggle in QuestionCard', () => {
+    const onSubmit = vi.fn()
+    const question: UserQuestion = {
+      id: 'q-custom-1',
+      title: '填写目标地址',
+      source: 'codex',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 10 * 60 * 1000,
+      state: 'waiting',
+      questions: [
+        {
+          id: 'endpoint',
+          header: '接口地址',
+          question: '请输入自定义回调地址',
+          options: [{ label: 'http://127.0.0.1:8080' }],
+          allowOther: true,
+          isSecret: true,
+        },
+      ],
+    }
+
+    wrap(<QuestionCard question={question} onSubmit={onSubmit} />)
+    const input = screen.getByLabelText('接口地址 - 其他回答') as HTMLInputElement
+    expect(input.type).toBe('password')
+
+    fireEvent.click(screen.getByRole('button', { name: '显示输入内容' }))
+    expect(input.type).toBe('text')
+
+    fireEvent.change(input, { target: { value: 'https://internal.example.test/hook' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onSubmit).toHaveBeenCalledWith({ endpoint: ['https://internal.example.test/hook'] }, false)
   })
 })

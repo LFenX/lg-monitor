@@ -615,19 +615,23 @@ export const TopMenuBar = memo(function TopMenuBar({
             className="lm-btn ghost small icon lm-mb-bohemia"
             aria-pressed={assistant}
             data-busy={aiIndicator.busy ? 'true' : undefined}
-            data-waiting={aiIndicator.pendingApprovalCount > 0 ? 'true' : undefined}
+            data-waiting={
+              aiIndicator.pendingApprovalCount > 0 || aiIndicator.pendingQuestionCount > 0 ? 'true' : undefined
+            }
             onClick={onToggleAssistant}
             title={
-              aiIndicator.pendingApprovalCount > 0
-                ? t('sh_topBohemiaWaiting')
-                : aiIndicator.busy
-                  ? t('sh_topBohemiaBusy')
-                  : t('bohemiaTitle')
+              aiIndicator.pendingQuestionCount > 0
+                ? t('sh_topBohemiaQuestionWaiting')
+                : aiIndicator.pendingApprovalCount > 0
+                  ? t('sh_topBohemiaWaiting')
+                  : aiIndicator.busy
+                    ? t('sh_topBohemiaBusy')
+                    : t('bohemiaTitle')
             }
             aria-label={t('bohemia')}
           >
             <BohemiaMark size={18} think={aiIndicator.busy} />
-            {aiIndicator.pendingApprovalCount > 0 ? (
+            {aiIndicator.pendingQuestionCount > 0 || aiIndicator.pendingApprovalCount > 0 ? (
               <i className="lm-mb-bohemia-dot is-warn" aria-hidden="true" />
             ) : aiIndicator.busy ? (
               <i className="lm-mb-bohemia-dot is-busy" aria-hidden="true" />
@@ -710,13 +714,16 @@ export const TopMenuBar = memo(function TopMenuBar({
               </div>
             )
           }
-          const bohemiaBusy = page.bohemia && (aiIndicator.busy || aiIndicator.pendingApprovalCount > 0)
+          const bohemiaWaiting = aiIndicator.pendingQuestionCount > 0 || aiIndicator.pendingApprovalCount > 0
+          const bohemiaBusy = page.bohemia && (aiIndicator.busy || bohemiaWaiting)
           const bohemiaTitle = page.bohemia
-            ? aiIndicator.pendingApprovalCount > 0
-              ? t('sh_topBohemiaWaitingCount', { count: aiIndicator.pendingApprovalCount })
-              : aiIndicator.busy
-                ? t('sh_topBohemiaBusyEllipsis')
-                : undefined
+            ? aiIndicator.pendingQuestionCount > 0
+              ? t('sh_topBohemiaQuestionWaitingCount', { count: aiIndicator.pendingQuestionCount })
+              : aiIndicator.pendingApprovalCount > 0
+                ? t('sh_topBohemiaWaitingCount', { count: aiIndicator.pendingApprovalCount })
+                : aiIndicator.busy
+                  ? t('sh_topBohemiaBusyEllipsis')
+                  : undefined
             : undefined
           return (
             <a
@@ -730,7 +737,7 @@ export const TopMenuBar = memo(function TopMenuBar({
               <span>{page.label}</span>
               {bohemiaBusy ? (
                 <i
-                  className={`lm-mb-nav-dot${aiIndicator.pendingApprovalCount > 0 ? ' is-warn' : ' is-busy'}`}
+                  className={`lm-mb-nav-dot${bohemiaWaiting ? ' is-warn' : ' is-busy'}`}
                   aria-hidden="true"
                 />
               ) : page.count ? (
@@ -829,19 +836,23 @@ export const TopMenuBar = memo(function TopMenuBar({
             className="lm-btn ghost small icon lm-mb-bohemia"
             aria-pressed={assistant}
             data-busy={aiIndicator.busy ? 'true' : undefined}
-            data-waiting={aiIndicator.pendingApprovalCount > 0 ? 'true' : undefined}
+            data-waiting={
+              aiIndicator.pendingApprovalCount > 0 || aiIndicator.pendingQuestionCount > 0 ? 'true' : undefined
+            }
             onClick={onToggleAssistant}
             title={
-              aiIndicator.pendingApprovalCount > 0
-                ? t('sh_topBohemiaWaiting')
-                : aiIndicator.busy
-                  ? t('sh_topBohemiaBusy')
-                  : t('bohemiaTitle')
+              aiIndicator.pendingQuestionCount > 0
+                ? t('sh_topBohemiaQuestionWaiting')
+                : aiIndicator.pendingApprovalCount > 0
+                  ? t('sh_topBohemiaWaiting')
+                  : aiIndicator.busy
+                    ? t('sh_topBohemiaBusy')
+                    : t('bohemiaTitle')
             }
             aria-label={t('bohemia')}
           >
             <BohemiaMark size={18} think={aiIndicator.busy} />
-            {aiIndicator.pendingApprovalCount > 0 ? (
+            {aiIndicator.pendingQuestionCount > 0 || aiIndicator.pendingApprovalCount > 0 ? (
               <i className="lm-mb-bohemia-dot is-warn" aria-hidden="true" />
             ) : aiIndicator.busy ? (
               <i className="lm-mb-bohemia-dot is-busy" aria-hidden="true" />

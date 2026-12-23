@@ -56,6 +56,7 @@ export type PageActivity = {
 export type AssistantIndicatorSnapshot = {
   busy: boolean
   pendingApprovalCount: number
+  pendingQuestionCount: number
   deviceName: string
 }
 
@@ -75,6 +76,7 @@ export const IDLE_PAGE_ACTIVITY: PageActivity = {
 let indicator: AssistantIndicatorSnapshot = {
   busy: false,
   pendingApprovalCount: 0,
+  pendingQuestionCount: 0,
   deviceName: '',
 }
 let pageActivity: PageActivity = IDLE_PAGE_ACTIVITY
@@ -126,6 +128,7 @@ export function publishAssistantSignals(nextIndicator: AssistantIndicatorSnapsho
   if (
     indicator.busy !== nextIndicator.busy ||
     indicator.pendingApprovalCount !== nextIndicator.pendingApprovalCount ||
+    indicator.pendingQuestionCount !== nextIndicator.pendingQuestionCount ||
     indicator.deviceName !== nextIndicator.deviceName
   ) {
     indicator = nextIndicator

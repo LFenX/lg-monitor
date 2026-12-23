@@ -38,7 +38,7 @@ import { AlertWatcher, NotificationBell } from './NotificationBell'
 import { PageAura } from './PageAura'
 import { scrollMainToTop } from './scrollbars'
 import { SelectEnhancer } from './SelectEnhancer'
-import { ToastProvider } from './toast'
+import { ToastProvider, useToast } from './toast'
 import { StyleStudio } from './StyleStudio'
 import { TopMenuBar, TopResizeStrip, WindowControls, onChromeMouseDown, useIsMobile } from './TopMenuBar'
 import {
@@ -468,6 +468,26 @@ function Shell({
     [guestDim, setGuestDim] = useState<'device' | 'account'>(() =>
       stored('lgmon-guest-share-dim') === 'account' ? 'account' : 'device',
     )
+  const toast = useToast()
+  const assistantVisibleRef = useRef(false)
+  assistantVisibleRef.current = assistant || hash.startsWith('#/assistant')
+  useEffect(() => {
+    const onQuestion = (event: Event) => {
+      if (assistantVisibleRef.current && !document.hidden) return
+      const detail = (event as CustomEvent<{ title?: string; preview?: string }>).detail || {}
+      toast.info(detail.title || t('as_qToastTitle'), detail.preview || undefined, {
+        label: t('as_qToastReplyBtn'),
+        onClick: () => {
+          if (!window.location.hash.startsWith('#/assistant')) {
+            store('lgmon-assistant', 'open')
+            setAssistant(true)
+          }
+        },
+      })
+    }
+    window.addEventListener('lgmon-bohemia-question', onQuestion)
+    return () => window.removeEventListener('lgmon-bohemia-question', onQuestion)
+  }, [toast, t])
   const chooseGuestDim = useCallback((next: 'device' | 'account') => {
     setGuestDim(next)
     store('lgmon-guest-share-dim', next)

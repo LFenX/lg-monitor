@@ -145,6 +145,36 @@ export type Ask = {
   problem?: string
 }
 
+export type QuestionOption = {
+  label: string
+  description?: string
+}
+
+export type QuestionPrompt = {
+  id: string
+  header?: string
+  question: string
+  options?: QuestionOption[]
+  multiSelect?: boolean
+  allowOther?: boolean
+  isSecret?: boolean
+}
+
+export type UserQuestion = {
+  id: string
+  call?: string
+  title?: string
+  source?: 'codex' | 'tool'
+  questions: QuestionPrompt[]
+  remoteDeviceName?: string
+  createdAt?: number
+  expiresAt?: number
+  state: 'waiting' | 'sending' | 'answered' | 'cancelled' | 'expired'
+  answers?: Record<string, string[]>
+  redacted?: boolean
+  problem?: string
+}
+
 export type TokenUsage = {
   inputTokens: number
   cachedInputTokens: number
@@ -172,6 +202,7 @@ export type Turn = {
   items: TimelineItem[]
   changes: Change[]
   asks: Ask[]
+  questions?: UserQuestion[]
   usage?: TokenUsage
   meta?: TurnMeta
   deviceId?: string
@@ -218,12 +249,18 @@ export function normalizeTurn(raw: unknown): Turn | null {
         ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' as const } : ask,
       )
     : []
+  const questions = Array.isArray(value.questions)
+    ? (value.questions as UserQuestion[])
+        .filter((q) => q && typeof q.id === 'string' && Array.isArray(q.questions))
+        .map((q) => (q.state === 'waiting' || q.state === 'sending' ? { ...q, state: 'expired' as const } : q))
+    : []
   return {
     question: value.question,
     answer: value.answer,
     items,
     changes,
     asks,
+    questions: questions.length > 0 ? questions : undefined,
     usage: value.usage as TokenUsage | undefined,
     meta: value.meta as TurnMeta | undefined,
     deviceId: typeof value.deviceId === 'string' ? value.deviceId : undefined,
@@ -242,6 +279,16 @@ export function normalizeTurn(raw: unknown): Turn | null {
 export function compactTurnForStorage(turn: Turn): Turn {
   return {
     ...turn,
+    questions: turn.questions?.map((q) => {
+      if (!q.answers) return q
+      const secretIds = new Set(q.questions.filter((item) => item.isSecret).map((item) => item.id))
+      if (secretIds.size === 0) return q
+      const safeAnswers: Record<string, string[]> = {}
+      for (const [qid, vals] of Object.entries(q.answers)) {
+        safeAnswers[qid] = secretIds.has(qid) ? ['••••••'] : vals
+      }
+      return { ...q, answers: safeAnswers, redacted: true }
+    }),
     items: turn.items.map((item) => {
       if (item.kind === 'reasoning' && item.text.length > 6000) {
         return { ...item, text: item.text.slice(0, 6000) + '\n…' }

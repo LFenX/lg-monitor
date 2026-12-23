@@ -6,7 +6,7 @@ import { API } from './api'
 import { Assistant, AssistantPage } from './Assistant'
 import { deriveLiveThinkingState, extractLiveThought } from './AssistantTimeline'
 import { resolveActivePageContext } from './assistant-page-context'
-import { resetAssistantStoreForTest, useAssistantPageActivity } from './assistant-store'
+import { resetAssistantStoreForTest, useAssistantIndicator, useAssistantPageActivity } from './assistant-store'
 import { AssistantSettings } from './AssistantSettings'
 import { PageAura } from './PageAura'
 import { DashboardPanel } from './DashboardPanel'
@@ -1692,4 +1692,116 @@ it('renders calm monochrome stopped state instead of an error alert when the use
   // Stopped tool must NOT turn the fold divider amber/warning.
   expect(view.container.querySelector('.ai-codex-fold.has-issue')).toBeNull()
   view.unmount()
+})
+
+it('streams interactive QuestionCard over SSE, emits notification event, submits answer, and resumes turn cleanly', async () => {
+  localStorage.clear()
+  sessionStorage.clear()
+  resetAssistantStoreForTest(false)
+
+  let streamCtrl: ReadableStreamDefaultController<Uint8Array> | null = null
+  const postedAnswers: Array<{ id?: string; answers?: Record<string, string[]>; cancel?: boolean }> = []
+  const notified: CustomEvent[] = []
+  const onQuestionEvent = (ev: Event) => {
+    notified.push(ev as CustomEvent)
+  }
+  window.addEventListener('lgmon-bohemia-question', onQuestionEvent)
+
+  api = new API(
+    'fake',
+    vi.fn(async (url: unknown, init?: RequestInit) => {
+      const u = String(url)
+      if (u.endsWith('/assistant')) return Response.json(readyStatus)
+      if (u.endsWith('/assistant/question')) {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          id?: string
+          answers?: Record<string, string[]>
+          cancel?: boolean
+        }
+        postedAnswers.push(body)
+        streamCtrl?.enqueue(
+          sseChunk(
+            'question_answered',
+            { id: body.id, answers: body.answers, cancelled: false, timedOut: false },
+            '3',
+          ),
+        )
+        streamCtrl?.enqueue(sseChunk('text', { delta: '好的，已仅重启异常服务并确认恢复。' }, '4'))
+        streamCtrl?.enqueue(sseChunk('done', { ok: true }, '5'))
+        streamCtrl?.close()
+        return Response.json({ ok: true })
+      }
+      return new Response(
+        new ReadableStream({
+          start(c) {
+            streamCtrl = c
+            c.enqueue(sseChunk('run', { runId: 'run_q_1', at: Date.now() }, '1'))
+            c.enqueue(
+              sseChunk(
+                'question',
+                {
+                  id: 'q_sse_1',
+                  source: 'tool',
+                  title: '确认处理方式',
+                  createdAt: Date.now(),
+                  expiresAt: Date.now() + 30 * 60_000,
+                  questions: [
+                    {
+                      id: 'scope',
+                      header: '恢复策略',
+                      question: '检测到支付服务异常，你想怎么处理？',
+                      options: [
+                        { label: '仅重启异常服务', description: '影响最小' },
+                        { label: '先导出诊断日志', description: '不改动运行中进程' },
+                      ],
+                    },
+                  ],
+                },
+                '2',
+              ),
+            )
+          },
+        }),
+        { headers: { 'Content-Type': 'text/event-stream' } },
+      )
+    }) as unknown as typeof fetch,
+  )
+
+  function IndicatorProbe() {
+    const ind = useAssistantIndicator()
+    return <output data-testid="q-indicator">{ind.pendingQuestionCount}</output>
+  }
+
+  try {
+    const view = render(
+      <>
+        <IndicatorProbe />
+        <Assistant mode="dock" dockWidth={420} close={() => {}} />
+      </>,
+    )
+    const field = await screen.findByLabelText('问波西米亚')
+    await waitFor(() => expect(field).toBeEnabled())
+
+    fireEvent.change(field, { target: { value: '帮我处理支付服务异常' } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+
+    expect(await screen.findByText('检测到支付服务异常，你想怎么处理？')).toBeVisible()
+    expect(screen.getByTestId('q-indicator').textContent).toBe('1')
+    expect(notified).toHaveLength(1)
+    expect(notified[0]?.detail?.id).toBe('q_sse_1')
+
+    fireEvent.click(screen.getByRole('radio', { name: /仅重启异常服务/ }))
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }))
+
+    expect(await screen.findByText('好的，已仅重启异常服务并确认恢复。')).toBeVisible()
+    expect(postedAnswers).toEqual([{ id: 'q_sse_1', answers: { scope: ['仅重启异常服务'] } }])
+    await waitFor(() => {
+      expect(screen.getByTestId('q-indicator').textContent).toBe('0')
+    })
+    expect(view.container.querySelector('.ai-qcard-done')).toBeTruthy()
+    expect(view.container.querySelector('.ai-error')).toBeNull()
+    view.unmount()
+  } finally {
+    window.removeEventListener('lgmon-bohemia-question', onQuestionEvent)
+  }
 })

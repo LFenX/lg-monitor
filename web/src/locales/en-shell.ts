@@ -35,6 +35,8 @@ export const enShell: Record<ShellMessageKey, string> = {
   sh_topShortcuts: 'Keyboard shortcuts',
   sh_topBohemiaWaiting: 'Bohemia is waiting for your approval',
   sh_topBohemiaWaitingCount: 'Bohemia needs {count} confirmation(s)',
+  sh_topBohemiaQuestionWaiting: 'Bohemia is waiting for your answer',
+  sh_topBohemiaQuestionWaitingCount: 'Bohemia has {count} question(s) waiting for you',
   sh_topBohemiaBusy: 'Bohemia is running in the background',
   sh_topBohemiaBusyEllipsis: 'Bohemia is running in the background…',
   sh_topSetGeneral: 'General & Appearance',

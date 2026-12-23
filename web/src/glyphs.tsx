@@ -85,6 +85,7 @@ const paths = {
   keyboard: 'M3 6h14a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1zM5.5 9h.01M8.5 9h.01M11.5 9h.01M14.5 9h.01M7 11.5h6',
   info: 'M10 16.5a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM10 9.5v3.5M10 7h.01',
   alert: 'M10 3.5l7 12.5H3L10 3.5zM10 8.5v3.5M10 14h.01',
+  chat: 'M4 5.5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-3.5 3v-3H6a2 2 0 0 1-2-2zM7.5 8.5h5M7.5 11h3',
 } as const
 
 export type GlyphName = keyof typeof paths

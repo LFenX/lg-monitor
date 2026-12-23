@@ -854,3 +854,177 @@ func TestNativeRuntimeTurnSteerAndGracefulInterrupt(t *testing.T) {
 		t.Fatalf("expected 1 graceful interrupt reusing 1 warm process, got interrupts=%d spawns=%d", interruptCount, spawns)
 	}
 }
+
+func TestNativeRuntimeHandlesRequestUserInputAndResolvedCancel(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		gotAnswersJSON  json.RawMessage
+		resolvedSeen    = make(chan struct{})
+		onInputCanceled = make(chan struct{})
+	)
+	rt := newFakeAppServer(t, func(sc *bufio.Scanner, send func(any)) {
+		for sc.Scan() {
+			var msg rpcMessage
+			if json.Unmarshal(sc.Bytes(), &msg) != nil {
+				continue
+			}
+			// Response from client back to our server-initiated requestUserInput!
+			if msg.Method == "" && len(msg.ID) > 0 {
+				if strings.TrimSpace(string(msg.ID)) == `"req-q-1"` {
+					mu.Lock()
+					gotAnswersJSON = append(json.RawMessage(nil), msg.Result...)
+					mu.Unlock()
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "item/agentMessage/delta",
+						"params":  map[string]any{"itemId": "ans-q", "delta": "收到，按 Docker 方式继续。"},
+					})
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"method":  "turn/completed",
+						"params":  map[string]any{"turn": map[string]any{"status": "completed"}},
+					})
+				}
+				continue
+			}
+			switch msg.Method {
+			case "initialize":
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"userAgent": "codex_cli_rs/0.172.0"}})
+			case "thread/start", "thread/resume":
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"thread": map[string]any{"id": "thr-q"}}})
+			case "turn/start":
+				var p struct {
+					Input []struct {
+						Text string `json:"text"`
+					} `json:"input"`
+				}
+				_ = json.Unmarshal(msg.Params, &p)
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"turn": map[string]any{"id": "turn-q"}}})
+				prompt := ""
+				if len(p.Input) > 0 {
+					prompt = p.Input[0].Text
+				}
+				if prompt == "resolve-early" {
+					go func() {
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      "req-q-cancel",
+							"method":  "item/tool/requestUserInput",
+							"params": map[string]any{
+								"itemId":     "item-cancel",
+								"isBlocking": true,
+								"questions": []map[string]any{
+									{"id": "q1", "header": "确认", "question": "要继续吗？"},
+								},
+							},
+						})
+						<-resolvedSeen
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "serverRequest/resolved",
+							"params":  map[string]any{"threadId": "thr-q", "requestId": "req-q-cancel"},
+						})
+						<-onInputCanceled
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"method":  "turn/completed",
+							"params":  map[string]any{"turn": map[string]any{"status": "completed"}},
+						})
+					}()
+					continue
+				}
+				go func() {
+					send(map[string]any{
+						"jsonrpc": "2.0",
+						"id":      "req-q-1",
+						"method":  "item/tool/requestUserInput",
+						"params": map[string]any{
+							"itemId":     "item-q-1",
+							"isBlocking": true,
+							"questions": []map[string]any{
+								{
+									"id":       "deploy",
+									"header":   "部署方式",
+									"question": "希望怎么部署？",
+									"isOther":  false,
+									"options": []map[string]any{
+										{"label": "Docker", "description": "容器隔离运行"},
+										{"label": "Systemd", "description": "宿主机直接托管"},
+									},
+								},
+								{
+									"id":       "",
+									"header":   "备注",
+									"question": "还有其他要求吗？",
+									"isOther":  false,
+									"options":  nil,
+								},
+							},
+						},
+					})
+				}()
+			}
+		}
+	})
+
+	// 1. Standard item/tool/requestUserInput waits for user answer and returns exact ToolRequestUserInputResponse.
+	var gotText strings.Builder
+	var receivedReq UserInputRequest
+	err := rt.RunTurn(context.Background(), TurnRequest{Prompt: "帮我部署"}, Callbacks{
+		OnUserInput: func(_ context.Context, req UserInputRequest) UserInputResponse {
+			receivedReq = req
+			return UserInputResponse{
+				Answers: map[string][]string{
+					"deploy": {"Docker"},
+					"q2":     {"保留最近 7 天日志"},
+				},
+			}
+		},
+		OnTextDelta: func(_ string, delta string) error {
+			gotText.WriteString(delta)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTurn with requestUserInput failed: %v", err)
+	}
+	if len(receivedReq.Questions) != 2 {
+		t.Fatalf("expected 2 questions, got %+v", receivedReq.Questions)
+	}
+	if receivedReq.Questions[1].ID != "q2" || !receivedReq.Questions[1].IsOther {
+		t.Fatalf("expected fallback id q2 and auto IsOther=true for optionless question, got %+v", receivedReq.Questions[1])
+	}
+	if gotText.String() != "收到，按 Docker 方式继续。" {
+		t.Fatalf("unexpected final text: %q", gotText.String())
+	}
+	mu.Lock()
+	raw := gotAnswersJSON
+	mu.Unlock()
+	var decoded struct {
+		Answers map[string]struct {
+			Answers []string `json:"answers"`
+		} `json:"answers"`
+	}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("failed to decode client response %s: %v", string(raw), err)
+	}
+	if len(decoded.Answers["deploy"].Answers) != 1 || decoded.Answers["deploy"].Answers[0] != "Docker" {
+		t.Fatalf("unexpected deploy answer payload: %s", string(raw))
+	}
+	if len(decoded.Answers["q2"].Answers) != 1 || decoded.Answers["q2"].Answers[0] != "保留最近 7 天日志" {
+		t.Fatalf("unexpected q2 answer payload: %s", string(raw))
+	}
+
+	// 2. serverRequest/resolved cancels the blocked OnUserInput context cleanly.
+	err = rt.RunTurn(context.Background(), TurnRequest{ThreadID: "thr-q", Prompt: "resolve-early"}, Callbacks{
+		OnUserInput: func(reqCtx context.Context, _ UserInputRequest) UserInputResponse {
+			close(resolvedSeen)
+			<-reqCtx.Done()
+			close(onInputCanceled)
+			return UserInputResponse{Cancelled: true}
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunTurn with serverRequest/resolved failed: %v", err)
+	}
+}

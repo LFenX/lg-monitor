@@ -92,7 +92,7 @@ export const MobileBottomNav = memo(function MobileBottomNav({
       >
         <span className="lm-atab-icon">
           <BohemiaMark size={21} think={ai.busy} />
-          {ai.pendingApprovalCount > 0 ? (
+          {ai.pendingQuestionCount > 0 || ai.pendingApprovalCount > 0 ? (
             <i className="lm-atab-dot is-warn" aria-hidden="true" />
           ) : ai.busy ? (
             <i className="lm-atab-dot is-busy" aria-hidden="true" />

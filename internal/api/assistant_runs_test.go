@@ -135,3 +135,70 @@ func TestAssistantRunSteerEmitsSteeredEvent(t *testing.T) {
 		t.Fatal("expected error steering a finished run")
 	}
 }
+
+func TestAssistantQuestionEndpointValidationAndDelivery(t *testing.T) {
+	s := serverFixture(t, nil)
+	toolbox, err := s.LocalAssistantToolbox()
+	if err != nil {
+		t.Fatalf("LocalAssistantToolbox: %v", err)
+	}
+	qer, ok := toolbox.(AssistantQuestioner)
+	if !ok {
+		t.Fatal("LocalAssistantToolbox must implement AssistantQuestioner")
+	}
+
+	id, expiresAt, wait := qer.Question()
+	if id == "" || expiresAt <= 0 {
+		t.Fatalf("invalid question registration: id=%q expiresAt=%d", id, expiresAt)
+	}
+	done := make(chan AssistantQuestionResult, 1)
+	go func() {
+		done <- wait(context.Background())
+	}()
+
+	// Empty answers without cancel must return 400.
+	w := apiRequest(s, "POST", "/api/v1/assistant/question", "fake-read", []byte(`{"id":"`+id+`","answers":{"q1":["   "]}}`))
+	if w.Code != 400 {
+		t.Fatalf("expected 400 for empty answers, got %d body=%s", w.Code, w.Body.String())
+	}
+
+	// Valid answer delivers immediately and wakes the waiter.
+	w = apiRequest(s, "POST", "/api/v1/assistant/question", "fake-read", []byte(`{"id":"`+id+`","answers":{"q1":["  Docker  ","Auto-restart"]}}`))
+	if w.Code != 200 {
+		t.Fatalf("expected 200 for valid answer, got %d body=%s", w.Code, w.Body.String())
+	}
+	select {
+	case res := <-done:
+		if res.Cancelled || res.TimedOut {
+			t.Fatalf("unexpected cancelled/timedOut result: %+v", res)
+		}
+		if len(res.Answers["q1"]) != 2 || res.Answers["q1"][0] != "Docker" || res.Answers["q1"][1] != "Auto-restart" {
+			t.Fatalf("unexpected delivered answers: %+v", res.Answers)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for question result")
+	}
+
+	// Duplicate submission gets 404/409.
+	w = apiRequest(s, "POST", "/api/v1/assistant/question", "fake-read", []byte(`{"id":"`+id+`","answers":{"q1":["Docker"]}}`))
+	if w.Code != 404 && w.Code != 409 {
+		t.Fatalf("expected 404/409 for duplicate answer, got %d", w.Code)
+	}
+
+	// Cancel/skip path works cleanly without requiring answers.
+	id2, _, wait2 := qer.Question()
+	done2 := make(chan AssistantQuestionResult, 1)
+	go func() { done2 <- wait2(context.Background()) }()
+	w = apiRequest(s, "POST", "/api/v1/assistant/question", "fake-read", []byte(`{"id":"`+id2+`","cancel":true}`))
+	if w.Code != 200 {
+		t.Fatalf("expected 200 for cancel, got %d body=%s", w.Code, w.Body.String())
+	}
+	select {
+	case res := <-done2:
+		if !res.Cancelled {
+			t.Fatalf("expected Cancelled=true, got %+v", res)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for cancelled question result")
+	}
+}

@@ -87,6 +87,9 @@ func TestEveryRouteHasCorrectPermissionAndOpenAPIOperation(t *testing.T) {
 				if route.ID == AssistantConfirmStep {
 					body = []byte(`{"id":"fake-step","approve":true}`)
 				}
+				if route.ID == AssistantAnswerQuestion {
+					body = []byte(`{"id":"fake-question","answers":{"q1":["选项 A"]}}`)
+				}
 				if route.ID == AssistantRunSteer {
 					body = []byte(`{"text":"补充一句"}`)
 				}
@@ -100,7 +103,7 @@ func TestEveryRouteHasCorrectPermissionAndOpenAPIOperation(t *testing.T) {
 					want = 409 // No key has been generated in this matrix yet.
 				} else if route.ID == UnlockLAN {
 					want = 403 // The matrix uses loopback; only a direct LAN guest may exchange a key.
-				} else if route.ID == AssistantConfirmStep || route.ID == AssistantRunEvents || route.ID == AssistantRunCancel || route.ID == AssistantRunSteer {
+				} else if route.ID == AssistantConfirmStep || route.ID == AssistantAnswerQuestion || route.ID == AssistantRunEvents || route.ID == AssistantRunCancel || route.ID == AssistantRunSteer {
 					// No step/run is active in the auth matrix, so an authorized request gets 404.
 					want = 404
 				}

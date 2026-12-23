@@ -131,6 +131,37 @@ type ApprovalRequest struct {
 	Files   []string
 }
 
+// UserInputOption defines a single selectable choice inside a Codex question card.
+type UserInputOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+// UserInputQuestion defines one structured question asked by Codex or Bohemia.
+type UserInputQuestion struct {
+	ID          string            `json:"id"`
+	Header      string            `json:"header,omitempty"`
+	Question    string            `json:"question"`
+	IsOther     bool              `json:"isOther,omitempty"`
+	IsSecret    bool              `json:"isSecret,omitempty"`
+	MultiSelect bool              `json:"multiSelect,omitempty"`
+	Options     []UserInputOption `json:"options,omitempty"`
+}
+
+// UserInputRequest describes an interactive item/tool/requestUserInput request from Codex.
+type UserInputRequest struct {
+	CallID     string              `json:"callId,omitempty"`
+	Title      string              `json:"title,omitempty"`
+	Questions  []UserInputQuestion `json:"questions"`
+	IsBlocking bool                `json:"isBlocking,omitempty"`
+}
+
+// UserInputResponse carries the user's selected or typed answers keyed by question ID.
+type UserInputResponse struct {
+	Answers   map[string][]string `json:"answers,omitempty"`
+	Cancelled bool                `json:"cancelled,omitempty"`
+}
+
 // MCPToolEvent describes a third-party/built-in MCP tool invoked directly by Codex.
 type MCPToolEvent struct {
 	ID         string
@@ -164,6 +195,7 @@ type Callbacks struct {
 	OnTokenUsage      func(usage TokenUsage) error
 	OnDynamicToolCall func(ctx context.Context, callID, name string, args json.RawMessage) DynamicToolResult
 	OnApproval        func(ctx context.Context, req ApprovalRequest) ApprovalResponse
+	OnUserInput       func(ctx context.Context, req UserInputRequest) UserInputResponse
 }
 
 // Runtime abstracts local Codex CLI probing and turn execution so tests use a fake implementation.

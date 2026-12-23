@@ -37,12 +37,15 @@ import type {
   CommentaryItem,
   FileChangeItem,
   PlanItem,
+  QuestionOption,
+  QuestionPrompt,
   ReasoningItem,
   SteerItem,
   TimelineItem,
   TokenUsage,
   ToolItem,
   Turn,
+  UserQuestion,
   WidgetPayload,
 } from './assistant-types'
 
@@ -89,6 +92,7 @@ export type AssistantStoreSnapshot = {
   effortChoice: string
   sandboxChoice: SandboxMode
   pendingApprovalCount: number
+  pendingQuestionCount: number
   pageActivity: PageActivity
 }
 
@@ -157,6 +161,69 @@ function countPendingApprovals(turns: Turn[]): number {
   return count
 }
 
+function countPendingQuestions(turns: Turn[]): number {
+  let count = 0
+  for (const turn of turns) {
+    for (const q of turn.questions || []) {
+      if (q.state === 'waiting') count++
+    }
+  }
+  return count
+}
+
+function isLoopbackHost(): boolean {
+  if (typeof window === 'undefined') return false
+  const host = window.location.hostname.toLowerCase()
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]'
+}
+
+function notifyQuestionArrived(question: UserQuestion, lang: Lang) {
+  if (typeof window === 'undefined') return
+  const firstPrompt = question.questions[0]
+  const heading = question.title || firstPrompt?.header || translateAssistant(lang, 'as_qToastTitle')
+  const preview = firstPrompt?.question || ''
+  try {
+    window.dispatchEvent(
+      new CustomEvent('lgmon-bohemia-question', {
+        detail: {
+          id: question.id,
+          title: heading,
+          preview,
+          count: question.questions.length,
+        },
+      }),
+    )
+  } catch {
+    /* ignore */
+  }
+  // On localhost Windows/Android, the backend already pops the native OS Toast notification;
+  // only fire a Web Notification for remote LAN/Tailscale browser tabs that are currently hidden.
+  if (
+    document.hidden &&
+    !isLoopbackHost() &&
+    typeof Notification !== 'undefined' &&
+    Notification.permission === 'granted'
+  ) {
+    try {
+      const n = new Notification(heading, {
+        body: preview,
+        tag: 'lgmon-bohemia-q-' + question.id.slice(0, 16),
+      })
+      n.onclick = () => {
+        try {
+          window.focus()
+          window.location.hash = '#/assistant'
+        } catch {
+          /* ignore */
+        }
+        n.close()
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 function buildInitialState(): AssistantStoreSnapshot {
   const activeRun = readSessionJSON<{ runId?: string; lastSeq?: number } | null>(STORAGE_RUN, null)
   const rawTurns = readSessionJSON<unknown>(STORAGE_TURNS, [])
@@ -186,6 +253,7 @@ function buildInitialState(): AssistantStoreSnapshot {
         ? prefs.sandbox
         : '',
     pendingApprovalCount: countPendingApprovals(turns),
+    pendingQuestionCount: countPendingQuestions(turns),
     pageActivity: IDLE_PAGE_ACTIVITY,
   }
 }
@@ -328,6 +396,7 @@ function syncPublishedSignals() {
     {
       busy: state.busy,
       pendingApprovalCount: state.pendingApprovalCount,
+      pendingQuestionCount: state.pendingQuestionCount,
       deviceName: state.deviceId ? state.deviceName : '',
     },
     state.pageActivity,
@@ -365,7 +434,11 @@ function setState(
 ) {
   const next = updater(state)
   const pendingApprovalCount = countPendingApprovals(next.turns)
-  state = pendingApprovalCount === next.pendingApprovalCount ? next : { ...next, pendingApprovalCount }
+  const pendingQuestionCount = countPendingQuestions(next.turns)
+  state =
+    pendingApprovalCount === next.pendingApprovalCount && pendingQuestionCount === next.pendingQuestionCount
+      ? next
+      : { ...next, pendingApprovalCount, pendingQuestionCount }
   if (options?.streamDelta) {
     schedulePersistSession()
     emitThrottled()
@@ -948,6 +1021,129 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     return
   }
 
+  if (event === 'question' && s('id')) {
+    const qId = s('id')!
+    const rawList = Array.isArray(data.questions) ? data.questions : []
+    const parsedQuestions: QuestionPrompt[] = []
+    for (const rawItem of rawList) {
+      if (!rawItem || typeof rawItem !== 'object') continue
+      const obj = rawItem as Record<string, unknown>
+      const prompt = typeof obj.question === 'string' ? obj.question.trim() : ''
+      if (!prompt) continue
+      const opts: QuestionOption[] = []
+      if (Array.isArray(obj.options)) {
+        for (const rawOpt of obj.options) {
+          if (!rawOpt || typeof rawOpt !== 'object') continue
+          const o = rawOpt as Record<string, unknown>
+          const label = typeof o.label === 'string' ? o.label.trim() : ''
+          if (!label) continue
+          opts.push({
+            label,
+            description: typeof o.description === 'string' ? o.description.trim() || undefined : undefined,
+          })
+        }
+      }
+      const itemId =
+        typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : `q${parsedQuestions.length + 1}`
+      parsedQuestions.push({
+        id: itemId,
+        header: typeof obj.header === 'string' ? obj.header.trim() || undefined : undefined,
+        question: prompt,
+        options: opts.length > 0 ? opts : undefined,
+        multiSelect: obj.multiSelect === true,
+        allowOther: obj.allowOther === false && opts.length > 0 ? false : true,
+        isSecret: obj.isSecret === true,
+      })
+    }
+    if (!parsedQuestions.length) return
+    const qTitle = s('title')
+    const newQuestion: UserQuestion = {
+      id: qId,
+      call: s('call'),
+      title: qTitle,
+      source: s('source') === 'codex' ? 'codex' : 'tool',
+      questions: parsedQuestions,
+      remoteDeviceName: s('remoteDeviceName'),
+      createdAt: n('createdAt') || Date.now(),
+      expiresAt: n('expiresAt'),
+      state: 'waiting',
+    }
+    let added = false
+    updateLastTurn((last) => {
+      const existing = last.questions || []
+      if (existing.some((q) => q.id === qId)) return last
+      added = true
+      return {
+        ...last,
+        questions: [...existing, newQuestion],
+      }
+    })
+    if (added) {
+      notifyQuestionArrived(newQuestion, lang)
+    }
+    if (state.pageActivity.scenario !== 'none') {
+      runScenarioBeforeApproval = state.pageActivity.scenario
+      runTakeoverBeforeApproval = state.pageActivity.takeover
+      const labelTitle = qTitle || parsedQuestions[0]?.header || ''
+      setPageActivity((prev) => ({
+        ...prev,
+        phase: 'modifying',
+        scenario: 'approval',
+        takeover: false,
+        label: labelTitle
+          ? translateAssistant(lang, 'as_storeQuestionPausedDetail', { title: labelTitle })
+          : translateAssistant(lang, 'as_storeQuestionPaused'),
+        updatedAt: Date.now(),
+      }))
+    }
+    return
+  }
+
+  if (event === 'question_answered' && s('id')) {
+    const qId = s('id')!
+    const cancelled = data.cancelled === true
+    const timedOut = data.timedOut === true
+    const redacted = data.redacted === true
+    const rawAnswers =
+      data.answers && typeof data.answers === 'object' && !Array.isArray(data.answers)
+        ? (data.answers as Record<string, string[]>)
+        : undefined
+    const nextState: UserQuestion['state'] = timedOut ? 'expired' : cancelled ? 'cancelled' : 'answered'
+    updateLastTurn((last) => ({
+      ...last,
+      questions: (last.questions || []).map((q) =>
+        q.id === qId
+          ? {
+              ...q,
+              state: nextState,
+              answers: rawAnswers ?? q.answers,
+              redacted: redacted || q.redacted,
+              problem: undefined,
+            }
+          : q,
+      ),
+    }))
+    if (state.pageActivity.scenario === 'approval') {
+      if (nextState === 'answered' && runScenarioBeforeApproval !== 'none') {
+        const resumeTakeover = runTakeoverBeforeApproval && !runUserReclaimed && canShowDesktopTakeover()
+        setPageActivity((prev) => ({
+          ...prev,
+          scenario: resumeTakeover ? 'takeover' : runScenarioBeforeApproval,
+          phase: phaseForScenario(resumeTakeover ? 'takeover' : runScenarioBeforeApproval),
+          takeover: resumeTakeover,
+          label: translateAssistant(lang, 'as_storeApprovalResuming'),
+          updatedAt: Date.now(),
+        }))
+      } else {
+        setPageActivity((prev) => ({
+          ...IDLE_PAGE_ACTIVITY,
+          mutationSeq: prev.mutationSeq,
+        }))
+      }
+    }
+    return
+  }
+
   if (event === 'change' && s('id')) {
     const chId = s('id')!
     const chLabel = s('label') || ''
@@ -1217,6 +1413,9 @@ function finalizeRun(started: number, aborted: boolean, expectedEpoch: number, c
         }),
         asks: last.asks.map((ask) =>
           ask.state === 'waiting' || ask.state === 'sending' ? { ...ask, state: 'expired' } : ask,
+        ),
+        questions: last.questions?.map((q) =>
+          q.state === 'waiting' || q.state === 'sending' ? { ...q, state: 'expired' } : q,
         ),
         error:
           wasStopped
@@ -1555,6 +1754,67 @@ export async function answerAssistantConfirm(
   }
 }
 
+export async function answerAssistantQuestion(
+  api: API,
+  id: string,
+  answers: Record<string, string[]>,
+  cancel = false,
+) {
+  const setQuestion = (change: Partial<UserQuestion>) =>
+    setState((prev) => ({
+      ...prev,
+      turns: prev.turns.map((turn) =>
+        turn.questions?.some((q) => q.id === id)
+          ? {
+              ...turn,
+              questions: turn.questions.map((q) => (q.id === id ? { ...q, ...change } : q)),
+            }
+          : turn,
+      ),
+    }))
+  setQuestion({ state: 'sending', problem: undefined })
+  try {
+    const payload: Record<string, unknown> = { id }
+    if (cancel) {
+      payload.cancel = true
+    } else {
+      payload.answers = answers
+    }
+    await api.request('/assistant/question', { method: 'POST', body: JSON.stringify(payload) })
+    // Redact secret question values locally right away before persisting to sessionStorage.
+    let redacted = false
+    const safeAnswers: Record<string, string[]> = {}
+    const current = state.turns.flatMap((t) => t.questions || []).find((q) => q.id === id)
+    const secretIds = new Set((current?.questions || []).filter((p) => p.isSecret).map((p) => p.id))
+    for (const [qid, vals] of Object.entries(answers)) {
+      if (secretIds.has(qid)) {
+        safeAnswers[qid] = ['••••••']
+        redacted = true
+      } else {
+        safeAnswers[qid] = vals
+      }
+    }
+    setQuestion({
+      state: cancel ? 'cancelled' : 'answered',
+      answers: cancel ? undefined : safeAnswers,
+      redacted: redacted || undefined,
+      problem: undefined,
+    })
+  } catch (err) {
+    if (err instanceof APIError && (err.status === 404 || err.status === 409)) {
+      setQuestion({
+        state: 'expired',
+        problem: err.message,
+      })
+      return
+    }
+    setQuestion({
+      state: 'waiting',
+      problem: err instanceof Error ? err.message : translateAssistant(activeLang(), 'as_qcardSendFailed'),
+    })
+  }
+}
+
 function savePrefs() {
   try {
     sessionStorage.setItem(
@@ -1754,6 +2014,7 @@ export function resetAssistantStoreForTest(fromStorage = false) {
         effortChoice: '',
         sandboxChoice: '',
         pendingApprovalCount: 0,
+        pendingQuestionCount: 0,
         pageActivity: IDLE_PAGE_ACTIVITY,
       }
   emitNow()

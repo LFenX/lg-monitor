@@ -117,6 +117,8 @@ type APIBackendOptions struct {
 	UpdateFeed       string
 	UpdateClient     *http.Client
 	OpenUpdateWindow func(ctx context.Context, action string) error
+	// PanelURL returns the live local HTTP URL of the monitor panel (e.g. http://127.0.0.1:7444) when known.
+	PanelURL func() string
 	// PortNotice says which ports Windows kept from lgmon this time, or nil.
 	PortNotice func() *api.GuidePorts
 	// Events publishes live SSE updates immediately on API mutations (such as notification pause/resume).
