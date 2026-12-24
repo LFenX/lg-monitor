@@ -130,6 +130,67 @@ func (b *metricBuilder) observed(name string, labels map[string]string, ts int64
 	b.add(name, labels, float64(ts)/1000, ts)
 }
 
+type exportStmts struct {
+	system   *sql.Stmt
+	services *sql.Stmt
+	target   *sql.Stmt
+	process  *sql.Stmt
+	probe    *sql.Stmt
+	script   *sql.Stmt
+}
+
+func prepareExportStmts(ctx context.Context, tx *sql.Tx) (*exportStmts, error) {
+	s := &exportStmts{}
+	var err error
+	cleanup := func() { s.close() }
+	if s.system, err = tx.PrepareContext(ctx, `SELECT ts,detail FROM system_metrics WHERE collector_id=? ORDER BY ts DESC LIMIT 1`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备系统指标快照查询失败：%w", err)
+	}
+	if s.services, err = tx.PrepareContext(ctx, `WITH RECURSIVE names(name) AS (
+  SELECT MIN(name) FROM service_status WHERE collector_id=?
+  UNION ALL
+  SELECT (SELECT MIN(name) FROM service_status WHERE collector_id=? AND name > names.name)
+  FROM names WHERE name IS NOT NULL
+)
+SELECT s.name, s.ts, s.state
+FROM names n
+JOIN service_status s
+  ON s.collector_id=?
+ AND s.name=n.name
+ AND s.ts=(SELECT MAX(ts) FROM service_status WHERE collector_id=? AND name=n.name)
+WHERE n.name IS NOT NULL
+ORDER BY s.name`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备服务指标查询失败：%w", err)
+	}
+	if s.target, err = tx.PrepareContext(ctx, `SELECT ts,state,detail FROM target_status WHERE collector_id=? AND target_id=? ORDER BY ts DESC LIMIT 1`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备目标指标查询失败：%w", err)
+	}
+	if s.process, err = tx.PrepareContext(ctx, `SELECT ts,pid,created_at,cpu,rss FROM process_samples WHERE collector_id=? AND target_id=? AND ts=(SELECT ts FROM process_samples WHERE collector_id=? AND target_id=? ORDER BY ts DESC LIMIT 1)`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备目标进程指标查询失败：%w", err)
+	}
+	if s.probe, err = tx.PrepareContext(ctx, `SELECT ts,ok,latency_ms,tls_not_after FROM probe_results WHERE collector_id=? AND target_id=? AND probe=? ORDER BY ts DESC LIMIT 1`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备探测指标查询失败：%w", err)
+	}
+	if s.script, err = tx.PrepareContext(ctx, `SELECT name,value FROM script_metrics WHERE collector_id=? AND target_id=? AND probe=? AND ts=? ORDER BY name`); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("准备脚本指标查询失败：%w", err)
+	}
+	return s, nil
+}
+
+func (s *exportStmts) close() {
+	for _, stmt := range []*sql.Stmt{s.system, s.services, s.target, s.process, s.probe, s.script} {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}
+}
+
 // ExportMetrics reads one consistent WAL snapshot without touching collectors or the writer.
 func (v *View) ExportMetrics(ctx context.Context, targets []config.Target) (ExportMetricSnapshot, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -164,29 +225,54 @@ func (v *View) ExportMetrics(ctx context.Context, targets []config.Target) (Expo
 	if err != nil {
 		return ExportMetricSnapshot{}, fmt.Errorf("读取指标主机集合失败：%w", err)
 	}
+	// Load all firing alert counts by (collector_id, severity) in a single grouped query.
+	type alertCountKey struct{ collector, severity string }
+	collectorAlerts := make(map[alertCountKey]int64)
+	globalAlerts := make(map[string]int64, 3)
+	alertRows, err := tx.QueryContext(ctx, `SELECT coalesce(collector_id,''),coalesce(severity,''),count(*) FROM alerts WHERE state='firing' GROUP BY collector_id, severity`)
+	if err != nil {
+		return ExportMetricSnapshot{}, fmt.Errorf("读取活动告警指标失败：%w", err)
+	}
+	for alertRows.Next() {
+		var cid, severity string
+		var cnt int64
+		if err := alertRows.Scan(&cid, &severity, &cnt); err != nil {
+			alertRows.Close()
+			return ExportMetricSnapshot{}, fmt.Errorf("读取活动告警指标失败：%w", err)
+		}
+		collectorAlerts[alertCountKey{cid, severity}] += cnt
+		globalAlerts[severity] += cnt
+	}
+	if err := errors.Join(alertRows.Err(), alertRows.Close()); err != nil {
+		return ExportMetricSnapshot{}, fmt.Errorf("读取活动告警指标失败：%w", err)
+	}
+
+	stmts, err := prepareExportStmts(ctx, tx)
+	if err != nil {
+		return ExportMetricSnapshot{}, err
+	}
+	defer stmts.close()
+
 	b := newMetricBuilder(v.now().UnixMilli())
 	for _, c := range identities {
 		labels := map[string]string{"collector_id": c.id}
 		b.add("collector_info", map[string]string{"collector_id": c.id, "hostname": c.hostname, "version": c.version}, 1, b.snapshot.TS)
 		b.add("collector_last_seen_timestamp_seconds", labels, float64(c.lastSeen)/1000, b.snapshot.TS)
-		if err := exportSystem(ctx, tx, b, labels); err != nil {
+		if err := exportSystem(ctx, stmts.system, b, labels); err != nil {
 			return ExportMetricSnapshot{}, err
 		}
-		if err := exportServices(ctx, tx, b, labels); err != nil {
+		if err := exportServices(ctx, stmts.services, b, labels); err != nil {
 			return ExportMetricSnapshot{}, err
 		}
 		for _, target := range targets {
 			if !target.Paused && target.AppliesTo(c.id, c.hostname) {
-				if err := exportTarget(ctx, tx, b, c.id, target); err != nil {
+				if err := exportTarget(ctx, stmts, b, c.id, target); err != nil {
 					return ExportMetricSnapshot{}, err
 				}
 			}
 		}
 		for _, severity := range []string{"critical", "warning", "info"} {
-			var count int64
-			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM alerts WHERE state='firing' AND collector_id=? AND severity=?`, c.id, severity).Scan(&count); err != nil {
-				return ExportMetricSnapshot{}, fmt.Errorf("读取活动告警指标失败：%w", err)
-			}
+			count := collectorAlerts[alertCountKey{c.id, severity}]
 			b.add("collector_alerts_active", map[string]string{"collector_id": c.id, "severity": severity}, float64(count), b.snapshot.TS)
 		}
 		if b.err != nil {
@@ -194,15 +280,12 @@ func (v *View) ExportMetrics(ctx context.Context, targets []config.Target) (Expo
 		}
 	}
 	for _, severity := range []string{"critical", "warning", "info"} {
-		var count int64
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM alerts WHERE state='firing' AND severity=?`, severity).Scan(&count); err != nil {
-			return ExportMetricSnapshot{}, fmt.Errorf("读取全局活动告警指标失败：%w", err)
-		}
-		b.add("alerts_active", map[string]string{"severity": severity}, float64(count), b.snapshot.TS)
+		b.add("alerts_active", map[string]string{"severity": severity}, float64(globalAlerts[severity]), b.snapshot.TS)
 	}
 	if b.err != nil {
 		return ExportMetricSnapshot{}, b.err
 	}
+	stmts.close()
 	if err := tx.Commit(); err != nil {
 		return ExportMetricSnapshot{}, fmt.Errorf("结束只读指标快照失败：%w", err)
 	}
@@ -216,10 +299,10 @@ func (v *View) ExportMetrics(ctx context.Context, targets []config.Target) (Expo
 	return b.snapshot, b.err
 }
 
-func exportSystem(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels map[string]string) error {
+func exportSystem(ctx context.Context, stmt *sql.Stmt, b *metricBuilder, labels map[string]string) error {
 	var ts int64
 	var detail string
-	err := tx.QueryRowContext(ctx, `SELECT ts,detail FROM system_metrics WHERE collector_id=? ORDER BY ts DESC LIMIT 1`, labels["collector_id"]).Scan(&ts, &detail)
+	err := stmt.QueryRowContext(ctx, labels["collector_id"]).Scan(&ts, &detail)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -250,8 +333,9 @@ func exportSystem(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels map[
 	return b.err
 }
 
-func exportServices(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels map[string]string) error {
-	rows, err := tx.QueryContext(ctx, `SELECT s.name,s.ts,s.state FROM service_status s JOIN (SELECT name,max(ts) ts FROM service_status WHERE collector_id=? GROUP BY name) latest ON s.name=latest.name AND s.ts=latest.ts WHERE s.collector_id=? ORDER BY s.name`, labels["collector_id"], labels["collector_id"])
+func exportServices(ctx context.Context, stmt *sql.Stmt, b *metricBuilder, labels map[string]string) error {
+	cid := labels["collector_id"]
+	rows, err := stmt.QueryContext(ctx, cid, cid, cid, cid)
 	if err != nil {
 		return fmt.Errorf("读取服务指标失败：%w", err)
 	}
@@ -269,7 +353,7 @@ func exportServices(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels ma
 		case "stopped", "paused", "deleted":
 			value = 0
 		}
-		l := map[string]string{"collector_id": labels["collector_id"], "service": name}
+		l := map[string]string{"collector_id": cid, "service": name}
 		b.add("service_state", l, value, ts)
 		b.observed("service_observed_timestamp_seconds", l, ts)
 		if b.err != nil {
@@ -282,11 +366,11 @@ func exportServices(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels ma
 	return nil
 }
 
-func exportTarget(ctx context.Context, tx *sql.Tx, b *metricBuilder, cid string, target config.Target) error {
+func exportTarget(ctx context.Context, stmts *exportStmts, b *metricBuilder, cid string, target config.Target) error {
 	l := map[string]string{"collector_id": cid, "target_id": target.ID}
 	var ts int64
 	var state, detail string
-	err := tx.QueryRowContext(ctx, `SELECT ts,state,detail FROM target_status WHERE collector_id=? AND target_id=? ORDER BY ts DESC LIMIT 1`, cid, target.ID).Scan(&ts, &state, &detail)
+	err := stmts.target.QueryRowContext(ctx, cid, target.ID).Scan(&ts, &state, &detail)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("读取目标指标失败：%w", err)
 	}
@@ -309,7 +393,7 @@ func exportTarget(ctx context.Context, tx *sql.Tx, b *metricBuilder, cid string,
 				return fmt.Errorf("解码目标指标失败：%w", err)
 			}
 			b.add("target_process_count", l, float64(len(status.Processes)), ts)
-			if err := exportTargetProcesses(ctx, tx, b, l, ts, status.Processes); err != nil {
+			if err := exportTargetProcesses(ctx, stmts.process, b, l, ts, status.Processes); err != nil {
 				return err
 			}
 		}
@@ -319,7 +403,7 @@ func exportTarget(ctx context.Context, tx *sql.Tx, b *metricBuilder, cid string,
 		labels := map[string]string{"collector_id": cid, "target_id": target.ID, "probe": p}
 		var pts, ok, latency int64
 		var expiry sql.NullInt64
-		err := tx.QueryRowContext(ctx, `SELECT ts,ok,latency_ms,tls_not_after FROM probe_results WHERE collector_id=? AND target_id=? AND probe=? ORDER BY ts DESC LIMIT 1`, cid, target.ID, p).Scan(&pts, &ok, &latency, &expiry)
+		err := stmts.probe.QueryRowContext(ctx, cid, target.ID, p).Scan(&pts, &ok, &latency, &expiry)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -333,7 +417,7 @@ func exportTarget(ctx context.Context, tx *sql.Tx, b *metricBuilder, cid string,
 			b.add("probe_tls_not_after_timestamp_seconds", labels, float64(expiry.Int64)/1000, pts)
 		}
 		if probe.Type == "script" {
-			rows, err := tx.QueryContext(ctx, `SELECT name,value FROM script_metrics WHERE collector_id=? AND target_id=? AND probe=? AND ts=? ORDER BY name`, cid, target.ID, p, pts)
+			rows, err := stmts.script.QueryContext(ctx, cid, target.ID, p, pts)
 			if err != nil {
 				return fmt.Errorf("读取脚本指标失败：%w", err)
 			}
@@ -362,7 +446,7 @@ func exportTarget(ctx context.Context, tx *sql.Tx, b *metricBuilder, cid string,
 }
 
 // Event time alone cannot prove that a late sample belongs to the current PID incarnation.
-func exportTargetProcesses(ctx context.Context, tx *sql.Tx, b *metricBuilder, labels map[string]string, stateTS int64, refs []pipeline.ProcessRef) error {
+func exportTargetProcesses(ctx context.Context, stmt *sql.Stmt, b *metricBuilder, labels map[string]string, stateTS int64, refs []pipeline.ProcessRef) error {
 	type identity struct {
 		pid     int32
 		created int64
@@ -377,7 +461,7 @@ func exportTargetProcesses(ctx context.Context, tx *sql.Tx, b *metricBuilder, la
 	if len(expected) == 0 {
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT ts,pid,created_at,cpu,rss FROM process_samples WHERE collector_id=? AND target_id=? AND ts=(SELECT ts FROM process_samples WHERE collector_id=? AND target_id=? ORDER BY ts DESC LIMIT 1)`, labels["collector_id"], labels["target_id"], labels["collector_id"], labels["target_id"])
+	rows, err := stmt.QueryContext(ctx, labels["collector_id"], labels["target_id"], labels["collector_id"], labels["target_id"])
 	if err != nil {
 		return fmt.Errorf("读取目标进程指标失败：%w", err)
 	}

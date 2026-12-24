@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -29,10 +31,11 @@ import (
 )
 
 const (
-	migrationCopyChunk   = 128 * 1024
-	migrationMinHeadroom = 50 * 1024 * 1024
-	logCompactKeepBytes  = 2 * 1024 * 1024
-	migrationMarkerFile  = ".lgmon-migration"
+	migrationCopyChunk    = 128 * 1024
+	migrationMinHeadroom  = 50 * 1024 * 1024
+	logCompactKeepBytes   = 2 * 1024 * 1024
+	migrationMarkerFile   = ".lgmon-migration"
+	storageStatusCacheTTL = 30 * time.Second
 )
 
 var reusableTopEntries = map[string]bool{
@@ -48,11 +51,22 @@ var reusableTopEntries = map[string]bool{
 	".lgmon-write-probe":    true,
 }
 
+type storageStatusInflight struct {
+	done chan struct{}
+	val  api.StorageStatus
+}
+
 type storageState struct {
-	mu         sync.Mutex
-	current    *api.StorageMigrationState
-	running    bool
-	compacting bool
+	mu             sync.Mutex
+	current        *api.StorageMigrationState
+	running        bool
+	compacting     bool
+	cacheValid     bool
+	cacheHome      string
+	cacheExpires   int64
+	cacheStoreGen  uint64
+	cachedBase     api.StorageStatus
+	statusInflight *storageStatusInflight
 }
 
 type migrationFile struct {
@@ -195,12 +209,104 @@ func (b *APIBackend) extractArchive(ctx context.Context, r api.Request) (store.A
 	return res, nil
 }
 
+func cloneStorageStatus(src api.StorageStatus) api.StorageStatus {
+	out := src
+	out.TopFiles = slices.Clone(src.TopFiles)
+	out.Drives = slices.Clone(src.Drives)
+	out.Tables = slices.Clone(src.Tables)
+	if src.CurrentDrive != nil {
+		d := *src.CurrentDrive
+		out.CurrentDrive = &d
+	}
+	if src.Archives != nil {
+		arch := *src.Archives
+		if src.Archives.Tables != nil {
+			arch.Tables = maps.Clone(src.Archives.Tables)
+		}
+		out.Archives = &arch
+	}
+	return out
+}
+
+func (b *APIBackend) invalidateStorageStatusCache() {
+	b.storage.mu.Lock()
+	b.storage.cacheValid = false
+	b.storage.mu.Unlock()
+	if inv, ok := b.options.Read.(interface{ InvalidateStorageCache() }); ok {
+		inv.InvalidateStorageCache()
+	}
+}
+
+func (b *APIBackend) attachLiveStorageFields(status api.StorageStatus) api.StorageStatus {
+	clean := b.autoClean.snapshot()
+	if mReader, ok := b.options.Write.(maintenanceStatsReader); ok {
+		mStats := mReader.MaintenanceStats()
+		clean.LastPruneAt = mStats.LastPruneAt
+		clean.LastVacuumAt = mStats.LastVacuumAt
+		clean.LastArchiveAt = mStats.LastArchiveAt
+	}
+	if clean.LastRunAt > 0 || clean.LastPruneAt > 0 || clean.LastVacuumAt > 0 || clean.LastArchiveAt > 0 {
+		status.AutoClean = &clean
+	}
+	b.storage.mu.Lock()
+	if b.storage.current != nil {
+		copyState := *b.storage.current
+		status.Migration = &copyState
+	}
+	b.storage.mu.Unlock()
+	return status
+}
+
 func (b *APIBackend) storageStatus() api.StorageStatus {
 	home := filepath.Clean(strings.TrimSpace(b.options.Home))
-	return b.storageStatusWithUsage(home, measureHomeUsage(home))
+	nowMS := b.options.Now().UnixMilli()
+	gen := store.StorageCacheGen()
+
+	for {
+		b.storage.mu.Lock()
+		if b.storage.cacheValid && b.storage.cacheHome == home && b.storage.cacheStoreGen == gen && nowMS < b.storage.cacheExpires {
+			base := cloneStorageStatus(b.storage.cachedBase)
+			b.storage.mu.Unlock()
+			return b.attachLiveStorageFields(base)
+		}
+		if flight := b.storage.statusInflight; flight != nil {
+			b.storage.mu.Unlock()
+			<-flight.done
+			return b.attachLiveStorageFields(cloneStorageStatus(flight.val))
+		}
+		flight := &storageStatusInflight{done: make(chan struct{})}
+		b.storage.statusInflight = flight
+		b.storage.mu.Unlock()
+
+		base := b.buildStorageStatusBase(home, measureHomeUsage(home))
+		flight.val = cloneStorageStatus(base)
+
+		b.storage.mu.Lock()
+		b.storage.cachedBase = cloneStorageStatus(base)
+		b.storage.cacheHome = home
+		b.storage.cacheStoreGen = store.StorageCacheGen()
+		b.storage.cacheExpires = b.options.Now().UnixMilli() + storageStatusCacheTTL.Milliseconds()
+		b.storage.cacheValid = true
+		b.storage.statusInflight = nil
+		close(flight.done)
+		b.storage.mu.Unlock()
+		return b.attachLiveStorageFields(base)
+	}
 }
 
 func (b *APIBackend) storageStatusWithUsage(home string, usage homeUsageSummary) api.StorageStatus {
+	base := b.buildStorageStatusBase(home, usage)
+	b.storage.mu.Lock()
+	b.storage.cachedBase = cloneStorageStatus(base)
+	b.storage.cacheHome = home
+	b.storage.cacheStoreGen = store.StorageCacheGen()
+	b.storage.cacheExpires = b.options.Now().UnixMilli() + storageStatusCacheTTL.Milliseconds()
+	b.storage.cacheValid = true
+	b.storage.mu.Unlock()
+	return b.attachLiveStorageFields(base)
+}
+
+func (b *APIBackend) buildStorageStatusBase(home string, usage homeUsageSummary) api.StorageStatus {
 	defaultHome := config.DefaultBaseHome()
 	redirected := false
 	if resolved, ok := config.ResolveHome(defaultHome); ok && config.SamePath(resolved, home) {
@@ -245,26 +351,22 @@ func (b *APIBackend) storageStatusWithUsage(home string, usage homeUsageSummary)
 				}
 			}
 		}
-		if summary, _, err := reader.ListArchives(ctx, 0, 0, ""); err == nil {
+		// Reuse the ArchiveSummary collected during measureHomeUsage when it scanned the same archive
+		// directory, avoiding a duplicate WalkDir over data/archives.
+		sameArchiveDir := false
+		if dirReader, ok := b.options.Read.(interface{ ArchiveDir() string }); ok && home != "" {
+			sameArchiveDir = config.SamePath(dirReader.ArchiveDir(), usage.archives.ArchiveDir)
+		}
+		if sameArchiveDir {
+			summary := usage.archives
+			if summary.Tables != nil {
+				summary.Tables = maps.Clone(summary.Tables)
+			}
+			status.Archives = &summary
+		} else if summary, _, err := reader.ListArchives(ctx, 0, 0, ""); err == nil {
 			status.Archives = &summary
 		}
 	}
-	clean := b.autoClean.snapshot()
-	if mReader, ok := b.options.Write.(maintenanceStatsReader); ok {
-		mStats := mReader.MaintenanceStats()
-		clean.LastPruneAt = mStats.LastPruneAt
-		clean.LastVacuumAt = mStats.LastVacuumAt
-		clean.LastArchiveAt = mStats.LastArchiveAt
-	}
-	if clean.LastRunAt > 0 || clean.LastPruneAt > 0 || clean.LastVacuumAt > 0 || clean.LastArchiveAt > 0 {
-		status.AutoClean = &clean
-	}
-	b.storage.mu.Lock()
-	if b.storage.current != nil {
-		copyState := *b.storage.current
-		status.Migration = &copyState
-	}
-	b.storage.mu.Unlock()
 	return status
 }
 
@@ -272,13 +374,19 @@ type homeUsageSummary struct {
 	total, db, wal, archive, config, logs, other int64
 	files                                        int
 	topFiles                                     []api.StorageFileItem
+	archives                                     store.ArchiveSummary
 }
 
 func measureHomeUsage(home string) homeUsageSummary {
-	var out homeUsageSummary
+	out := homeUsageSummary{
+		archives: store.ArchiveSummary{
+			Tables: map[string]int{},
+		},
+	}
 	if home == "" {
 		return out
 	}
+	out.archives.ArchiveDir = filepath.Join(home, "data", "archives")
 	var allFiles []api.StorageFileItem
 	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry == nil || entry.IsDir() {
@@ -303,6 +411,23 @@ func measureHomeUsage(home string) homeUsageSummary {
 		case strings.HasPrefix(slash, "data/archives/"):
 			out.archive += size
 			category = "archive"
+			if strings.HasSuffix(slash, ".meta.json") {
+				if meta, metaErr := store.ReadArchiveMetaFile(path); metaErr == nil {
+					out.archives.ChunkCount++
+					out.archives.TotalRecords += meta.RecordCount
+					out.archives.CompressedBytes += meta.CompressedBytes
+					out.archives.UncompressedBytes += meta.UncompressedBytes
+					if out.archives.MinTS == 0 || meta.MinTS < out.archives.MinTS {
+						out.archives.MinTS = meta.MinTS
+					}
+					if meta.MaxTS > out.archives.MaxTS {
+						out.archives.MaxTS = meta.MaxTS
+					}
+					for t, cnt := range meta.Tables {
+						out.archives.Tables[t] += cnt
+					}
+				}
+			}
 		case strings.HasPrefix(slash, "data/") && (strings.HasSuffix(slash, ".db-wal") || strings.HasSuffix(slash, ".db-shm")):
 			out.db += size
 			out.wal += size
@@ -465,6 +590,7 @@ func (b *APIBackend) compactStorage(ctx context.Context) (api.StorageCompactResu
 		beforeArchived = mReader.MaintenanceStats().LastArchivedRecords
 	}
 	b.compactHomeInPlace(ctx, home)
+	b.invalidateStorageStatusCache()
 	afterUsage := measureHomeUsage(home)
 	after := afterUsage.total
 	freed := before - after
@@ -806,6 +932,7 @@ func (b *APIBackend) runStorageMigration(ctx context.Context, source, target str
 		b.storage.current.FinishedAt = nowMS
 	}
 	b.storage.running = false
+	b.storage.cacheValid = false
 	b.storage.mu.Unlock()
 	b.options.Logger.Info("Storage migration completed", "source", source, "target", target, "files", len(files), "bytes", totalBytes)
 }

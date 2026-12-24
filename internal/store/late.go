@@ -100,15 +100,15 @@ func (s *Store) advanceWatermark(table string, cutoff int64) {
 	s.watermarkMu.Unlock()
 }
 
-func (s *Store) appendRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) (int64, error) {
-	_, minHealthTS, err := s.appendRecordsChecked(ctx, tx, batch, receivedAt)
-	return minHealthTS, err
+func (s *Store) appendRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) (int64, batchCommitInfo, error) {
+	_, minHealthTS, info, err := s.appendRecordsChecked(ctx, tx, batch, receivedAt)
+	return minHealthTS, info, err
 }
 
-func (s *Store) appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) ([]bool, int64, error) {
+func (s *Store) appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) ([]bool, int64, batchCommitInfo, error) {
 	watermarks, err := s.loadWatermarks(ctx, tx)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, batchCommitInfo{}, err
 	}
 	dropped := map[lateGroup]lateCount{}
 	keep := func(row record, table string) bool {
@@ -146,15 +146,16 @@ func (s *Store) appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []re
 		filtered[i].operations = nil
 		for _, operation := range row.operations {
 			if operation.table() == "" {
-				return nil, 0, fmt.Errorf("采集写入没有登记来源表")
+				return nil, 0, batchCommitInfo{}, fmt.Errorf("采集写入没有登记来源表")
 			}
 			if keep(row, operation.table()) {
 				filtered[i].operations = append(filtered[i].operations, operation)
 			}
 		}
 	}
-	if err := appendFilteredRecords(ctx, tx, filtered, receivedAt); err != nil {
-		return nil, 0, err
+	commitInfo, err := s.appendFilteredRecords(ctx, tx, filtered, receivedAt, watermarks)
+	if err != nil {
+		return nil, 0, batchCommitInfo{}, err
 	}
 	var minHealthTS int64
 	for _, row := range filtered {
@@ -184,8 +185,8 @@ func (s *Store) appendRecordsChecked(ctx context.Context, tx *sql.Tx, batch []re
 VALUES(?,(SELECT min(coalesce(min(seq),0),0)-1 FROM collector_events WHERE collector_id=?),?,'late_dropped',?,0,0,?,?,?,?)`,
 			key.collector, key.collector, receivedAt, fmt.Sprintf("原始数据已清理，丢弃 %d 条 %s 迟到采样；时间范围 %d～%d（UTC 毫秒）", value.count, key.table, value.first, value.last), value.count, key.table, value.first, value.last)
 		if err != nil {
-			return nil, 0, fmt.Errorf("保存迟到采样丢弃事件失败：%w", err)
+			return nil, 0, batchCommitInfo{}, fmt.Errorf("保存迟到采样丢弃事件失败：%w", err)
 		}
 	}
-	return accepted, minHealthTS, nil
+	return accepted, minHealthTS, commitInfo, nil
 }

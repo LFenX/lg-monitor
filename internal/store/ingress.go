@@ -14,7 +14,7 @@ import (
 
 func (s *Store) LastCommitted(ctx context.Context, id string) (uint64, error) {
 	var applied uint64
-	err := s.db.QueryRowContext(ctx, `SELECT applied_seq FROM collector_offsets WHERE collector_id=?`, id).Scan(&applied)
+	err := s.readDB().QueryRowContext(ctx, `SELECT applied_seq FROM collector_offsets WHERE collector_id=?`, id).Scan(&applied)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -77,7 +77,9 @@ func (s *Store) PendingIngress(ctx context.Context, id string) (pipeline.Message
 	}
 }
 func (s *Store) CompleteIngress(ctx context.Context, id string, seq uint64) error {
-	return s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	var updated bool
+	var hasMore bool
+	return s.operationWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var stored, applied uint64
 		if err := tx.QueryRowContext(ctx, `SELECT stored_seq,applied_seq FROM collector_offsets WHERE collector_id=?`, id).Scan(&stored, &applied); err != nil {
 			return fmt.Errorf("读取应用水位失败：%w", err)
@@ -88,20 +90,30 @@ func (s *Store) CompleteIngress(ctx context.Context, id string, seq uint64) erro
 		if seq > stored {
 			return fmt.Errorf("不能确认尚未存储的采集序号")
 		}
-		var payload string
-		if err := tx.QueryRowContext(ctx, `SELECT payload FROM collector_inbox WHERE collector_id=? AND seq=?`, id, seq).Scan(&payload); err != nil {
+		var gapFrom uint64
+		if err := tx.QueryRowContext(ctx, `SELECT gap_from FROM collector_inbox WHERE collector_id=? AND seq=?`, id, seq).Scan(&gapFrom); err != nil {
 			return fmt.Errorf("查找应用确认消息失败：%w", err)
 		}
-		var message pipeline.Message
-		if err := json.Unmarshal([]byte(payload), &message); err != nil {
-			return fmt.Errorf("解码应用确认消息失败：%w", err)
-		}
-		if message.DataGap != nil {
-			if message.DataGap.FromSeq != applied+1 {
+		if gapFrom != 0 {
+			if gapFrom != applied+1 {
 				return fmt.Errorf("缺口不能跨过未应用的消息")
 			}
 		} else if seq != applied+1 {
-			return fmt.Errorf("不能跨过未应用的采集序号")
+			var payload string
+			if err := tx.QueryRowContext(ctx, `SELECT payload FROM collector_inbox WHERE collector_id=? AND seq=?`, id, seq).Scan(&payload); err != nil {
+				return fmt.Errorf("查找应用确认消息失败：%w", err)
+			}
+			var message pipeline.Message
+			if err := json.Unmarshal([]byte(payload), &message); err != nil {
+				return fmt.Errorf("解码应用确认消息失败：%w", err)
+			}
+			if message.DataGap != nil {
+				if message.DataGap.FromSeq != applied+1 {
+					return fmt.Errorf("缺口不能跨过未应用的消息")
+				}
+			} else {
+				return fmt.Errorf("不能跨过未应用的采集序号")
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE collector_offsets SET applied_seq=? WHERE collector_id=?`, seq, id); err != nil {
 			return fmt.Errorf("保存应用确认水位失败：%w", err)
@@ -109,6 +121,14 @@ func (s *Store) CompleteIngress(ctx context.Context, id string, seq uint64) erro
 		if _, err := tx.ExecContext(ctx, `DELETE FROM collector_inbox WHERE collector_id=? AND seq=?`, id, seq); err != nil {
 			return fmt.Errorf("清理已应用消息失败：%w", err)
 		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collector_inbox WHERE collector_id=?)`, id).Scan(&hasMore); err != nil {
+			return fmt.Errorf("检查剩余待应用消息失败：%w", err)
+		}
+		updated = true
 		return nil
+	}, func() {
+		if updated {
+			s.setInboxNonEmpty(id, hasMore)
+		}
 	})
 }

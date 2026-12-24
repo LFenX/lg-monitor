@@ -376,13 +376,135 @@ func (v *View) TargetSampleReason(ctx context.Context, source, collectorID, targ
 	return reason, nil
 }
 
+// TargetSampleReasons fetches opening failure reasons for multiple samples in batched point lookups.
+// collectorIDs, targetIDs, and timestamps must have equal length; the returned slice matches their order.
+func (v *View) TargetSampleReasons(ctx context.Context, source string, collectorIDs []string, targetIDs []string, timestamps []int64) ([]string, error) {
+	if source != "target_status" && source != "task_status" && source != "probe_results" {
+		return nil, fmt.Errorf("无效的监控历史来源 %q", source)
+	}
+	n := len(collectorIDs)
+	if n != len(targetIDs) || n != len(timestamps) {
+		return nil, fmt.Errorf("采样原因批量查询参数长度不一致")
+	}
+	if n == 0 {
+		return nil, nil
+	}
+	type sampleReasonKey struct {
+		collector, target string
+		ts                int64
+	}
+	unique := make([]sampleReasonKey, 0, n)
+	seen := make(map[sampleReasonKey]struct{}, n)
+	for i := range n {
+		k := sampleReasonKey{collector: collectorIDs[i], target: targetIDs[i], ts: timestamps[i]}
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			unique = append(unique, k)
+		}
+	}
+	found := make(map[sampleReasonKey]string, len(unique))
+	const chunkSize = 250
+	for start := 0; start < len(unique); start += chunkSize {
+		chunk := unique[start:min(len(unique), start+chunkSize)]
+		var sb strings.Builder
+		sb.WriteString(`WITH keys(collector_id, target_id, ts) AS (VALUES `)
+		args := make([]any, 0, len(chunk)*3)
+		for i, k := range chunk {
+			if i > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteString(`(?,?,?)`)
+			args = append(args, k.collector, k.target, k.ts)
+		}
+		sb.WriteByte(')')
+		switch source {
+		case "target_status", "task_status":
+			sb.WriteString(` SELECT t.collector_id, t.target_id, t.ts, COALESCE(json_extract(t.detail, '$.reason'), '') FROM keys k JOIN `)
+			sb.WriteString(source)
+			sb.WriteString(` t ON t.collector_id=k.collector_id AND t.target_id=k.target_id AND t.ts=k.ts`)
+		case "probe_results":
+			sb.WriteString(` SELECT p.collector_id, p.target_id, p.ts, COALESCE(MAX(COALESCE(p.error, '')), '') FROM keys k JOIN probe_results p ON p.collector_id=k.collector_id AND p.target_id=k.target_id AND p.ts=k.ts GROUP BY p.collector_id, p.target_id, p.ts`)
+		}
+		rows, err := v.db.QueryContext(ctx, sb.String(), args...)
+		if err != nil {
+			return nil, fmt.Errorf("批量读取采样原因失败：%w", err)
+		}
+		for rows.Next() {
+			var k sampleReasonKey
+			var reason string
+			if err := rows.Scan(&k.collector, &k.target, &k.ts, &reason); err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("读取批量采样原因失败：%w", err)
+			}
+			found[k] = reason
+		}
+		iterErr := rows.Err()
+		rows.Close()
+		if iterErr != nil {
+			return nil, fmt.Errorf("遍历批量采样原因失败：%w", iterErr)
+		}
+	}
+	out := make([]string, n)
+	for i := range n {
+		out[i] = found[sampleReasonKey{collector: collectorIDs[i], target: targetIDs[i], ts: timestamps[i]}]
+	}
+	return out, nil
+}
+
+func healthTargetSource(target config.Target) string {
+	if blueprint.ProbeOnly(target) {
+		return "probe_results"
+	}
+	if target.Task != "" {
+		return "task_status"
+	}
+	return "target_status"
+}
+
+func healthTargetsEqual(a, b []config.Target) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sameOrder := true
+	for i := range a {
+		if a[i].ID != b[i].ID || healthTargetSource(a[i]) != healthTargetSource(b[i]) || HealthGap(a[i]) != HealthGap(b[i]) {
+			sameOrder = false
+			break
+		}
+	}
+	if sameOrder {
+		return true
+	}
+	type spec struct {
+		source string
+		gap    time.Duration
+	}
+	want := make(map[string]spec, len(a))
+	for _, t := range a {
+		want[t.ID] = spec{source: healthTargetSource(t), gap: HealthGap(t)}
+	}
+	if len(want) != len(b) {
+		return false
+	}
+	for _, t := range b {
+		s, ok := want[t.ID]
+		if !ok || s.source != healthTargetSource(t) || s.gap != HealthGap(t) {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) SetHealthTargets(targets []config.Target) {
 	s.tasksMu.Lock()
+	changed := !healthTargetsEqual(s.healthTargets, targets)
 	s.healthTargets = slices.Clone(targets)
 	s.tasksMu.Unlock()
-	s.rollupMu.Lock()
-	s.lastRollup = 0
-	s.rollupMu.Unlock()
+	if changed {
+		s.rollupMu.Lock()
+		s.lastRollup = 0
+		s.rollupMu.Unlock()
+	}
 }
 
 // statusRollupEvery spaces out the hourly recomputation; the newest hour only has to be roughly current.
@@ -474,7 +596,7 @@ func (s *Store) recordTasks(ctx context.Context, now int64) error {
 		return nil
 	}
 	wrote := false
-	err := s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	return s.maintenanceOperationWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		scopes := map[string]taskScope{}
 		rows, err := tx.QueryContext(ctx, `SELECT collector_id,last_success,initialized,error_code FROM inventory_scopes WHERE kind='tasks'`)
 		if err != nil {
@@ -532,11 +654,160 @@ func (s *Store) recordTasks(ctx context.Context, now int64) error {
 			}
 		}
 		return nil
+	}, func() {
+		if wrote {
+			s.recordHealthWrite(now)
+		}
 	})
-	if err == nil && wrote {
-		s.recordHealthWrite(now)
+}
+
+type statusPair struct {
+	collector, target string
+}
+
+type statusHourKey struct {
+	collector, target string
+	bucket            int64
+}
+
+type statusHourAgg struct {
+	up, total int64
+	worst     int64
+}
+
+type statusHourStream struct {
+	collector, target string
+	start, now, gap   int64
+	confirm           int64
+	agg               map[statusHourKey]*statusHourAgg
+
+	hasRun    bool
+	state     string
+	runStart  int64
+	lastTS    int64
+	confirmed bool
+	pendingTS []int64
+}
+
+func (st *statusHourStream) reset(collector, target string, gap int64) {
+	st.collector = collector
+	st.target = target
+	st.gap = gap
+	st.hasRun = false
+	st.state = ""
+	st.runStart = 0
+	st.lastTS = 0
+	st.confirmed = false
+	st.pendingTS = st.pendingTS[:0]
+}
+
+func (st *statusHourStream) record(ts int64, state string) {
+	if ts < st.start {
+		return
 	}
-	return err
+	bucket := (ts / hourMS) * hourMS
+	key := statusHourKey{collector: st.collector, target: st.target, bucket: bucket}
+	entry := st.agg[key]
+	if entry == nil {
+		entry = &statusHourAgg{worst: 2}
+		st.agg[key] = entry
+	}
+	switch state {
+	case "up":
+		entry.up++
+		entry.total++
+	case "down":
+		entry.total++
+		entry.worst = 0
+	default:
+		if entry.worst > 1 {
+			entry.worst = 1
+		}
+	}
+}
+
+func (st *statusHourStream) finishRun(nextTS int64) {
+	if !st.hasRun {
+		return
+	}
+	if st.state == "down" && !st.confirmed {
+		runEnd := min(nextTS, st.lastTS+st.gap)
+		effective := "down"
+		if runEnd-st.runStart < st.confirm {
+			effective = "up"
+		}
+		for _, ts := range st.pendingTS {
+			st.record(ts, effective)
+		}
+		st.pendingTS = st.pendingTS[:0]
+	}
+	st.hasRun = false
+}
+
+func (st *statusHourStream) push(ts int64, state string) {
+	if !st.hasRun {
+		st.hasRun = true
+		st.state = state
+		st.runStart = ts
+		st.lastTS = ts
+		st.confirmed = state != "down"
+		st.pendingTS = st.pendingTS[:0]
+	} else if state != st.state || ts-st.lastTS > st.gap {
+		st.finishRun(ts)
+		st.hasRun = true
+		st.state = state
+		st.runStart = ts
+		st.lastTS = ts
+		st.confirmed = state != "down"
+		st.pendingTS = st.pendingTS[:0]
+	} else {
+		st.lastTS = ts
+	}
+	if st.state == "down" && !st.confirmed {
+		if ts-st.runStart >= st.confirm {
+			st.confirmed = true
+			for _, pts := range st.pendingTS {
+				st.record(pts, "down")
+			}
+			st.pendingTS = st.pendingTS[:0]
+			st.record(ts, "down")
+		} else if ts >= st.start {
+			st.pendingTS = append(st.pendingTS, ts)
+		}
+	} else {
+		st.record(ts, st.state)
+	}
+}
+
+func sampledPairs(ctx context.Context, tx *sql.Tx, source string) ([]statusPair, error) {
+	rows, err := tx.QueryContext(ctx, `WITH RECURSIVE
+cols(collector_id) AS (
+  SELECT MIN(collector_id) FROM `+source+`
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM `+source+` WHERE collector_id > cols.collector_id)
+  FROM cols WHERE collector_id IS NOT NULL
+),
+pairs(collector_id, target_id) AS (
+  SELECT c.collector_id, (SELECT MIN(target_id) FROM `+source+` WHERE collector_id = c.collector_id)
+  FROM cols c WHERE c.collector_id IS NOT NULL
+  UNION ALL
+  SELECT p.collector_id, (SELECT MIN(target_id) FROM `+source+` WHERE collector_id = p.collector_id AND target_id > p.target_id)
+  FROM pairs p WHERE p.target_id IS NOT NULL
+)
+SELECT collector_id, target_id FROM pairs WHERE target_id IS NOT NULL ORDER BY collector_id, target_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pairs []statusPair
+	for rows.Next() {
+		var p statusPair
+		if err := rows.Scan(&p.collector, &p.target); err != nil {
+			return nil, err
+		}
+		pairs = append(pairs, p)
+	}
+	return pairs, rows.Err()
 }
 
 // rollupStatus rebuilds the hourly health of recent hours from raw states, so 30-day bars
@@ -560,78 +831,202 @@ func (s *Store) rollupStatus(ctx context.Context, now int64) error {
 	s.retentionMu.RLock()
 	raw := s.retention.Raw
 	s.retentionMu.RUnlock()
-	// Compute hourly aggregates on the read-only maintenance snapshot so window-function scans never
-	// hold the single SQLite writer lock.
+
+	// Compute hourly aggregates in a single read-only WAL snapshot via covering indexes and a
+	// streaming Go state machine, eliminating multi-CTE window functions and retired-target full scans.
+	readTx, err := s.maintenanceView.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("打开小时状态汇总快照失败：%w", err)
+	}
+	defer readTx.Rollback()
+
 	start := floorBucket(now-3*hourMS, hourMS)
 	var seeded bool
-	if err := s.maintenanceView.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM status_hour)`).Scan(&seeded); err != nil {
+	if err := readTx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM status_hour)`).Scan(&seeded); err != nil {
 		return fmt.Errorf("检查小时状态汇总失败：%w", err)
 	}
 	if !seeded || firstRun {
 		start = floorBucket(now-raw.Milliseconds(), hourMS) + hourMS
 	}
-	excluded := ""
-	if len(tasks) > 0 {
-		marks := make([]string, 0, len(tasks))
-		for target := range tasks {
-			marks = append(marks, "'"+strings.ReplaceAll(target, "'", "''")+"'")
-		}
-		excluded = " AND target_id NOT IN (" + strings.Join(marks, ",") + ")"
+
+	type activeSpec struct {
+		source string
+		gap    int64
 	}
+	activeSpecs := make(map[string]activeSpec, len(healthTargets))
+	var probeOnlyTargets []string
 	maxGap := 3 * time.Minute
 	for _, target := range healthTargets {
-		if gap := HealthGap(target); gap > maxGap {
+		gap := HealthGap(target)
+		if gap > maxGap {
 			maxGap = gap
 		}
+		src := healthTargetSource(target)
+		if _, exists := activeSpecs[target.ID]; !exists && src == "probe_results" {
+			probeOnlyTargets = append(probeOnlyTargets, target.ID)
+		}
+		activeSpecs[target.ID] = activeSpec{source: src, gap: gap.Milliseconds()}
 	}
+	slices.Sort(probeOnlyTargets)
+
 	lookbackSpan := max(4*time.Minute, maxGap+config.FailureConfirmation)
 	lookback := start - lookbackSpan.Milliseconds()
-	var sources []string
-	activeFilter := ""
-	if len(healthTargets) > 0 {
-		var ids []string
-		for _, target := range healthTargets {
-			ids = append(ids, "'"+strings.ReplaceAll(target.ID, "'", "''")+"'")
-			sources = append(sources, "SELECT * FROM ("+HealthSamplesSQL(target, lookback, now)+")")
+
+	stream := statusHourStream{
+		start:   start,
+		now:     now,
+		confirm: config.FailureConfirmation.Milliseconds(),
+		agg:     make(map[statusHourKey]*statusHourAgg),
+	}
+
+	streamStateTable := func(table string, retiredGap int64, skipRetiredTask bool) error {
+		pairs, err := sampledPairs(ctx, readTx, table)
+		if err != nil {
+			return fmt.Errorf("扫描 %s 监控对失败：%w", table, err)
 		}
-		activeFilter = " AND target_id NOT IN (" + strings.Join(ids, ",") + ")"
+		if len(pairs) == 0 {
+			return nil
+		}
+		stmt, err := readTx.PrepareContext(ctx, `SELECT ts, state FROM `+table+` WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
+		if err != nil {
+			return fmt.Errorf("准备 %s 汇总查询失败：%w", table, err)
+		}
+		defer stmt.Close()
+		for _, pair := range pairs {
+			var gap int64
+			if spec, isActive := activeSpecs[pair.target]; isActive {
+				if spec.source != table {
+					continue
+				}
+				gap = spec.gap
+			} else {
+				if skipRetiredTask && tasks[pair.target] {
+					continue
+				}
+				gap = retiredGap
+			}
+			rows, err := stmt.QueryContext(ctx, pair.collector, pair.target, lookback, now)
+			if err != nil {
+				return fmt.Errorf("计算小时状态汇总失败：%w", err)
+			}
+			stream.reset(pair.collector, pair.target, gap)
+			var at int64
+			var rawState sql.RawBytes
+			for rows.Next() {
+				if scanErr := rows.Scan(&at, &rawState); scanErr != nil {
+					rows.Close()
+					return fmt.Errorf("读取小时状态汇总失败：%w", scanErr)
+				}
+				stream.push(at, internState(rawState))
+			}
+			iterErr := rows.Err()
+			rows.Close()
+			if iterErr != nil {
+				return fmt.Errorf("遍历小时状态汇总失败：%w", iterErr)
+			}
+			stream.finishRun(now)
+		}
+		return nil
 	}
-	// Retired monitors still own history even though they no longer appear in the active configuration.
-	for _, source := range []struct {
-		table, filter string
-		gap           time.Duration
-	}{{"target_status", excluded + activeFilter, 30 * time.Second}, {"task_status", activeFilter, 3 * time.Minute}} {
-		observations := fmt.Sprintf("SELECT collector_id,target_id,ts,state FROM %s WHERE ts>=%d AND ts<=%d%s", source.table, lookback, now, source.filter)
-		sources = append(sources, "SELECT * FROM ("+ConfirmedSamplesSQL(observations, source.gap.Milliseconds(), now)+")")
+
+	if err := streamStateTable("target_status", (30 * time.Second).Milliseconds(), true); err != nil {
+		return err
 	}
+	if err := streamStateTable("task_status", (3 * time.Minute).Milliseconds(), false); err != nil {
+		return err
+	}
+
+	if len(probeOnlyTargets) > 0 {
+		collectors, err := sampledCollectors(ctx, readTx, "probe_results")
+		if err != nil {
+			return fmt.Errorf("扫描 probe_results 采集器失败：%w", err)
+		}
+		if len(collectors) > 0 {
+			stmt, err := readTx.PrepareContext(ctx, `SELECT ts, ok FROM probe_results WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? ORDER BY ts`)
+			if err != nil {
+				return fmt.Errorf("准备 probe_results 汇总查询失败：%w", err)
+			}
+			defer stmt.Close()
+			for _, collectorID := range collectors {
+				for _, targetID := range probeOnlyTargets {
+					gap := activeSpecs[targetID].gap
+					rows, err := stmt.QueryContext(ctx, collectorID, targetID, lookback, now)
+					if err != nil {
+						return fmt.Errorf("计算小时状态汇总失败：%w", err)
+					}
+					stream.reset(collectorID, targetID, gap)
+					var have bool
+					var curTS, curOK int64
+					flushProbe := func() {
+						if !have {
+							return
+						}
+						state := "down"
+						if curOK == 1 {
+							state = "up"
+						}
+						stream.push(curTS, state)
+						have = false
+					}
+					for rows.Next() {
+						var at, okVal int64
+						if scanErr := rows.Scan(&at, &okVal); scanErr != nil {
+							rows.Close()
+							return fmt.Errorf("读取小时状态汇总失败：%w", scanErr)
+						}
+						if have && at == curTS {
+							if okVal == 0 {
+								curOK = 0
+							}
+							continue
+						}
+						flushProbe()
+						curTS, curOK, have = at, okVal, true
+					}
+					flushProbe()
+					iterErr := rows.Err()
+					rows.Close()
+					if iterErr != nil {
+						return fmt.Errorf("遍历小时状态汇总失败：%w", iterErr)
+					}
+					stream.finishRun(now)
+				}
+			}
+		}
+	}
+	_ = readTx.Rollback()
+
 	type statusHourRow struct {
 		collector, target string
 		bucket, up, total int64
 		worst             int64
 	}
-	var computed []statusHourRow
-	rows, err := s.maintenanceView.db.QueryContext(ctx, `SELECT collector_id,target_id,ts/3600000*3600000,
-       sum(CASE WHEN state='up' THEN 1 ELSE 0 END),
-       sum(CASE WHEN state IN ('up','down') THEN 1 ELSE 0 END),
-       min(CASE state WHEN 'down' THEN 0 WHEN 'up' THEN 2 ELSE 1 END)
-FROM (`+strings.Join(sources, " UNION ALL ")+`) WHERE ts>=?
-GROUP BY 1,2,3`, start)
-	if err != nil {
-		return fmt.Errorf("计算小时状态汇总失败：%w", err)
+	computed := make([]statusHourRow, 0, len(stream.agg))
+	for k, v := range stream.agg {
+		computed = append(computed, statusHourRow{
+			collector: k.collector,
+			target:    k.target,
+			bucket:    k.bucket,
+			up:        v.up,
+			total:     v.total,
+			worst:     v.worst,
+		})
 	}
-	for rows.Next() {
-		var r statusHourRow
-		if scanErr := rows.Scan(&r.collector, &r.target, &r.bucket, &r.up, &r.total, &r.worst); scanErr != nil {
-			rows.Close()
-			return fmt.Errorf("读取小时状态汇总失败：%w", scanErr)
+	slices.SortFunc(computed, func(a, b statusHourRow) int {
+		if a.collector != b.collector {
+			return strings.Compare(a.collector, b.collector)
 		}
-		computed = append(computed, r)
-	}
-	iterErr := rows.Err()
-	rows.Close()
-	if iterErr != nil {
-		return fmt.Errorf("遍历小时状态汇总失败：%w", iterErr)
-	}
+		if a.target != b.target {
+			return strings.Compare(a.target, b.target)
+		}
+		if a.bucket < b.bucket {
+			return -1
+		}
+		if a.bucket > b.bucket {
+			return 1
+		}
+		return 0
+	})
 
 	err = s.maintenanceOperation(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM status_hour WHERE ts>=?`, start); err != nil {

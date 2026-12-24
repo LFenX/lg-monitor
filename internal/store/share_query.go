@@ -9,9 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/rules"
@@ -79,7 +79,8 @@ func shareSQLTokens(query string, names map[string]bool) ([]config.SQLToken, err
 			j++
 		}
 		for j < len(tokens) {
-			if names[strings.ToLower(tokens[j].Text)] {
+			cteName := strings.ToLower(tokens[j].Text)
+			if names[cteName] || strings.HasPrefix(cteName, "__lgmon_") {
 				return nil, fmt.Errorf("分享查询不能用保留对象名定义 CTE")
 			}
 			j++
@@ -136,6 +137,23 @@ func shareAllowed(scope ShareScope) map[string]bool {
 	return allowed
 }
 
+// shareViewHelperOwner maps internal recursive CTEs defined inside allowed dashboard views back
+// to their owning view, because SQLite reports the innermost CTE name as the authorizer source.
+func shareViewHelperOwner(source string) string {
+	switch {
+	case strings.HasPrefix(source, "__lgmon_v_target_current_"):
+		return "v_target_current"
+	case strings.HasPrefix(source, "__lgmon_v_probe_certificates_"):
+		return "v_probe_certificates"
+	default:
+		return ""
+	}
+}
+
+func denyAllAuthorizer(_ sqlite.AuthorizerActionCode, _, _, _, _ string) sqlite.AuthorizerReturnCode {
+	return sqlite.AuthorizerDeny
+}
+
 func shareAuthorizer(allowed, names map[string]bool, scoped bool) sqlite.AuthorizerFn {
 	return func(action sqlite.AuthorizerActionCode, table, column, database, source string) sqlite.AuthorizerReturnCode {
 		table, database, source = strings.ToLower(table), strings.ToLower(database), strings.ToLower(source)
@@ -161,6 +179,9 @@ func shareAuthorizer(allowed, names map[string]bool, scoped bool) sqlite.Authori
 					return sqlite.AuthorizerOK
 				}
 				if allowed[source] && slices.Contains(shareObjects[source].dependencies, table) {
+					return sqlite.AuthorizerOK
+				}
+				if owner := shareViewHelperOwner(source); owner != "" && allowed[owner] && slices.Contains(shareObjects[owner].dependencies, table) {
 					return sqlite.AuthorizerOK
 				}
 			}
@@ -213,67 +234,149 @@ func shareWrap(query string, tokens []config.SQLToken, scope ShareScope, names m
 	return "WITH " + strings.Join(ctes, ",\n") + "\nSELECT * FROM (\n" + query + "\n)", args
 }
 
+type limitedDiscardWriter struct {
+	limit int
+	n     int
+}
+
+func (w *limitedDiscardWriter) Write(p []byte) (int, error) {
+	w.n += len(p)
+	if w.n > w.limit {
+		return 0, ErrShareResultSize
+	}
+	return len(p), nil
+}
+
+// checkShareResultSize verifies that JSON serialization of result does not exceed limit bytes
+// without allocating a contiguous multi-megabyte buffer for the entire result.
+func checkShareResultSize(result rules.QueryResult, limit int) error {
+	// Exact framing: {"columns":<cols>,"rows":[<r0>,<r1>,...],"truncated":<bool>}
+	const baseFrame = len(`{"columns":,"rows":[],"truncated":}`)
+	boolLen := len("false")
+	if result.Truncated {
+		boolLen = len("true")
+	}
+	counter := limitedDiscardWriter{limit: limit + 1, n: baseFrame + boolLen}
+	if counter.n > limit {
+		return ErrShareResultSize
+	}
+	enc := json.NewEncoder(&counter)
+	enc.SetEscapeHTML(true)
+	if err := enc.Encode(result.Columns); err != nil {
+		if errors.Is(err, ErrShareResultSize) {
+			return ErrShareResultSize
+		}
+		return fmt.Errorf("编码分享结果失败：%w", err)
+	}
+	// json.Encoder.Encode appends a trailing '\n' byte per call.
+	counter.n--
+	if counter.n > limit {
+		return ErrShareResultSize
+	}
+	if result.Rows == nil {
+		// "null" vs "[]" (+2 bytes)
+		counter.n += 2
+		if counter.n > limit {
+			return ErrShareResultSize
+		}
+		return nil
+	}
+	for i, row := range result.Rows {
+		if i > 0 {
+			counter.n++
+			if counter.n > limit {
+				return ErrShareResultSize
+			}
+		}
+		if err := enc.Encode(row); err != nil {
+			if errors.Is(err, ErrShareResultSize) {
+				return ErrShareResultSize
+			}
+			return fmt.Errorf("编码分享结果失败：%w", err)
+		}
+		counter.n--
+		if counter.n > limit {
+			return ErrShareResultSize
+		}
+	}
+	return nil
+}
+
+func (v *View) shareSchemaAndPool(ctx context.Context) (*sql.DB, map[string]bool, map[string]bool, error) {
+	v.shareMu.Lock()
+	defer v.shareMu.Unlock()
+	if v.shareLoaded && v.shareDB != nil {
+		return v.shareDB, v.shareNames, v.shareProtected, nil
+	}
+	if !v.shareLoaded {
+		names := make(map[string]bool, len(shareObjects)+32)
+		for name := range shareObjects {
+			names[name] = false
+		}
+		rows, err := v.db.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type IN ('table','view')`)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("读取分享授权对象失败：%w", err)
+		}
+		for rows.Next() {
+			var name string
+			if err := rows.Scan(&name); err != nil {
+				rows.Close()
+				return nil, nil, nil, fmt.Errorf("读取分享对象名称失败：%w", err)
+			}
+			names[strings.ToLower(name)] = true
+		}
+		iterErr := rows.Err()
+		rows.Close()
+		if iterErr != nil {
+			return nil, nil, nil, fmt.Errorf("读取分享对象名称失败：%w", iterErr)
+		}
+		protected := make(map[string]bool, len(names))
+		for name := range names {
+			protected[name] = true
+		}
+		v.shareNames = names
+		v.shareProtected = protected
+		v.shareLoaded = true
+	}
+	if v.shareDB == nil {
+		dsn, err := readOnlyDSN(v.path)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		dedicated := &sqlite.Driver{}
+		// Fail closed: every physical connection in the share pool starts with deny-all until
+		// QueryShare checks it out and installs that request's scope-specific authorizer.
+		dedicated.RegisterConnectionHook(func(connection sqlite.ExecQuerierContext, _ string) error {
+			registerer, ok := connection.(sqlite.AuthorizerRegisterer)
+			if !ok {
+				return fmt.Errorf("SQLite 驱动不支持分享授权回调")
+			}
+			if err := registerer.RegisterAuthorizer(denyAllAuthorizer); err != nil {
+				return fmt.Errorf("注册分享默认授权回调失败：%w", err)
+			}
+			return nil
+		})
+		db := sql.OpenDB(ruleConnector{driver: dedicated, dsn: dsn})
+		db.SetMaxOpenConns(4)
+		db.SetMaxIdleConns(2)
+		db.SetConnMaxIdleTime(time.Minute)
+		v.shareDB = db
+	}
+	return v.shareDB, v.shareNames, v.shareProtected, nil
+}
+
 func (v *View) QueryShare(parent context.Context, query string, scope ShareScope, params map[string]any) (rules.QueryResult, error) {
 	if err := scope.Validate(); err != nil {
 		return rules.QueryResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(parent, QueryBudget)
-	defer cancel()
-	dsn, err := readOnlyDSN(v.path)
-	if err != nil {
+	if err := parent.Err(); err != nil {
 		return rules.QueryResult{}, err
 	}
-	names := map[string]bool{}
-	for name := range shareObjects {
-		names[name] = false
-	}
-	dedicated := &sqlite.Driver{}
-	allowed := shareAllowed(scope)
-	dedicated.RegisterConnectionHook(func(connection sqlite.ExecQuerierContext, _ string) error {
-		rows, err := connection.QueryContext(ctx, `SELECT name FROM sqlite_schema WHERE type IN ('table','view')`, nil)
-		if err != nil {
-			return fmt.Errorf("读取分享授权对象失败：%w", err)
-		}
-		for {
-			values := make([]driver.Value, 1)
-			err := rows.Next(values)
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				rows.Close()
-				return fmt.Errorf("读取分享对象名称失败：%w", err)
-			}
-			name, ok := values[0].(string)
-			if !ok {
-				if data, yes := values[0].([]byte); yes {
-					name = string(data)
-				}
-			}
-			names[strings.ToLower(name)] = true
-		}
-		if err := rows.Close(); err != nil {
-			return fmt.Errorf("关闭分享授权对象游标失败：%w", err)
-		}
-		registerer, ok := connection.(sqlite.AuthorizerRegisterer)
-		if !ok {
-			return fmt.Errorf("SQLite 驱动不支持分享授权回调")
-		}
-		if err := registerer.RegisterAuthorizer(shareAuthorizer(allowed, names, scope.Collectors != nil || scope.Targets != nil)); err != nil {
-			return fmt.Errorf("注册分享授权回调失败：%w", err)
-		}
-		return nil
-	})
-	db := sql.OpenDB(ruleConnector{driver: dedicated, dsn: dsn})
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	defer db.Close()
-	if err := db.PingContext(ctx); err != nil {
-		return rules.QueryResult{}, fmt.Errorf("打开分享只读连接失败：%w", err)
-	}
-	protected := map[string]bool{}
-	for name := range names {
-		protected[name] = true
+	ctx, cancel := context.WithTimeout(parent, QueryBudget)
+	defer cancel()
+	shareDB, names, protected, err := v.shareSchemaAndPool(ctx)
+	if err != nil {
+		return rules.QueryResult{}, err
 	}
 	tokens, err := shareSQLTokens(query, protected)
 	if err != nil {
@@ -286,19 +389,48 @@ func (v *View) QueryShare(parent context.Context, query string, scope ShareScope
 		}
 		args = append(args, sql.Named(name, value))
 	}
-	result, err := queryReadOnly(ctx, db, wrapped, QueryLimit, args...)
+	conn, err := shareDB.Conn(ctx)
+	if err != nil {
+		return rules.QueryResult{}, fmt.Errorf("打开分享只读连接失败：%w", err)
+	}
+	allowed := shareAllowed(scope)
+	scoped := scope.Collectors != nil || scope.Targets != nil
+	if err := conn.Raw(func(driverConn any) error {
+		registerer, ok := driverConn.(sqlite.AuthorizerRegisterer)
+		if !ok {
+			return fmt.Errorf("SQLite 驱动不支持分享授权回调")
+		}
+		if err := registerer.RegisterAuthorizer(shareAuthorizer(allowed, names, scoped)); err != nil {
+			return fmt.Errorf("注册分享授权回调失败：%w", err)
+		}
+		return nil
+	}); err != nil {
+		_ = conn.Close()
+		return rules.QueryResult{}, err
+	}
+	defer func() {
+		// Reset to fail-closed deny-all before returning the physical connection to the pool.
+		_ = conn.Raw(func(driverConn any) error {
+			registerer, ok := driverConn.(sqlite.AuthorizerRegisterer)
+			if !ok {
+				return driver.ErrBadConn
+			}
+			if err := registerer.RegisterAuthorizer(denyAllAuthorizer); err != nil {
+				return driver.ErrBadConn
+			}
+			return nil
+		})
+		_ = conn.Close()
+	}()
+	result, err := queryReadOnly(ctx, conn, wrapped, QueryLimit, args...)
 	if err != nil {
 		if strings.Contains(err.Error(), "authoriz") || strings.Contains(err.Error(), "prohibited") {
 			return rules.QueryResult{}, fmt.Errorf("分享数据授权被拒绝：%w", errors.Join(ErrShareDimension, err))
 		}
 		return rules.QueryResult{}, err
 	}
-	data, err := json.Marshal(result)
-	if err != nil {
-		return rules.QueryResult{}, fmt.Errorf("编码分享结果失败：%w", err)
-	}
-	if len(data) > ShareResultLimit {
-		return rules.QueryResult{}, ErrShareResultSize
+	if err := checkShareResultSize(result, ShareResultLimit); err != nil {
+		return rules.QueryResult{}, err
 	}
 	return result, nil
 }

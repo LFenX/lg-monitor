@@ -43,7 +43,8 @@ func (s *Store) PendingNotifications(ctx context.Context, since, until, after in
 	if limit < 1 || limit > 1000 {
 		return nil, fmt.Errorf("补发查询每页须为 1～1000 条")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,a.state,CASE WHEN e.kind='renotify' THEN 'firing' ELSE e.kind END,a.severity,a.started_at,coalesce(a.resolved_at,0),coalesce(a.last_notified_at,0),e.message,e.ts,a.instance_key,a.acknowledged_at,e.event_key,e.cert_json,a.source_ts,e.eventlog
+	rdb := s.readDB()
+	rows, err := rdb.QueryContext(ctx, `SELECT e.rowid,a.id,a.rule_id,a.collector_id,a.target_id,a.state,CASE WHEN e.kind='renotify' THEN 'firing' ELSE e.kind END,a.severity,a.started_at,coalesce(a.resolved_at,0),coalesce(a.last_notified_at,0),e.message,e.ts,a.instance_key,a.acknowledged_at,e.event_key,e.cert_json,a.source_ts,e.eventlog
 FROM alerts a JOIN alert_events e ON e.alert_id=a.id
 WHERE e.kind IN ('firing','resolved','renotify') AND e.ts>=? AND e.ts<=? AND e.rowid>?
 AND NOT EXISTS(SELECT 1 FROM notification_events n WHERE n.alert_id=a.id AND n.event_key=coalesce(nullif(e.event_key,''),e.kind||':'||e.ts) AND n.suppressed!='')
@@ -86,9 +87,9 @@ ORDER BY e.rowid LIMIT ?`, since, until, after, limit)
 		var successes *sql.Rows
 		if item.Alert.NotificationKey != "" {
 			// Event keys are unique per transition, so avoid ts >= ChangedAt which replays after backward NTP steps.
-			successes, err = s.db.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND event_key=? GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.Alert.NotificationKey)
+			successes, err = rdb.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND event_key=? GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.Alert.NotificationKey)
 		} else {
-			successes, err = s.db.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND ts>=? AND event_key='' GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.ChangedAt)
+			successes, err = rdb.QueryContext(ctx, `SELECT notifier_id,max(ok),max(skipped) FROM notifications WHERE alert_id=? AND state=? AND (ok=1 OR skipped=1) AND ts>=? AND event_key='' GROUP BY notifier_id ORDER BY notifier_id`, item.Alert.ID, item.Alert.State, item.ChangedAt)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("查询告警成功通知渠道失败：%w", err)

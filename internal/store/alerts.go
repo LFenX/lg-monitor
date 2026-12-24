@@ -13,7 +13,7 @@ import (
 )
 
 func (s *Store) ActiveAlerts(ctx context.Context) ([]rules.Alert, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,rule_id,collector_id,target_id,state,severity,started_at,coalesce(resolved_at,0),coalesce(last_notified_at,0),summary,instance_key,acknowledged_at,notification_at,notification_key,EXISTS(SELECT 1 FROM alert_groups g WHERE g.rule_id=alerts.rule_id AND g.collector_id=alerts.collector_id AND g.target_id=alerts.target_id AND g.instance_key=alerts.instance_key AND g.flapping=1 AND g.changed_at>?),cert_json,source_ts,eventlog FROM alerts WHERE state='firing' ORDER BY collector_id,rule_id,target_id,instance_key`, s.now().Add(-10*time.Minute).UnixMilli())
+	rows, err := s.readDB().QueryContext(ctx, `SELECT id,rule_id,collector_id,target_id,state,severity,started_at,coalesce(resolved_at,0),coalesce(last_notified_at,0),summary,instance_key,acknowledged_at,notification_at,notification_key,EXISTS(SELECT 1 FROM alert_groups g WHERE g.rule_id=alerts.rule_id AND g.collector_id=alerts.collector_id AND g.target_id=alerts.target_id AND g.instance_key=alerts.instance_key AND g.flapping=1 AND g.changed_at>?),cert_json,source_ts,eventlog FROM alerts WHERE state='firing' ORDER BY collector_id,rule_id,target_id,instance_key`, s.now().Add(-10*time.Minute).UnixMilli())
 	if err != nil {
 		return nil, fmt.Errorf("查询触发中告警失败：%w", err)
 	}

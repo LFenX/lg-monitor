@@ -50,7 +50,11 @@ func (v *View) QueryParams(parent context.Context, query string, params map[stri
 	return queryReadOnly(ctx, reader.db, query, QueryLimit, args...)
 }
 
-func queryReadOnly(parent context.Context, db *sql.DB, query string, limit int, args ...any) (rules.QueryResult, error) {
+type sqlQuerier interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func queryReadOnly(parent context.Context, db sqlQuerier, query string, limit int, args ...any) (rules.QueryResult, error) {
 	result := rules.QueryResult{Columns: []string{}, Rows: [][]any{}}
 	if err := config.ValidateReadOnlySQL(query); err != nil {
 		return result, err

@@ -38,21 +38,19 @@ func scanOperation(row interface{ Scan(...any) error }) (OperationRequest, error
 }
 
 func (s *Store) OperationRequest(ctx context.Context, id, hash string) (OperationRequest, error) {
-	value, err := scanOperation(s.db.QueryRowContext(ctx, `SELECT `+operationColumns+` FROM operation_requests WHERE request_id=?`, id))
+	var stored string
+	var value OperationRequest
+	err := s.readDB().QueryRowContext(ctx, `SELECT request_hash,`+operationColumns+` FROM operation_requests WHERE request_id=?`, id).Scan(
+		&stored, &value.RequestID, &value.CollectorID, &value.GrantID, &value.Version, &value.Service, &value.Actor, &value.Reason, &value.State, &value.StartedAt, &value.FinishedAt, &value.CollectorStartedAt, &value.CollectorFinishedAt, &value.Message,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
-		return value, collector.ErrOperationMissing
+		return OperationRequest{}, collector.ErrOperationMissing
 	}
 	if err != nil {
-		return value, fmt.Errorf("读取监控操作账本失败：%w", err)
+		return OperationRequest{}, fmt.Errorf("读取监控操作账本失败：%w", err)
 	}
-	if hash != "" {
-		var stored string
-		if err := s.db.QueryRowContext(ctx, `SELECT request_hash FROM operation_requests WHERE request_id=?`, id).Scan(&stored); err != nil {
-			return value, fmt.Errorf("核对操作请求身份失败：%w", err)
-		}
-		if stored != hash {
-			return OperationRequest{}, collector.ErrOperationConflict
-		}
+	if hash != "" && stored != hash {
+		return OperationRequest{}, collector.ErrOperationConflict
 	}
 	return value, nil
 }

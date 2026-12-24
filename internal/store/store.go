@@ -56,11 +56,12 @@ type Options struct {
 }
 
 type request struct {
-	record    *record
-	action    func(context.Context, *sql.Tx) error
-	rawAction func(context.Context, *sql.DB) error
-	done      chan error
-	ctx       context.Context
+	record     *record
+	action     func(context.Context, *sql.Tx) error
+	rawAction  func(context.Context, *sql.DB) error
+	postCommit func()
+	done       chan error
+	ctx        context.Context
 }
 
 type Store struct {
@@ -110,6 +111,11 @@ type Store struct {
 	watermarksLoaded    bool
 	hostnameMu          sync.RWMutex
 	hostnames           map[string]string
+	knownCollectors     map[string]bool
+	inboxMu             sync.RWMutex
+	inboxNonEmpty       map[string]bool
+	inventoryMu         sync.RWMutex
+	inventoryCache      map[inventoryCacheKey]inventoryCacheEntry
 	healthWritesMu      sync.Mutex
 	healthWriteSeq      uint64
 	healthWriteRing     [256]healthWriteEntry
@@ -161,7 +167,7 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	// The writer never checkpoints at commit time; checkpointLoop does it on its own connection.
 	// NORMAL synchronous in WAL mode avoids per-commit fsync stalls while remaining safe on process crash,
 	// and journal_size_limit keeps the WAL file from staying gigabytes wide after a busy burst.
-	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-4000)", "temp_store(MEMORY)", "journal_size_limit(16777216)"}, "_txlock": {"immediate"}}
+	query := url.Values{"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-8000)", "temp_store(MEMORY)", "journal_size_limit(16777216)"}, "_txlock": {"immediate"}}
 	uri.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
@@ -172,6 +178,15 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("连接监控数据库失败：%w", err)
+	}
+	// Enable INCREMENTAL auto_vacuum on brand-new databases before any tables are created so future
+	// freelist reclamation can run in bounded non-blocking chunks instead of full-database VACUUM.
+	var schemaCount, autoVac int64
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT count(*) FROM sqlite_schema), (SELECT auto_vacuum FROM pragma_auto_vacuum())`).Scan(&schemaCount, &autoVac); err == nil && schemaCount == 0 && autoVac == 0 {
+		if _, err := db.ExecContext(ctx, `PRAGMA auto_vacuum = INCREMENTAL; VACUUM;`); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("设置数据库增量回收模式失败：%w", err)
+		}
 	}
 	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA application_id = %d", provenance.SQLiteApplicationID)); err != nil {
 		db.Close()
@@ -187,11 +202,19 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	} else if repaired > 0 {
 		options.Logger.Warn("Reconciled orphaned collector_offsets with empty inbox", "count", repaired)
 	}
+	inboxNonEmpty, err := loadNonEmptyInboxCollectors(ctx, db)
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
 	view, err := OpenViewWithClock(ctx, path, options.Now)
 	if err != nil {
 		db.Close()
 		return nil, err
 	}
+	view.db.SetMaxOpenConns(4)
+	view.db.SetMaxIdleConns(2)
+	view.db.SetConnMaxIdleTime(time.Minute)
 	cpURI := url.URL{Scheme: "file", Path: uriPath, RawQuery: url.Values{"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "wal_autocheckpoint(0)", "cache_size(-1000)", "journal_size_limit(16777216)"}}.Encode()}
 	checkpointer, err := openCheckpointer(ctx, cpURI.String())
 	if err != nil {
@@ -207,7 +230,8 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	checkpointCtx, checkpointCancel := context.WithCancel(context.Background())
 	s := &Store{path: path, db: db, now: options.Now, clock: options.Clock, requests: make(chan request, 2048), stopping: make(chan struct{}), done: make(chan struct{}), logger: options.Logger, maxPending: options.MaxPending,
 		maintenance: make(chan request, 1), maintenanceGate: make(chan struct{}, 1), maintenanceDone: make(chan struct{}), maintenanceCancel: cancel, maintenanceView: view, aggregates: sqliteAggregates{db: view.db}, retention: retention, ruleErrorChanges: make(chan struct{}, 1), tasksArrived: make(chan struct{}, 1),
-		watermarks: make(map[string]int64), hostnames: make(map[string]string),
+		watermarks: make(map[string]int64), hostnames: make(map[string]string), knownCollectors: make(map[string]bool),
+		inboxNonEmpty: inboxNonEmpty, inventoryCache: make(map[inventoryCacheKey]inventoryCacheEntry),
 		archiveDir: archiveDir, disableArchive: options.DisableArchive, maxArchiveBytes: defaultMaxArchiveBytes,
 		checkpointer: checkpointer, checkpointStop: make(chan struct{}), checkpointCancel: checkpointCancel, checkpointDone: make(chan struct{})}
 	flushTicker := s.clock.NewTicker(500 * time.Millisecond)
@@ -219,6 +243,13 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 		go s.maintenanceLoop(maintenanceCtx, s.clock.NewTicker(time.Minute))
 	}
 	return s, nil
+}
+
+func (s *Store) readDB() *sql.DB {
+	if s.maintenanceView != nil && s.maintenanceView.db != nil {
+		return s.maintenanceView.db
+	}
+	return s.db
 }
 
 func (s *Store) Err() error     { s.failureMu.Lock(); defer s.failureMu.Unlock(); return s.failure }
@@ -257,8 +288,12 @@ func (s *Store) submit(ctx context.Context, req request) error {
 }
 
 func (s *Store) operation(ctx context.Context, action func(context.Context, *sql.Tx) error) error {
+	return s.operationWithPostCommit(ctx, action, nil)
+}
+
+func (s *Store) operationWithPostCommit(ctx context.Context, action func(context.Context, *sql.Tx) error, postCommit func()) error {
 	done := make(chan error, 1)
-	if err := s.submit(ctx, request{ctx: ctx, action: action, done: done}); err != nil {
+	if err := s.submit(ctx, request{ctx: ctx, action: action, postCommit: postCommit, done: done}); err != nil {
 		return err
 	}
 	select {
@@ -372,6 +407,9 @@ func (s *Store) writeLoop(flushTicker Ticker) {
 					txCtx = context.Background()
 				}
 				err = s.transaction(txCtx, req.action)
+				if err == nil && req.postCommit != nil {
+					req.postCommit()
+				}
 			}
 			req.done <- err
 		}
@@ -401,6 +439,9 @@ func (s *Store) writeLoop(flushTicker Ticker) {
 					err = pending.rawAction(pending.ctx, s.db)
 				} else if pending.action != nil {
 					err = s.transaction(pending.ctx, pending.action)
+				}
+				if err == nil && pending.postCommit != nil {
+					pending.postCommit()
 				}
 			}
 			pending.done <- err

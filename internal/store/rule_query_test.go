@@ -112,7 +112,7 @@ func TestRuleQueryUsesIndexesWithoutMaterializingRepeatedCTE(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(strings.ToUpper(plan.String()), "MATERIALIZE") || !strings.Contains(plan.String(), "probe_results_target_time") {
+	if strings.Contains(strings.ToUpper(plan.String()), "MATERIALIZE") || !strings.Contains(plan.String(), "probe_results_history_cover") {
 		t.Fatalf("rule query plan: %s", plan.String())
 	}
 }

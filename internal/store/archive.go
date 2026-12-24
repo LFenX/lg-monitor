@@ -6,20 +6,26 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"container/heap"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +36,94 @@ const (
 	archiveBatchLimit      = 10000
 	archiveOrphanMaxAge    = time.Hour
 	defaultMaxArchiveBytes = 512 * 1024 * 1024
+	storageCacheTTL        = 30 * time.Second
 )
+
+var (
+	archiveWriteGen atomic.Uint64
+	dbCompactGen    atomic.Uint64
+)
+
+// StorageCacheGen returns a monotonic generation counter incremented whenever archive chunks are
+// written/removed or SQLite compaction/vacuum runs in this process.
+func StorageCacheGen() uint64 {
+	return archiveWriteGen.Load() + dbCompactGen.Load()
+}
+
+type inflightCall[T any] struct {
+	done chan struct{}
+	val  T
+	err  error
+}
+
+type ttlSingleflight[T any] struct {
+	valid   bool
+	expires int64
+	gen     uint64
+	val     T
+	flight  *inflightCall[T]
+}
+
+type archiveListCached struct {
+	summary ArchiveSummary
+	chunks  []ArchiveChunkMeta
+}
+
+func (c *ttlSingleflight[T]) do(ctx context.Context, mu *sync.Mutex, nowMS int64, gen uint64, load func(context.Context) (T, error)) (T, error) {
+	for {
+		mu.Lock()
+		if c.valid && c.gen == gen && nowMS < c.expires {
+			val := c.val
+			mu.Unlock()
+			return val, nil
+		}
+		if call := c.flight; call != nil {
+			mu.Unlock()
+			select {
+			case <-call.done:
+				if call.err != nil {
+					var zero T
+					return zero, call.err
+				}
+				return call.val, nil
+			case <-ctx.Done():
+				var zero T
+				return zero, ctx.Err()
+			}
+		}
+		call := &inflightCall[T]{done: make(chan struct{})}
+		c.flight = call
+		mu.Unlock()
+
+		val, err := load(ctx)
+
+		mu.Lock()
+		call.val, call.err = val, err
+		if err == nil {
+			c.val = val
+			c.gen = gen
+			c.expires = nowMS + storageCacheTTL.Milliseconds()
+			c.valid = true
+		}
+		c.flight = nil
+		close(call.done)
+		mu.Unlock()
+		return val, err
+	}
+}
+
+// InvalidateStorageCache drops cached DBStorageStats and ListArchives snapshots on this View.
+func (v *View) InvalidateStorageCache() {
+	v.storageCacheMu.Lock()
+	v.dbStatsCache.valid = false
+	v.archiveCache.valid = false
+	v.storageCacheMu.Unlock()
+}
+
+// ReadArchiveMetaFile parses a verified archive chunk's .meta.json sidecar file.
+func ReadArchiveMetaFile(metaPath string) (ArchiveChunkMeta, error) {
+	return readChunkMeta(metaPath)
+}
 
 // ArchiveRecord preserves one expired online database row losslessly in compressed archives.
 type ArchiveRecord struct {
@@ -227,7 +320,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 
 	switch table {
 	case "target_status":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM target_status WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM target_status WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 target_status 失败：%w", err)
 		}
@@ -247,12 +340,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"collector_id": collectorID, "target_id": targetID, "ts": ts,
 					"state": state, "detail": detail,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "probe_results":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,probe,ts,ok,latency_ms,coalesce(error,''),coalesce(type,''),coalesce(message,''),tls_not_after,coalesce(tls_subject,'') FROM probe_results WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,probe,ts,ok,latency_ms,coalesce(error,''),coalesce(type,''),coalesce(message,''),tls_not_after,coalesce(tls_subject,'') FROM probe_results WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 probe_results 失败：%w", err)
 		}
@@ -278,13 +372,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 				rowMap["tls_not_after"] = nil
 			}
 			records = append(records, ArchiveRecord{
-				Table: table, TS: ts, CollectorID: collectorID, TargetID: targetID, Row: rowMap,
+				Table: table, TS: ts, CollectorID: collectorID, TargetID: targetID, Row: rowMap, rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "eventlog_events":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,channel,record_id,ts,provider,event_id,level,subject,message FROM eventlog_events WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,channel,record_id,ts,provider,event_id,level,subject,message FROM eventlog_events WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 eventlog_events 失败：%w", err)
 		}
@@ -318,6 +412,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"ts": ts, "provider": provider, "event_id": eventID, "level": level,
 					"subject": subject, "message": message,
 				},
+				rowID: rowid,
 			})
 		}
 		if err := rows.Err(); err != nil {
@@ -355,7 +450,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, nil
 
 	case "service_status":
-		rows, err := tx.QueryContext(ctx, `SELECT s.rowid,s.collector_id,s.name,s.ts,s.state,s.start_type,s.pid,s.detail FROM service_status s WHERE `+whereClause+` ORDER BY s.rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT s.rowid,s.collector_id,s.name,s.ts,s.state,s.start_type,s.pid,s.detail FROM service_status s WHERE `+whereClause+` ORDER BY s.ts ASC, s.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 service_status 失败：%w", err)
 		}
@@ -381,7 +476,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 		return records, maxRowID, rows.Err()
 
 	case "task_status":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM task_status WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,target_id,ts,state,detail FROM task_status WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 task_status 失败：%w", err)
 		}
@@ -401,12 +496,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"collector_id": collectorID, "target_id": targetID, "ts": ts,
 					"state": state, "detail": detail,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "inventory_changes":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint FROM inventory_changes WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,kind,scope,seq,ts,id,name,change,old_fingerprint,new_fingerprint FROM inventory_changes WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 inventory_changes 失败：%w", err)
 		}
@@ -427,12 +523,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"ts": ts, "id": id, "name": name, "change": change,
 					"old_fingerprint": oldFP, "new_fingerprint": newFP,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "collector_events":
-		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,seq,ts,kind,message,gap_from,gap_to,dropped,source_table,first_ts,last_ts FROM collector_events WHERE `+whereClause+` ORDER BY rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT rowid,collector_id,seq,ts,kind,message,gap_from,gap_to,dropped,source_table,first_ts,last_ts FROM collector_events WHERE `+whereClause+` ORDER BY ts ASC, rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 collector_events 失败：%w", err)
 		}
@@ -454,12 +551,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"dropped": dropped, "source_table": sourceTable,
 					"first_ts": firstTS, "last_ts": lastTS,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "metric_minute":
-		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.source_table,r.collector_id,r.target_id,r.name,r.resource,r.probe,r.ts,r.samples,r.sum_value,r.max_value FROM metric_minute r WHERE `+whereClause+` ORDER BY r.rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.source_table,r.collector_id,r.target_id,r.name,r.resource,r.probe,r.ts,r.samples,r.sum_value,r.max_value FROM metric_minute r WHERE `+whereClause+` ORDER BY r.ts ASC, r.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 metric_minute 失败：%w", err)
 		}
@@ -481,12 +579,13 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"name": name, "resource": resource, "probe": probe, "ts": ts,
 					"samples": samples, "sum_value": sumVal, "max_value": maxVal,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
 
 	case "probe_minute":
-		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.collector_id,r.target_id,r.probe,r.ts,r.samples,r.successes,r.latency_sum FROM probe_minute r WHERE `+whereClause+` ORDER BY r.rowid ASC LIMIT ?`, qArgs...)
+		rows, err := tx.QueryContext(ctx, `SELECT r.rowid,r.collector_id,r.target_id,r.probe,r.ts,r.samples,r.successes,r.latency_sum FROM probe_minute r WHERE `+whereClause+` ORDER BY r.ts ASC, r.rowid ASC LIMIT ?`, qArgs...)
 		if err != nil {
 			return nil, 0, fmt.Errorf("读取待归档 probe_minute 失败：%w", err)
 		}
@@ -507,6 +606,7 @@ func readArchivableRows(ctx context.Context, tx *sql.Tx, table, whereClause stri
 					"collector_id": collectorID, "target_id": targetID, "probe": probe,
 					"ts": ts, "samples": samples, "successes": successes, "latency_sum": latencySum,
 				},
+				rowID: rowid,
 			})
 		}
 		return records, maxRowID, rows.Err()
@@ -543,6 +643,9 @@ func writeVerifiedArchiveChunks(ctx context.Context, archiveDir, tier string, re
 			return nil, err
 		}
 		committed = append(committed, meta)
+	}
+	if len(committed) > 0 {
+		archiveWriteGen.Add(1)
 	}
 	return committed, nil
 }
@@ -847,6 +950,7 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 	}
 	var kept []keptChunk
 	var totalBytes int64
+	var removedAny bool
 	newestDay := ""
 	for _, dayEntry := range entries {
 		if ctx.Err() != nil {
@@ -876,6 +980,7 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 					_ = os.Remove(gzPath)
 				}
 				_ = os.Remove(metaPath)
+				removedAny = true
 			} else if pathErr == nil {
 				cleanGZ := filepath.Clean(gzPath)
 				referenced[cleanGZ] = true
@@ -961,15 +1066,79 @@ func (s *Store) cleanExpiredArchives(ctx context.Context, archiveTTL time.Durati
 			}
 		}
 		if evicted > 0 {
+			removedAny = true
 			s.logger.Info("Pruned oldest archive chunks to stay within disk budget", "evictedChunks", evicted, "freedBytes", freed, "remainingBytes", totalBytes, "budgetBytes", budget)
 		}
+	}
+	if removedAny {
+		archiveWriteGen.Add(1)
 	}
 	return nil
 }
 
+func cloneArchiveSummary(src ArchiveSummary) ArchiveSummary {
+	out := src
+	out.Tables = make(map[string]int, len(src.Tables))
+	maps.Copy(out.Tables, src.Tables)
+	return out
+}
+
+func cloneArchiveChunks(src []ArchiveChunkMeta) []ArchiveChunkMeta {
+	out := make([]ArchiveChunkMeta, len(src))
+	for i, c := range src {
+		c.Tables = maps.Clone(c.Tables)
+		out[i] = c
+	}
+	return out
+}
+
 // ListArchives lists verified archive metadata and overall archive summary, optionally filtered.
+// Results are backed by a 30s TTL + singleflight cache on View, automatically invalidated on archive writes.
 func (v *View) ListArchives(ctx context.Context, from, to int64, table string) (ArchiveSummary, []ArchiveChunkMeta, error) {
-	return listArchivesInDir(ctx, v.ArchiveDir(), from, to, table)
+	dir := v.ArchiveDir()
+	cached, err := v.archiveCache.do(ctx, &v.storageCacheMu, v.now().UnixMilli(), archiveWriteGen.Load(), func(ctx context.Context) (archiveListCached, error) {
+		summary, chunks, err := listArchivesInDir(ctx, dir, 0, 0, "")
+		if err != nil {
+			return archiveListCached{}, err
+		}
+		return archiveListCached{summary: summary, chunks: chunks}, nil
+	})
+	if err != nil {
+		return ArchiveSummary{ArchiveDir: dir, Tables: map[string]int{}}, nil, err
+	}
+	if from == 0 && to == 0 && table == "" {
+		return cloneArchiveSummary(cached.summary), cloneArchiveChunks(cached.chunks), nil
+	}
+	summary := ArchiveSummary{ArchiveDir: dir, Tables: map[string]int{}}
+	chunks := make([]ArchiveChunkMeta, 0)
+	for _, meta := range cached.chunks {
+		if from > 0 && meta.MaxTS < from {
+			continue
+		}
+		if to > 0 && meta.MinTS > to {
+			continue
+		}
+		if table != "" && meta.Tables[table] == 0 {
+			continue
+		}
+		metaCopy := meta
+		metaCopy.Tables = maps.Clone(meta.Tables)
+		chunks = append(chunks, metaCopy)
+		summary.ChunkCount++
+		summary.TotalRecords += meta.RecordCount
+		summary.CompressedBytes += meta.CompressedBytes
+		summary.UncompressedBytes += meta.UncompressedBytes
+		if summary.MinTS == 0 || meta.MinTS < summary.MinTS {
+			summary.MinTS = meta.MinTS
+		}
+		if meta.MaxTS > summary.MaxTS {
+			summary.MaxTS = meta.MaxTS
+		}
+		for t, cnt := range meta.Tables {
+			summary.Tables[t] += cnt
+		}
+	}
+	return summary, chunks, nil
 }
 
 func listArchivesInDir(ctx context.Context, archiveDir string, from, to int64, table string) (ArchiveSummary, []ArchiveChunkMeta, error) {
@@ -1040,7 +1209,86 @@ func (v *View) ExtractArchive(ctx context.Context, q ArchiveExtractQuery) (Archi
 	return extractArchiveFromDir(ctx, v.ArchiveDir(), q)
 }
 
+var errArchiveEarlyStop = errors.New("archive early stop")
+
+func archiveRecordLess(a, b ArchiveRecord) bool {
+	if a.TS != b.TS {
+		return a.TS < b.TS
+	}
+	if a.Table != b.Table {
+		return a.Table < b.Table
+	}
+	if a.CollectorID != b.CollectorID {
+		return a.CollectorID < b.CollectorID
+	}
+	return a.TargetID < b.TargetID
+}
+
+type archiveHeapItem struct {
+	rec    ArchiveRecord
+	key    [32]byte
+	hasKey bool
+}
+
+// archiveMaxHeap maintains the smallest K records by keeping the largest of the K at index 0.
+type archiveMaxHeap []archiveHeapItem
+
+func (h archiveMaxHeap) Len() int           { return len(h) }
+func (h archiveMaxHeap) Less(i, j int) bool { return archiveRecordLess(h[j].rec, h[i].rec) }
+func (h archiveMaxHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *archiveMaxHeap) Push(x any)        { *h = append(*h, x.(archiveHeapItem)) }
+func (h *archiveMaxHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+type archiveExtractStats struct {
+	hashesComputed int
+	maxSeenKeys    int
+}
+
+// computeChunkOverlaps marks chunks whose [MinTS, MaxTS] range overlaps any other chunk in a
+// MinTS-sorted slice. Disjoint chunks contain distinct SQLite rows and need no cross-chunk dedup.
+func computeChunkOverlaps(chunks []ArchiveChunkMeta) []bool {
+	overlaps := make([]bool, len(chunks))
+	if len(chunks) <= 1 {
+		return overlaps
+	}
+	endOf := func(c ArchiveChunkMeta) int64 {
+		if c.MaxTS < c.MinTS {
+			return c.MinTS
+		}
+		return c.MaxTS
+	}
+	maxPrevEnd := endOf(chunks[0])
+	maxPrevIdx := 0
+	if chunks[0].MaxTS < chunks[0].MinTS {
+		overlaps[0] = true
+	}
+	for i := 1; i < len(chunks); i++ {
+		if chunks[i].MaxTS < chunks[i].MinTS {
+			overlaps[i] = true
+		}
+		if chunks[i].MinTS <= maxPrevEnd {
+			overlaps[i] = true
+			overlaps[maxPrevIdx] = true
+		}
+		if end := endOf(chunks[i]); end > maxPrevEnd {
+			maxPrevEnd = end
+			maxPrevIdx = i
+		}
+	}
+	return overlaps
+}
+
 func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtractQuery) (ArchiveExtractResult, error) {
+	return extractArchiveFromDirTracked(ctx, archiveDir, q, nil)
+}
+
+func extractArchiveFromDirTracked(ctx context.Context, archiveDir string, q ArchiveExtractQuery, stats *archiveExtractStats) (ArchiveExtractResult, error) {
 	if q.From < 0 || (q.To > 0 && q.To < q.From) {
 		return ArchiveExtractResult{}, fmt.Errorf("提取时间范围无效：from 不能晚于 to")
 	}
@@ -1052,6 +1300,7 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 		limit = archiveMaxLimit
 	}
 	offset := max(0, q.Offset)
+	keepCap := offset + limit
 
 	tableFilter := make(map[string]bool, len(q.Tables))
 	for _, t := range q.Tables {
@@ -1069,33 +1318,50 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 	if err != nil {
 		return ArchiveExtractResult{}, err
 	}
-
-	matched := make([]ArchiveRecord, 0)
-	seenKeys := make(map[[32]byte]struct{})
-	scanned := 0
-
-	for _, chunk := range chunks {
-		if ctx.Err() != nil {
-			return ArchiveExtractResult{}, ctx.Err()
-		}
-		if len(tableFilter) > 0 {
-			hasTable := false
+	filtered := chunks
+	if len(tableFilter) > 0 {
+		filtered = make([]ArchiveChunkMeta, 0, len(chunks))
+		for _, chunk := range chunks {
 			for t := range tableFilter {
 				if chunk.Tables[t] > 0 {
-					hasTable = true
+					filtered = append(filtered, chunk)
 					break
 				}
 			}
-			if !hasTable {
-				continue
-			}
+		}
+	}
+	// Process chunks chronologically (MinTS ASC) so a bounded top-K max-heap can exit early once
+	// remaining chunks start strictly after the K-th smallest timestamp.
+	sort.Slice(filtered, func(i, j int) bool {
+		if filtered[i].MinTS != filtered[j].MinTS {
+			return filtered[i].MinTS < filtered[j].MinTS
+		}
+		if filtered[i].MaxTS != filtered[j].MaxTS {
+			return filtered[i].MaxTS < filtered[j].MaxTS
+		}
+		return filtered[i].ID < filtered[j].ID
+	})
+	chunkOverlaps := computeChunkOverlaps(filtered)
+
+	topK := make(archiveMaxHeap, 0, min(keepCap, 1024))
+	var seenKeys map[[32]byte]struct{}
+	totalMatched := 0
+	scanned := 0
+
+	for i, chunk := range filtered {
+		if ctx.Err() != nil {
+			return ArchiveExtractResult{}, ctx.Err()
+		}
+		if len(topK) == keepCap && totalMatched > keepCap && chunk.MinTS > topK[0].rec.TS {
+			break
 		}
 		scanned++
 		gzPath, pathErr := safeArchivePath(archiveDir, chunk.File)
 		if pathErr != nil {
 			return ArchiveExtractResult{}, pathErr
 		}
-		if err := readArchiveChunkRecords(ctx, gzPath, func(rec ArchiveRecord, rawLine []byte) error {
+		needsDedup := chunkOverlaps[i]
+		readErr := readArchiveChunkRecords(ctx, gzPath, func(rec ArchiveRecord, rawLine []byte) error {
 			if q.From > 0 && rec.TS < q.From {
 				return nil
 			}
@@ -1111,43 +1377,88 @@ func extractArchiveFromDir(ctx context.Context, archiveDir string, q ArchiveExtr
 			if q.TargetID != "" && rec.TargetID != q.TargetID {
 				return nil
 			}
+			if !needsDedup {
+				totalMatched++
+				if len(topK) < keepCap {
+					heap.Push(&topK, archiveHeapItem{rec: rec})
+				} else if archiveRecordLess(rec, topK[0].rec) {
+					if topK[0].hasKey {
+						delete(seenKeys, topK[0].key)
+					}
+					topK[0] = archiveHeapItem{rec: rec}
+					heap.Fix(&topK, 0)
+				}
+				if len(topK) == keepCap && totalMatched > keepCap && chunk.MinTS > topK[0].rec.TS {
+					return errArchiveEarlyStop
+				}
+				return nil
+			}
+			// Overlapping chunk: once topK is full and Truncated is already true, rejected records
+			// cannot enter topK so we skip hashing and seenKeys insertion, bounding RAM to O(keepCap).
+			if len(topK) == keepCap && totalMatched > keepCap && !archiveRecordLess(rec, topK[0].rec) {
+				totalMatched++
+				if chunk.MinTS > topK[0].rec.TS {
+					return errArchiveEarlyStop
+				}
+				return nil
+			}
 			dedupKey := sha256.Sum256(rawLine)
+			if stats != nil {
+				stats.hashesComputed++
+			}
+			if seenKeys == nil {
+				seenKeys = make(map[[32]byte]struct{}, min(keepCap, 1024))
+			}
 			if _, exists := seenKeys[dedupKey]; exists {
 				return nil
 			}
-			seenKeys[dedupKey] = struct{}{}
-			matched = append(matched, rec)
+			totalMatched++
+			if len(topK) < keepCap {
+				seenKeys[dedupKey] = struct{}{}
+				heap.Push(&topK, archiveHeapItem{rec: rec, key: dedupKey, hasKey: true})
+			} else if archiveRecordLess(rec, topK[0].rec) {
+				if topK[0].hasKey {
+					delete(seenKeys, topK[0].key)
+				}
+				seenKeys[dedupKey] = struct{}{}
+				topK[0] = archiveHeapItem{rec: rec, key: dedupKey, hasKey: true}
+				heap.Fix(&topK, 0)
+			}
+			if stats != nil && len(seenKeys) > stats.maxSeenKeys {
+				stats.maxSeenKeys = len(seenKeys)
+			}
+			if len(topK) == keepCap && totalMatched > keepCap && chunk.MinTS > topK[0].rec.TS {
+				return errArchiveEarlyStop
+			}
 			return nil
-		}); err != nil {
-			return ArchiveExtractResult{}, err
+		})
+		if errors.Is(readErr, errArchiveEarlyStop) {
+			break
+		}
+		if readErr != nil {
+			return ArchiveExtractResult{}, readErr
 		}
 	}
 
-	sort.Slice(matched, func(i, j int) bool {
-		if matched[i].TS != matched[j].TS {
-			return matched[i].TS < matched[j].TS
-		}
-		if matched[i].Table != matched[j].Table {
-			return matched[i].Table < matched[j].Table
-		}
-		if matched[i].CollectorID != matched[j].CollectorID {
-			return matched[i].CollectorID < matched[j].CollectorID
-		}
-		return matched[i].TargetID < matched[j].TargetID
+	ordered := make([]ArchiveRecord, len(topK))
+	for i, item := range topK {
+		ordered[i] = item.rec
+	}
+	sort.Slice(ordered, func(i, j int) bool {
+		return archiveRecordLess(ordered[i], ordered[j])
 	})
 
-	total := len(matched)
-	end := min(total, offset+limit)
-	start := min(total, offset)
-	page := matched[start:end]
+	start := min(len(ordered), offset)
+	end := min(len(ordered), offset+limit)
+	page := ordered[start:end]
 	return ArchiveExtractResult{
 		From:          q.From,
 		To:            q.To,
-		Total:         total,
+		Total:         totalMatched,
 		Returned:      len(page),
 		Offset:        offset,
 		Limit:         limit,
-		Truncated:     end < total,
+		Truncated:     totalMatched > offset+limit,
 		ChunksScanned: scanned,
 		Records:       page,
 	}, nil
@@ -1186,7 +1497,18 @@ func readArchiveChunkRecords(ctx context.Context, gzPath string, visit func(Arch
 }
 
 // DBStorageStats reports SQLite page statistics and per-table row/payload breakdown.
+// Uses a 30s TTL + singleflight cache on View and covering-index COUNT(*) with bounded sampling
+// for blob-heavy tables instead of full-table payload scans.
 func (v *View) DBStorageStats(ctx context.Context) (DBStorageStats, error) {
+	stats, err := v.dbStatsCache.do(ctx, &v.storageCacheMu, v.now().UnixMilli(), dbCompactGen.Load(), v.computeDBStorageStats)
+	if err != nil {
+		return DBStorageStats{}, err
+	}
+	stats.Tables = slices.Clone(stats.Tables)
+	return stats, nil
+}
+
+func (v *View) computeDBStorageStats(ctx context.Context) (DBStorageStats, error) {
 	var stats DBStorageStats
 	if err := v.db.QueryRowContext(ctx, `SELECT (SELECT page_count FROM pragma_page_count()), (SELECT freelist_count FROM pragma_freelist_count()), (SELECT page_size FROM pragma_page_size())`).Scan(&stats.PageCount, &stats.FreelistCount, &stats.PageSize); err != nil {
 		return stats, fmt.Errorf("读取数据库页统计失败：%w", err)
@@ -1194,40 +1516,55 @@ func (v *View) DBStorageStats(ctx context.Context) (DBStorageStats, error) {
 	stats.FreelistBytes = stats.FreelistCount * stats.PageSize
 
 	tableSpecs := []struct {
-		name string
-		expr string
+		name       string
+		fixedBytes int64
+		expr       string
 	}{
-		{"metric_minute", "64"},
-		{"metric_hour", "64"},
-		{"network_metrics", "48"},
-		{"disk_metrics", "48"},
-		{"process_samples", "48"},
-		{"system_metrics", "48 + COALESCE(LENGTH(detail), 0)"},
-		{"target_status", "40 + COALESCE(LENGTH(detail), 0)"},
-		{"probe_results", "48 + COALESCE(LENGTH(error), 0) + COALESCE(LENGTH(message), 0) + COALESCE(LENGTH(tls_subject), 0)"},
-		{"probe_minute", "48"},
-		{"probe_hour", "48"},
-		{"inventory_snapshots", "48 + COALESCE(LENGTH(entries), 0)"},
-		{"inventory_changes", "96"},
-		{"service_status", "48 + COALESCE(LENGTH(detail), 0)"},
-		{"task_status", "40 + COALESCE(LENGTH(detail), 0)"},
-		{"eventlog_events", "64 + COALESCE(LENGTH(message), 0)"},
-		{"collector_events", "48 + COALESCE(LENGTH(message), 0)"},
-		{"script_metrics", "48"},
-		{"alerts", "64 + COALESCE(LENGTH(summary), 0)"},
-		{"job_events", "64 + COALESCE(LENGTH(CAST(body AS BLOB)), 0)"},
+		{name: "metric_minute", fixedBytes: 64},
+		{name: "metric_hour", fixedBytes: 64},
+		{name: "network_metrics", fixedBytes: 48},
+		{name: "disk_metrics", fixedBytes: 48},
+		{name: "process_samples", fixedBytes: 48},
+		{name: "system_metrics", expr: "48 + COALESCE(LENGTH(detail), 0)"},
+		{name: "target_status", expr: "40 + COALESCE(LENGTH(detail), 0)"},
+		{name: "probe_results", expr: "48 + COALESCE(LENGTH(error), 0) + COALESCE(LENGTH(message), 0) + COALESCE(LENGTH(tls_subject), 0)"},
+		{name: "probe_minute", fixedBytes: 48},
+		{name: "probe_hour", fixedBytes: 48},
+		{name: "inventory_snapshots", expr: "48 + COALESCE(LENGTH(entries), 0)"},
+		{name: "inventory_changes", fixedBytes: 96},
+		{name: "service_status", expr: "48 + COALESCE(LENGTH(detail), 0)"},
+		{name: "task_status", expr: "40 + COALESCE(LENGTH(detail), 0)"},
+		{name: "eventlog_events", expr: "64 + COALESCE(LENGTH(message), 0)"},
+		{name: "collector_events", expr: "48 + COALESCE(LENGTH(message), 0)"},
+		{name: "script_metrics", fixedBytes: 48},
+		{name: "alerts", expr: "64 + COALESCE(LENGTH(summary), 0)"},
+		{name: "job_events", expr: "64 + COALESCE(LENGTH(CAST(body AS BLOB)), 0)"},
 	}
+	const sampleRows = 200
 	for _, spec := range tableSpecs {
 		if ctx.Err() != nil {
 			return stats, ctx.Err()
 		}
-		var rows, payload int64
-		query := fmt.Sprintf(`SELECT COUNT(*), COALESCE(SUM(%s), 0) FROM %s`, spec.expr, spec.name)
-		if err := v.db.QueryRowContext(ctx, query).Scan(&rows, &payload); err != nil {
+		var rows int64
+		if err := v.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+spec.name).Scan(&rows); err != nil {
 			continue
 		}
 		if rows == 0 {
 			continue
+		}
+		var payload int64
+		if spec.fixedBytes > 0 {
+			payload = rows * spec.fixedBytes
+		} else if rows <= sampleRows {
+			if err := v.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(`+spec.expr+`), 0) FROM `+spec.name).Scan(&payload); err != nil {
+				continue
+			}
+		} else {
+			var avg float64
+			if err := v.db.QueryRowContext(ctx, fmt.Sprintf(`SELECT COALESCE(AVG(v), 0) FROM (SELECT (%s) AS v FROM %s LIMIT %d)`, spec.expr, spec.name, sampleRows)).Scan(&avg); err != nil {
+				continue
+			}
+			payload = int64(math.Round(avg * float64(rows)))
 		}
 		stats.Tables = append(stats.Tables, TableStorageStat{
 			Name:         spec.name,

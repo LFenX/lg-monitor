@@ -20,7 +20,7 @@ func (s *Store) DigestAlerts(ctx context.Context, current rules.Alert, through i
 	if through <= 0 {
 		return AlertDigest{}, fmt.Errorf("汇总告警需要明确截止时间")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id,state,severity,started_at,coalesce(resolved_at,0),summary,count(*) OVER()
+	rows, err := s.readDB().QueryContext(ctx, `SELECT id,state,severity,started_at,coalesce(resolved_at,0),summary,count(*) OVER()
 FROM alerts WHERE rule_id=? AND collector_id=? AND target_id=? AND instance_key=? AND started_at>=? AND started_at<=?
 ORDER BY started_at DESC,id DESC LIMIT 20`, current.RuleID, current.CollectorID, current.TargetID, current.InstanceKey, through-(10*time.Minute).Milliseconds(), through)
 	if err != nil {

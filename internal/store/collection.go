@@ -75,9 +75,18 @@ func encodeCollection(message pipeline.Message) ([]recordOperation, error) {
 	return operations, nil
 }
 
-func appendCollection(ctx context.Context, tx *sql.Tx, row record) error {
+func appendCollection(ctx context.Context, tx *sql.Tx, stmts map[string]*sql.Stmt, row record) error {
 	for _, operation := range row.operations {
-		result, err := tx.ExecContext(ctx, operation.query, operation.args...)
+		stmt := stmts[operation.query]
+		if stmt == nil {
+			var err error
+			stmt, err = tx.PrepareContext(ctx, operation.query)
+			if err != nil {
+				return fmt.Errorf("准备系统、服务或脚本指标写入失败：%w", err)
+			}
+			stmts[operation.query] = stmt
+		}
+		result, err := stmt.ExecContext(ctx, operation.args...)
 		if err != nil {
 			return fmt.Errorf("写入系统、服务或脚本指标失败：%w", err)
 		}

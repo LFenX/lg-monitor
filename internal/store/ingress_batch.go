@@ -28,6 +28,46 @@ func decodeInbox(id string, seq uint64, payload string) (pipeline.Message, error
 	return message, message.Validate()
 }
 
+func loadNonEmptyInboxCollectors(ctx context.Context, db *sql.DB) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT collector_id FROM collector_inbox`)
+	if err != nil {
+		return nil, fmt.Errorf("初始化待应用批次缓存失败：%w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]bool)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("读取待应用批次采集器失败：%w", err)
+		}
+		out[id] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("遍历待应用批次采集器失败：%w", err)
+	}
+	return out, nil
+}
+
+func (s *Store) hasInbox(id string) bool {
+	s.inboxMu.RLock()
+	nonEmpty := s.inboxNonEmpty[id]
+	s.inboxMu.RUnlock()
+	return nonEmpty
+}
+
+func (s *Store) setInboxNonEmpty(id string, nonEmpty bool) {
+	s.inboxMu.Lock()
+	if s.inboxNonEmpty == nil {
+		s.inboxNonEmpty = make(map[string]bool)
+	}
+	if nonEmpty {
+		s.inboxNonEmpty[id] = true
+	} else {
+		delete(s.inboxNonEmpty, id)
+	}
+	s.inboxMu.Unlock()
+}
+
 func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (IngressBatch, error) {
 	result := IngressBatch{}
 	if len(input) == 0 || len(input) > 256 {
@@ -46,7 +86,9 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 	}
 	result.Through = input[len(input)-1].Seq
 	var minHealthTS int64
-	err := s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	var wroteInbox bool
+	var commitInfo batchCommitInfo
+	err := s.operationWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO collector_offsets(collector_id) VALUES(?) ON CONFLICT DO NOTHING`, id); err != nil {
 			return fmt.Errorf("初始化采集水位失败：%w", err)
 		}
@@ -97,12 +139,13 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 		if len(fresh) == 0 {
 			return nil
 		}
-		accepted, batchMinTS, err := s.appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
+		accepted, batchMinTS, info, err := s.appendRecordsChecked(ctx, tx, records, s.now().UnixMilli())
 		if err != nil {
 			return err
 		}
 		minHealthTS = batchMinTS
-		statement, err := tx.PrepareContext(ctx, `INSERT INTO collector_inbox(collector_id,seq,payload,skipped) VALUES(?,?,?,?)`)
+		commitInfo = info
+		statement, err := tx.PrepareContext(ctx, `INSERT INTO collector_inbox(collector_id,seq,payload,skipped,gap_from) VALUES(?,?,?,?,?)`)
 		if err != nil {
 			return fmt.Errorf("准备批次待应用记录失败：%w", err)
 		}
@@ -118,9 +161,14 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 			if err != nil {
 				return fmt.Errorf("编码待应用批次失败：%w", err)
 			}
-			if _, err := statement.ExecContext(ctx, id, message.Seq, string(payload), !accepted[i]); err != nil {
+			var gapFrom uint64
+			if message.DataGap != nil {
+				gapFrom = message.DataGap.FromSeq
+			}
+			if _, err := statement.ExecContext(ctx, id, message.Seq, string(payload), !accepted[i], gapFrom); err != nil {
 				return fmt.Errorf("保存批次待应用记录失败：%w", err)
 			}
+			wroteInbox = true
 			if accepted[i] {
 				result.Messages = append(result.Messages, message)
 			}
@@ -129,16 +177,27 @@ func (s *Store) IngestBatch(ctx context.Context, input []pipeline.Message) (Ingr
 			return fmt.Errorf("提交批次存储水位失败：%w", err)
 		}
 		return nil
+	}, func() {
+		s.applyBatchCommit(commitInfo)
+		if wroteInbox {
+			s.setInboxNonEmpty(id, true)
+		}
+		if minHealthTS > 0 {
+			s.recordHealthWrite(minHealthTS)
+		}
 	})
-	if err == nil && minHealthTS > 0 {
-		s.recordHealthWrite(minHealthTS)
-	}
 	return result, err
 }
 
 func (s *Store) PendingIngressBatch(ctx context.Context, id string) (IngressBatch, error) {
 	result := IngressBatch{}
-	rows, err := s.db.QueryContext(ctx, `SELECT seq,payload,skipped FROM collector_inbox WHERE collector_id=? ORDER BY seq LIMIT 256`, id)
+	if err := ctx.Err(); err != nil {
+		return result, fmt.Errorf("查询待应用批次失败：%w", err)
+	}
+	if !s.hasInbox(id) {
+		return result, nil
+	}
+	rows, err := s.readDB().QueryContext(ctx, `SELECT seq,payload,skipped FROM collector_inbox WHERE collector_id=? ORDER BY seq LIMIT 256`, id)
 	if err != nil {
 		return result, fmt.Errorf("查询待应用批次失败：%w", err)
 	}
@@ -166,7 +225,9 @@ func (s *Store) PendingIngressBatch(ctx context.Context, id string) (IngressBatc
 }
 
 func (s *Store) CompleteIngressBatch(ctx context.Context, id string, through uint64) error {
-	return s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	var updated bool
+	var hasMore bool
+	err := s.operationWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var stored, applied uint64
 		if err := tx.QueryRowContext(ctx, `SELECT stored_seq,applied_seq FROM collector_offsets WHERE collector_id=?`, id).Scan(&stored, &applied); err != nil {
 			return fmt.Errorf("读取批次应用水位失败：%w", err)
@@ -177,32 +238,48 @@ func (s *Store) CompleteIngressBatch(ctx context.Context, id string, through uin
 		if through > stored {
 			return fmt.Errorf("不能确认尚未存储的采集序号")
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT seq,payload FROM collector_inbox WHERE collector_id=? AND seq>? AND seq<=? ORDER BY seq`, id, applied, through)
+		type inboxStep struct {
+			seq     uint64
+			gapFrom uint64
+		}
+		steps := make([]inboxStep, 0, 16)
+		rows, err := tx.QueryContext(ctx, `SELECT seq,gap_from FROM collector_inbox WHERE collector_id=? AND seq>? AND seq<=? ORDER BY seq`, id, applied, through)
 		if err != nil {
 			return fmt.Errorf("读取批次确认记录失败：%w", err)
 		}
 		for rows.Next() {
-			var seq uint64
-			var payload string
-			if err := rows.Scan(&seq, &payload); err != nil {
+			var step inboxStep
+			if err := rows.Scan(&step.seq, &step.gapFrom); err != nil {
 				rows.Close()
 				return fmt.Errorf("读取确认记录字段失败：%w", err)
 			}
-			message, err := decodeInbox(id, seq, payload)
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			if message.DataGap != nil && message.DataGap.FromSeq != applied+1 || message.DataGap == nil && seq != applied+1 {
-				rows.Close()
-				return fmt.Errorf("批次确认不能跨过未应用的采集序号")
-			}
-			applied = seq
+			steps = append(steps, step)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
 			return fmt.Errorf("遍历批次确认失败：%w", err)
+		}
+		for _, step := range steps {
+			if step.gapFrom != 0 {
+				if step.gapFrom != applied+1 {
+					return fmt.Errorf("批次确认不能跨过未应用的采集序号")
+				}
+			} else if step.seq != applied+1 {
+				// Backward-compatible fallback for pre-028 inbox rows where gap_from defaulted to 0.
+				var payload string
+				if err := tx.QueryRowContext(ctx, `SELECT payload FROM collector_inbox WHERE collector_id=? AND seq=?`, id, step.seq).Scan(&payload); err != nil {
+					return fmt.Errorf("读取确认记录字段失败：%w", err)
+				}
+				message, err := decodeInbox(id, step.seq, payload)
+				if err != nil {
+					return err
+				}
+				if message.DataGap == nil || message.DataGap.FromSeq != applied+1 {
+					return fmt.Errorf("批次确认不能跨过未应用的采集序号")
+				}
+			}
+			applied = step.seq
 		}
 		if applied != through {
 			return fmt.Errorf("批次缺少所需待应用记录")
@@ -213,15 +290,30 @@ func (s *Store) CompleteIngressBatch(ctx context.Context, id string, through uin
 		if _, err := tx.ExecContext(ctx, `DELETE FROM collector_inbox WHERE collector_id=? AND seq<=?`, id, through); err != nil {
 			return fmt.Errorf("清理已应用批次失败：%w", err)
 		}
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM collector_inbox WHERE collector_id=?)`, id).Scan(&hasMore); err != nil {
+			return fmt.Errorf("检查剩余待应用批次失败：%w", err)
+		}
+		updated = true
 		return nil
+	}, func() {
+		if updated {
+			s.setInboxNonEmpty(id, hasMore)
+		}
 	})
+	return err
 }
 
 func (s *Store) firstPending(ctx context.Context, id string) (pipeline.Message, bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return pipeline.Message{}, false, false, fmt.Errorf("查询首条待应用记录失败：%w", err)
+	}
+	if !s.hasInbox(id) {
+		return pipeline.Message{}, false, false, nil
+	}
 	var seq uint64
 	var payload string
 	var skipped bool
-	err := s.db.QueryRowContext(ctx, `SELECT seq,payload,skipped FROM collector_inbox WHERE collector_id=? ORDER BY seq LIMIT 1`, id).Scan(&seq, &payload, &skipped)
+	err := s.readDB().QueryRowContext(ctx, `SELECT seq,payload,skipped FROM collector_inbox WHERE collector_id=? ORDER BY seq LIMIT 1`, id).Scan(&seq, &payload, &skipped)
 	if errors.Is(err, sql.ErrNoRows) {
 		return pipeline.Message{}, false, false, nil
 	}

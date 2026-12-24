@@ -50,7 +50,7 @@ type CardActionResult struct {
 
 func (s *Store) CardActionAlert(ctx context.Context, id string) (rules.Alert, error) {
 	var alert rules.Alert
-	err := s.db.QueryRowContext(ctx, `SELECT id,rule_id,collector_id,target_id,instance_key,state,severity,acknowledged_at FROM alerts WHERE id=?`, id).Scan(&alert.ID, &alert.RuleID, &alert.CollectorID, &alert.TargetID, &alert.InstanceKey, &alert.State, &alert.Severity, &alert.AcknowledgedAt)
+	err := s.readDB().QueryRowContext(ctx, `SELECT id,rule_id,collector_id,target_id,instance_key,state,severity,acknowledged_at FROM alerts WHERE id=?`, id).Scan(&alert.ID, &alert.RuleID, &alert.CollectorID, &alert.TargetID, &alert.InstanceKey, &alert.State, &alert.Severity, &alert.AcknowledgedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return alert, ErrAlertUnavailable
 	}
@@ -65,7 +65,7 @@ func (s *Store) CardNotification(ctx context.Context, messageID, alertID, eventK
 	if messageID == "" || alertID == "" || eventKey == "" {
 		return result, ErrCardActionBinding
 	}
-	err := s.db.QueryRowContext(ctx, `SELECT id,notifier_id,alert_id,event_key,message_id FROM notifications WHERE message_id=? AND alert_id=? AND event_key=? AND state='firing' AND ok=1 AND skipped=0 ORDER BY ts DESC,rowid DESC LIMIT 1`, messageID, alertID, eventKey).Scan(&result.ID, &result.NotifierID, &result.AlertID, &result.EventKey, &result.MessageID)
+	err := s.readDB().QueryRowContext(ctx, `SELECT id,notifier_id,alert_id,event_key,message_id FROM notifications WHERE message_id=? AND alert_id=? AND event_key=? AND state='firing' AND ok=1 AND skipped=0 ORDER BY ts DESC,rowid DESC LIMIT 1`, messageID, alertID, eventKey).Scan(&result.ID, &result.NotifierID, &result.AlertID, &result.EventKey, &result.MessageID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return result, ErrCardActionBinding
 	}

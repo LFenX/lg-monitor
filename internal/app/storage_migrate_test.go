@@ -385,3 +385,88 @@ func TestStorageAPIArchivesAndExtractionAndGuestRejection(t *testing.T) {
 		t.Fatal("expected guest 403 error")
 	}
 }
+
+func TestStorageStatusTTLCacheSingleWalkAndCompactInvalidation(t *testing.T) {
+	ctx := context.Background()
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "data", "lgmon.db")
+	if err := os.MkdirAll(filepath.Join(home, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	curNow := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time { return curNow }
+
+	db, err := store.Open(ctx, store.Options{
+		Path:               dbPath,
+		Now:                nowFn,
+		DisableMaintenance: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	manager, err := config.NewManager(config.FSLoader{FS: fstest.MapFS{}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs := &apiDocuments{MapFS: fstest.MapFS{}}
+	editor, err := config.NewEditor(docs, manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, err := store.OpenViewWithClock(ctx, dbPath, nowFn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer view.Close()
+	backend, err := NewAPIBackend(APIBackendOptions{
+		Config:     manager,
+		Editor:     editor,
+		Read:       view,
+		SQL:        view,
+		Write:      db,
+		Collectors: presenceSourceFunc(func(context.Context) ([]rules.CollectorPresence, error) { return nil, nil }),
+		Secrets:    &apiVault{values: map[string][]byte{}},
+		NewClient:  func(config.FeishuApp, []byte) (feishu.Client, error) { return nil, nil },
+		Now:        nowFn,
+		Home:       home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := backend.storageStatus()
+	if s1.LogsBytes != 0 {
+		t.Fatalf("initial LogsBytes=%d, want 0", s1.LogsBytes)
+	}
+	// Write a new log file; within 30s TTL cached LogsBytes stays 0.
+	logPayload := bytes.Repeat([]byte("a"), 16*1024)
+	if err := os.WriteFile(filepath.Join(home, "logs", "app.log"), logPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s2 := backend.storageStatus()
+	if s2.LogsBytes != 0 {
+		t.Fatalf("expected 30s TTL cache hit for storageStatus, got LogsBytes=%d", s2.LogsBytes)
+	}
+
+	// Advancing clock past 30s refreshes storageStatus automatically.
+	curNow = curNow.Add(31 * time.Second)
+	s3 := backend.storageStatus()
+	if s3.LogsBytes != int64(len(logPayload)) {
+		t.Fatalf("expected refreshed LogsBytes=%d after TTL expiry, got %d", len(logPayload), s3.LogsBytes)
+	}
+
+	// Writing another file then running CompactStorage immediately invalidates and refreshes cache.
+	if err := os.WriteFile(filepath.Join(home, "logs", "extra.log"), logPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	compactAny, err := backend.storageOperation(ctx, api.CompactStorage, api.Request{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compactRes := compactAny.(api.StorageCompactResult)
+	if compactRes.Storage.LogsBytes != int64(2*len(logPayload)) {
+		t.Fatalf("CompactStorage did not refresh cached storageStatus: got LogsBytes=%d want %d", compactRes.Storage.LogsBytes, 2*len(logPayload))
+	}
+}

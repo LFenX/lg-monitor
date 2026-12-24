@@ -96,15 +96,46 @@ func encodeRecord(message pipeline.Message) (record, error) {
 	return row, nil
 }
 
+type batchCommitInfo struct {
+	collectors []string
+	invUpdates []inventoryCacheUpdate
+}
+
+func (s *Store) isKnownCollector(id string) bool {
+	s.hostnameMu.RLock()
+	_, inHostnames := s.hostnames[id]
+	known := inHostnames || s.knownCollectors[id]
+	s.hostnameMu.RUnlock()
+	return known
+}
+
+func (s *Store) applyBatchCommit(info batchCommitInfo) {
+	if len(info.collectors) > 0 {
+		s.hostnameMu.Lock()
+		if s.knownCollectors == nil {
+			s.knownCollectors = make(map[string]bool)
+		}
+		for _, id := range info.collectors {
+			s.knownCollectors[id] = true
+		}
+		s.hostnameMu.Unlock()
+	}
+	if len(info.invUpdates) > 0 {
+		s.applyInventoryCacheUpdates(info.invUpdates)
+	}
+}
+
 func (s *Store) appendBatch(ctx context.Context, batch []record) error {
 	var minHealthTS int64
+	var commitInfo batchCommitInfo
 	if err := s.transaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var err error
-		minHealthTS, err = s.appendRecords(ctx, tx, batch, s.now().UnixMilli())
+		minHealthTS, commitInfo, err = s.appendRecords(ctx, tx, batch, s.now().UnixMilli())
 		return err
 	}); err != nil {
 		return err
 	}
+	s.applyBatchCommit(commitInfo)
 	if minHealthTS > 0 {
 		s.recordHealthWrite(minHealthTS)
 	}
@@ -126,7 +157,8 @@ func (s *Store) appendBatch(ctx context.Context, batch []record) error {
 	return nil
 }
 
-func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64) error {
+func (s *Store) appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, receivedAt int64, watermarks map[string]int64) (batchCommitInfo, error) {
+	var commitInfo batchCommitInfo
 	queries := map[pipeline.Kind]string{
 		pipeline.KindTargetStatus:  `INSERT INTO target_status(collector_id,target_id,ts,state,detail) VALUES(?,?,?,?,?) ON CONFLICT(collector_id,target_id,ts) DO UPDATE SET state=excluded.state, detail=excluded.detail`,
 		pipeline.KindProbeResult:   `INSERT INTO probe_results(collector_id,target_id,probe,ts,ok,latency_ms,error,type,message,tls_not_after,tls_subject) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
@@ -134,8 +166,12 @@ func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, rece
 		pipeline.KindDataGap:       `INSERT INTO collector_events(collector_id,seq,ts,kind,message,gap_from,gap_to,dropped) VALUES(?,?,?,'data_gap',?,?,?,?) ON CONFLICT(collector_id,seq) DO NOTHING`,
 	}
 	statements := make(map[pipeline.Kind]*sql.Stmt)
+	collectionStmts := make(map[string]*sql.Stmt)
 	defer func() {
 		for _, statement := range statements {
+			statement.Close()
+		}
+		for _, statement := range collectionStmts {
 			statement.Close()
 		}
 	}()
@@ -145,17 +181,21 @@ func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, rece
 		ts    int64
 	}
 	dirty := make(map[sourceBucket]bool)
+	var pendingInv map[inventoryCacheKey]inventoryCacheUpdate
 	for _, row := range batch {
 		collectors[row.collector] = true
 		if row.kind == pipeline.KindInventory {
-			if err := appendInventory(ctx, tx, row, receivedAt); err != nil {
-				return err
+			if pendingInv == nil {
+				pendingInv = make(map[inventoryCacheKey]inventoryCacheUpdate)
+			}
+			if err := s.appendInventory(ctx, tx, row, receivedAt, watermarks, pendingInv); err != nil {
+				return batchCommitInfo{}, err
 			}
 			continue
 		}
 		if row.kind == pipeline.KindJobEvent {
 			if err := appendJobFileRecord(ctx, tx, row, receivedAt); err != nil {
-				return err
+				return batchCommitInfo{}, err
 			}
 			continue
 		}
@@ -168,14 +208,14 @@ func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, rece
 			}
 		}
 		if row.kind == pipeline.KindSystemMetrics || row.kind == pipeline.KindServiceStatus || row.kind == pipeline.KindEventLog || row.kind == pipeline.KindEventLogNotice {
-			if err := appendCollection(ctx, tx, row); err != nil {
-				return err
+			if err := appendCollection(ctx, tx, collectionStmts, row); err != nil {
+				return batchCommitInfo{}, err
 			}
 			continue
 		}
 		if row.dropPrimary {
-			if err := appendCollection(ctx, tx, row); err != nil {
-				return err
+			if err := appendCollection(ctx, tx, collectionStmts, row); err != nil {
+				return batchCommitInfo{}, err
 			}
 			continue
 		}
@@ -184,7 +224,7 @@ func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, rece
 			var err error
 			statement, err = tx.PrepareContext(ctx, queries[row.kind])
 			if err != nil {
-				return fmt.Errorf("准备采集记录写入失败：%w", err)
+				return batchCommitInfo{}, fmt.Errorf("准备采集记录写入失败：%w", err)
 			}
 			statements[row.kind] = statement
 		}
@@ -204,24 +244,41 @@ func appendFilteredRecords(ctx context.Context, tx *sql.Tx, batch []record, rece
 			args = []any{row.collector, row.seq, row.ts, row.message, row.gapFrom, row.gapTo, row.dropped}
 		}
 		if _, err := statement.ExecContext(ctx, args...); err != nil {
-			return fmt.Errorf("写入采集记录失败：%w", err)
+			return batchCommitInfo{}, fmt.Errorf("写入采集记录失败：%w", err)
 		}
-		if err := appendCollection(ctx, tx, row); err != nil {
-			return err
+		if err := appendCollection(ctx, tx, collectionStmts, row); err != nil {
+			return batchCommitInfo{}, err
 		}
 	}
-	for bucket := range dirty {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO rollup_dirty(source_table,level,ts,version) VALUES(?,'minute',?,1) ON CONFLICT(source_table,level,ts) DO UPDATE SET version=version+1`, bucket.table, bucket.ts); err != nil {
-			return fmt.Errorf("标记分钟汇总更新失败：%w", err)
+	if len(dirty) > 0 {
+		dirtyStmt, err := tx.PrepareContext(ctx, `INSERT INTO rollup_dirty(source_table,level,ts,version) VALUES(?,'minute',?,1) ON CONFLICT(source_table,level,ts) DO UPDATE SET version=version+1`)
+		if err != nil {
+			return batchCommitInfo{}, fmt.Errorf("准备分钟汇总更新失败：%w", err)
+		}
+		defer dirtyStmt.Close()
+		for bucket := range dirty {
+			if _, err := dirtyStmt.ExecContext(ctx, bucket.table, bucket.ts); err != nil {
+				return batchCommitInfo{}, fmt.Errorf("标记分钟汇总更新失败：%w", err)
+			}
 		}
 	}
 	for id := range collectors {
+		if s.isKnownCollector(id) {
+			continue
+		}
 		// Buffered sample timestamps describe observations, not a live connection to the monitor.
 		if _, err := tx.ExecContext(ctx, `INSERT INTO collectors(id,first_seen,last_seen) VALUES(?,?,?) ON CONFLICT(id) DO NOTHING`, id, receivedAt, receivedAt); err != nil {
-			return fmt.Errorf("更新采集器时间失败：%w", err)
+			return batchCommitInfo{}, fmt.Errorf("更新采集器时间失败：%w", err)
+		}
+		commitInfo.collectors = append(commitInfo.collectors, id)
+	}
+	if len(pendingInv) > 0 {
+		commitInfo.invUpdates = make([]inventoryCacheUpdate, 0, len(pendingInv))
+		for _, upd := range pendingInv {
+			commitInfo.invUpdates = append(commitInfo.invUpdates, upd)
 		}
 	}
-	return nil
+	return commitInfo, nil
 }
 
 type CollectorRecord struct {
@@ -238,20 +295,18 @@ func (s *Store) RegisterCollector(ctx context.Context, collector CollectorRecord
 	if collector.ID == "" {
 		return fmt.Errorf("采集器 ID 不能为空")
 	}
-	err := s.operation(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	return s.operationWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO collectors(id,hostname,first_seen,last_seen,version) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET hostname=excluded.hostname,version=excluded.version,first_seen=min(coalesce(first_seen,excluded.first_seen),excluded.first_seen),last_seen=excluded.last_seen,cache_bytes=NULL,cache_max_bytes=NULL,cache_bytes_per_hour=NULL`, collector.ID, collector.Hostname, collector.FirstSeen, collector.LastSeen, collector.Version)
 		if err != nil {
 			return fmt.Errorf("保存采集器信息失败：%w", err)
 		}
 		return nil
-	})
-	if err == nil {
+	}, func() {
 		s.hostnameMu.Lock()
 		if s.hostnames == nil {
 			s.hostnames = make(map[string]string)
 		}
 		s.hostnames[collector.ID] = collector.Hostname
 		s.hostnameMu.Unlock()
-	}
-	return err
+	})
 }

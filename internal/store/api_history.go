@@ -228,13 +228,10 @@ func (v *View) metricHistory(ctx context.Context, collectorID, targetID, name st
 			query = fastQuery
 			args = fastArgs
 		} else {
-			query = `WITH bounds(first,last) AS (VALUES(?,?)), metric_points(collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value) AS (` + rawMetricPoints + `)
-SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM metric_points WHERE ts>=? AND ts<=?`
-			args = append(args, period.From, period.To, period.From, period.To)
-			if collectorID != "" {
-				query += ` AND collector_id=?`
-				args = append(args, collectorID)
-			}
+			rawUnion, unionArgs := buildRawMetricPointsQuery(collectorID, period.From, period.To)
+			query = `WITH metric_points(collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value) AS (` + rawUnion + `)
+SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM metric_points WHERE 1=1`
+			args = append(args, unionArgs...)
 			if targetID != "" {
 				query += ` AND target_id=? AND name IN ('process.cpu_percent','process.rss_bytes')`
 				args = append(args, targetID)
@@ -249,8 +246,12 @@ SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value
 		if period.Step == "1h" {
 			table, width = "metric_hour", hourMS
 		}
-		query = `SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM ` + table + ` WHERE ts>=? AND ts<=? AND ts<=?-?`
-		args = append(args, period.From, period.To, v.now().UnixMilli(), width)
+		to := min(period.To, v.now().UnixMilli()-width)
+		if to < period.From {
+			return []MetricPoint{}, nil
+		}
+		query = `SELECT collector_id,target_id,name,resource,probe,ts,samples,sum_value,max_value FROM ` + table + ` WHERE ts>=? AND ts<=?`
+		args = append(args, period.From, to)
 		if collectorID != "" {
 			query += ` AND collector_id=?`
 			args = append(args, collectorID)
@@ -371,25 +372,47 @@ func (v *View) ReadDeviceSystemHistory(ctx context.Context, collectorID string, 
 	return out, nil
 }
 
-const rawMetricPoints = `
-SELECT s.collector_id,'',j.key,'','',s.ts,1,j.value,j.value FROM system_metrics s,
+// buildRawMetricPointsQuery pushes collector_id and ts bounds directly into all 5 UNION ALL branches
+// so SQLite seeks per-collector composite indexes instead of scanning every collector across all tables.
+func buildRawMetricPointsQuery(collectorID string, from, to int64) (string, []any) {
+	var args []any
+	where := func(alias string) string {
+		prefix := ""
+		if alias != "" {
+			prefix = alias + "."
+		}
+		if collectorID != "" {
+			args = append(args, collectorID, from, to)
+			return prefix + `collector_id=? AND ` + prefix + `ts>=? AND ` + prefix + `ts<=?`
+		}
+		args = append(args, from, to)
+		return prefix + `ts>=? AND ` + prefix + `ts<=?`
+	}
+	wSys := where("s")
+	wDisk := where("d")
+	wNet := where("n")
+	wScript := where("")
+	wProc := where("")
+	q := `SELECT s.collector_id,'',j.key,'','',s.ts,1,j.value,j.value FROM system_metrics s,
 json_each(json_object('system.cpu_percent',cpu,'system.memory_total_bytes',memory_total,'system.memory_used_bytes',memory_used,
 'system.memory_available_bytes',memory_available,'system.memory_percent',memory_percent,'system.uptime_seconds',uptime,
 'system.swap_percent',CASE WHEN json_extract(detail,'$.swapTotal')>0 THEN json_extract(detail,'$.swapPercent') END,
 'system.load1',json_extract(detail,'$.load1'))) j
-WHERE j.value IS NOT NULL AND s.ts>=(SELECT first FROM bounds) AND s.ts<=(SELECT last FROM bounds)
+WHERE j.value IS NOT NULL AND ` + wSys + `
 UNION ALL SELECT d.collector_id,'',j.key,d.path,'',d.ts,1,j.value,j.value FROM disk_metrics d,
 json_each(json_object('disk.total_bytes',total,'disk.used_bytes',used,'disk.free_bytes',free,'disk.used_percent',used_percent)) j
-WHERE d.ts>=(SELECT first FROM bounds) AND d.ts<=(SELECT last FROM bounds)
+WHERE ` + wDisk + `
 UNION ALL SELECT n.collector_id,'',j.key,n.name,'',n.ts,1,j.value,j.value FROM network_metrics n,
 json_each(json_object('network.bytes_sent',bytes_sent,'network.bytes_received',bytes_received,'network.send_bytes_per_sec',send_bytes_per_sec,'network.receive_bytes_per_sec',receive_bytes_per_sec)) j
-WHERE n.ts>=(SELECT first FROM bounds) AND n.ts<=(SELECT last FROM bounds)
+WHERE ` + wNet + `
 UNION ALL SELECT collector_id,target_id,'script.'||name,'',probe,ts,1,value,value FROM script_metrics
-WHERE ts>=(SELECT first FROM bounds) AND ts<=(SELECT last FROM bounds)
+WHERE ` + wScript + `
 UNION ALL SELECT p.collector_id,p.target_id,j.key,'','',p.ts,1,j.value,j.value FROM
 (SELECT collector_id,target_id,ts,total(cpu) AS cpu,total(rss) AS rss FROM process_samples
-WHERE ts>=(SELECT first FROM bounds) AND ts<=(SELECT last FROM bounds) GROUP BY collector_id,target_id,ts) p,
+WHERE ` + wProc + ` GROUP BY collector_id,target_id,ts) p,
 json_each(json_object('process.cpu_percent',cpu,'process.rss_bytes',rss)) j`
+	return q, args
+}
 
 func (v *View) probeHistory(ctx context.Context, collectorID, targetID string, period HistoryRange) ([]ProbePoint, error) {
 	query := `SELECT probe,ts,1,CASE WHEN ok THEN 1 ELSE 0 END,latency_ms,type,error,message,tls_not_after,tls_subject FROM probe_results WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=?`
@@ -399,8 +422,13 @@ func (v *View) probeHistory(ctx context.Context, collectorID, targetID string, p
 		if period.Step == "1h" {
 			table, width = "probe_hour", hourMS
 		}
-		query = `SELECT probe,ts,samples,successes,latency_sum,'','','',NULL,'' FROM ` + table + ` WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=? AND ts<=?-?`
-		args = append(args, v.now().UnixMilli(), width)
+		to := min(period.To, v.now().UnixMilli()-width)
+		if to < period.From {
+			return []ProbePoint{}, nil
+		}
+		// Uses probe_minute_target_ts / probe_hour_target_ts (collector_id, target_id, ts, probe) directly with no temp sort.
+		query = `SELECT probe,ts,samples,successes,latency_sum,'','','',NULL,'' FROM ` + table + ` WHERE collector_id=? AND target_id=? AND ts>=? AND ts<=?`
+		args = []any{collectorID, targetID, period.From, to}
 	}
 	query += ` ORDER BY ts,probe LIMIT ?`
 	args = append(args, MaxHistoryPoints+1)
@@ -431,7 +459,29 @@ func (v *View) probeHistory(ctx context.Context, collectorID, targetID string, p
 }
 
 func (v *View) probeCertificates(ctx context.Context, collectorID, targetID string) ([]ProbeCertificate, error) {
-	rows, err := v.db.QueryContext(ctx, `SELECT probe,ts,tls_not_after,tls_subject FROM v_probe_certificates WHERE collector_id=? AND target_id=? ORDER BY CAST(probe AS INTEGER)`, collectorID, targetID)
+	// Loose index scan restricted to one (collector_id, target_id) prefix on the partial index
+	// probe_results_certificates avoids enumerating unrelated collectors or targets.
+	rows, err := v.db.QueryContext(ctx, `WITH RECURSIVE
+cert_probes(probe) AS (
+  SELECT MIN(probe) FROM probe_results WHERE tls_not_after IS NOT NULL AND collector_id=? AND target_id=?
+  UNION ALL
+  SELECT (SELECT MIN(probe) FROM probe_results WHERE tls_not_after IS NOT NULL AND collector_id=? AND target_id=? AND probe > cert_probes.probe)
+  FROM cert_probes WHERE probe IS NOT NULL
+),
+cert_latest(rid) AS (
+  SELECT (
+    SELECT p.rowid FROM probe_results p
+    WHERE p.tls_not_after IS NOT NULL AND p.collector_id=? AND p.target_id=? AND p.probe=cert_probes.probe
+    ORDER BY p.ts DESC, p.rowid DESC
+    LIMIT 1
+  )
+  FROM cert_probes WHERE probe IS NOT NULL
+)
+SELECT p.probe, p.ts, p.tls_not_after, p.tls_subject
+FROM cert_latest l
+JOIN probe_results p ON p.rowid = l.rid
+WHERE l.rid IS NOT NULL
+ORDER BY CAST(p.probe AS INTEGER)`, collectorID, targetID, collectorID, targetID, collectorID, targetID)
 	if err != nil {
 		return nil, fmt.Errorf("读取最新证书信息失败：%w", err)
 	}
