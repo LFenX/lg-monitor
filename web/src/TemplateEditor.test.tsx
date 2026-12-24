@@ -12,6 +12,7 @@ let bodies: { path: string; method: string; value: Record<string, unknown> }[]
 vi.mock('./state', async (original) => ({
   ...(await original<typeof import('./state')>()),
   useApp: () => ({ api, scope: role, refresh: () => {} }),
+  useAppEnv: () => ({ api, scope: role, refresh: () => {} }),
 }))
 beforeEach(() => {
   role = 'config'

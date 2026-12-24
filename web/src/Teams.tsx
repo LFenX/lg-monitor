@@ -4,7 +4,7 @@ import { ReadOnlyNote } from './access'
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { getLocaleOption, useI18n } from './i18n'
-import { useApp } from './state'
+import { useAppEnv, useAppLive } from './state'
 import { copyTeamText, teamPath, useTeamResource } from './team'
 import type { Joined, Member, Share, Team } from './team'
 import { SharedTeamList } from './SharedTeams'
@@ -18,7 +18,7 @@ function sharePrefill() {
 }
 
 export function Teams() {
-  const { scope } = useApp()
+  const { scope } = useAppEnv()
   const { t } = useI18n()
   const [prefill] = useState(sharePrefill)
   return (
@@ -48,7 +48,7 @@ export function Teams() {
 }
 
 function OwnerTeams({ prefill }: { prefill: string }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const teams = useTeamResource((signal) => api.request<Team[]>('/teams', { signal }), [api])
   const [selected, setSelected] = useState('')
@@ -133,7 +133,7 @@ function OwnerTeams({ prefill }: { prefill: string }) {
 }
 
 function OwnerTeam({ team, prefill }: { team: string; prefill: string }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { lang, t } = useI18n()
   const locale = getLocaleOption(lang).intlLocale
   const members = useTeamResource(
@@ -420,7 +420,8 @@ function ShareEditor({
   onClose: () => void
   onSave: () => void
 }) {
-  const { api, data } = useApp()
+  const { api } = useAppEnv()
+  const { data } = useAppLive()
   const { t } = useI18n()
   const pages = useTeamResource(
     (signal) =>
@@ -576,7 +577,7 @@ function ShareEditor({
 }
 
 export function TeamJoin() {
-  const { api, scope } = useApp()
+  const { api, scope } = useAppEnv()
   const { t } = useI18n()
   const [invitation, setInvitation] = useState('')
   const [preview, setPreview] = useState<{ address: string; fingerprint: string; teamId: string }>()
@@ -691,7 +692,7 @@ export function TeamJoin() {
 }
 
 function JoinedSettings() {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const source = useTeamResource((signal) => api.request<Joined[]>('/team-joins', { signal }), [api])
   return (
@@ -707,7 +708,7 @@ function JoinedSettings() {
   )
 }
 function JoinedAddress({ joined, reload }: { joined: Joined; reload: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [address, setAddress] = useState(joined.address),
     [error, setError] = useState(''),

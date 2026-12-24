@@ -16,7 +16,7 @@ import { OSBadge, formatOS } from './os'
 import { useRemoteBoard, useRemoteSummaries } from './remote-cache'
 import type { RemoteSummaryEntry } from './remote-cache'
 import { sharedHref } from './shared'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource } from './state'
 import { Dot, ownIssue, percentText } from './status'
 import type { CloudBoardView, CloudDeviceSummary, DepartmentList, LANOutgoing, Monitor } from './types'
 import './side.css'
@@ -182,7 +182,7 @@ export function OwnServices({
   name: string
   activeMonitorId?: string
 }) {
-  const { monitors } = useApp()
+  const { monitors } = useAppNav()
   const { t } = useI18n()
   const byID = new Map(monitors.map((monitor) => [monitor.id, monitor]))
   const items = ids.map((id) => byID.get(id)).filter((item): item is Monitor => !!item)
@@ -239,7 +239,8 @@ export function CloudServices({
   name: string
   activeMonitorId?: string
 }) {
-  const { api, pulse } = useApp()
+  const { api } = useAppEnv()
+  const { pulse } = useAppLive()
   const { t } = useI18n()
   const resource = useResource(
     (signal) =>
@@ -249,6 +250,7 @@ export function CloudServices({
       ),
     [pulse],
     'cloud-side:' + deviceId + '/' + boardId,
+    { cacheKey: 'cloud-side:' + deviceId + '/' + boardId },
   )
   const board = resource.value?.board
   if (board) {
@@ -507,7 +509,7 @@ function RemoteSingleBoard({
   activeRemoteMonitorId?: string
   folds: { open: Record<string, boolean>; toggle: (id: string) => void }
 }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const summary = entry?.board?.board.summary
   const offline = !!entry?.offline
@@ -656,7 +658,7 @@ function RemoteBoardRow({
   activeRemoteMonitorId?: string
   folds: { open: Record<string, boolean>; toggle: (id: string) => void }
 }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const summary = entry?.board?.board.summary
   const offline = !!entry?.offline

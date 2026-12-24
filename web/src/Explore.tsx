@@ -6,7 +6,7 @@ import { ago } from './kit'
 import { bytes } from './model'
 import { AddMonitorDialog } from './Monitors'
 import type { MonitorPreset } from './Monitors'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useResource } from './state'
 import type { ExploreItem, ExploreKind, ExploreResult } from './types'
 import { Badge, Empty, ErrorNotice, Icon } from './ui'
 
@@ -43,7 +43,8 @@ function initialTab(): ExploreKind {
 }
 
 export function Explore() {
-  const { api, data, version, now } = useApp()
+  const { api, now } = useAppEnv()
+  const { data, version } = useAppLive()
   const { lang, t } = useI18n()
   const [kind, setKind] = useState<ExploreKind>(initialTab),
     [input, setInput] = useState(() => hashParam('q')),
@@ -88,6 +89,10 @@ export function Explore() {
     },
     [api, kind, query, state, offset, host, tick],
     kind + ':' + host,
+    {
+      cacheKey: 'explore:' + kind + ':' + host,
+      abortKey: `${query}\0${state}\0${offset}`,
+    },
   )
   const value = result.value
   const counts = value?.counts || {}

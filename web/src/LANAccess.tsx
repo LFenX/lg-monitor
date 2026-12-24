@@ -5,7 +5,7 @@ import { useGate } from './access'
 import { HTTPWarning } from './HTTPWarning'
 import { useI18n } from './i18n'
 import { CopyButton, Dialog } from './parts'
-import { useApp, useResource } from './state'
+import { useAppEnv, useResource } from './state'
 
 type KeyStatus = {
   recoverable?: boolean
@@ -16,10 +16,15 @@ type KeyStatus = {
 }
 
 export function LANAccessSettings({ tick }: { tick: number }) {
-  const { api, now } = useApp()
+  const { api, now } = useAppEnv()
   const { lang, t } = useI18n()
   const gate = useGate()
-  const status = useResource((signal) => api.request<KeyStatus>('/lan/access-key', { signal }), [api, tick])
+  const status = useResource(
+    (signal) => api.request<KeyStatus>('/lan/access-key', { signal }),
+    [api, tick],
+    undefined,
+    { cacheKey: 'lan-access-key' },
+  )
   const [mode, setMode] = useState<'generate' | 'expiry' | 'revoke' | 'copy' | null>(null)
   const [duration, setDuration] = useState('86400'),
     [custom, setCustom] = useState('')
@@ -233,7 +238,7 @@ export function LANAccessSettings({ tick }: { tick: number }) {
 }
 
 export function LANUnlockDialog({ close, unlock }: { close: () => void; unlock: (session: string) => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [key, setKey] = useState(''),
     [busy, setBusy] = useState(false),

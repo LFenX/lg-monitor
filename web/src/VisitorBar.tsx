@@ -9,7 +9,8 @@ import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { ago } from './kit'
 import { CopyButton, Dialog } from './parts'
-import { useApp } from './state'
+import type { API } from './api'
+import { sameJSONValue, useAppEnv, useAppNav } from './state'
 import type { GitHubStats, LANVisitor } from './types'
 import './visitor.css'
 
@@ -34,7 +35,8 @@ function formatCount(n: number) {
  * and a direct download CTA for lgmon.
  */
 export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }) {
-  const { guest, lan } = useApp()
+  const { guest } = useAppEnv()
+  const { lan } = useAppNav()
   const { t } = useI18n()
   const [stats, setStats] = useState<GitHubStats | null>(null)
 
@@ -163,14 +165,86 @@ export function GuestVisitorBar({ openAssistant }: { openAssistant: () => void }
   )
 }
 
+type VisitorStore = {
+  list: LANVisitor[]
+  listeners: Set<(list: LANVisitor[]) => void>
+  timer?: ReturnType<typeof setInterval>
+  controller?: AbortController
+  stale: boolean
+  onVisibility?: () => void
+}
+
+const visitorsByAPI = new WeakMap<API, VisitorStore>()
+
+function subscribeVisitors(api: API, listener: (list: LANVisitor[]) => void) {
+  let entry = visitorsByAPI.get(api)
+  if (!entry) {
+    entry = { list: [], listeners: new Set(), stale: false }
+    visitorsByAPI.set(api, entry)
+  }
+  const store = entry
+  const load = () => {
+    if (document.hidden) {
+      store.stale = true
+      return
+    }
+    store.controller?.abort()
+    const controller = new AbortController()
+    store.controller = controller
+    api
+      .request<LANVisitor[]>('/lan/visitors', { signal: controller.signal })
+      .then((items) => {
+        if (controller.signal.aborted || !Array.isArray(items)) return
+        if (sameJSONValue(store.list, items)) return
+        store.list = items
+        store.listeners.forEach((notify) => notify(items))
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (store.controller === controller) store.controller = undefined
+      })
+  }
+  store.listeners.add(listener)
+  listener(store.list)
+  if (store.listeners.size === 1) {
+    load()
+    store.timer = setInterval(load, 10_000)
+    const onVisibility = () => {
+      if (!document.hidden && store.stale) {
+        store.stale = false
+        load()
+      }
+    }
+    store.onVisibility = onVisibility
+    document.addEventListener('visibilitychange', onVisibility)
+  }
+  return () => {
+    store.listeners.delete(listener)
+    if (store.listeners.size === 0) {
+      store.controller?.abort()
+      store.controller = undefined
+      if (store.timer !== undefined) {
+        clearInterval(store.timer)
+        store.timer = undefined
+      }
+      if (store.onVisibility) {
+        document.removeEventListener('visibilitychange', store.onVisibility)
+        store.onVisibility = undefined
+      }
+      store.stale = false
+    }
+  }
+}
+
 /*
  * Shown at the bottom of the host owner's sidebar when LAN web viewing is enabled or visitors are online:
  * displays active visitor avatars and opens a dialog listing each visitor's IP and activity.
  */
 export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
-  const { api, guest, lan, now } = useApp()
+  const { api, guest, now } = useAppEnv()
+  const { lan } = useAppNav()
   const { lang, t } = useI18n()
-  const [visitors, setVisitors] = useState<LANVisitor[]>([])
+  const [visitors, setVisitors] = useState<LANVisitor[]>(() => visitorsByAPI.get(api)?.list || [])
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
@@ -178,22 +252,7 @@ export function HostVisitorsPill({ compact = false }: { compact?: boolean }) {
       setVisitors([])
       return
     }
-    const controller = new AbortController()
-    const load = () =>
-      api
-        .request<LANVisitor[]>('/lan/visitors', { signal: controller.signal })
-        .then((items) => {
-          if (!controller.signal.aborted && Array.isArray(items)) setVisitors(items)
-        })
-        .catch(() => undefined)
-    void load()
-    const timer = setInterval(() => {
-      if (!document.hidden) void load()
-    }, 10_000)
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-    }
+    return subscribeVisitors(api, setVisitors)
   }, [api, guest, lan?.web])
 
   if (guest || (!lan?.web && visitors.length === 0)) return null

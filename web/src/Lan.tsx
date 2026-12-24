@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { ago } from './kit'
 import { LANAccessSettings } from './LANAccess'
 import { PageLoading } from './loading'
@@ -14,7 +14,7 @@ import { type MessageKey, useI18n } from './i18n'
 import { groupDirectoryBoardsByDevice, resolveBoardInfoDevice } from './lan-devices'
 import { OSBadge } from './os'
 import { useGate } from './access'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource } from './state'
 import { usePrefetchRemote, useRemoteBoard, useTick } from './remote-cache'
 import type { RemoteCopy } from './remote-cache'
 export { usePrefetchRemote, useRemoteBoard }
@@ -42,19 +42,32 @@ function short(fingerprint: string) {
 }
 
 function Visibility({ state, refresh }: { state: LANState; refresh: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const gate = useGate()
   const save = (body: Record<string, unknown>) => {
     setBusy(true)
     setError('')
     api
       .request<LANState>('/lan', { method: 'PUT', body: JSON.stringify(body) })
-      .then(refresh)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
-      .finally(() => setBusy(false))
+      .then(() => {
+        if (mounted.current) refresh()
+      })
+      .catch((err: unknown) => {
+        if (mounted.current) setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed'))
+      })
+      .finally(() => {
+        if (mounted.current) setBusy(false)
+      })
   }
   return (
     <section className="lm-section" aria-label={t('lanVisibleTitle')} style={{ marginTop: 0 }}>
@@ -106,11 +119,18 @@ function Visibility({ state, refresh }: { state: LANState; refresh: () => void }
 }
 
 function Incoming({ items, refresh }: { items: LANIncoming[]; refresh: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const gate = useGate()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const pending = items.filter((item) => item.status === 'pending')
   if (!pending.length) return null
   const decide = (id: string, action: 'approve' | 'deny') => {
@@ -118,9 +138,15 @@ function Incoming({ items, refresh }: { items: LANIncoming[]; refresh: () => voi
     setError('')
     api
       .request('/lan/requests/' + encodeURIComponent(id) + '/' + action, { method: 'POST' })
-      .then(refresh)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_deptActionFailed')))
-      .finally(() => setBusy(''))
+      .then(() => {
+        if (mounted.current) refresh()
+      })
+      .catch((err: unknown) => {
+        if (mounted.current) setError(err instanceof Error ? err.message : t('vw_deptActionFailed'))
+      })
+      .finally(() => {
+        if (mounted.current) setBusy('')
+      })
   }
   return (
     <section className="lm-section" aria-label={t('lanIncomingTitle')}>
@@ -181,11 +207,18 @@ function BoardAction({
   outgoing: LANOutgoing[]
   refresh: () => void
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const gate = useGate()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const mine = outgoing.find(
     (item) =>
       short(item.fingerprint) === short(peer.fingerprint) &&
@@ -226,9 +259,15 @@ function BoardAction({
                   fingerprint: peer.fingerprint,
                 }),
               })
-              .then(refresh)
-              .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanRequestFailed')))
-              .finally(() => setBusy(false))
+              .then(() => {
+                if (mounted.current) refresh()
+              })
+              .catch((err: unknown) => {
+                if (mounted.current) setError(err instanceof Error ? err.message : t('vw_lanRequestFailed'))
+              })
+              .finally(() => {
+                if (mounted.current) setBusy(false)
+              })
           })
         }
       >
@@ -340,20 +379,39 @@ function peerHost(value: string) {
 }
 
 function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () => void }) {
-  const { api, lan } = useApp()
+  const { api } = useAppEnv()
+  const { lan } = useAppNav()
   const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const gate = useGate()
   const peersSaved = lan?.peers || []
+  const discoverRef = useRef<AbortController | null>(null)
+  const lookupRef = useRef<AbortController | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      discoverRef.current?.abort()
+      discoverRef.current = null
+      lookupRef.current?.abort()
+      lookupRef.current = null
+    }
+  }, [])
   const savePeers = (next: string[], label: string) =>
     gate('config', label, () => {
       setError('')
       api
         .request<LANState>('/lan', { method: 'PUT', body: JSON.stringify({ peers: next }) })
         .then(() => {
+          if (!mounted.current) return
           refresh()
           search()
         })
-        .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed')))
+        .catch((err: unknown) => {
+          if (mounted.current) setError(err instanceof Error ? err.message : tRef.current('vw_avatarSaveFailed'))
+        })
     })
   const [peers, setPeers] = useState<LANPeer[]>(),
     [searching, setSearching] = useState(false),
@@ -362,15 +420,32 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
     [manual, setManual] = useState<LANPeer>(),
     [looking, setLooking] = useState(false)
   const search = () => {
+    discoverRef.current?.abort()
+    const controller = new AbortController()
+    discoverRef.current = controller
     setSearching(true)
     setError('')
     api
-      .request<LANPeer[]>('/lan/discover', { method: 'POST' })
-      .then(setPeers)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanSearchFailed')))
-      .finally(() => setSearching(false))
+      .request<LANPeer[]>('/lan/discover', { method: 'POST', signal: controller.signal })
+      .then((value) => {
+        if (!controller.signal.aborted) setPeers(value)
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted)
+          setError(err instanceof Error ? err.message : tRef.current('vw_lanSearchFailed'))
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setSearching(false)
+      })
   }
-  useEffect(search, [api])
+  useEffect(() => {
+    search()
+    return () => {
+      discoverRef.current?.abort()
+      discoverRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api])
   return (
     <section className="lm-section" aria-label={t('vw_lanNearbyTitle')}>
       <header>
@@ -431,14 +506,21 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
         className="lm-lan-manual"
         onSubmit={(event) => {
           event.preventDefault()
+          lookupRef.current?.abort()
+          const controller = new AbortController()
+          lookupRef.current = controller
           setLooking(true)
           setError('')
+          const targetAddress = address
           api
-            .request<LANDirectory>('/lan/directory?' + new URLSearchParams({ address }).toString())
+            .request<LANDirectory>('/lan/directory?' + new URLSearchParams({ address: targetAddress }).toString(), {
+              signal: controller.signal,
+            })
             .then((directory) => {
-              const value = address.includes('://')
-                ? address
-                : 'https://' + (address.includes(':') ? address : address + ':7445')
+              if (controller.signal.aborted) return
+              const value = targetAddress.includes('://')
+                ? targetAddress
+                : 'https://' + (targetAddress.includes(':') ? targetAddress : targetAddress + ':7445')
               setManual({
                 name: directory.name,
                 address: value.replace(/\/$/, ''),
@@ -446,8 +528,13 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
                 directory,
               })
             })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_lanConnectFailed')))
-            .finally(() => setLooking(false))
+            .catch((err: unknown) => {
+              if (!controller.signal.aborted)
+                setError(err instanceof Error ? err.message : tRef.current('vw_lanConnectFailed'))
+            })
+            .finally(() => {
+              if (!controller.signal.aborted) setLooking(false)
+            })
         }}
       >
         <input
@@ -467,10 +554,17 @@ function Nearby({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () =>
 }
 
 function Grants({ grants, refresh }: { grants: LANGrant[]; refresh: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { lang, t } = useI18n()
   const gate = useGate()
   const [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   return (
     <section className="lm-section" aria-label={t('vw_lanGrantsTitle')}>
       <header>
@@ -504,10 +598,13 @@ function Grants({ grants, refresh }: { grants: LANGrant[]; refresh: () => void }
                   gate('config', t('vw_lanRevokeAction'), () =>
                     api
                       .request('/lan/grants/' + encodeURIComponent(grant.id), { method: 'DELETE' })
-                      .then(refresh)
-                      .catch((err: unknown) =>
-                        setError(err instanceof Error ? err.message : t('vw_lanRevokeFailed')),
-                      ),
+                      .then(() => {
+                        if (mounted.current) refresh()
+                      })
+                      .catch((err: unknown) => {
+                        if (mounted.current)
+                          setError(err instanceof Error ? err.message : t('vw_lanRevokeFailed'))
+                      }),
                   )
                 }
               >
@@ -531,7 +628,7 @@ const statusTextKeys: Record<string, MessageKey> = {
 }
 
 function Sent({ outgoing, refresh }: { outgoing: LANOutgoing[]; refresh: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const gate = useGate()
   if (!outgoing.length) return null
@@ -695,21 +792,38 @@ function DeviceScopeBoard({
   toggle: () => void
   choose: (ids?: string[]) => void
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const [services, setServices] = useState<ScopeService[]>()
   const [loading, setLoading] = useState(false)
+  const controllerRef = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      controllerRef.current?.abort()
+      controllerRef.current = null
+    },
+    [],
+  )
   const load = () => {
     if (services || loading) return
+    controllerRef.current?.abort()
+    const controller = new AbortController()
+    controllerRef.current = controller
     setLoading(true)
     api
       .request<CloudBoardView>(
         '/cloud/devices/' + encodeURIComponent(device) + '/boards/' + encodeURIComponent(board),
+        { signal: controller.signal },
       )
-      .then((view) =>
-        setServices(view.board.items.map((m) => ({ id: m.id, name: m.name || m.id, depth: m.depth || 0 }))),
-      )
-      .catch(() => setServices([]))
-      .finally(() => setLoading(false))
+      .then((view) => {
+        if (!controller.signal.aborted)
+          setServices(view.board.items.map((m) => ({ id: m.id, name: m.name || m.id, depth: m.depth || 0 })))
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setServices([])
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false)
+      })
   }
   return <ScopeBoard {...row} services={services} loading={loading} expanded={load} />
 }
@@ -727,7 +841,7 @@ function ShareWithViewers({
   busy: boolean
   refresh: () => void
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const gate = useGate()
   const [on, setOn] = useState(false)
@@ -737,12 +851,29 @@ function ShareWithViewers({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
+  const loadControllerRef = useRef<AbortController | null>(null)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      loadControllerRef.current?.abort()
+      loadControllerRef.current = null
+    }
+  }, [])
   const load = () => {
+    loadControllerRef.current?.abort()
+    const controller = new AbortController()
+    loadControllerRef.current = controller
     setViewers(undefined)
     api
-      .request<LANViewer[]>('/lan/viewers')
-      .then(setViewers)
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : t('lanShareFailed')))
+      .request<LANViewer[]>('/lan/viewers', { signal: controller.signal })
+      .then((list) => {
+        if (!controller.signal.aborted) setViewers(list)
+      })
+      .catch((err: unknown) => {
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('lanShareFailed'))
+      })
   }
   const toggle = () => {
     setError('')
@@ -750,6 +881,7 @@ function ShareWithViewers({
     setSkipBoards([])
     setSkipPeople([])
     if (!on) load()
+    else loadControllerRef.current?.abort()
     setOn(!on)
   }
   const lanID = (board: string) => 'cloud~' + device + '~' + board
@@ -771,6 +903,7 @@ function ShareWithViewers({
         }),
       })
       .then((result) => {
+        if (!mounted.current) return
         const members = new Set(result.granted.map((grant) => grant.memberId)).size
         setDone(
           t('lanShareDone', { people: members, grants: result.granted.length }) +
@@ -780,11 +913,14 @@ function ShareWithViewers({
         refresh()
       })
       .catch((err: unknown) => {
+        if (!mounted.current) return
         // The list may be what changed: show it as it is now next to what went wrong.
         load()
         setError(err instanceof Error ? err.message : t('lanShareFailed'))
       })
-      .finally(() => setSaving(false))
+      .finally(() => {
+        if (mounted.current) setSaving(false)
+      })
   }
   return (
     <div className="lm-share-viewers">
@@ -870,10 +1006,18 @@ function ShareWithViewers({
 }
 
 function WebAccess({ state, refresh }: { state: LANState; refresh: () => void }) {
-  const { api, boardList, monitors, monitorsLoaded, cloudStatus, cloudDevices } = useApp()
+  const { api } = useAppEnv()
+  const { boardList, monitors, monitorsLoaded, cloudStatus, cloudDevices } = useAppNav()
   const { t } = useI18n()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const gate = useGate()
   const [savedScope, setSavedScope] = useState<Pick<
     LANState,
@@ -895,14 +1039,18 @@ function WebAccess({ state, refresh }: { state: LANState; refresh: () => void })
     api
       .request<LANState>('/lan', { method: 'PUT', body: JSON.stringify(body) })
       .then((result) => {
+        if (!mounted.current) return
         setSavedScope(result)
         refresh()
       })
       .catch((err: unknown) => {
+        if (!mounted.current) return
         setSavedScope(null)
         setError(err instanceof Error ? err.message : t('vw_avatarSaveFailed'))
       })
-      .finally(() => setBusy(false))
+      .finally(() => {
+        if (mounted.current) setBusy(false)
+      })
   }
   const serviceScopes = effective.webServices || {}
   const saveServices = (board: string, ids?: string[]) => {
@@ -1128,11 +1276,23 @@ function WebAccess({ state, refresh }: { state: LANState; refresh: () => void })
 }
 
 export function LanPage() {
-  const { api, lan, pulse, refresh: refreshAll } = useApp()
+  const { api, refresh: refreshAll } = useAppEnv()
+  const { lan } = useAppNav()
+  const { pulse } = useAppLive()
   const { t } = useI18n()
   const tick = useTick(4000)
-  const requests = useResource((signal) => api.request<Requests>('/lan/requests', { signal }), [pulse, tick])
-  const grants = useResource((signal) => api.request<LANGrant[]>('/lan/grants', { signal }), [pulse, tick])
+  const requests = useResource(
+    (signal) => api.request<Requests>('/lan/requests', { signal }),
+    [pulse, tick],
+    undefined,
+    { cacheKey: 'lan-requests' },
+  )
+  const grants = useResource(
+    (signal) => api.request<LANGrant[]>('/lan/grants', { signal }),
+    [pulse, tick],
+    undefined,
+    { cacheKey: 'lan-grants' },
+  )
   const refresh = () => {
     requests.reload()
     grants.reload()
@@ -1190,7 +1350,7 @@ function RemoteMissing({ copy, label }: { copy: RemoteCopy; label: string }) {
 
 /* How fresh the copy is; only a copy that has stopped updating for a while says so, and calmly. */
 function Freshness({ copy, pill }: { copy: RemoteCopy; pill?: boolean }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   useTick(5000)
   const at = copy.board?.fetchedAt || 0
@@ -1282,7 +1442,8 @@ export function RemoteBoardPage({ id }: { id: string }) {
 /* One service of someone else's board, the way its owner sees it, read-only. */
 export function RemoteServicePage({ id, monitor }: { id: string; monitor: string }) {
   const { t } = useI18n()
-  const copy = useRemoteBoard(id)
+  // ServicePage refreshes the single service directly, so share cached board metadata without a second 5s board poll.
+  const copy = useRemoteBoard(id, { pollIntervalMs: 0 })
   const shared = useMemo(() => copy.board && sharedOf(copy.board), [copy.board])
   if (!shared)
     return (

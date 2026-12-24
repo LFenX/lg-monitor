@@ -26,6 +26,29 @@ export const htmlTopics = new Set([
 const wireTopics = new Set(['target', 'alert', 'sample', 'dashboard', 'pause', 'ruleErrors', 'cardAction'])
 const encoder = new TextEncoder()
 
+let htmlSampleDemandCount = 0
+const htmlSampleDemandListeners = new Set<() => void>()
+
+export function getHTMLSampleDemand(): boolean {
+  return htmlSampleDemandCount > 0
+}
+
+export function subscribeHTMLSampleDemand(listener: () => void): () => void {
+  htmlSampleDemandListeners.add(listener)
+  return () => {
+    htmlSampleDemandListeners.delete(listener)
+  }
+}
+
+function adjustHTMLSampleDemand(delta: number) {
+  const before = htmlSampleDemandCount > 0
+  htmlSampleDemandCount = Math.max(0, htmlSampleDemandCount + delta)
+  const after = htmlSampleDemandCount > 0
+  if (before !== after) {
+    for (const listener of htmlSampleDemandListeners) listener()
+  }
+}
+
 function queryParams(value: unknown) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new Error(tr('vw_htmlParamsObject'))
@@ -73,7 +96,15 @@ export function createHTMLBridge(options: {
   const unconfirmedEvents = new Set<number>()
   let eventSequence = 0
   let closed = false
+  let demandsSamples = false
   let unsubscribe: (() => void) | undefined
+  const syncSampleDemand = () => {
+    const next = !closed && (topics.has('sample') || topics.has('*'))
+    if (next !== demandsSamples) {
+      demandsSamples = next
+      adjustHTMLSampleDemand(next ? 1 : -1)
+    }
+  }
   const send = (value: unknown) => {
     if (!closed) options.send(value)
   }
@@ -87,12 +118,14 @@ export function createHTMLBridge(options: {
     unconfirmedEvents.clear()
     unsubscribe?.()
     unsubscribe = undefined
+    syncSampleDemand()
   }
   const event = (name: string, data: unknown) => {
     if (unconfirmedEvents.size >= 64) {
       topics.clear()
       unsubscribe?.()
       unsubscribe = undefined
+      syncSampleDemand()
       options.error(tr('vw_htmlEventTooSlow'))
       return
     }
@@ -101,6 +134,7 @@ export function createHTMLBridge(options: {
     send({ type: 'event', id, event: name, data })
   }
   const syncSubscription = () => {
+    syncSampleDemand()
     const active = [...topics].some((event) => event !== 'context')
     if (!active) {
       unsubscribe?.()

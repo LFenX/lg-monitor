@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { AccountMenu } from './AccountMenu'
 import { AgentCard } from './AgentCard'
@@ -14,7 +14,8 @@ import { OSBadge } from './os'
 import { useAgentSetup } from './agent-setup'
 import { promptChoices, startPrompt } from './prompts'
 import { openBoardPage } from './reveal'
-import { useApp, useResource } from './state'
+import { usePrefetchRemote, useRemoteSummaries } from './remote-cache'
+import { useAppEnv, useAppLive, useAppNav, useResource } from './state'
 import { Dot, ownIssue } from './status'
 import type {
   BoardInfo,
@@ -22,7 +23,6 @@ import type {
   CloudBoardView,
   CloudDeviceSummary,
   LANOutgoing,
-  LANRemoteBoard,
   Monitor,
 } from './types'
 import {
@@ -262,51 +262,27 @@ function ServiceRow({
 }
 type RemoteHealth = { summary?: BoardStats; error?: string }
 
-/* Each shared board's health, read through this computer's lgmon from its owner, again every 20 seconds. */
+/* Each shared board's health, reusing the shared bounded remote-cache prefetch and summary store. */
 function useRemoteHealth(items: LANOutgoing[]) {
-  const { api } = useApp()
-  const [health, setHealth] = useState<Record<string, RemoteHealth>>({})
-  const key = items.map((item) => item.id).join(',')
-  useEffect(() => {
-    if (!key) return
-    const controller = new AbortController()
-    const load = () =>
-      Promise.all(
-        key.split(',').map((id) =>
-          api
-            .request<LANRemoteBoard>('/lan/remote/' + encodeURIComponent(id), { signal: controller.signal })
-            .then((remote): [string, RemoteHealth] => [id, { summary: remote.board.summary }])
-            .catch((err: unknown): [string, RemoteHealth] => [
-              id,
-              { error: err instanceof Error ? err.message : translateCached(readActiveClientLocale(), 'sh_startRemoteUnreadable') },
-            ]),
-        ),
-      ).then((entries) => {
-        if (!controller.signal.aborted) setHealth(Object.fromEntries(entries))
-      })
-    let stale = false
-    void load()
-    const timer = setInterval(() => {
-      if (document.hidden) {
-        stale = true
-        return
-      }
-      void load()
-    }, 20_000)
-    const onVisibility = () => {
-      if (!document.hidden && stale) {
-        stale = false
-        void load()
+  usePrefetchRemote(items)
+  const ids = useMemo(() => items.map((item) => item.id), [items])
+  const summaries = useRemoteSummaries(ids)
+  return useMemo(() => {
+    const out: Record<string, RemoteHealth> = {}
+    for (const item of items) {
+      const entry = summaries.get(item.id)
+      if (entry?.board) {
+        out[item.id] = { summary: entry.board.board.summary }
+      } else if (entry?.offline) {
+        out[item.id] = {
+          error:
+            entry.error ||
+            translateCached(readActiveClientLocale(), 'sh_startRemoteUnreadable'),
+        }
       }
     }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      controller.abort()
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [api, key])
-  return health
+    return out
+  }, [items, summaries])
 }
 
 function remoteNote(health: RemoteHealth | undefined, t: Translate) {
@@ -420,7 +396,7 @@ function CloudBoardServices({
   board: BoardInfo
   folds: ReturnType<typeof useFolds>
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const view = useResource(
     (signal) =>
@@ -430,6 +406,7 @@ function CloudBoardServices({
       ),
     [device.stateUpdated],
     device.id + ':' + board.id,
+    { cacheKey: 'cloud-board:' + device.id + '/' + board.id },
   )
   const items = view.value?.board.items
   if (!items)
@@ -462,7 +439,7 @@ function CloudBoardServices({
    all is well; opening it lists its boards with their services and sub-services. */
 function CloudDevices({ devices }: { devices: CloudDeviceSummary[] }) {
   const { lang, t } = useI18n()
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const folds = useFolds()
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [boardOpen, setBoardOpen] = useState<Record<string, boolean>>({})
@@ -612,21 +589,18 @@ export function StartPage({
   theme?: 'light' | 'dark'
   onSetTheme?: (next: 'light' | 'dark') => void
 } = {}) {
+  const { now } = useAppEnv()
   const {
-    data,
-    error,
     monitors,
     monitorsLoaded,
     guide,
-    status,
     lan,
     remoteBoards,
-    staleSince,
-    now,
     boardList,
     cloudStatus,
     cloudDevices,
-  } = useApp()
+  } = useAppNav()
+  const { data, error, status, staleSince } = useAppLive()
   const currentCloudDevice = cloudDevices.find((device) => device.isCurrent)
   const otherDevices = cloudDevices.filter((device) => !device.isCurrent)
   const { lang, setLang, t } = useI18n()

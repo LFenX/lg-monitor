@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useI18n } from './i18n'
 import type { SettingsMessageKey } from './locales/zh-settings'
-import { useApp } from './state'
+import { useAppEnv } from './state'
 import type { Notifier } from './types'
 import { Empty, ErrorNotice, Panel } from './ui'
 import { ReadOnlyNote } from './access'
@@ -21,8 +21,10 @@ const stateKeys: Record<string, SettingsMessageKey> = {
 }
 
 export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
-  const { api, scope, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
   const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const available = channels.filter((channel) => channel.type === 'feishu_app' && !channel.openId)
   const [selected, setSelected] = useState(''),
     [revision, setRevision] = useState(0)
@@ -40,9 +42,20 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
   useEffect(() => {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
+    let staleWhileHidden = false
     if (busy) return () => controller.abort()
     setStatus(undefined)
     setError('')
+    const schedule = () => {
+      if (controller.signal.aborted) return
+      timer = setTimeout(() => {
+        if (document.hidden) {
+          staleWhileHidden = true
+          return
+        }
+        void load()
+      }, 5000)
+    }
     const load = async () => {
       try {
         const result = await api.request<Status>('/notifiers/' + encodeURIComponent(id) + '/card-actions', {
@@ -53,15 +66,26 @@ export function CardActionsSettings({ channels }: { channels: Notifier[] }) {
           setError('')
         }
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_caErrLoad'))
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : tRef.current('st_caErrLoad'))
       } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void load(), 5000)
+        if (!controller.signal.aborted) schedule()
       }
     }
-    if (id) void load()
+    const onVisibility = () => {
+      if (!document.hidden && staleWhileHidden) {
+        staleWhileHidden = false
+        clearTimeout(timer)
+        void load()
+      }
+    }
+    if (id) {
+      document.addEventListener('visibilitychange', onVisibility)
+      void load()
+    }
     return () => {
       controller.abort()
       clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [api, id, revision, busy])
   const save = async () => {

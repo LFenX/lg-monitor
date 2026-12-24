@@ -6,7 +6,7 @@ import { APIError } from './api'
 import { CardPreview } from './CardPreview'
 import { FeishuTrial } from './FeishuTrial'
 import { useI18n } from './i18n'
-import { useApp, useResource } from './state'
+import { useAppEnv, useResource } from './state'
 import { Empty, ErrorNotice, Panel } from './ui'
 import { buildInitialRaw, colors, fields, states, variables } from './templates'
 import type { PreviewResult, TemplateDefinition } from './templates'
@@ -60,7 +60,7 @@ export function fieldErrors(error: APIError, source: string, definition: Templat
 }
 
 export function TemplateEditor({ id }: { id: string }) {
-  const { api, scope, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
   const { t } = useI18n()
   const source = useResource(
     (signal) =>
@@ -68,6 +68,8 @@ export function TemplateEditor({ id }: { id: string }) {
         signal,
       }),
     [api, id],
+    '',
+    { abortOnChange: true },
   )
   const [definition, setDefinition] = useState<TemplateDefinition>()
   const [mode, setMode] = useState<'basic' | 'raw'>('basic'),
@@ -140,16 +142,18 @@ export function TemplateEditor({ id }: { id: string }) {
     const timer = setTimeout(async () => {
       try {
         const path = '/templates/' + encodeURIComponent(draft.value!.id) + '/preview'
-        const firing = await api.request<PreviewResult>(path, {
-          method: 'POST',
-          body: draft.text,
-          signal: controller.signal,
-        })
-        const resolved = await api.request<PreviewResult>(path, {
-          method: 'POST',
-          body: JSON.stringify({ template: draft.value, state: 'resolved' }),
-          signal: controller.signal,
-        })
+        const [firing, resolved] = await Promise.all([
+          api.request<PreviewResult>(path, {
+            method: 'POST',
+            body: draft.text,
+            signal: controller.signal,
+          }),
+          api.request<PreviewResult>(path, {
+            method: 'POST',
+            body: JSON.stringify({ template: draft.value, state: 'resolved' }),
+            signal: controller.signal,
+          }),
+        ])
         if (!controller.signal.aborted) setPreview([firing, resolved])
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -395,7 +399,7 @@ function BasicEditor({
   change: (value: TemplateDefinition) => void
   issues: Record<string, string>
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [mentionText, setMentionText] = useState<Record<string, string>>(() => {
     const result: Record<string, string> = {}
@@ -409,6 +413,8 @@ function BasicEditor({
         signal,
       }),
     [api, value.extends],
+    '',
+    { abortOnChange: true },
   )
   const selected = value.fields ?? base.value?.fields ?? []
   const update = (key: keyof TemplateDefinition, next: unknown) => change({ ...value, [key]: next })

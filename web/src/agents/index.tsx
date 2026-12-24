@@ -1,9 +1,9 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useId, useState } from 'react'
+import { useContext, useEffect, useId, useState } from 'react'
 import type { API } from '../api'
 import { Glyph } from '../glyphs'
-import { useApp } from '../state'
+import { AppEnvContext, sameJSONValue, useApp } from '../state'
 import type { AgentSession } from '../types'
 import { useI18n } from '../i18n'
 import './agents.css'
@@ -115,46 +115,80 @@ export function Signal({ live = true }: { live?: boolean }) {
   )
 }
 
-type Shared = { list?: AgentSession[]; listeners: Set<(list?: AgentSession[]) => void>; timer?: number }
+type Shared = {
+  list?: AgentSession[]
+  listeners: Set<(list?: AgentSession[]) => void>
+  timer?: number
+  controller?: AbortController
+  stale: boolean
+  onVisibility?: () => void
+}
 const shared = new WeakMap<API, Shared>()
 
 // One poll for the whole page, however many places show the agents.
 function subscribe(api: API, listener: (list?: AgentSession[]) => void) {
   let entry = shared.get(api)
   if (!entry) {
-    entry = { listeners: new Set() }
+    entry = { listeners: new Set(), stale: false }
     shared.set(api, entry)
   }
   const state = entry
   const ask = () => {
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (typeof document !== 'undefined' && document.hidden) {
+      state.stale = true
+      return
+    }
+    state.controller?.abort()
+    const controller = new AbortController()
+    state.controller = controller
     api
-      .request<AgentSession[]>('/agents')
+      .request<AgentSession[]>('/agents', { signal: controller.signal })
       .then((value) => {
-        if (!Array.isArray(value) || value === state.list) return
+        if (controller.signal.aborted || !Array.isArray(value)) return
+        if (state.list && sameJSONValue(state.list, value)) return
         state.list = value
         state.listeners.forEach((notify) => notify(value))
       })
       .catch(() => {})
+      .finally(() => {
+        if (state.controller === controller) state.controller = undefined
+      })
   }
   state.listeners.add(listener)
   if (state.list) listener(state.list)
   if (state.listeners.size === 1) {
     ask()
     state.timer = window.setInterval(ask, 15000)
+    const onVisibility = () => {
+      if (!document.hidden && state.stale) {
+        state.stale = false
+        ask()
+      }
+    }
+    state.onVisibility = onVisibility
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
   }
   return () => {
     state.listeners.delete(listener)
     if (state.listeners.size === 0) {
+      state.controller?.abort()
+      state.controller = undefined
       clearInterval(state.timer)
       state.timer = undefined
+      if (state.onVisibility && typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', state.onVisibility)
+        state.onVisibility = undefined
+      }
+      state.stale = false
     }
   }
 }
 
 /* The agents lgmon knows, connected first; undefined until the first answer. */
 export function useAgents() {
-  const { api } = useApp()
+  const env = useContext(AppEnvContext)
+  // Subscribe only to AppEnvContext inside <State>; fall back to useApp() for unit tests mocking only useApp.
+  const api = env ? env.api : useApp().api
   const [list, setList] = useState<AgentSession[] | undefined>(() => shared.get(api)?.list)
   useEffect(() => subscribe(api, setList), [api])
   return list

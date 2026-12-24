@@ -8,7 +8,7 @@ import { AlertEventDetails } from './Alerts'
 import type { Alert, AlertEvents } from './types'
 
 let api: API
-vi.mock('./state', () => ({ useApp: () => ({ api }), useResource: vi.fn() }))
+vi.mock('./state', () => ({ useApp: () => ({ api }), useAppEnv: () => ({ api }), useResource: vi.fn() }))
 const alert: Alert = {
   id: 'fake-alert',
   ruleId: 'down',
@@ -75,18 +75,32 @@ it('paginates the full window with a read token, preserves record precision and 
   expect(screen.queryByText('<script>第二页</script>')).not.toBeInTheDocument()
   expect(requests[2]).not.toContain('cursor=')
 })
-it('shows a legacy empty window and aborts requests when the detail dialog closes', async () => {
-  let signal: AbortSignal | null | undefined
+it('shows a legacy empty window and aborts active requests when the detail dialog closes', async () => {
+  let activeSignal: AbortSignal | null | undefined
+  let calls = 0
   api = new API(
     'fake-read',
-    vi.fn(async (_url, init) => {
-      signal = init?.signal
-      return Response.json({ alertId: alert.id, from: null, to: null, events: [], nextCursor: null })
+    vi.fn((_url, init) => {
+      calls++
+      if (calls === 1) {
+        return Promise.resolve(
+          Response.json({ alertId: alert.id, from: null, to: null, events: [], nextCursor: null }),
+        )
+      }
+      activeSignal = init?.signal
+      return new Promise<Response>((_resolve, reject) => {
+        activeSignal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), {
+          once: true,
+        })
+      })
     }),
   )
+  const user = userEvent.setup()
   const view = render(<AlertEventDetails alert={alert} close={vi.fn()} />)
   expect(await screen.findByText('此告警没有进程或服务故障的原始采样时间，无法确定事件窗口。')).toBeVisible()
   await waitFor(() => expect(screen.getByRole('button', { name: '刷新事件' })).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: '刷新事件' }))
+  await waitFor(() => expect(activeSignal).toBeDefined())
   view.unmount()
-  expect(signal?.aborted).toBe(true)
+  expect(activeSignal?.aborted).toBe(true)
 })

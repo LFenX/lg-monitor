@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import { APIError } from './api'
+import type { API } from './api'
 import { useGate } from './access'
 import {
   androidDeviceCopy,
@@ -17,7 +19,7 @@ import { PageLoading } from './loading'
 import { bytes } from './model'
 import { OSBadge } from './os'
 import { Dialog } from './parts'
-import { useApp, useResource, useVisibleInterval } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource, useVisibleInterval } from './state'
 import { Dot } from './status'
 import type {
   Alert,
@@ -339,7 +341,7 @@ function SystemCard({ system }: { system: DeviceSystem }) {
 /* Names a program row for the device page only: matching and alerts keep using the process itself. */
 function RenameProgram({ item, close, saved }: { item: ProcessUsage; close: () => void; saved: () => void }) {
   const { t } = useI18n()
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const [name, setName] = useState(item.displayName || '')
   const [wholeName, setWholeName] = useState(!item.detail)
   const [busy, setBusy] = useState(false)
@@ -412,7 +414,7 @@ function RenameProgram({ item, close, saved }: { item: ProcessUsage; close: () =
 }
 
 function Usage({ device, renamed }: { device: Device; renamed?: () => void }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const gate = useGate()
   const [renaming, setRenaming] = useState<ProcessUsage>()
@@ -626,50 +628,114 @@ function syncedSeries(history: DeviceHistory, span: Window) {
   return { lists, from: series.from, to: series.from + (series.cpu.length - 1) * series.step }
 }
 
+const batchMetricsUnsupported = new WeakSet<API>()
+
+type RawMetricPt = { ts: number; average: number; max: number; resource?: string; name?: string }
+type RawHistorySeries = { nameKey?: MessageKey; rawName?: string; data: [number, number][] }
+type RawHistoryPayload = {
+  from: number
+  to: number
+  series: RawHistorySeries[]
+  unit: string
+  titleKey: MessageKey
+}
+
+function parseBatchedMetrics(payload: unknown, names: string[]): RawMetricPt[][] | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  const mapSource =
+    record.series && typeof record.series === 'object' && !Array.isArray(record.series)
+      ? (record.series as Record<string, unknown>)
+      : record.metrics && typeof record.metrics === 'object' && !Array.isArray(record.metrics)
+        ? (record.metrics as Record<string, unknown>)
+        : null
+  if (mapSource) {
+    return names.map((name) => (Array.isArray(mapSource[name]) ? (mapSource[name] as RawMetricPt[]) : []))
+  }
+  if (Array.isArray(record.metrics)) {
+    const rows = record.metrics as RawMetricPt[]
+    if (rows.length > 0 && rows.every((pt) => typeof pt?.name !== 'string')) return null
+    const grouped = new Map<string, RawMetricPt[]>()
+    for (const pt of rows) {
+      if (!pt?.name) continue
+      const list = grouped.get(pt.name)
+      if (list) list.push(pt)
+      else grouped.set(pt.name, [pt])
+    }
+    return names.map((name) => grouped.get(name) || [])
+  }
+  return null
+}
+
 function History({ device, synced }: { device: Device; synced?: DeviceHistory }) {
-  const { lang, t } = useI18n()
-  const { api, now } = useApp()
+  const { t } = useI18n()
+  const { api, now } = useAppEnv()
   const [span, setSpan] = useState<Window>('6h')
   const [metricTab, setMetricTab] = useState<'core' | 'network' | 'disk' | 'load'>('core')
   const [tick, setTick] = useState(0)
   useVisibleInterval(() => setTick((value) => value + 1), 60_000)
   const effectiveTab = synced ? 'core' : metricTab
-  const history = useResource(
+  const historyKey = device.id + ':' + effectiveTab + ':' + span + (synced ? ':synced' : '')
+  const history = useResource<RawHistoryPayload>(
     async (signal) => {
-      type RawPt = { ts: number; average: number; max: number; resource?: string }
       if (synced) {
         const value = syncedSeries(synced, span)
+        const defs: { nameKey?: MessageKey; rawName?: string }[] = [
+          { rawName: 'CPU' },
+          { nameKey: 'vw_compMemory' },
+          { nameKey: 'vw_devSwap' },
+        ]
         return {
           from: value.from,
           to: value.to,
-          series: ['CPU', t('vw_compMemory'), t('vw_devSwap')]
-            .map((name, i) => ({
-              name,
+          series: defs
+            .map((def, i) => ({
+              ...def,
               data: (value.lists[i] || []).map(
                 ([ts, average]) => [ts, Math.round(average * 10) / 10] as [number, number],
               ),
             }))
             .filter((s) => s.data.length > 0),
           unit: '%',
-          title: t('vw_devChartCoreTitle'),
+          titleKey: 'vw_devChartCoreTitle',
         }
       }
       const to = now()
       const from = to - windows[span].ms
+      const step = windows[span].step
       const fetchMetric = (name: string) =>
         api
-          .request<{ metrics: RawPt[] }>(
-            `/metrics?collector=${encodeURIComponent(device.id)}&name=${encodeURIComponent(name)}&from=${from}&to=${to}&step=${windows[span].step}`,
+          .request<{ metrics: RawMetricPt[] }>(
+            `/metrics?collector=${encodeURIComponent(device.id)}&name=${encodeURIComponent(name)}&from=${from}&to=${to}&step=${step}`,
             { signal },
           )
           .then((v) => v.metrics || [])
-          .catch(() => [] as RawPt[])
+          .catch(() => [] as RawMetricPt[])
+      const fetchMetricsBatch = async (names: string[]): Promise<RawMetricPt[][]> => {
+        if (!batchMetricsUnsupported.has(api) && names.length > 1) {
+          try {
+            const payload = await api.request<unknown>(
+              `/metrics?collector=${encodeURIComponent(device.id)}&names=${names.map(encodeURIComponent).join(',')}&from=${from}&to=${to}&step=${step}`,
+              { signal },
+            )
+            const parsed = parseBatchedMetrics(payload, names)
+            if (parsed) return parsed
+            batchMetricsUnsupported.add(api)
+          } catch (err: unknown) {
+            if (signal.aborted) throw err
+            if (err instanceof APIError && [400, 404, 405, 501].includes(err.status)) {
+              batchMetricsUnsupported.add(api)
+            }
+          }
+        }
+        return Promise.all(names.map(fetchMetric))
+      }
       if (effectiveTab === 'network') {
-        const [tx, rx] = await Promise.all([
-          fetchMetric('network.send_bytes_per_sec'),
-          fetchMetric('network.receive_bytes_per_sec'),
+        const [tx, rx] = await fetchMetricsBatch([
+          'network.send_bytes_per_sec',
+          'network.receive_bytes_per_sec',
         ])
-        const sumByTs = (pts: RawPt[]) => {
+        const sumByTs = (pts: RawMetricPt[]) => {
           const map = new Map<number, number>()
           for (const p of pts) map.set(p.ts, (map.get(p.ts) || 0) + p.average)
           return [...map.entries()]
@@ -680,18 +746,18 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
           from,
           to,
           series: [
-            { name: t('vw_devChartNetSend'), data: sumByTs(tx) },
-            { name: t('vw_devChartNetRecv'), data: sumByTs(rx) },
+            { nameKey: 'vw_devChartNetSend' as MessageKey, data: sumByTs(tx) },
+            { nameKey: 'vw_devChartNetRecv' as MessageKey, data: sumByTs(rx) },
           ].filter((s) => s.data.length > 0),
           unit: 'bytes/s',
-          title: t('vw_devChartNetTitle'),
+          titleKey: 'vw_devChartNetTitle',
         }
       }
       if (effectiveTab === 'disk') {
         const pts = await fetchMetric('disk.used_percent')
         const byPath = new Map<string, [number, number][]>()
         for (const p of pts) {
-          const key = p.resource || t('vw_devDisks')
+          const key = p.resource || ''
           const arr = byPath.get(key) || []
           arr.push([p.ts, Math.round(p.average * 10) / 10])
           byPath.set(key, arr)
@@ -700,11 +766,12 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
           from,
           to,
           series: [...byPath.entries()].slice(0, 6).map(([name, data]) => ({
-            name,
+            rawName: name || undefined,
+            nameKey: name ? undefined : ('vw_devDisks' as MessageKey),
             data: data.sort((a, b) => a[0] - b[0]),
           })),
           unit: '%',
-          title: t('vw_devChartDiskTitle'),
+          titleKey: 'vw_devChartDiskTitle',
         }
       }
       if (effectiveTab === 'load') {
@@ -715,35 +782,48 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
           series: pts.length
             ? [
                 {
-                  name: t('vw_devChartLoad1m'),
+                  nameKey: 'vw_devChartLoad1m' as MessageKey,
                   data: pts.map((p) => [p.ts, Math.round(p.average * 100) / 100] as [number, number]),
                 },
               ]
             : [],
           unit: '',
-          title: t('vw_devChartLoadTitle'),
+          titleKey: 'vw_devChartLoadTitle',
         }
       }
       const names = ['system.cpu_percent', 'system.memory_percent', 'system.swap_percent']
-      const labels = ['CPU', t('vw_compMemory'), t('vw_devSwap')]
-      const lists = await Promise.all(names.map(fetchMetric))
+      const defs: { nameKey?: MessageKey; rawName?: string }[] = [
+        { rawName: 'CPU' },
+        { nameKey: 'vw_compMemory' },
+        { nameKey: 'vw_devSwap' },
+      ]
+      const lists = await fetchMetricsBatch(names)
       return {
         from,
         to,
         series: lists
           .map((pts, i) => ({
-            name: labels[i],
+            ...defs[i],
             data: pts.map((p) => [p.ts, Math.round(p.average * 10) / 10] as [number, number]),
           }))
           .filter((s) => s.data.length > 0),
         unit: '%',
-        title: t('vw_devChartCoreTitle'),
+        titleKey: 'vw_devChartCoreTitle',
       }
     },
-    [span, effectiveTab, tick, synced, lang, t],
-    device.id + ':' + effectiveTab + ':' + span + (synced ? ':synced' : ''),
+    [api, device.id, span, effectiveTab, tick, synced],
+    historyKey,
+    { cacheKey: 'device-history:' + historyKey },
   )
-  const series = history.value?.series || []
+  const series = useMemo(
+    () =>
+      (history.value?.series || []).map((item) => ({
+        name: item.nameKey ? t(item.nameKey) : item.rawName || '',
+        data: item.data,
+      })),
+    [history.value?.series, t],
+  )
+  const chartTitle = history.value?.titleKey ? t(history.value.titleKey) : t('vw_devHistoryTitle')
   return (
     <section className="dv-history" aria-label={t('vw_devHistoryTitle')}>
       <header>
@@ -775,7 +855,7 @@ function History({ device, synced }: { device: Device; synced?: DeviceHistory })
       {series.length ? (
         <Suspense fallback={<PageLoading rows={2} />}>
           <Chart
-            title={history.value?.title || t('vw_devHistoryTitle')}
+            title={chartTitle}
             series={series}
             unit={history.value?.unit ?? '%'}
             period={history.value ? { from: history.value.from, to: history.value.to } : undefined}
@@ -799,7 +879,7 @@ function DeviceSection({
   synced?: boolean
   renamed?: () => void
 }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const system = device.system
   return (
@@ -867,7 +947,7 @@ const holds = ['30s', '1m', '2m', '5m', '10m', '30m']
 
 function AlertsDialog({ close }: { close: () => void }) {
   const { lang, t } = useI18n()
-  const { api, refresh } = useApp()
+  const { api, refresh } = useAppEnv()
   const current = useResource((signal) => api.request<DeviceAlerts>('/devices/alerts', { signal }), [])
   const [draft, setDraft] = useState<DeviceAlerts>()
   const [error, setError] = useState('')
@@ -1004,7 +1084,9 @@ function AlertsDialog({ close }: { close: () => void }) {
 }
 
 export function DevicesPage({ focus, cloudDevice }: { focus?: string; cloudDevice?: string }) {
-  const { api, data, boardList, cloudDevices = [] } = useApp()
+  const { api } = useAppEnv()
+  const { boardList, cloudDevices = [] } = useAppNav()
+  const { data } = useAppLive()
   const [androidHost] = useAndroidHostInfo()
   if (cloudDevice) return <SyncedDevicesPage key={cloudDevice} deviceId={cloudDevice} />
   if (!focus && isAndroidCompanionMode(androidHost, boardList.length)) {
@@ -1018,7 +1100,8 @@ export function DevicesPage({ focus, cloudDevice }: { focus?: string; cloudDevic
 /* Another device of the account: its last synced sample, refreshed about every five minutes. History and
    warnings stay on that computer, so this page shows neither. */
 function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
-  const { api, cloudDevices = [], now } = useApp()
+  const { api, now } = useAppEnv()
+  const { cloudDevices = [] } = useAppNav()
   const { lang, t } = useI18n()
   const [tick, setTick] = useState(0)
   useVisibleInterval(() => setTick((value) => value + 1), 30_000)
@@ -1029,6 +1112,7 @@ function SyncedDevicesPage({ deviceId }: { deviceId: string }) {
       }),
     [tick],
     deviceId,
+    { cacheKey: 'cloud-device-system:' + deviceId },
   )
   const value = resource.value
   const summary = cloudDevices.find((item) => item.id === deviceId)
@@ -1129,15 +1213,20 @@ function LocalDevicesPage({
   data,
 }: {
   focus?: string
-  api: ReturnType<typeof useApp>['api']
-  data: ReturnType<typeof useApp>['data']
+  api: ReturnType<typeof useAppEnv>['api']
+  data: ReturnType<typeof useAppLive>['data']
 }) {
   const { t } = useI18n()
   const gate = useGate()
   const [tick, setTick] = useState(0)
   const [editing, setEditing] = useState(false)
   useVisibleInterval(() => setTick((value) => value + 1), 5000)
-  const resource = useResource((signal) => api.request<Device[]>('/devices', { signal }), [tick])
+  const resource = useResource(
+    (signal) => api.request<Device[]>('/devices', { signal }),
+    [tick],
+    'local-devices',
+    { cacheKey: 'local-devices' },
+  )
   const devices = useMemo(() => {
     const list = resource.value || []
     return focus ? list.filter((device) => device.id === focus) : list

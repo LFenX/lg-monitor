@@ -11,6 +11,7 @@ const refresh = vi.fn()
 vi.mock('./state', async (original) => ({
   ...(await original<typeof import('./state')>()),
   useApp: () => ({ api, scope, refresh }),
+  useAppEnv: () => ({ api, scope, refresh }),
 }))
 const channels = [{ id: 'fake-channel', type: 'feishu_app', chatName: '虚构通知群' }]
 

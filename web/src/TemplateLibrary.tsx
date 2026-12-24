@@ -1,24 +1,117 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './notifications.css'
+import { APIError } from './api'
+import type { API } from './api'
 import { CardPreview } from './CardPreview'
 import { useI18n } from './i18n'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useResource } from './state'
 import { Empty, ErrorNotice, Panel } from './ui'
 import type { Template } from './types'
 import type { PreviewResult } from './templates'
 import { ruleTemplatePatch } from './templates'
 import { ReadOnlyNote } from './access'
 
+const batchPreviewsUnsupported = new WeakSet<API>()
+
+type BatchPreviewEntry = { previews?: PreviewResult[]; error?: string }
+
+function parseBatchEntry(raw: unknown): BatchPreviewEntry | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  if (Array.isArray(raw)) {
+    const list = raw.filter((item): item is PreviewResult => !!item && typeof item === 'object' && 'card' in item)
+    return list.length ? { previews: list } : undefined
+  }
+  const obj = raw as {
+    firing?: PreviewResult
+    resolved?: PreviewResult
+    previews?: PreviewResult[]
+    error?: unknown
+  }
+  if (typeof obj.error === 'string' && obj.error) return { error: obj.error }
+  if (Array.isArray(obj.previews) && obj.previews.length) return { previews: obj.previews }
+  if (obj.firing && obj.resolved) return { previews: [obj.firing, obj.resolved] }
+  return undefined
+}
+
+function parseBatchPreviews(payload: unknown): Record<string, BatchPreviewEntry> | null {
+  if (!payload || typeof payload !== 'object') return null
+  const out: Record<string, BatchPreviewEntry> = {}
+  const record = payload as Record<string, unknown>
+  if (Array.isArray(record.items)) {
+    for (const item of record.items) {
+      if (!item || typeof item !== 'object') continue
+      const row = item as Record<string, unknown>
+      if (typeof row.id !== 'string' || !row.id) continue
+      const parsed = parseBatchEntry(row)
+      if (parsed) out[row.id] = parsed
+    }
+    return Object.keys(out).length ? out : null
+  }
+  const source =
+    record.previews && typeof record.previews === 'object' && !Array.isArray(record.previews)
+      ? (record.previews as Record<string, unknown>)
+      : record
+  for (const [id, raw] of Object.entries(source)) {
+    const parsed = parseBatchEntry(raw)
+    if (parsed) out[id] = parsed
+  }
+  return Object.keys(out).length ? out : null
+}
+
 export function TemplateLibrary() {
-  const { api, version } = useApp()
+  const { api } = useAppEnv()
+  const { version } = useAppLive()
   const { t } = useI18n()
   const [revision, setRevision] = useState(0)
   const resource = useResource(
     (signal) => api.request<Template[]>('/templates', { signal }),
     [api, version, revision],
+    'templates',
+    { cacheKey: 'templates' },
   )
+  const idsKey = (resource.value || []).map((entry) => entry.id).join(',')
+  const [batchState, setBatchState] = useState<{
+    mode: 'pending' | 'ready' | 'fallback'
+    map: Record<string, BatchPreviewEntry>
+  }>(() => ({ mode: batchPreviewsUnsupported.has(api) ? 'fallback' : 'pending', map: {} }))
+
+  useEffect(() => {
+    if (!idsKey) return
+    if (batchPreviewsUnsupported.has(api)) {
+      setBatchState({ mode: 'fallback', map: {} })
+      return
+    }
+    const controller = new AbortController()
+    const ids = idsKey.split(',')
+    setBatchState((prev) => (prev.mode === 'ready' ? prev : { mode: 'pending', map: {} }))
+    api
+      .request<unknown>('/templates/previews', {
+        method: 'POST',
+        body: JSON.stringify({ ids, states: ['firing', 'resolved'] }),
+        signal: controller.signal,
+      })
+      .then((payload) => {
+        if (controller.signal.aborted) return
+        const parsed = parseBatchPreviews(payload)
+        if (parsed) {
+          setBatchState({ mode: 'ready', map: parsed })
+        } else {
+          batchPreviewsUnsupported.add(api)
+          setBatchState({ mode: 'fallback', map: {} })
+        }
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted) return
+        if (err instanceof APIError && [400, 404, 405, 501].includes(err.status)) {
+          batchPreviewsUnsupported.add(api)
+        }
+        setBatchState({ mode: 'fallback', map: {} })
+      })
+    return () => controller.abort()
+  }, [api, idsKey, revision])
+
   return (
     <Panel
       title={t('st_tplLibTitle')}
@@ -38,7 +131,13 @@ export function TemplateLibrary() {
       {resource.value?.length ? (
         <div className="preview-library">
           {resource.value.map((entry) => (
-            <TemplateCard entry={entry} revision={revision} key={entry.id} />
+            <TemplateCard
+              entry={entry}
+              revision={revision}
+              batchMode={batchState.mode}
+              prefetched={batchState.map[entry.id]}
+              key={entry.id}
+            />
           ))}
         </div>
       ) : (
@@ -48,14 +147,29 @@ export function TemplateLibrary() {
   )
 }
 
-function TemplateCard({ entry, revision }: { entry: Template; revision: number }) {
-  const { api } = useApp()
+function TemplateCard({
+  entry,
+  revision,
+  batchMode,
+  prefetched,
+}: {
+  entry: Template
+  revision: number
+  batchMode: 'pending' | 'ready' | 'fallback'
+  prefetched?: BatchPreviewEntry
+}) {
+  const { api } = useAppEnv()
   const { t } = useI18n()
-  const [preview, setPreview] = useState<PreviewResult[]>()
-  const [error, setError] = useState('')
+  const tRef = useRef(t)
+  tRef.current = t
+  const [fallbackPreview, setFallbackPreview] = useState<PreviewResult[]>()
+  const [fallbackError, setFallbackError] = useState('')
+  const needsFallback = batchMode === 'fallback' || (batchMode === 'ready' && !prefetched)
+
   useEffect(() => {
+    if (!needsFallback) return
     const controller = new AbortController()
-    setError('')
+    setFallbackError('')
     Promise.all(
       ['firing', 'resolved'].map((state) =>
         api.request<PreviewResult>('/templates/' + encodeURIComponent(entry.id) + '/preview', {
@@ -66,13 +180,17 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
       ),
     )
       .then((value) => {
-        if (!controller.signal.aborted) setPreview(value)
+        if (!controller.signal.aborted) setFallbackPreview(value)
       })
       .catch((err) => {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('st_tplErrPreview'))
+        if (!controller.signal.aborted)
+          setFallbackError(err instanceof Error ? err.message : tRef.current('st_tplErrPreview'))
       })
     return () => controller.abort()
-  }, [api, entry.id, revision, t])
+  }, [api, entry.id, revision, needsFallback])
+
+  const preview = prefetched?.previews ?? fallbackPreview
+  const error = prefetched?.error ?? fallbackError
   return (
     <article className="template-card">
       <div className="template-card-heading">
@@ -114,7 +232,8 @@ function TemplateCard({ entry, revision }: { entry: Template; revision: number }
 }
 
 export function RuleTemplates() {
-  const { api, scope, version, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
+  const { version } = useAppLive()
   const { t } = useI18n()
   const [busy, setBusy] = useState(''),
     [error, setError] = useState(''),
@@ -193,7 +312,8 @@ export function RuleTemplates() {
 }
 
 export function RuleNotifications() {
-  const { api, data, scope, version, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
+  const { data, version } = useAppLive()
   const { t } = useI18n()
   const editable = scope === 'config' || scope === 'admin'
   const source = useResource(

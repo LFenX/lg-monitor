@@ -13,6 +13,8 @@ let api: API
 vi.mock('./state', async (original) => ({
   ...(await original<typeof import('./state')>()),
   useApp: () => ({ api, data: { definitions: [] }, version: 0, now: () => now }),
+  useAppEnv: () => ({ api, now: () => now }),
+  useAppLive: () => ({ data: { definitions: [] }, version: 0 }),
 }))
 
 function resolved(id: string, startedAt: number, minutes: number, summary: string): Alert {

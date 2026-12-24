@@ -37,7 +37,7 @@ import {
   latencyText,
   percentText,
 } from './status'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource, useVisibleInterval } from './state'
 import { useToast } from './toast'
 import { sharedApiPrefix, sharedBoardHref, useMonitorHref, useShared } from './shared'
 import { Avatar } from './avatar'
@@ -52,7 +52,7 @@ function certificateDays(expires: number, now: number) {
 }
 
 function RemoveService({ detail, close }: { detail: MonitorDetail; close: () => void }) {
-  const { api, refresh } = useApp()
+  const { api, refresh } = useAppEnv()
   const { t } = useI18n()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
@@ -107,7 +107,8 @@ function RemoveService({ detail, close }: { detail: MonitorDetail; close: () => 
  * goes to the agent, which rebuilds the monitor's checks and rules together.
  */
 function EditService({ detail, close }: { detail: MonitorDetail; close: () => void }) {
-  const { api, refresh, monitors } = useApp()
+  const { api, refresh } = useAppEnv()
+  const { monitors } = useAppNav()
   const setup = useAgentSetup()
   const { lang, t } = useI18n()
   const monitor = detail.monitor
@@ -263,7 +264,9 @@ function entryHost(entry: string) {
  * shows everything the owner sees, without the buttons that change anything.
  */
 export function ServicePage({ id }: { id: string }) {
-  const { api, pulse, manualRefresh, now, scope: own, guest } = useApp()
+  const { api, now, scope: own, guest } = useAppEnv()
+  const { monitors } = useAppNav()
+  const { pulse, manualRefresh } = useAppLive()
   const { t, lang } = useI18n()
   const shared = useShared()
   const href = useMonitorHref()
@@ -271,28 +274,27 @@ export function ServicePage({ id }: { id: string }) {
   const scope = shared ? 'read' : own
   // Changes on the owner's computer do not reach this page's live feed, so a shared service is read again now and then.
   const [tick, setTick] = useState(0)
+  useVisibleInterval(() => setTick((value) => value + 1), 10_000, !!shared)
+  // Start loading secondary panels concurrently when State.monitors already knows this monitor's shape.
+  const knownMonitor = useMemo(
+    () => (shared ? shared.monitors : monitors).find((item) => item.id === id),
+    [shared, monitors, id],
+  )
+  const knownHasDoc = !!knownMonitor?.hasDoc
+  const knownIsJob = knownMonitor?.kind === 'job' && (!shared || !!shared.supportsJobs)
   useEffect(() => {
-    if (!shared) return
-    let stale = false
-    const timer = setInterval(() => {
-      if (document.hidden) {
-        stale = true
-        return
-      }
-      setTick((value) => value + 1)
-    }, 10_000)
-    const onVisibility = () => {
-      if (!document.hidden && stale) {
-        stale = false
-        setTick((value) => value + 1)
-      }
+    if (!knownHasDoc && !knownIsJob) return
+    const controller = new AbortController()
+    const prefix = shared ? sharedApiPrefix(shared) : ''
+    const encodedId = encodeURIComponent(id)
+    if (knownHasDoc) {
+      api.prefetch(prefix + '/monitors/' + encodedId + '/doc', controller.signal)
     }
-    document.addEventListener('visibilitychange', onVisibility)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
+    if (knownIsJob) {
+      api.prefetch(prefix + '/jobs/' + encodedId + '/days?days=30', controller.signal)
     }
-  }, [shared])
+    return () => controller.abort()
+  }, [api, shared, id, knownHasDoc, knownIsJob])
   const resource = useResource(
     (signal) =>
       api
@@ -308,6 +310,7 @@ export function ServicePage({ id }: { id: string }) {
         }),
     [shared ? tick : pulse, manualRefresh],
     (shared?.id || '') + '/' + id,
+    { cacheKey: 'service:' + (shared?.id || '') + '/' + id },
   )
   const [dialog, setDialog] = useState<'' | 'child' | 'edit' | 'remove'>('')
   const [silencing, setSilencing] = useState(false)

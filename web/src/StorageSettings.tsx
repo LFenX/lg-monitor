@@ -1,13 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { allows, useGate } from './access'
 import { downloadText } from './export'
 import { Glyph } from './glyphs'
 import { useI18n } from './i18n'
 import { CopyButton, Dialog } from './parts'
 import { useSystemRestart } from './restart'
-import { useApp } from './state'
+import { useAppEnv } from './state'
 import { ErrorNotice } from './ui'
 import type {
   ArchiveExtractResult,
@@ -83,8 +83,17 @@ function stepIndex(state?: StorageMigrationState['state']): number {
 }
 
 export function StorageSettings() {
-  const { api, scope, guest } = useApp()
+  const { api, scope, guest } = useAppEnv()
   const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const gate = useGate()
   const [status, setStatus] = useState<StorageStatus | null>(null)
   const [loading, setLoading] = useState(true)
@@ -107,21 +116,42 @@ export function StorageSettings() {
   const [extracted, setExtracted] = useState<ArchiveExtractResult | null>(null)
   const { restarting, restartMessage, restartError, triggerRestart } = useSystemRestart(api)
 
-  const loadArchives = useCallback(async () => {
-    try {
-      const list = await api.request<ArchiveListResult>('/storage/archives')
-      if (list && typeof list === 'object' && 'summary' in list) {
-        setArchives(list)
+  const loadArchives = useCallback(
+    async (signal?: AbortSignal) => {
+      try {
+        const list = await api.request<ArchiveListResult>('/storage/archives', { signal })
+        if (!signal?.aborted && mountedRef.current && list && typeof list === 'object' && 'summary' in list) {
+          setArchives(list)
+        }
+      } catch {
+        // Optional detail fetch should never block main storage page rendering.
       }
-    } catch {
-      // Optional detail fetch should never block main storage page rendering.
-    }
-  }, [api])
+    },
+    [api],
+  )
 
   const loadStatus = useCallback(
-    async (includeArchives = true) => {
+    async (includeArchives = true, signal?: AbortSignal) => {
+      let archiveController: AbortController | undefined
+      let unlinkArchiveAbort: (() => void) | undefined
+      if (includeArchives) {
+        // Kick off archive scan concurrently without blocking main status paint; abort if migrating or unmounted.
+        archiveController = new AbortController()
+        const onParentAbort = () => archiveController?.abort()
+        if (signal?.aborted) {
+          archiveController.abort()
+        } else if (signal) {
+          signal.addEventListener('abort', onParentAbort, { once: true })
+          unlinkArchiveAbort = () => signal.removeEventListener('abort', onParentAbort)
+        }
+        void loadArchives(archiveController.signal).finally(() => unlinkArchiveAbort?.())
+      }
       try {
-        const next = await api.request<StorageStatus>('/storage')
+        const next = await api.request<StorageStatus>('/storage', { signal })
+        if (signal?.aborted || !mountedRef.current) return
+        if (next.migration && ACTIVE_STATES.has(next.migration.state)) {
+          archiveController?.abort()
+        }
         setStatus(next)
         setLoadError('')
         setTarget((prev) => {
@@ -129,19 +159,20 @@ export function StorageSettings() {
           const preferred = next.drives?.find((d) => !d.current && d.suggestedPath)
           return preferred?.suggestedPath || ''
         })
-        const migratingNow = !!next.migration && ACTIVE_STATES.has(next.migration.state)
-        if (includeArchives && !migratingNow) void loadArchives()
       } catch (err: unknown) {
-        setLoadError(err instanceof Error ? err.message : t('st_storageErrLoad'))
+        if (signal?.aborted || !mountedRef.current) return
+        setLoadError(err instanceof Error ? err.message : tRef.current('st_storageErrLoad'))
       } finally {
-        setLoading(false)
+        if (!signal?.aborted && mountedRef.current) setLoading(false)
       }
     },
-    [api, loadArchives, t],
+    [api, loadArchives],
   )
 
   useEffect(() => {
-    void loadStatus()
+    const controller = new AbortController()
+    void loadStatus(true, controller.signal)
+    return () => controller.abort()
   }, [loadStatus])
 
   const migration = status?.migration
@@ -150,17 +181,19 @@ export function StorageSettings() {
   // Poll live byte/file progress while migration runs in the background.
   useEffect(() => {
     if (!isMigrating) return
+    const controller = new AbortController()
     let active = true
     let inFlight = false
     const timer = setInterval(() => {
       if (inFlight || document.hidden) return
       inFlight = true
-      void loadStatus(false).finally(() => {
+      void loadStatus(false, controller.signal).finally(() => {
         if (active) inFlight = false
       })
     }, 1000)
     return () => {
       active = false
+      controller.abort()
       clearInterval(timer)
     }
   }, [isMigrating, loadStatus])

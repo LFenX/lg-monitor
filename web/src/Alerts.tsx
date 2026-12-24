@@ -6,7 +6,7 @@ import { type Lang, type Translate, useI18n } from './i18n'
 import { getLocaleOption } from './locales/meta'
 import { hostLink, targetLink, timestamp, title } from './model'
 import { localizeReason } from './monitor-text'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useResource } from './state'
 import { useToast } from './toast'
 import { Badge, Empty, ErrorNotice, Modal, Panel, Range } from './ui'
 import type { Alert, AlertEvents } from './types'
@@ -14,8 +14,20 @@ import { ReadOnlyNote } from './access'
 import { durationText } from './Incidents'
 import { ActiveSilencesPanel } from './NotificationControls'
 
+const HOUR_MS = 3600_000
+const DAY_MS = 24 * HOUR_MS
+const MINUTE_MS = 60_000
+const FIVE_MINUTES_MS = 5 * MINUTE_MS
+
+/* Floors relative `since` timestamps to stable buckets (60s for <=24h, 5m for >24h) so ETag caches hit. */
+export function quantizeAlertSince(nowMs: number, spanMs: number): number {
+  const bucket = spanMs <= DAY_MS ? MINUTE_MS : FIVE_MINUTES_MS
+  return Math.floor((nowMs - spanMs) / bucket) * bucket
+}
+
 export function Alerts() {
-  const { api, data, scope, version, now, refresh } = useApp()
+  const { api, scope, now, refresh } = useAppEnv()
+  const { data, version } = useAppLive()
   const { lang, t } = useI18n()
   const toast = useToast()
   const [state, setState] = useState('firing'),
@@ -43,11 +55,14 @@ export function Alerts() {
         : api.request<Alert[]>(
             '/alerts?state=' +
               state +
-              (state === 'firing' || state === 'pending' ? '' : '&since=' + (now() - hours * 3600000)),
+              (state === 'firing' || state === 'pending'
+                ? ''
+                : '&since=' + quantizeAlertSince(now(), hours * HOUR_MS)),
             { signal },
           ),
     [api, state, hours, liveTick, firingKey, reuseFiring],
     state + ':' + hours,
+    { cacheKey: state === 'firing' ? '' : 'alerts:' + state + ':' + hours },
   )
   const collectorNameById = useMemo(
     () => new Map((data?.collectors || []).map((host) => [host.id, host.hostname || host.id])),
@@ -524,7 +539,8 @@ export function AlertHistory({
   collector?: string
   search?: string
 }) {
-  const { api, data, version, now } = useApp()
+  const { api, now } = useAppEnv()
+  const { data, version } = useAppLive()
   const { lang, t } = useI18n()
   const historyRanges = [
     { days: 1, label: t('period24h') },
@@ -535,9 +551,13 @@ export function AlertHistory({
   const firingKey = (data?.alerts || []).map((item) => item.id).join(',')
   const historyTick = Math.floor(version / 12)
   const resource = useResource(
-    (signal) => api.request<Alert[]>('/alerts?state=resolved&since=' + (now() - days * 86400000), { signal }),
+    (signal) =>
+      api.request<Alert[]>('/alerts?state=resolved&since=' + quantizeAlertSince(now(), days * DAY_MS), {
+        signal,
+      }),
     [api, days, historyTick, firingKey],
     String(days),
+    { cacheKey: 'alert-history:' + days },
   )
   const q = search.trim().toLowerCase()
   const items = [...(resource.value || [])]
@@ -631,8 +651,10 @@ export function AlertHistory({
 }
 
 export function AlertEventDetails({ alert, close }: { alert: Alert; close: () => void }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { lang, t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
   const [page, setPage] = useState<AlertEvents>(),
     [busy, setBusy] = useState(true),
     [error, setError] = useState('')
@@ -658,12 +680,13 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
             events: cursor ? [...(previous?.events || []), ...result.events] : result.events,
           }))
       } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : t('alertsEventsLoadFailed'))
+        if (!controller.signal.aborted)
+          setError(err instanceof Error ? err.message : tRef.current('alertsEventsLoadFailed'))
       } finally {
         if (!controller.signal.aborted) setBusy(false)
       }
     },
-    [api, alert.id, t],
+    [api, alert.id],
   )
   useEffect(() => {
     void load()
@@ -722,7 +745,7 @@ export function AlertEventDetails({ alert, close }: { alert: Alert; close: () =>
 }
 
 function Silence({ alert, close, complete }: { alert: Alert; close: () => void; complete: () => void }) {
-  const { api } = useApp(),
+  const { api } = useAppEnv(),
     { t } = useI18n(),
     [duration, setDuration] = useState('1h'),
     [custom, setCustom] = useState('2h'),

@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useEffect } from 'react'
-import { useApp, useBoardPage } from './state'
+import { useAppEnv, useBoardPage } from './state'
 
 /*
  * lgmon's window, start page and tray reuse a browser tab that is already open:
@@ -109,7 +109,7 @@ export function openBoardPage(href: string) {
 
 /* Listens for a reveal while the page is open in a browser on this computer. */
 export function useRevealWhenAsked() {
-  const { subscribeLive, refresh } = useApp()
+  const { subscribeLive, refresh } = useAppEnv()
   const board = useBoardPage()
   useEffect(() => {
     if (!board) return

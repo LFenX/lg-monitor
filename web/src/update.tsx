@@ -95,7 +95,10 @@ export function useHostUpdate(): HostUpdate | null {
       window.addEventListener('lgmon-host', receive)
       document.addEventListener('visibilitychange', onVisibilityOrFocus)
       window.addEventListener('focus', onVisibilityOrFocus)
-      pollTimer = setInterval(() => triggerAutoRefresh(AUTO_CHECK_MS - 1000), AUTO_CHECK_MS)
+      pollTimer = setInterval(() => {
+        if (document.hidden) return
+        triggerAutoRefresh(AUTO_CHECK_MS - 1000)
+      }, AUTO_CHECK_MS)
     }
     listeners.add(setUpdate)
     if (latest) {

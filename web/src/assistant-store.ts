@@ -258,8 +258,17 @@ function buildInitialState(): AssistantStoreSnapshot {
   }
 }
 
-const PERSIST_THROTTLE_MS = 400
+const PERSIST_DEBOUNCE_MS = 1200
 const EMIT_THROTTLE_MS = 32
+const compactedTurnCache = new WeakMap<Turn, Turn>()
+
+export function compactTurnCached(turn: Turn): Turn {
+  const cached = compactedTurnCache.get(turn)
+  if (cached) return cached
+  const compacted = compactTurnForStorage(turn)
+  compactedTurnCache.set(turn, compacted)
+  return compacted
+}
 
 let state: AssistantStoreSnapshot = buildInitialState()
 let activeController: AbortController | null = null
@@ -289,7 +298,7 @@ function clearAuraSettleTimer() {
 }
 
 function setPageActivity(updater: (prev: PageActivity) => PageActivity) {
-  setState((prev) => ({ ...prev, pageActivity: updater(prev.pageActivity) }))
+  setState((prev) => ({ ...prev, pageActivity: updater(prev.pageActivity) }), { deferPersist: true })
 }
 
 function resetPageActivityNow() {
@@ -343,7 +352,7 @@ function persistSessionNow() {
   try {
     const compacted = state.turns
       .filter((turn) => turn.answer || turn.error || turn.items.length > 0 || state.busy)
-      .map(compactTurnForStorage)
+      .map(compactTurnCached)
     writeSessionTurnsWithFallback(compacted)
     sessionStorage.setItem(STORAGE_CHAT, state.chatId)
     sessionStorage.setItem(STORAGE_THREAD, state.threadId)
@@ -360,11 +369,11 @@ function persistSessionNow() {
 }
 
 function schedulePersistSession() {
-  if (persistTimer !== null) return
+  if (persistTimer !== null) clearTimeout(persistTimer)
   persistTimer = setTimeout(() => {
     persistTimer = null
     persistSessionNow()
-  }, PERSIST_THROTTLE_MS)
+  }, PERSIST_DEBOUNCE_MS)
 }
 
 if (typeof window !== 'undefined') {
@@ -379,7 +388,7 @@ function persistHistoryIfDone() {
   if (state.busy) return
   const done = state.turns
     .filter((turn) => turn.answer || turn.error || turn.items.length > 0)
-    .map(compactTurnForStorage)
+    .map(compactTurnCached)
   if (!done.length) return
   const updatedChats = keepChat(
     state.chatId,
@@ -430,7 +439,7 @@ function emitThrottled() {
 
 function setState(
   updater: (prev: AssistantStoreSnapshot) => AssistantStoreSnapshot,
-  options?: { saveHistory?: boolean; streamDelta?: boolean },
+  options?: { saveHistory?: boolean; streamDelta?: boolean; deferPersist?: boolean },
 ) {
   const next = updater(state)
   const pendingApprovalCount = countPendingApprovals(next.turns)
@@ -444,6 +453,11 @@ function setState(
     emitThrottled()
     return
   }
+  if (options?.deferPersist) {
+    schedulePersistSession()
+    emitNow()
+    return
+  }
   persistSessionNow()
   if (options?.saveHistory) {
     persistHistoryIfDone()
@@ -451,14 +465,19 @@ function setState(
   emitNow()
 }
 
-function updateLastTurn(change: (last: Turn) => Turn, streamDelta = false) {
+function updateLastTurn(
+  change: (last: Turn) => Turn,
+  mode: boolean | { streamDelta?: boolean; deferPersist?: boolean } = false,
+) {
+  const options =
+    typeof mode === 'boolean' ? (mode ? { streamDelta: true } : undefined) : mode
   setState(
     (prev) => {
       if (!prev.turns.length) return prev
       const last = prev.turns[prev.turns.length - 1]
       return { ...prev, turns: [...prev.turns.slice(0, -1), change(last)] }
     },
-    streamDelta ? { streamDelta: true } : undefined,
+    options,
   )
 }
 
@@ -613,7 +632,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           }
         }),
       }),
-      rState === 'running' && !full && delta.length > 0,
+      rState === 'running' && !full && delta.length > 0 ? { streamDelta: true } : { deferPersist: true },
     )
     return
   }
@@ -633,7 +652,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           state: cState,
         })),
       }),
-      cState === 'running' && !full && delta.length > 0,
+      cState === 'running' && !full && delta.length > 0 ? { streamDelta: true } : { deferPersist: true },
     )
     return
   }
@@ -671,7 +690,9 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           }
         }),
       }),
-      cmdState === 'running' && fullOut === undefined && delta.length > 0,
+      cmdState === 'running' && fullOut === undefined && delta.length > 0
+        ? { streamDelta: true }
+        : { deferPersist: true },
     )
     return
   }
@@ -680,15 +701,18 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const itemId = s('id')!
     const changes = Array.isArray(data.changes) ? (data.changes as FileChangeItem['changes']) : []
     const fcState = (s('state') as FileChangeItem['state']) || 'done'
-    updateLastTurn((last) => ({
-      ...last,
-      items: upsertItem<FileChangeItem>(last.items, 'file_change', itemId, (prev) => ({
-        kind: 'file_change',
-        id: itemId,
-        changes: changes.length ? changes : prev?.changes || [],
-        state: fcState,
-      })),
-    }))
+    updateLastTurn(
+      (last) => ({
+        ...last,
+        items: upsertItem<FileChangeItem>(last.items, 'file_change', itemId, (prev) => ({
+          kind: 'file_change',
+          id: itemId,
+          changes: changes.length ? changes : prev?.changes || [],
+          state: fcState,
+        })),
+      }),
+      { deferPersist: true },
+    )
     return
   }
 
@@ -696,17 +720,20 @@ function applySSEEvent(event: string, raw: string, id?: string) {
     const steps = Array.isArray(data.steps) ? (data.steps as PlanItem['steps']) : []
     if (!steps.length) return
     const now = Date.now()
-    updateLastTurn((last) => ({
-      ...last,
-      items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', (prev) => ({
-        kind: 'plan',
-        id: 'active-plan',
-        explanation: s('explanation') ?? prev?.explanation,
-        steps,
-        version: (prev?.version || 0) + 1,
-        updatedAt: now,
-      })),
-    }))
+    updateLastTurn(
+      (last) => ({
+        ...last,
+        items: upsertItem<PlanItem>(last.items, 'plan', 'active-plan', (prev) => ({
+          kind: 'plan',
+          id: 'active-plan',
+          explanation: s('explanation') ?? prev?.explanation,
+          steps,
+          version: (prev?.version || 0) + 1,
+          updatedAt: now,
+        })),
+      }),
+      { deferPersist: true },
+    )
     return
   }
 
@@ -834,7 +861,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
           state: toolState || prev?.state || 'running',
         }
       }),
-    }))
+    }), { deferPersist: true })
 
     // Selective PageAura & Computer-Use takeover classification based on actual tool & active page.
     if (toolName && toolName !== 'control_ui') {
@@ -1208,7 +1235,7 @@ function applySSEEvent(event: string, raw: string, id?: string) {
       totalTokens: n('totalTokens') || 0,
       contextWindow: n('contextWindow'),
     }
-    updateLastTurn((last) => ({ ...last, usage }))
+    updateLastTurn((last) => ({ ...last, usage }), { deferPersist: true })
     return
   }
 

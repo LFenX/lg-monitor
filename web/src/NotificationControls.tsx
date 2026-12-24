@@ -10,7 +10,7 @@ import { ago } from './kit'
 import type { SettingsMessageKey } from './locales/zh-settings'
 import { localizeNotificationError, localizeReason } from './monitor-text'
 import { minutesUntilTomorrowNine } from './NotificationBell'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useResource, useVisibleInterval } from './state'
 import { useToast } from './toast'
 import type { NotificationLogEntry, Notifier, Notifiers, QuietHours, Silence } from './types'
 import './notifications-ui.css'
@@ -55,7 +55,8 @@ function clockHHMM(ts: number | null): string {
 }
 
 export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = {}) {
-  const { api, data, scope, guest, now, refresh } = useApp()
+  const { api, scope, guest, now, refresh } = useAppEnv()
+  const { data } = useAppLive()
   const { t } = useI18n()
   const gate = useGate()
   const toast = useToast()
@@ -68,11 +69,7 @@ export function GlobalPauseBar({ frameless = false }: { frameless?: boolean } = 
   const paused = !!pause?.paused
   const canEdit = !guest && allows(scope, 'config')
 
-  useEffect(() => {
-    if (!paused) return
-    const timer = setInterval(() => setTick((v) => v + 1), 30_000)
-    return () => clearInterval(timer)
-  }, [paused])
+  useVisibleInterval(() => setTick((v) => v + 1), 30_000, paused)
 
   const currentNow = useMemo(() => now() + tick * 0, [now, tick])
 
@@ -259,7 +256,8 @@ function notifierToDraft(channel?: Notifier): ToastDraft {
 }
 
 export function DesktopToastSettings({ compact = false }: { compact?: boolean }) {
-  const { api, data, guest, refresh } = useApp()
+  const { api, guest, refresh } = useAppEnv()
+  const { data } = useAppLive()
   const gate = useGate()
   const toast = useToast()
   const { t } = useI18n()
@@ -673,7 +671,8 @@ export function DesktopToastSettings({ compact = false }: { compact?: boolean })
 }
 
 export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?: boolean }) {
-  const { api, scope, guest, now, version, refresh } = useApp()
+  const { api, scope, guest, now, refresh } = useAppEnv()
+  const { version } = useAppLive()
   const { lang, t } = useI18n()
   const toast = useToast()
   const [removing, setRemoving] = useState('')
@@ -684,6 +683,7 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
     (signal) => (guest ? Promise.resolve([] as Silence[]) : api.request<Silence[]>('/silences', { signal })),
     [api, guest, tick],
     'silences',
+    { cacheKey: 'silences' },
   )
   const items = Array.isArray(resource.value) ? resource.value : []
 
@@ -776,7 +776,8 @@ export function ActiveSilencesPanel({ hideWhenEmpty = false }: { hideWhenEmpty?:
 }
 
 export function NotificationHistoryPanel() {
-  const { api, guest, now, version } = useApp()
+  const { api, guest, now } = useAppEnv()
+  const { version } = useAppLive()
   const { lang, t } = useI18n()
   const [filter, setFilter] = useState<'all' | 'ok' | 'skip' | 'fail'>('all')
   const tick = Math.floor(version / 6)
@@ -788,7 +789,7 @@ export function NotificationHistoryPanel() {
         : api.request<NotificationLogEntry[]>('/notifications/history?limit=50', { signal }),
     [api, guest],
   )
-  const resource = useResource(load, [load, tick], 'notif-history')
+  const resource = useResource(load, [load, tick], 'notif-history', { cacheKey: 'notif-history' })
   const rows = Array.isArray(resource.value) ? resource.value : []
   const visible = useMemo(() => {
     if (filter === 'all') return rows

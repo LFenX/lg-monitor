@@ -7,16 +7,20 @@ import type { LiveUpdate } from './html-dashboard'
 
 const listeners = new Set<(update: LiveUpdate) => void>()
 const refresh = vi.fn()
-vi.mock('./state', async (original) => ({
-  ...(await original<typeof import('./state')>()),
-  useApp: () => ({
+vi.mock('./state', async (original) => {
+  const mock = () => ({
     refresh,
     subscribeLive: (callback: (update: LiveUpdate) => void) => {
       listeners.add(callback)
       return () => listeners.delete(callback)
     },
-  }),
-}))
+  })
+  return {
+    ...(await original<typeof import('./state')>()),
+    useApp: mock,
+    useAppEnv: mock,
+  }
+})
 
 function Page() {
   useRevealWhenAsked()

@@ -1,12 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGate } from './access'
+import type { API } from './api'
 import { Avatar, AvatarPicker, randomAvatar } from './avatar'
 import { Glyph } from './glyphs'
 import { type MessageKey, useI18n } from './i18n'
 import { Dialog } from './parts'
-import { useApp, useResource, useVisibleInterval } from './state'
+import { sameJSONValue, useAppEnv } from './state'
 import type { DepartmentCard, DepartmentList, DepartmentPerson, DepartmentRequest } from './types'
 import './departments.css'
 
@@ -67,18 +68,146 @@ export function flatten(nodes: Placed[], depth = 0): (Placed & { depth: number }
   return nodes.flatMap((node) => [{ ...node, depth }, ...flatten(node.children, depth + 1)])
 }
 
-/* The departments, read again every minute; finding them on the LAN takes the server a moment. */
+type DeptSnapshot = {
+  value: DepartmentList | undefined
+  error: string
+  loading: boolean
+}
+
+type DeptStore = {
+  snapshot: DeptSnapshot
+  subscribers: Set<(snapshot: DeptSnapshot) => void>
+  timer?: ReturnType<typeof setInterval>
+  onVisibility?: () => void
+  staleWhileHidden: boolean
+  controller?: AbortController
+  fetchedOnce: boolean
+}
+
+const deptStores = new WeakMap<API, DeptStore>()
+
+function getDeptStore(api: API): DeptStore {
+  let store = deptStores.get(api)
+  if (!store) {
+    store = {
+      snapshot: { value: undefined, error: '', loading: true },
+      subscribers: new Set(),
+      staleWhileHidden: false,
+      fetchedOnce: false,
+    }
+    deptStores.set(api, store)
+  }
+  return store
+}
+
+function notifyDeptStore(store: DeptStore) {
+  for (const listener of store.subscribers) listener(store.snapshot)
+}
+
+function loadDeptStore(api: API, store: DeptStore) {
+  store.controller?.abort()
+  const controller = new AbortController()
+  store.controller = controller
+  store.fetchedOnce = true
+  if (store.snapshot.value === undefined && !store.snapshot.loading) {
+    store.snapshot = { ...store.snapshot, loading: true }
+    notifyDeptStore(store)
+  }
+  api
+    .request<DepartmentList>('/departments', { signal: controller.signal })
+    .then((next) => {
+      if (controller.signal.aborted) return
+      const unchanged = store.snapshot.value !== undefined && sameJSONValue(store.snapshot.value, next)
+      if (unchanged && !store.snapshot.loading && store.snapshot.error === '') return
+      store.snapshot = {
+        value: unchanged ? store.snapshot.value : next,
+        error: '',
+        loading: false,
+      }
+      notifyDeptStore(store)
+    })
+    .catch(() => {
+      if (controller.signal.aborted) return
+      if (!store.snapshot.loading && store.snapshot.error === '') return
+      store.snapshot = { ...store.snapshot, loading: false }
+      notifyDeptStore(store)
+    })
+    .finally(() => {
+      if (store.controller === controller) store.controller = undefined
+    })
+}
+
+function startDeptPolling(api: API, store: DeptStore) {
+  if (store.timer !== undefined) return
+  const onVisibility = () => {
+    if (!document.hidden && store.staleWhileHidden) {
+      store.staleWhileHidden = false
+      loadDeptStore(api, store)
+    }
+  }
+  store.onVisibility = onVisibility
+  document.addEventListener('visibilitychange', onVisibility)
+  store.timer = setInterval(() => {
+    if (document.hidden) {
+      store.staleWhileHidden = true
+      return
+    }
+    loadDeptStore(api, store)
+  }, 60_000)
+}
+
+function stopDeptPolling(store: DeptStore) {
+  store.controller?.abort()
+  store.controller = undefined
+  if (store.timer !== undefined) {
+    clearInterval(store.timer)
+    store.timer = undefined
+  }
+  if (store.onVisibility) {
+    document.removeEventListener('visibilitychange', store.onVisibility)
+    store.onVisibility = undefined
+  }
+  store.staleWhileHidden = false
+}
+
+/* The departments, read again every minute via one shared poller per API; finding them on the LAN takes the server a moment. */
 export function useDepartments(enabled = true) {
-  const { api } = useApp()
-  const [tick, setTick] = useState(0)
-  useVisibleInterval(() => setTick((value) => value + 1), 60_000, enabled)
-  return useResource(
-    (signal) =>
-      enabled
-        ? api.request<DepartmentList>('/departments', { signal }).catch(() => undefined)
-        : Promise.resolve(undefined),
-    [api, tick, enabled],
+  const { api } = useAppEnv()
+  const [snapshot, setSnapshot] = useState<DeptSnapshot>(() =>
+    enabled ? getDeptStore(api).snapshot : { value: undefined, error: '', loading: false },
   )
+
+  useEffect(() => {
+    if (!enabled) {
+      setSnapshot((prev) =>
+        prev.value === undefined && prev.error === '' && !prev.loading
+          ? prev
+          : { value: undefined, error: '', loading: false },
+      )
+      return
+    }
+    const store = getDeptStore(api)
+    setSnapshot(store.snapshot)
+    const listener = (next: DeptSnapshot) => setSnapshot(next)
+    store.subscribers.add(listener)
+    startDeptPolling(api, store)
+    if (!store.fetchedOnce) {
+      loadDeptStore(api, store)
+    }
+    return () => {
+      store.subscribers.delete(listener)
+      if (store.subscribers.size === 0) {
+        stopDeptPolling(store)
+      }
+    }
+  }, [api, enabled])
+
+  const reload = useCallback(() => {
+    if (!enabled) return
+    loadDeptStore(api, getDeptStore(api))
+  }, [api, enabled])
+
+  return { value: snapshot.value, error: snapshot.error, loading: snapshot.loading, reload }
 }
 
 /* Other people's boards, grouped by the department their owner is in; owners in none come last. */
@@ -157,9 +286,16 @@ function Requests({ card, act }: { card: Placed; act: Act }) {
   const [list, setList] = useState<DepartmentRequest[]>()
   const [tick, setTick] = useState(0)
   useEffect(() => {
-    void act(card, 'requests', {})
-      .then((value) => setList((value as { requests?: DepartmentRequest[] })?.requests || []))
-      .catch(() => setList([]))
+    const controller = new AbortController()
+    void act(card, 'requests', {}, controller.signal)
+      .then((value) => {
+        if (!controller.signal.aborted)
+          setList((value as { requests?: DepartmentRequest[] })?.requests || [])
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setList([])
+      })
+    return () => controller.abort()
     // act is rebuilt on every render; the list is read again after each decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.key, tick])
@@ -194,7 +330,7 @@ function Requests({ card, act }: { card: Placed; act: Act }) {
   )
 }
 
-type Act = (card: Placed, action: string, body: Record<string, unknown>) => Promise<unknown>
+type Act = (card: Placed, action: string, body: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 
 function Department({
   card,
@@ -309,12 +445,19 @@ function CreateDepartment({
   close: () => void
   done: () => void
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [name, setName] = useState(''),
     [under, setUnder] = useState(parent?.key || ''),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   return (
     <Dialog
       title={parent ? t('vw_deptCreateUnderTitle', { name: parent.name }) : t('vw_deptCreateTitle')}
@@ -341,11 +484,16 @@ function CreateDepartment({
           api
             .request('/departments', { method: 'POST', body: JSON.stringify({ name, parent: under }) })
             .then(() => {
+              if (!mounted.current) return
               done()
               close()
             })
-            .catch((err: unknown) => setError(err instanceof Error ? err.message : t('vw_deptCreateFailed')))
-            .finally(() => setBusy(false))
+            .catch((err: unknown) => {
+              if (mounted.current) setError(err instanceof Error ? err.message : t('vw_deptCreateFailed'))
+            })
+            .finally(() => {
+              if (mounted.current) setBusy(false)
+            })
         }}
       >
         <label>
@@ -484,21 +632,32 @@ function EditDepartment({
 }
 
 export function DepartmentsSection() {
-  const { api, refresh } = useApp()
+  const { api, refresh } = useAppEnv()
   const { t } = useI18n()
   const gate = useGate()
   const departments = useDepartments()
   const [creating, setCreating] = useState<{ parent?: Placed } | null>(null),
     [editing, setEditing] = useState<Placed | null>(null),
     [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const value = departments.value
   const tree = useMemo(() => departmentTree(value), [value])
   const flat = useMemo(() => flatten(tree), [tree])
   const me = value?.me || ''
   const mine = flat.filter((item) => item.people.some((person) => person.key === me))
-  const act: Act = (card, action, body) =>
+  const act: Act = (card, action, body, signal) =>
     new Promise((resolve, reject) =>
       gate('config', t('vw_deptActionGateLabel'), () => {
+        if (signal?.aborted) {
+          reject(signal.reason ?? new DOMException('The operation was aborted.', 'AbortError'))
+          return
+        }
         setError('')
         api
           .request(
@@ -511,9 +670,11 @@ export function DepartmentsSection() {
             {
               method: 'POST',
               body: JSON.stringify(body),
+              signal,
             },
           )
           .then((result) => {
+            if (signal?.aborted) return
             if (action !== 'requests' && action !== 'status') {
               departments.reload()
               refresh()
@@ -521,7 +682,9 @@ export function DepartmentsSection() {
             resolve(result)
           })
           .catch((err: unknown) => {
-            setError(err instanceof Error ? err.message : t('vw_deptActionFailed'))
+            if (!signal?.aborted && mounted.current) {
+              setError(err instanceof Error ? err.message : t('vw_deptActionFailed'))
+            }
             reject(err)
           })
       }),

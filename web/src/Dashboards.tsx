@@ -1,6 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { APIError } from './api'
+import type { API } from './api'
 import { DashboardPanel } from './DashboardPanel'
 import { HTMLDashboard } from './HTMLDashboard'
 import { type MessageKey, type Translate, useI18n } from './i18n'
@@ -17,7 +19,7 @@ import {
   themeName,
   themeNameKeys,
 } from './kit'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource, useVisibleInterval } from './state'
 import type { BoardTemplate, Monitor, Query } from './types'
 import { Empty, ErrorNotice, Icon, Modal } from './ui'
 import './dashboards.css'
@@ -76,11 +78,14 @@ export function Dashboards({ id }: { id?: string }) {
 }
 
 function Gallery() {
-  const { api, boards, scope, refresh, monitors } = useApp()
+  const { api, scope, refresh } = useAppEnv()
+  const { boards, monitors } = useAppNav()
   const { t } = useI18n()
   const templates = useResource(
     (signal) => api.request<BoardTemplate[]>('/dashboard-templates', { signal }),
     [api],
+    'dashboard-templates',
+    { cacheKey: 'dashboard-templates' },
   )
   const [chosen, setChosen] = useState<BoardTemplate>()
   const categories = templates.value || []
@@ -208,7 +213,7 @@ function TemplateDialog({
   close: () => void
   done: (id: string) => void
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const [target, setTarget] = useState(''),
     [theme, setTheme] = useState(''),
@@ -319,7 +324,7 @@ function ShareDialog({
   html: boolean
   close: () => void
 }) {
-  const { scope } = useApp()
+  const { scope } = useAppEnv()
   const { t } = useI18n()
   return (
     <Modal title={t('vw_dashShareModalTitle', { title })} close={close}>
@@ -351,7 +356,7 @@ function ShareDialog({
 }
 
 function BoardPicker({ current }: { current: string }) {
-  const { boards } = useApp()
+  const { boards } = useAppNav()
   const { t } = useI18n()
   if (boards.length < 2 && boards.some((page) => page.id === current)) return null
   return (
@@ -379,15 +384,227 @@ function BoardPicker({ current }: { current: string }) {
   )
 }
 
+const batchDashboardPanelsUnsupported = new WeakSet<API>()
+
+type PanelState = { data?: Data; error: string; loading: boolean }
+
+function parseBatchPanelResults(
+  payload: unknown,
+): { version?: string; map: Record<string, { data?: Data; error?: string }> } | null {
+  if (!payload || typeof payload !== 'object') return null
+  const record = payload as Record<string, unknown>
+  const source =
+    record.panels && typeof record.panels === 'object' && !Array.isArray(record.panels)
+      ? (record.panels as Record<string, unknown>)
+      : record.results && typeof record.results === 'object' && !Array.isArray(record.results)
+        ? (record.results as Record<string, unknown>)
+        : null
+  if (!source) return null
+  const map: Record<string, { data?: Data; error?: string }> = {}
+  for (const [panelId, raw] of Object.entries(source)) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    if (typeof item.error === 'string' && item.error) {
+      map[panelId] = { error: item.error }
+    } else if (Array.isArray(item.columns) && Array.isArray(item.rows)) {
+      map[panelId] = { data: item as unknown as Data }
+    }
+  }
+  return {
+    version: typeof record.version === 'string' ? record.version : undefined,
+    map,
+  }
+}
+
+/* Coordinates polling across all declarative dashboard panels via one timer, one visibility listener, and batched fetch. */
+function useDashboardPanels({
+  api,
+  page,
+  definition,
+  query,
+  htmlParams,
+  invalid,
+  reload,
+  refreshKey,
+  paused,
+}: {
+  api: API
+  page: string
+  definition?: Definition
+  query: string
+  htmlParams: Record<string, unknown>
+  invalid: string
+  reload: () => void
+  refreshKey: number
+  paused: boolean
+}): Record<string, PanelState> {
+  const { t } = useI18n()
+  const tRef = useRef(t)
+  tRef.current = t
+  const reloadRef = useRef(reload)
+  reloadRef.current = reload
+  const paramsRef = useRef(htmlParams)
+  paramsRef.current = htmlParams
+  const [pollTick, setPollTick] = useState(0)
+  const [results, setResults] = useState<Record<string, PanelState>>({})
+
+  const enabled = !!definition && !definition.html && !invalid
+  const intervalMs = definition ? Math.min(2147483647, durationMillis(definition.refresh)) : 0
+  useVisibleInterval(() => setPollTick((v) => v + 1), intervalMs, enabled && !paused)
+
+  const panelsSig = useMemo(
+    () =>
+      definition && !definition.html
+        ? definition.panels.map((p) => `${p.id}\0${p.error || ''}\0${p.query}`).join('\n')
+        : '',
+    [definition],
+  )
+  const panelsRef = useRef(definition?.panels || [])
+  panelsRef.current = definition?.panels || []
+  const version = definition?.version || ''
+
+  useEffect(() => {
+    if (!enabled) return
+    const runnable = panelsRef.current.filter((panel) => !panel.error)
+    if (!runnable.length) return
+    const controller = new AbortController()
+    const base = '/dashboards/' + encodeURIComponent(page)
+
+    // Only show loading spinner for panels that do not have data yet (prevents background poll flicker).
+    setResults((prev) => {
+      let changed = false
+      const next: Record<string, PanelState> = { ...prev }
+      for (const panel of runnable) {
+        const cur = next[panel.id]
+        if (!cur || (!cur.data && !cur.loading)) {
+          next[panel.id] = { data: cur?.data, error: '', loading: true }
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+
+    const applyUpdate = (updates: Record<string, { data?: Data; error?: string }>, panels = runnable): boolean => {
+      if (controller.signal.aborted) return false
+      let versionMismatch = false
+      for (const item of Object.values(updates)) {
+        if (item.data?.version && item.data.version !== version) {
+          versionMismatch = true
+          break
+        }
+      }
+      if (versionMismatch) {
+        reloadRef.current()
+        return false
+      }
+      setResults((prev) => {
+        const next: Record<string, PanelState> = { ...prev }
+        for (const panel of panels) {
+          const incoming = updates[panel.id]
+          if (!incoming) continue
+          const cur = prev[panel.id]
+          if (incoming.error) {
+            next[panel.id] = { data: cur?.data, error: incoming.error, loading: false }
+          } else {
+            next[panel.id] = { data: incoming.data ?? cur?.data, error: '', loading: false }
+          }
+        }
+        return next
+      })
+      return true
+    }
+
+    const runIndividual = async (panels = runnable) => {
+      if (panels.length === 0) return
+      const settled = await Promise.allSettled(
+        panels.map((panel) =>
+          api
+            .request<Data>(base + '/panels/' + encodeURIComponent(panel.id) + '/data?' + query, {
+              signal: controller.signal,
+            })
+            .then((data) => ({ id: panel.id, data })),
+        ),
+      )
+      if (controller.signal.aborted) return
+      const updates: Record<string, { data?: Data; error?: string }> = {}
+      settled.forEach((outcome, index) => {
+        const panel = panels[index]
+        if (outcome.status === 'fulfilled') {
+          updates[panel.id] = { data: outcome.value.data }
+        } else {
+          const err = outcome.reason
+          updates[panel.id] = {
+            error: err instanceof Error ? err.message : tRef.current('vw_dashCardLoadFailed'),
+          }
+        }
+      })
+      applyUpdate(updates, panels)
+    }
+
+    const loadWave = async () => {
+      if (!batchDashboardPanelsUnsupported.has(api) && runnable.length > 1) {
+        try {
+          const payload = await api.request<unknown>(base + '/panels/data?' + query, {
+            method: 'POST',
+            body: JSON.stringify({
+              panelIds: runnable.map((panel) => panel.id),
+              params: paramsRef.current,
+            }),
+            signal: controller.signal,
+          })
+          if (controller.signal.aborted) return
+          const parsed = parseBatchPanelResults(payload)
+          if (parsed) {
+            if (parsed.version && parsed.version !== version) {
+              reloadRef.current()
+              return
+            }
+            if (!applyUpdate(parsed.map)) return
+            // Partial batch responses must not leave omitted panels stuck in loading state.
+            const missing = runnable.filter((panel) => !parsed.map[panel.id])
+            if (missing.length > 0) {
+              await runIndividual(missing)
+            }
+            return
+          }
+          batchDashboardPanelsUnsupported.add(api)
+        } catch (err: unknown) {
+          if (controller.signal.aborted) return
+          if (err instanceof APIError && [400, 404, 405, 501].includes(err.status)) {
+            batchDashboardPanelsUnsupported.add(api)
+          }
+        }
+      }
+      await runIndividual()
+    }
+
+    void loadWave()
+    return () => controller.abort()
+  }, [api, page, enabled, panelsSig, version, query, refreshKey, pollTick])
+
+  return results
+}
+
 function DashboardView({ id }: { id: string }) {
-  const { api, data, dashboardChanges, status, scope, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
+  const { data, dashboardChanges, status } = useAppLive()
   const { t } = useI18n()
   const [revision, setRevision] = useState(0)
   const reload = useCallback(() => setRevision((value) => value + 1), [])
+  const prevStatusRef = useRef(status)
+  const [reconnectCount, setReconnectCount] = useState(0)
+  useEffect(() => {
+    const prev = prevStatusRef.current
+    prevStatusRef.current = status
+    if (prev === 'reconnecting' && status === 'connected') {
+      setReconnectCount((count) => count + 1)
+    }
+  }, [status])
   const source = useResource(
     (signal) => api.request<Definition>('/dashboards/' + encodeURIComponent(id), { signal }),
-    [api, id, dashboardChanges?.[id], revision, status],
+    [api, id, dashboardChanges?.[id], revision, reconnectCount],
     id,
+    { cacheKey: 'dashboard:' + id },
   )
   const definition = source.value
   const [range, setRange] = useState(''),
@@ -428,6 +645,17 @@ function DashboardView({ id }: { id: string }) {
       ),
     [query],
   )
+  const panelResults = useDashboardPanels({
+    api,
+    page: id,
+    definition,
+    query,
+    htmlParams,
+    invalid: request.error,
+    reload,
+    refreshKey: revision,
+    paused: mode === 'fixed',
+  })
   const picker = <BoardPicker current={id} />
   if (source.error && !definition)
     return (
@@ -570,15 +798,9 @@ function DashboardView({ id }: { id: string }) {
           {definition.panels.map((panel) => (
             <LivePanel
               key={panel.id}
-              page={id}
               panel={panel}
-              refresh={definition.refresh}
-              version={definition.version}
-              query={query}
+              state={panelResults[panel.id]}
               invalid={request.error}
-              reload={reload}
-              refreshKey={revision}
-              paused={mode === 'fixed'}
             />
           ))}
         </div>
@@ -657,102 +879,21 @@ function DashboardView({ id }: { id: string }) {
 }
 
 function LivePanel({
-  page,
   panel,
-  refresh,
-  version,
-  query,
+  state,
   invalid,
-  reload,
-  refreshKey,
-  paused = false,
 }: {
-  page: string
   panel: Definition['panels'][number]
-  refresh: string
-  version: string
-  query: string
+  state?: PanelState
   invalid: string
-  reload: () => void
-  refreshKey: number
-  paused?: boolean
 }) {
-  const { api } = useApp()
-  const { t } = useI18n()
-  const tRef = useRef(t)
-  tRef.current = t
-  const [data, setData] = useState<Data>(),
-    [error, setError] = useState(''),
-    [loading, setLoading] = useState(false)
-  const update = useRef(reload)
-  update.current = reload
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let staleWhileHidden = false
-    setError('')
-    if (panel.error || invalid) return
-    const schedule = () => {
-      if (paused || controller.signal.aborted) return
-      timer = setTimeout(() => {
-        if (document.hidden) {
-          staleWhileHidden = true
-          return
-        }
-        void load()
-      }, Math.min(2147483647, durationMillis(refresh)))
-    }
-    const load = async () => {
-      setLoading(true)
-      try {
-        const result = await api.request<Data>(
-          '/dashboards/' +
-            encodeURIComponent(page) +
-            '/panels/' +
-            encodeURIComponent(panel.id) +
-            '/data?' +
-            query,
-          { signal: controller.signal },
-        )
-        if (controller.signal.aborted) return
-        if (result.version !== version) {
-          update.current()
-          return
-        }
-        setData(result)
-        setError('')
-      } catch (err) {
-        if (!controller.signal.aborted)
-          setError(err instanceof Error ? err.message : tRef.current('vw_dashCardLoadFailed'))
-      } finally {
-        if (!controller.signal.aborted) {
-          setLoading(false)
-          schedule()
-        }
-      }
-    }
-    const onVisibility = () => {
-      if (!document.hidden && staleWhileHidden && !paused) {
-        staleWhileHidden = false
-        clearTimeout(timer)
-        void load()
-      }
-    }
-    document.addEventListener('visibilitychange', onVisibility)
-    void load()
-    return () => {
-      controller.abort()
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', onVisibility)
-    }
-  }, [api, page, panel.id, panel.error, panel.query, version, query, invalid, refresh, refreshKey, paused])
   return (
     <DashboardPanel
       panel={panel}
-      result={data}
-      params={data?.params}
-      loading={loading}
-      error={panel.error || invalid || error}
+      result={state?.data}
+      params={state?.data?.params}
+      loading={state?.loading ?? false}
+      error={panel.error || invalid || state?.error || ''}
     />
   )
 }

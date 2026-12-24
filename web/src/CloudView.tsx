@@ -26,7 +26,7 @@ import { PageLoading } from './loading'
 import { OSBadge } from './os'
 import { SharedScope } from './shared'
 import type { Shared } from './shared'
-import { useApp, useResource } from './state'
+import { useAppEnv, useAppLive, useAppNav, useResource } from './state'
 import type { CloudBoardView } from './types'
 
 type Translate = ReturnType<typeof useI18n>['t']
@@ -81,7 +81,9 @@ function cloudShared(view: CloudBoardView, t: Translate): Shared {
 }
 
 export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardId: string }) {
-  const { api, pulse, now, guest, lan } = useApp()
+  const { api, now, guest } = useAppEnv()
+  const { lan } = useAppNav()
+  const { pulse } = useAppLive()
   const { lang, t } = useI18n()
   const storageKey = `lgmon-cloud-layout-${deviceId}-${boardId}`
   const [layout, setLayout] = useState<BoardLayout>(() => {
@@ -111,6 +113,7 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
       ),
     [pulse],
     deviceId + '/' + boardId,
+    { cacheKey: 'cloud-board:' + deviceId + '/' + boardId },
   )
 
   const view = resource.value
@@ -277,10 +280,10 @@ export function CloudBoardPage({ deviceId, boardId }: { deviceId: string; boardI
 }
 
 export function CloudServicePage({ deviceId, monitorId }: { deviceId: string; monitorId: string }) {
-  const { cloudDevices } = useApp()
+  const { cloudDevices } = useAppNav()
   const { t } = useI18n()
   const device = cloudDevices.find((d) => d.id === deviceId)
-  const remembered = readRememberedCloudBoard(deviceId)
+  const remembered = useMemo(() => readRememberedCloudBoard(deviceId), [deviceId])
   const matchedBoard =
     (remembered && device?.boards.find((b) => b.id === remembered.id)) ||
     device?.boards.find((b) =>

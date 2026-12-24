@@ -3,14 +3,14 @@
 import { useMemo, useState } from 'react'
 import { DashboardPanel } from './DashboardPanel'
 import { useI18n } from './i18n'
-import { useApp } from './state'
+import { useAppEnv } from './state'
 import { teamPath, useTeamResource } from './team'
 import type { Joined, Shared, SharedData, TeamState } from './team'
 import { Empty, ErrorNotice, Icon, Panel } from './ui'
 import './teams.css'
 
 export function TeamDashboardGroup() {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const state = useTeamResource((signal) => api.request<TeamState>('/teams/state', { signal }), [api])
   if (!state.value?.enabled) return null
@@ -37,7 +37,7 @@ export function TeamDashboardGroup() {
 }
 
 function SharedOwner({ joined }: { joined: Joined }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const source = useTeamResource(
     (signal) => api.request<Shared[]>('/team-joins/' + teamPath(joined.id) + '/shares', { signal }),
@@ -79,7 +79,7 @@ function SharedOwner({ joined }: { joined: Joined }) {
 }
 
 export function SharedTeamList() {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const source = useTeamResource((signal) => api.request<Joined[]>('/team-joins', { signal }), [api])
   return (
@@ -94,7 +94,7 @@ export function SharedTeamList() {
 }
 
 export function SharedTeamView({ joined, share }: { joined: string; share: string }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   const { t } = useI18n()
   const path = '/team-joins/' + teamPath(joined) + '/shares/' + teamPath(share)
   const source = useTeamResource((signal) => api.request<Shared>(path, { signal }), [api, path])
@@ -237,12 +237,14 @@ function SharedCard({
   query: string
   definition: Shared
 }) {
-  const { api } = useApp()
+  const { api } = useAppEnv()
   // One definition refresh owns the card reads; independent timers can consume the same rate slot twice.
+  // Keep previous rows visible across version refreshes so panels never blank out while updating.
   const source = useTeamResource(
     (signal) => api.request<SharedData>(path + '/panels/' + teamPath(panel.id) + '?' + query, { signal }),
     [api, path, panel.id, query, definition],
     0,
+    { keepPreviousOnChange: true },
   )
   return (
     <DashboardPanel

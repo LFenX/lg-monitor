@@ -7,7 +7,7 @@ import { SharedTeamView } from './SharedTeams'
 import type { Shared } from './team'
 
 let api: { request: ReturnType<typeof vi.fn> }
-vi.mock('./state', () => ({ useApp: () => ({ api }) }))
+vi.mock('./state', () => ({ useApp: () => ({ api }), useAppEnv: () => ({ api }) }))
 vi.mock('./DashboardPanel', () => ({
   DashboardPanel: ({ result, error }: { result?: { rows: string[][] }; error?: string }) => (
     <article>{error ? <div role="alert">{error}</div> : result?.rows.flat().join(',')}</article>

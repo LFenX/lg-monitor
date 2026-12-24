@@ -1,8 +1,103 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { readActiveClientLocale, translateCached } from './i18n'
-import type { Query, RuleError, Scope, StreamStatus } from './types'
+import type { NotificationPause, Query, RuleError, Scope, StreamStatus } from './types'
 import type { ValidationIssue } from './templates'
+
+const ETAG_CACHE_MAX = 128
+const PREFETCH_TTL_MS = 5000
+
+const MUTATION_INVALIDATION_PREFIXES: Record<string, readonly string[]> = {
+  '/boards': ['/boards', '/monitors', '/guide', '/lan'],
+  '/monitors': ['/monitors', '/boards', '/targets', '/config', '/alerts', '/rule-errors', '/guide', '/jobs', '/explore'],
+  '/targets': ['/targets', '/monitors', '/boards', '/config', '/alerts', '/rule-errors', '/guide', '/explore'],
+  '/config': [
+    '/config',
+    '/targets',
+    '/monitors',
+    '/boards',
+    '/alerts',
+    '/rule-errors',
+    '/templates',
+    '/notifications',
+    '/notifiers',
+    '/guide',
+    '/explore',
+  ],
+  '/alerts': ['/alerts', '/notifications', '/silences', '/rule-errors'],
+  '/silences': ['/silences', '/alerts', '/notifications'],
+  '/notifications': ['/notifications', '/alerts', '/silences', '/notifiers'],
+  '/notifiers': ['/notifiers', '/config/notifiers', '/notifications'],
+  '/templates': ['/templates', '/config/rules'],
+  '/dashboards': ['/dashboards', '/dashboard-templates', '/shares'],
+  '/lan': ['/lan', '/departments'],
+  '/departments': ['/departments', '/lan'],
+  '/teams': ['/teams', '/team-joins', '/shares'],
+  '/team-joins': ['/team-joins', '/teams', '/shares'],
+  '/shares': ['/shares', '/teams', '/team-joins'],
+  '/devices': ['/devices', '/collectors', '/alerts', '/config/rules'],
+  '/cloud': ['/cloud', '/lan'],
+  '/storage': ['/storage'],
+  '/ui': ['/ui'],
+  '/assistant': ['/assistant'],
+  '/collectors': ['/collectors', '/targets', '/monitors', '/boards', '/devices', '/config'],
+  '/jobs': ['/jobs', '/monitors', '/boards'],
+  '/profile': ['/profile', '/lan', '/cloud', '/departments'],
+}
+
+function isReadOnlyPost(path: string, body?: BodyInit | null): boolean {
+  const clean = path.split('?')[0]
+  if (
+    clean === '/query' ||
+    clean === '/lan/discover' ||
+    clean.endsWith('/preview') ||
+    clean.endsWith('/previews') ||
+    /^\/departments\/[^/]+\/[^/]+\/requests$/.test(clean) ||
+    /^\/dashboards\/[^/]+\/panels\/data$/.test(clean)
+  ) {
+    return true
+  }
+  if (clean === '/system/update' && typeof body === 'string') {
+    try {
+      const parsed = JSON.parse(body) as { action?: unknown } | null
+      return parsed?.action === 'check'
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+function matchesPrefix(key: string, prefix: string): boolean {
+  return key === prefix || key.startsWith(prefix + '/') || key.startsWith(prefix + '?')
+}
+
+function isCacheableGet(path: string): boolean {
+  if (path.includes('/history') || path.includes('/metrics')) return false
+  const queryIndex = path.indexOf('?')
+  if (queryIndex < 0) return true
+  const params = new URLSearchParams(path.slice(queryIndex + 1))
+  for (const name of ['from', 'to', 'since']) {
+    const raw = params.get(name)
+    if (raw === null) continue
+    const value = Number(raw)
+    // Exclude unquantized dynamic timestamps so shifting ms queries never churn the LRU.
+    if (!Number.isFinite(value) || value % 60_000 !== 0) return false
+  }
+  return true
+}
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError')
+}
+
+type InFlightEntry = {
+  controller: AbortController
+  subscribers: number
+  shared: boolean
+  invalidated: boolean
+  promise: Promise<unknown>
+}
 
 function msg(key: Parameters<typeof translateCached>[1], vars?: Record<string, string | number>) {
   return translateCached(readActiveClientLocale(), key, vars)
@@ -39,19 +134,47 @@ export class API {
   /* A beta build without a key answers license_required to everything but the gate. */
   onLicense?: () => void
   private readonly etagCache = new Map<string, { etag: string; value: unknown }>()
+  private readonly inFlight = new Map<string, InFlightEntry>()
+  private readonly prefetched = new Map<string, { value: unknown; expiresAt: number }>()
   constructor(
     readonly token: string,
     readonly fetcher: typeof fetch = globalThis.fetch.bind(globalThis),
   ) {}
 
-  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const method = (init.method || 'GET').toUpperCase()
-    const isGet = method === 'GET'
-    // Read-only SQL queries (POST /query) mutate nothing; keep GET ETag cache intact so 304 reuse actually works.
-    if (!isGet && path !== '/query' && this.etagCache.size > 0) {
+  private invalidateForMutation(path: string) {
+    const clean = path.split('?')[0]
+    const firstSeg = '/' + (clean.split('/')[1] || '')
+    const prefixes = MUTATION_INVALIDATION_PREFIXES[firstSeg]
+    if (!prefixes) {
       this.etagCache.clear()
+      for (const entry of this.inFlight.values()) entry.invalidated = true
+      this.inFlight.clear()
+      this.prefetched.clear()
+      return
     }
-    const cacheable = isGet && !path.includes('/history') && !path.includes('/metrics')
+    const prune = <V,>(map: Map<string, V>, onDelete?: (value: V) => void) => {
+      if (map.size === 0) return
+      for (const [key, value] of [...map.entries()]) {
+        if (prefixes.some((prefix) => matchesPrefix(key, prefix))) {
+          onDelete?.(value)
+          map.delete(key)
+        }
+      }
+    }
+    prune(this.etagCache)
+    prune(this.inFlight, (entry) => {
+      entry.invalidated = true
+    })
+    prune(this.prefetched)
+  }
+
+  private async executeRequest<T>(
+    path: string,
+    init: RequestInit,
+    isGet: boolean,
+    cacheable: boolean,
+    canStoreEtag = () => true,
+  ): Promise<T> {
     const cached = cacheable ? this.etagCache.get(path) : undefined
     let response: Response
     try {
@@ -103,12 +226,12 @@ export class API {
     }
     try {
       const value = (await response.json()) as T
-      if (cacheable) {
+      if (cacheable && canStoreEtag()) {
         const etag = response.headers?.get?.('ETag')
         if (etag) {
           if (this.etagCache.has(path)) {
             this.etagCache.delete(path)
-          } else if (this.etagCache.size >= 32) {
+          } else if (this.etagCache.size >= ETAG_CACHE_MAX) {
             const oldest = this.etagCache.keys().next().value
             if (oldest !== undefined) this.etagCache.delete(oldest)
           }
@@ -119,6 +242,119 @@ export class API {
     } catch {
       throw new APIError(msg('sh_apiInvalidFormat'))
     }
+  }
+
+  async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const method = (init.method || 'GET').toUpperCase()
+    const isGet = method === 'GET'
+    if (init.signal?.aborted) {
+      throw abortError(init.signal)
+    }
+    // Read-only POSTs mutate nothing; mutating requests invalidate matching resource prefixes.
+    if (!isGet && !(method === 'POST' && isReadOnlyPost(path, init.body))) {
+      this.invalidateForMutation(path)
+    }
+    const cacheable = isGet && isCacheableGet(path)
+    if (isGet && !init.headers) {
+      const pre = this.prefetched.get(path)
+      if (pre) {
+        this.prefetched.delete(path)
+        if (Date.now() < pre.expiresAt) return pre.value as T
+      }
+      let entry = this.inFlight.get(path)
+      if (!entry) {
+        const controller = new AbortController()
+        const created: InFlightEntry = {
+          controller,
+          subscribers: 0,
+          shared: false,
+          invalidated: false,
+          promise: Promise.resolve(undefined),
+        }
+        created.promise = this.executeRequest<T>(
+          path,
+          { ...init, signal: controller.signal },
+          true,
+          cacheable,
+          () => !created.invalidated,
+        ).finally(
+          () => {
+            if (this.inFlight.get(path) === created) {
+              this.inFlight.delete(path)
+            }
+          },
+        )
+        // Prevent unhandled rejections if every subscriber aborts before the underlying fetch rejects.
+        void created.promise.catch(() => {})
+        this.inFlight.set(path, created)
+        entry = created
+      }
+      const activeEntry = entry
+      activeEntry.subscribers++
+      if (activeEntry.subscribers > 1) activeEntry.shared = true
+      const callerSignal = init.signal
+      return new Promise<T>((resolve, reject) => {
+        let settled = false
+        const cleanup = () => {
+          callerSignal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = () => {
+          if (settled) return
+          settled = true
+          cleanup()
+          activeEntry.subscribers = Math.max(0, activeEntry.subscribers - 1)
+          if (activeEntry.subscribers === 0) {
+            if (this.inFlight.get(path) === activeEntry) {
+              this.inFlight.delete(path)
+            }
+            activeEntry.controller.abort()
+          }
+          reject(abortError(callerSignal!))
+        }
+        if (callerSignal) {
+          if (callerSignal.aborted) {
+            onAbort()
+            return
+          }
+          callerSignal.addEventListener('abort', onAbort, { once: true })
+        }
+        activeEntry.promise.then(
+          (value) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            resolve(value as T)
+          },
+          (err) => {
+            if (settled) return
+            settled = true
+            cleanup()
+            reject(err)
+          },
+        )
+      })
+    }
+    return this.executeRequest<T>(path, init, isGet, cacheable)
+  }
+
+  /* Starts a background GET ahead of a child component mount; consumed once by the matching request. */
+  prefetch(path: string, signal?: AbortSignal) {
+    if (signal?.aborted) return
+    const existing = this.prefetched.get(path)
+    if (existing && Date.now() < existing.expiresAt) return
+    if (this.inFlight.has(path)) return
+    const pending = this.request<unknown>(path, { signal })
+    const entry = this.inFlight.get(path)
+    void pending
+      .then((value) => {
+        if (signal?.aborted || entry?.shared || entry?.invalidated) return
+        if (this.prefetched.size >= 32) {
+          const oldest = this.prefetched.keys().next().value
+          if (oldest !== undefined) this.prefetched.delete(oldest)
+        }
+        this.prefetched.set(path, { value, expiresAt: Date.now() + PREFETCH_TTL_MS })
+      })
+      .catch(() => {})
   }
 
   receiveScope(response: Response) {
@@ -222,6 +458,11 @@ function wait(ms: number, signal: AbortSignal) {
   })
 }
 
+export type StreamOptions = {
+  samples?: boolean
+  onPause?: (value: NotificationPause) => void
+}
+
 export async function stream(
   api: API,
   signal: AbortSignal,
@@ -231,12 +472,15 @@ export async function stream(
   ruleErrors?: (rows: RuleError[]) => void,
   receive?: (event: string, raw: string) => void,
   board = false,
+  options?: StreamOptions,
 ) {
   let delay = 1000
+  let useSamplesZero = !options?.samples
   while (!signal.aborted) {
     status(delay === 1000 ? 'connecting' : 'reconnecting')
     try {
-      const response = await api.fetcher('/api/v1/stream', {
+      const url = useSamplesZero ? '/api/v1/stream?samples=0' : '/api/v1/stream'
+      const response = await api.fetcher(url, {
         signal,
         redirect: 'error',
         cache: 'no-store',
@@ -262,8 +506,14 @@ export async function stream(
         !response.ok ||
         !response.body ||
         !response.headers.get('Content-Type')?.startsWith('text/event-stream')
-      )
+      ) {
+        // Strict path matchers (older proxies or unit test stubs) may reject query params on /stream.
+        if (useSamplesZero) {
+          useSamplesZero = false
+          continue
+        }
         throw new APIError(msg('sh_apiStreamUnavailable'))
+      }
       delay = 1000
       status('connected')
       invalidate()
@@ -295,10 +545,38 @@ export async function stream(
             throw new APIError(msg('sh_apiDashboardEventInvalid'))
           }
         }
+        if (event === 'pause' && options?.onPause) {
+          try {
+            const parsed = JSON.parse(data) as Partial<NotificationPause> | null
+            if (parsed && typeof parsed === 'object' && typeof parsed.paused === 'boolean') {
+              options.onPause({
+                paused: parsed.paused,
+                startedAt: typeof parsed.startedAt === 'number' ? parsed.startedAt : null,
+                until: typeof parsed.until === 'number' ? parsed.until : null,
+                reason: typeof parsed.reason === 'string' ? parsed.reason : null,
+                by: typeof parsed.by === 'string' ? parsed.by : null,
+                suppressed: typeof parsed.suppressed === 'number' ? parsed.suppressed : null,
+              })
+              receive?.(event, data)
+              return
+            }
+          } catch {
+            /* Invalid pause JSON falls back to snapshot invalidation. */
+          }
+        }
         receive?.(event, data)
-        // Routine telemetry samples arrive every 2s without changing service states; actual state
-        // transitions publish target/alert/pause/dashboard events, while State runs a 15s calm sync.
-        if (event === 'lang' || event === 'appearance' || event === 'cloudSync' || event === 'heartbeat' || event === 'sample') return
+        // Skip full snapshot invalidation for events handled in-place (ruleErrors, reveal, lang, appearance,
+        // cloudSync, heartbeat, sample) to avoid unnecessary 16-request refetch cascades.
+        if (
+          event === 'lang' ||
+          event === 'appearance' ||
+          event === 'cloudSync' ||
+          event === 'heartbeat' ||
+          event === 'sample' ||
+          event === 'ruleErrors' ||
+          event === 'reveal'
+        )
+          return
         invalidate()
       })
     } catch {

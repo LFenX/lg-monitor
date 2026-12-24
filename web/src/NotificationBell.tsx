@@ -195,6 +195,22 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const [optimisticPause, setOptimisticPause] = useState<boolean | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
+  const tRef = useRef(t)
+  tRef.current = t
+  const historyControllerRef = useRef<AbortController | null>(null)
+  const actionControllerRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      historyControllerRef.current?.abort()
+      historyControllerRef.current = null
+      actionControllerRef.current?.abort()
+      actionControllerRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     setOptimisticPause(null)
@@ -216,31 +232,40 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
   const paused = optimisticPause !== null ? optimisticPause : !!data?.pause?.paused
   const canEdit = !guest && allows(scope, 'config')
 
-  const loadHistory = useCallback(
-    (signal?: AbortSignal) => {
-      if (guest) {
-        setHistory([])
-        return
-      }
-      setHistoryError('')
-      void api
-        .request<NotificationLogEntry[]>('/notifications/history?limit=15', { signal })
-        .then((rows) => {
-          if (!signal?.aborted) setHistory(Array.isArray(rows) ? rows : [])
-        })
-        .catch((err: unknown) => {
-          if (signal?.aborted) return
-          setHistoryError(err instanceof Error ? err.message : t('st_nbErrHistory'))
-        })
-    },
-    [api, guest, t],
-  )
+  const loadHistory = useCallback(() => {
+    historyControllerRef.current?.abort()
+    if (guest) {
+      setHistory([])
+      return
+    }
+    const controller = new AbortController()
+    historyControllerRef.current = controller
+    setHistoryError('')
+    void api
+      .request<NotificationLogEntry[]>('/notifications/history?limit=15', { signal: controller.signal })
+      .then((rows) => {
+        if (!controller.signal.aborted && mountedRef.current) setHistory(Array.isArray(rows) ? rows : [])
+      })
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return
+        setHistoryError(err instanceof Error ? err.message : tRef.current('st_nbErrHistory'))
+      })
+      .finally(() => {
+        if (historyControllerRef.current === controller) historyControllerRef.current = null
+      })
+  }, [api, guest])
 
   useEffect(() => {
-    if (!open || tab !== 'history') return
-    const controller = new AbortController()
-    loadHistory(controller.signal)
-    return () => controller.abort()
+    if (!open || tab !== 'history') {
+      historyControllerRef.current?.abort()
+      historyControllerRef.current = null
+      return
+    }
+    loadHistory()
+    return () => {
+      historyControllerRef.current?.abort()
+      historyControllerRef.current = null
+    }
   }, [open, tab, loadHistory])
 
   useEffect(() => {
@@ -341,51 +366,75 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
     ;(first || panelRef.current)?.focus({ preventScroll: true })
   }, [open])
 
+  const runAction = (request: (signal: AbortSignal) => Promise<unknown>) => {
+    actionControllerRef.current?.abort()
+    const controller = new AbortController()
+    actionControllerRef.current = controller
+    return { controller, promise: request(controller.signal) }
+  }
+
   const pauseFor = (duration: string, label: string) => {
     setBusy('pause:' + duration)
     setOptimisticPause(true)
-    void api
-      .request('/notifications/pause', {
+    const { controller, promise } = runAction((signal) =>
+      api.request('/notifications/pause', {
         method: 'PUT',
+        signal,
         body: JSON.stringify({ for: duration, reason: t('st_nbQuickPauseReason') }),
-      })
+      }),
+    )
+    void promise
       .then(() => {
+        if (controller.signal.aborted || !mountedRef.current) return
         toast.success(t('st_nbPausedToast', { label }))
         refresh()
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return
         setOptimisticPause(null)
         toast.error(t('st_nbPauseFailed'), err instanceof Error ? err.message : undefined)
       })
-      .finally(() => setBusy(''))
+      .finally(() => {
+        if (mountedRef.current) setBusy('')
+      })
   }
 
   const resume = () => {
     setBusy('resume')
     setOptimisticPause(false)
-    void api
-      .request('/notifications/pause', { method: 'DELETE' })
+    const { controller, promise } = runAction((signal) =>
+      api.request('/notifications/pause', { method: 'DELETE', signal }),
+    )
+    void promise
       .then(() => {
+        if (controller.signal.aborted || !mountedRef.current) return
         toast.success(t('st_nbResumedToast'))
         refresh()
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return
         setOptimisticPause(null)
         toast.error(t('st_nbResumeFailed'), err instanceof Error ? err.message : undefined)
       })
-      .finally(() => setBusy(''))
+      .finally(() => {
+        if (mountedRef.current) setBusy('')
+      })
   }
 
   const ackAlert = (alert: Alert) => {
     setBusy('ack:' + alert.id)
     setOptimisticAcked((prev) => new Set(prev).add(alert.id))
-    void api
-      .request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST' })
+    const { controller, promise } = runAction((signal) =>
+      api.request('/alerts/' + encodeURIComponent(alert.id) + '/ack', { method: 'POST', signal }),
+    )
+    void promise
       .then(() => {
+        if (controller.signal.aborted || !mountedRef.current) return
         toast.success(t('st_nbAckedToast'), localizeReason(alert.summary, lang, t) || alert.ruleId)
         refresh()
       })
       .catch((err: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return
         setOptimisticAcked((prev) => {
           const next = new Set(prev)
           next.delete(alert.id)
@@ -393,24 +442,33 @@ export function NotificationBell({ placement = 'side' }: { placement?: 'side' | 
         })
         toast.error(t('st_nbAckFailed'), err instanceof Error ? err.message : undefined)
       })
-      .finally(() => setBusy(''))
+      .finally(() => {
+        if (mountedRef.current) setBusy('')
+      })
   }
 
   const silenceAlert = (alert: Alert) => {
     setBusy('silence:' + alert.id)
-    void api
-      .request('/silences', {
+    const { controller, promise } = runAction((signal) =>
+      api.request('/silences', {
         method: 'POST',
+        signal,
         body: JSON.stringify({ rule: alert.ruleId, for: '1h', reason: t('st_nbSilence1hReason') }),
-      })
+      }),
+    )
+    void promise
       .then(() => {
+        if (controller.signal.aborted || !mountedRef.current) return
         toast.success(t('st_nbSilenced1hToast'), alert.ruleId)
         refresh()
       })
-      .catch((err: unknown) =>
-        toast.error(t('st_nbSilenceFailed'), err instanceof Error ? err.message : undefined),
-      )
-      .finally(() => setBusy(''))
+      .catch((err: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return
+        toast.error(t('st_nbSilenceFailed'), err instanceof Error ? err.message : undefined)
+      })
+      .finally(() => {
+        if (mountedRef.current) setBusy('')
+      })
   }
 
   const togglePref = async (key: keyof BrowserAlertPrefs) => {
