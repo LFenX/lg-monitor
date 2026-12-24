@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { ComponentType, CSSProperties, ReactNode } from 'react'
 import { API } from './api'
 import {
   isAndroidApp,
@@ -12,17 +12,15 @@ import {
   triggerAndroidHaptic,
   useAndroidHostInfo,
 } from './android'
-import { AndroidHostSwitcherDialog } from './AndroidSettings'
 import { MobileBottomNav } from './MobileBottomNav'
 import { initAppearance } from './appearance'
-import './android.css'
 import { useAssistantPageActivity } from './assistant-signals'
 import { ErrorBoundary } from './ErrorBoundary'
 import { AccessDialog, TokenForm, askAccess, onAccessRequest, useGate } from './access'
 import type { AccessRequest } from './access'
 import { AccountMenu } from './AccountMenu'
 import { AgentStack, Signal, agentName, groupAgents, useAgents } from './agents'
-import { Avatar } from './avatar'
+import { Avatar } from './AvatarBadge'
 import { BackBar } from './back'
 import { CloudAccountPill } from './CloudAuth'
 import { Credits, Signature } from './credits'
@@ -39,7 +37,9 @@ import { PageAura } from './PageAura'
 import { scrollMainToTop } from './scrollbars'
 import { SelectEnhancer } from './SelectEnhancer'
 import { ToastProvider, useToast } from './toast'
-import { StyleStudio } from './StyleStudio'
+import { OPEN_STUDIO_EVENT } from './StyleStudioTrigger'
+import type { StudioTab } from './StyleStudioTrigger'
+import type { StyleStudioOpenRequest } from './StyleStudio'
 import { TopMenuBar, TopResizeStrip, WindowControls, onChromeMouseDown, useIsMobile } from './TopMenuBar'
 import {
   closeHostWindow,
@@ -59,7 +59,14 @@ import { Glyph } from './glyphs'
 import type { GlyphName } from './glyphs'
 import { HTTPWarning } from './HTTPWarning'
 import { PortNotice } from './PortNotice'
-import { I18nProvider, readActiveClientLocale, translateCached, useI18n } from './i18n'
+import {
+  I18nProvider,
+  ensureLocaleNamespace,
+  readActiveClientLocale,
+  translateCached,
+  useI18n,
+} from './i18n'
+import type { LocaleNamespace } from './i18n'
 import { getLocaleOption } from './locales/meta'
 import { OSBadge, formatOS } from './os'
 import { usePrefetchRemote } from './remote-cache'
@@ -84,8 +91,35 @@ import { WebUpdatePill } from './WebUpdate'
 import { installVisualViewportSync, isIMEEvent, lockBodyScroll } from './viewport'
 import type { Scope, Theme, ThemeChoice } from './types'
 
-const Welcome = lazy(() => import('./Welcome').then((value) => ({ default: value.Welcome })))
-const NewBoard = lazy(() => import('./Welcome').then((value) => ({ default: value.NewBoard })))
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function lazyWithLocales<T extends ComponentType<any>>(
+  loader: () => Promise<{ default: T }>,
+  ...namespaces: LocaleNamespace[]
+) {
+  return lazy(() =>
+    Promise.all([loader(), ensureLocaleNamespace(...namespaces)]).then(([mod]) => mod),
+  )
+}
+
+const LazyStyleStudio = lazyWithLocales(
+  () => import('./StyleStudio').then((value) => ({ default: value.StyleStudio })),
+  'uidiy',
+)
+const AndroidHostSwitcherDialog = lazyWithLocales(
+  () => import('./AndroidSettings').then((value) => ({ default: value.AndroidHostSwitcherDialog })),
+  'settings',
+)
+
+const Welcome = lazyWithLocales(
+  () => import('./Welcome').then((value) => ({ default: value.Welcome })),
+  'settings',
+  'views',
+)
+const NewBoard = lazyWithLocales(
+  () => import('./Welcome').then((value) => ({ default: value.NewBoard })),
+  'settings',
+  'views',
+)
 const ShortcutsDialog = lazy(() =>
   import('./ShortcutsDialog').then((value) => ({ default: value.ShortcutsDialog })),
 )
@@ -93,48 +127,223 @@ const LANUnlockDialog = lazy(() =>
   import('./LANAccess').then((value) => ({ default: value.LANUnlockDialog })),
 )
 
-const StartPage = lazy(() => import('./Start').then((value) => ({ default: value.StartPage })))
-const HostUpdateCard = lazy(() => import('./update').then((value) => ({ default: value.UpdateCard })))
-const ServicePage = lazy(() => import('./Service').then((value) => ({ default: value.ServicePage })))
-const Settings = lazy(() => import('./Settings').then((value) => ({ default: value.Settings })))
-const LanPage = lazy(() => import('./Lan').then((value) => ({ default: value.LanPage })))
-const GrowthPage = lazy(() => import('./Growth').then((value) => ({ default: value.GrowthPage })))
-const DevicesPage = lazy(() => import('./Devices').then((value) => ({ default: value.DevicesPage })))
-const RemoteBoardPage = lazy(() => import('./Lan').then((value) => ({ default: value.RemoteBoardPage })))
-const RemoteServicePage = lazy(() => import('./Lan').then((value) => ({ default: value.RemoteServicePage })))
-const CloudBoardPage = lazy(() => import('./CloudView').then((value) => ({ default: value.CloudBoardPage })))
-const CloudServicePage = lazy(() =>
-  import('./CloudView').then((value) => ({ default: value.CloudServicePage })),
+const StartPage = lazyWithLocales(
+  () => import('./Start').then((value) => ({ default: value.StartPage })),
+  'settings',
+  'views',
+  'uidiy',
+)
+const HostUpdateCard = lazyWithLocales(
+  () => import('./update').then((value) => ({ default: value.UpdateCard })),
+  'uidiy',
+)
+const ServicePage = lazyWithLocales(
+  () => import('./Service').then((value) => ({ default: value.ServicePage })),
+  'settings',
+  'views',
+)
+const Settings = lazyWithLocales(
+  () => import('./Settings').then((value) => ({ default: value.Settings })),
+  'settings',
+  'views',
+  'assistant',
+  'uidiy',
+)
+const LanPage = lazyWithLocales(
+  () => import('./Lan').then((value) => ({ default: value.LanPage })),
+  'views',
+  'settings',
+)
+const GrowthPage = lazyWithLocales(
+  () => import('./Growth').then((value) => ({ default: value.GrowthPage })),
+  'views',
+)
+const DevicesPage = lazyWithLocales(
+  () => import('./Devices').then((value) => ({ default: value.DevicesPage })),
+  'views',
+)
+const RemoteBoardPage = lazyWithLocales(
+  () => import('./Lan').then((value) => ({ default: value.RemoteBoardPage })),
+  'views',
+  'settings',
+)
+const RemoteServicePage = lazyWithLocales(
+  () => import('./Lan').then((value) => ({ default: value.RemoteServicePage })),
+  'views',
+  'settings',
+)
+const CloudBoardPage = lazyWithLocales(
+  () => import('./CloudView').then((value) => ({ default: value.CloudBoardPage })),
+  'views',
+  'settings',
+)
+const CloudServicePage = lazyWithLocales(
+  () => import('./CloudView').then((value) => ({ default: value.CloudServicePage })),
+  'views',
+  'settings',
 )
 const CommandPalette = lazy(() =>
   import('./CommandPalette').then((value) => ({ default: value.CommandPalette })),
 )
-const Assistant = lazy(() => import('./Assistant').then((value) => ({ default: value.Assistant })))
-const AssistantPage = lazy(() =>
-  import('./Assistant').then((value) => ({ default: value.AssistantPage })),
+const Assistant = lazyWithLocales(
+  () => import('./Assistant').then((value) => ({ default: value.Assistant })),
+  'assistant',
 )
-const Explore = lazy(() => import('./Explore').then((value) => ({ default: value.Explore })))
-const Connect = lazy(() => import('./Connect').then((value) => ({ default: value.Connect })))
-const Alerts = lazy(() => import('./Alerts').then((value) => ({ default: value.Alerts })))
-const Diagnostic = lazy(() => import('./Diagnostic').then((value) => ({ default: value.Diagnostic })))
-const Teams = lazy(() => import('./Teams').then((value) => ({ default: value.Teams })))
-const TeamJoin = lazy(() => import('./Teams').then((value) => ({ default: value.TeamJoin })))
-const SharedTeamView = lazy(() =>
-  import('./SharedTeams').then((value) => ({ default: value.SharedTeamView })),
+const AssistantPage = lazyWithLocales(
+  () => import('./Assistant').then((value) => ({ default: value.AssistantPage })),
+  'assistant',
 )
-const HostDetail = lazy(() => import('./Details').then((value) => ({ default: value.HostDetail })))
-const TargetDetail = lazy(() => import('./Details').then((value) => ({ default: value.TargetDetail })))
-const Views = lazy(() => import('./Dashboards').then((value) => ({ default: value.Dashboards })))
-const Notifications = lazy(() =>
-  import('./Notifications').then((value) => ({ default: value.Notifications })),
+const Explore = lazyWithLocales(
+  () => import('./Explore').then((value) => ({ default: value.Explore })),
+  'views',
 )
-const Setup = lazy(() => import('./Notifications').then((value) => ({ default: value.Setup })))
-const TemplateEditor = lazy(() =>
-  import('./TemplateEditor').then((value) => ({ default: value.TemplateEditor })),
+const Connect = lazyWithLocales(
+  () => import('./Connect').then((value) => ({ default: value.Connect })),
+  'views',
+  'settings',
 )
-const RuleNotifications = lazy(() =>
-  import('./TemplateLibrary').then((value) => ({ default: value.RuleNotifications })),
+const Alerts = lazyWithLocales(
+  () => import('./Alerts').then((value) => ({ default: value.Alerts })),
+  'views',
+  'settings',
 )
+const Diagnostic = lazyWithLocales(
+  () => import('./Diagnostic').then((value) => ({ default: value.Diagnostic })),
+  'views',
+)
+const Teams = lazyWithLocales(
+  () => import('./Teams').then((value) => ({ default: value.Teams })),
+  'views',
+)
+const TeamJoin = lazyWithLocales(
+  () => import('./Teams').then((value) => ({ default: value.TeamJoin })),
+  'views',
+)
+const SharedTeamView = lazyWithLocales(
+  () => import('./SharedTeams').then((value) => ({ default: value.SharedTeamView })),
+  'views',
+)
+const HostDetail = lazyWithLocales(
+  () => import('./Details').then((value) => ({ default: value.HostDetail })),
+  'views',
+)
+const TargetDetail = lazyWithLocales(
+  () => import('./Details').then((value) => ({ default: value.TargetDetail })),
+  'views',
+)
+const Views = lazyWithLocales(
+  () => import('./Dashboards').then((value) => ({ default: value.Dashboards })),
+  'views',
+)
+const Notifications = lazyWithLocales(
+  () => import('./Notifications').then((value) => ({ default: value.Notifications })),
+  'settings',
+)
+const Setup = lazyWithLocales(
+  () => import('./Notifications').then((value) => ({ default: value.Setup })),
+  'settings',
+)
+const TemplateEditor = lazyWithLocales(
+  () => import('./TemplateEditor').then((value) => ({ default: value.TemplateEditor })),
+  'settings',
+)
+const RuleNotifications = lazyWithLocales(
+  () => import('./TemplateLibrary').then((value) => ({ default: value.RuleNotifications })),
+  'settings',
+)
+
+const EMPTY_PARTS: string[] = []
+
+/* Mounts the heavy StyleStudio chunk + studio CSS + uidiy locale only after the user opens Studio. */
+function LazyStyleStudioHost({
+  theme,
+  themeChoice,
+  onSetTheme,
+}: {
+  theme: Theme
+  themeChoice: ThemeChoice
+  onSetTheme: (next: ThemeChoice) => void
+}) {
+  const [openRequest, setOpenRequest] = useState<StyleStudioOpenRequest | null>(null)
+  const readyRef = useRef(false)
+  const seqRef = useRef(0)
+
+  const handleReady = useCallback(() => {
+    readyRef.current = true
+  }, [])
+
+  useEffect(() => {
+    const onOpen = (event: Event) => {
+      if (readyRef.current) return
+      const detail = (event as CustomEvent<{ tab?: StudioTab }>).detail
+      const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      seqRef.current += 1
+      setOpenRequest({ seq: seqRef.current, tab: detail?.tab, opener })
+    }
+    window.addEventListener(OPEN_STUDIO_EVENT, onOpen)
+    return () => window.removeEventListener(OPEN_STUDIO_EVENT, onOpen)
+  }, [])
+
+  if (!openRequest) return null
+  return (
+    <Suspense fallback={null}>
+      <LazyStyleStudio
+        theme={theme}
+        themeChoice={themeChoice}
+        onSetTheme={onSetTheme}
+        openRequest={openRequest}
+        onReady={handleReady}
+      />
+    </Suspense>
+  )
+}
+
+/* Isolated live status button so 15s SSE timestamp ticks do not re-render Shell or memo(TopMenuBar). */
+function LiveStatusButton({ variant }: { variant: 'topbar' | 'rail' | 'drawer' }) {
+  const { status, updated, now, refresh } = useApp()
+  const { t } = useI18n()
+  const liveConnected = status === 'connected'
+  const liveState =
+    status === 'connected' ? t('live') : status === 'connecting' ? t('connecting') : t('reconnecting')
+  const liveTitle =
+    (liveConnected ? t('liveTitleConnected') : t('liveTitleReconnecting')) +
+    (updated ? t('liveTitleUpdated', { sec: Math.max(0, Math.round((now() - updated) / 1000)) }) : '') +
+    t('liveTitleRefresh')
+
+  if (variant === 'rail') {
+    return (
+      <button
+        className="lm-btn ghost small icon"
+        onClick={refresh}
+        aria-label={t('appRefreshAria')}
+        title={liveState + t('sh_commaSep') + liveTitle}
+      >
+        <Dot state={liveConnected ? 'up' : 'unknown'} />
+      </button>
+    )
+  }
+  if (variant === 'drawer') {
+    return (
+      <button className="live" onClick={refresh} aria-label={t('appRefreshAria')} title={liveTitle}>
+        <Dot state={liveConnected ? 'up' : 'unknown'} />
+        {liveState}
+      </button>
+    )
+  }
+  return (
+    <button
+      type="button"
+      className="lm-mb-live"
+      onClick={refresh}
+      aria-label={t('appRefreshAria')}
+      title={liveTitle}
+      data-connected={liveConnected ? 'true' : undefined}
+    >
+      <Dot state={liveConnected ? 'up' : 'unknown'} />
+      <span>{liveState}</span>
+    </button>
+  )
+}
 
 type Bootstrap = { token: string; scope: Scope; guest: boolean }
 type BootstrapOutcome =
@@ -391,6 +600,12 @@ export function App() {
   }, [api, token, lanSession, leaveLAN, reconnectLocal])
   useEffect(() => onAccessRequest(setRequest), [])
   useEffect(() => installVisualViewportSync(), [])
+  // Load Android-specific styles only inside the Android WebView shell so desktop skips 16.6 KB of unused CSS.
+  useEffect(() => {
+    if (isAndroidApp()) {
+      void import('./android.css')
+    }
+  }, [])
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
     initAppearance(theme === 'dark')
@@ -412,7 +627,7 @@ export function App() {
     query.addEventListener('change', follow)
     return () => query.removeEventListener('change', follow)
   }, [themeChoice])
-  const setTheme = (next: ThemeChoice) => {
+  const setTheme = useCallback((next: ThemeChoice) => {
     store('lgmon-theme', next === 'system' ? '' : next)
     setThemeChoice(next)
     const resolved = next === 'system' ? systemTheme() : next
@@ -420,7 +635,7 @@ export function App() {
     initAppearance(resolved === 'dark')
     applyDocumentTheme(resolved)
     setThemeState(resolved)
-  }
+  }, [])
   const login = (value: string, role: Scope, keep = false) => {
     store('lgmon-token', value, true)
     // Kept tokens survive new windows; a one-time one replaces any kept token for this window only.
@@ -453,7 +668,7 @@ export function App() {
             <ToastProvider>
               <SelectEnhancer />
               <AlertWatcher />
-              <StyleStudio theme={theme} themeChoice={themeChoice} onSetTheme={setTheme} />
+              <LazyStyleStudioHost theme={theme} themeChoice={themeChoice} onSetTheme={setTheme} />
               <Shell
                 theme={theme}
                 themeChoice={themeChoice}
@@ -551,9 +766,6 @@ function Shell({
       api,
       data,
       error,
-      status,
-      updated,
-      now,
       boardList,
       boardsLoaded,
       refresh,
@@ -565,6 +777,8 @@ function Shell({
     } = useApp(),
     { lang, setLang, t } = useI18n(),
     [hash, setHash] = useState(() => window.location.hash || '#/')
+  const parsedParts = useMemo(() => parse(hash), [hash])
+  const parts = parsedParts ?? EMPTY_PARTS
   const [assistant, setAssistant] = useState(() => stored('lgmon-assistant') === 'open'),
     [assistantPlacement, setAssistantPlacement] = useState<'dock' | 'panel'>(() =>
       stored('lgmon-assistant-placement') === 'panel' ? 'panel' : 'dock',
@@ -610,7 +824,7 @@ function Shell({
   // Only hydrate the full Bohemia store on boot if an active run needs F5 reattachment.
   useEffect(() => {
     if (stored('lgmon-assistant-active-run', true)) {
-      void import('./assistant-store')
+      void Promise.all([import('./assistant-store'), ensureLocaleNamespace('assistant')])
     }
   }, [])
   const lastMutationSeqRef = useRef(pageActivity.mutationSeq)
@@ -687,7 +901,7 @@ function Shell({
   }, [isMobile])
   useEffect(() => (drawer ? lockBodyScroll() : undefined), [drawer])
   useEffect(() => (assistant && isMobile ? lockBodyScroll() : undefined), [assistant, isMobile])
-  const isStartRoute = (parse(hash) || [])[0] === 'start'
+  const isStartRoute = parts[0] === 'start'
   useEffect(() => {
     if (isStartRoute) return
     const isTyping = (target: EventTarget | null) => {
@@ -795,7 +1009,6 @@ function Shell({
   const departments = useDepartments(remoteBoards.length > 0)
   usePrefetchPages(guest, isMobile)
   const { license } = useLicense()
-  const parts = parse(hash) || []
   const launcher = inLauncher()
   const customChrome = hasCustomChrome()
   const hostMaximized = useHostMaximized(customChrome)
@@ -898,54 +1111,105 @@ function Shell({
     el.inert = aiLocked
   }, [aiLocked])
 
+  const firing = data?.alerts.length || 0
+  const lanPending = lan?.pending
+  const isAdmin = !!license?.admin
+  const routeSection = parts[0] || ''
+  const routeSub = parts[1] || ''
+  const pages = useMemo<RailPage[]>(
+    () => [
+      { href: '#/alerts', glyph: 'bell', label: t('alerts'), count: firing, match: routeSection === 'alerts' },
+      ...(!guest
+        ? [
+            {
+              href: '#/lan',
+              glyph: 'lan' as GlyphName,
+              label: t('lan'),
+              count: lanPending,
+              match: routeSection === 'lan' && routeSub !== 'remote',
+            },
+            {
+              href: '#/assistant',
+              glyph: 'sparkle' as GlyphName,
+              bohemia: true,
+              label: t('bohemia'),
+              match: routeSection === 'assistant',
+            },
+            ...(isAdmin
+              ? [
+                  {
+                    href: '#/admin/growth',
+                    glyph: 'graph' as GlyphName,
+                    label: t('growthNav'),
+                    match: routeSection === 'admin' && routeSub === 'growth',
+                  },
+                ]
+              : []),
+            {
+              href: '#/settings',
+              glyph: 'settings' as GlyphName,
+              label: t('settings'),
+              match: ['settings', 'notifications', 'connect', 'views', 'hosts', 'explore', 'teams'].includes(
+                routeSection,
+              ),
+            },
+          ]
+        : []),
+    ],
+    [t, firing, guest, lanPending, isAdmin, routeSection, routeSub],
+  )
+  const brandNode = useMemo(() => <Brand />, [])
+  const agentsNode = useMemo(() => <SideAgents />, [])
+  const visitorsNode = useMemo(() => <HostVisitorsPill compact />, [])
+  const updateNode = useMemo(() => (!launcher ? <WebUpdatePill compact /> : undefined), [launcher])
+  const accountNode = useMemo(() => <CloudAccountPill />, [])
+  const profileNode = useMemo(() => <AccountMenu size={26} />, [])
+  const liveTopbarNode = useMemo(() => <LiveStatusButton variant="topbar" />, [])
+  const androidRemoteNode = useMemo(
+    () =>
+      androidHost?.mode === 'remote' ? (
+        <button
+          type="button"
+          className="lm-android-remote-chip"
+          onClick={() => {
+            triggerAndroidHaptic('tap')
+            setHostSwitcherOpen(true)
+          }}
+          title={androidHost.serverUrl}
+        >
+          <span>{t('sh_androidRemoteChip')}</span>
+        </button>
+      ) : undefined,
+    [androidHost?.mode, androidHost?.serverUrl, t],
+  )
+  const onOpenDrawer = useCallback(() => setDrawer(true), [])
+  const onToggleTheme = useCallback(() => setTheme(theme === 'light' ? 'dark' : 'light'), [setTheme, theme])
+  const onToggleAssistant = useCallback(() => {
+    setDrawer(false)
+    if (routeSection === 'assistant') {
+      switchAssistantFromPage(assistantPlacement)
+    } else {
+      toggleAssistant()
+    }
+  }, [routeSection, switchAssistantFromPage, assistantPlacement, toggleAssistant])
+  const onOpenSearch = useCallback(() => {
+    setDrawer(false)
+    setPalette(true)
+  }, [])
+  const onOpenShortcuts = useCallback(() => setShortcutsOpen(true), [])
+  const openAssistant = useCallback(() => {
+    if (!assistant) toggleAssistant()
+  }, [assistant, toggleAssistant])
+  const closeHostSwitcher = useCallback(() => setHostSwitcherOpen(false), [])
+
   // The compact overview window can still be opened anytime (#/start), standalone without the sidebar.
   if (isStart)
     return (
       <Suspense fallback={null}>
-        <StartPage theme={theme} onSetTheme={(next) => setTheme(next)} />
+        <StartPage theme={theme} onSetTheme={setTheme} />
       </Suspense>
     )
-  const firing = data?.alerts.length || 0
   const deviceAlerts = (data?.alerts || []).filter((alert) => alert.ruleId.startsWith('device-')).length
-  const pages: RailPage[] = [
-    { href: '#/alerts', glyph: 'bell', label: t('alerts'), count: firing, match: parts[0] === 'alerts' },
-    ...(!guest
-      ? [
-          {
-            href: '#/lan',
-            glyph: 'lan' as GlyphName,
-            label: t('lan'),
-            count: lan?.pending,
-            match: parts[0] === 'lan' && parts[1] !== 'remote',
-          },
-          {
-            href: '#/assistant',
-            glyph: 'sparkle' as GlyphName,
-            bohemia: true,
-            label: t('bohemia'),
-            match: parts[0] === 'assistant',
-          },
-          ...(license?.admin
-            ? [
-                {
-                  href: '#/admin/growth',
-                  glyph: 'graph' as GlyphName,
-                  label: t('growthNav'),
-                  match: parts[0] === 'admin' && parts[1] === 'growth',
-                },
-              ]
-            : []),
-          {
-            href: '#/settings',
-            glyph: 'settings' as GlyphName,
-            label: t('settings'),
-            match: ['settings', 'notifications', 'connect', 'views', 'hosts', 'explore', 'teams'].includes(
-              parts[0] || '',
-            ),
-          },
-        ]
-      : []),
-  ]
   const current = boardList.find((board) => board.id === currentBoard)
   const activeCloudDeviceId = parts[0] === 'cloud' ? parts[1] : undefined
   const activeCloudBoardId = activeCloudDeviceId && parts[2] === 'boards' ? parts[3] : undefined
@@ -1110,13 +1374,6 @@ function Shell({
       </button>
     </>
   )
-  const liveState =
-    status === 'connected' ? t('live') : status === 'connecting' ? t('connecting') : t('reconnecting')
-  const liveTitle =
-    (status === 'connected' ? t('liveTitleConnected') : t('liveTitleReconnecting')) +
-    (updated ? t('liveTitleUpdated', { sec: Math.max(0, Math.round((now() - updated) / 1000)) }) : '') +
-    t('liveTitleRefresh')
-
   const railNodes = (
     <SideRail
       boards={boardList}
@@ -1151,14 +1408,7 @@ function Shell({
         <>
           {!guest && <WebUpdatePill compact />}
           {drawerTools}
-          <button
-            className="lm-btn ghost small icon"
-            onClick={refresh}
-            aria-label={t('appRefreshAria')}
-            title={liveState + t('sh_commaSep') + liveTitle}
-          >
-            <Dot state={status === 'connected' ? 'up' : 'unknown'} />
-          </button>
+          <LiveStatusButton variant="rail" />
         </>
       }
     />
@@ -1184,39 +1434,26 @@ function Shell({
         isMobile={isMobile}
         title={title}
         hash={hash}
-        brand={<Brand />}
+        brand={brandNode}
         rail={rail}
         toggleRail={toggleRail}
-        onOpenDrawer={() => setDrawer(true)}
+        onOpenDrawer={onOpenDrawer}
         boardsActive={boardsActive}
         pages={pages}
         guest={guest}
         launcher={launcher}
         theme={theme}
-        onToggleTheme={() => setTheme(theme === 'light' ? 'dark' : 'light')}
+        onToggleTheme={onToggleTheme}
         assistant={assistant || parts[0] === 'assistant'}
-        onToggleAssistant={() => {
-          setDrawer(false)
-          if (parts[0] === 'assistant') {
-            switchAssistantFromPage(assistantPlacement)
-          } else {
-            toggleAssistant()
-          }
-        }}
-        onOpenSearch={() => {
-          setDrawer(false)
-          setPalette(true)
-        }}
-        onOpenShortcuts={() => setShortcutsOpen(true)}
-        liveConnected={status === 'connected'}
-        liveState={liveState}
-        liveTitle={liveTitle}
-        onRefresh={refresh}
-        agentsNode={<SideAgents />}
-        visitorsNode={<HostVisitorsPill compact />}
-        updateNode={!launcher ? <WebUpdatePill compact /> : undefined}
-        accountNode={<CloudAccountPill />}
-        profileNode={<AccountMenu size={26} />}
+        onToggleAssistant={onToggleAssistant}
+        onOpenSearch={onOpenSearch}
+        onOpenShortcuts={onOpenShortcuts}
+        liveNode={liveTopbarNode}
+        agentsNode={agentsNode}
+        visitorsNode={visitorsNode}
+        updateNode={updateNode}
+        accountNode={accountNode}
+        profileNode={profileNode}
         customChrome={customChrome}
         maximized={hostMaximized}
         onDragStart={startHostDrag}
@@ -1224,21 +1461,7 @@ function Shell({
         onMinimize={minimizeHostWindow}
         onToggleMaximize={toggleHostMaximize}
         onCloseWindow={closeHostWindow}
-        androidRemoteNode={
-          androidHost?.mode === 'remote' ? (
-            <button
-              type="button"
-              className="lm-android-remote-chip"
-              onClick={() => {
-                triggerAndroidHaptic('tap')
-                setHostSwitcherOpen(true)
-              }}
-              title={androidHost.serverUrl}
-            >
-              <span>{t('sh_androidRemoteChip')}</span>
-            </button>
-          ) : undefined
-        }
+        androidRemoteNode={androidRemoteNode}
       />
       <aside className="lm-side" aria-label={t('appNavAria')}>
         {folded ? (
@@ -1555,10 +1778,7 @@ function Shell({
                   <Credits />
                 </div>
                 <div className="lm-side-foot">
-                  <button className="live" onClick={refresh} aria-label={t('appRefreshAria')} title={liveTitle}>
-                    <Dot state={status === 'connected' ? 'up' : 'unknown'} />
-                    {liveState}
-                  </button>
+                  <LiveStatusButton variant="drawer" />
                   {isAndroidApp() ? (
                     <div className="lm-side-android-tools">
                       <button
@@ -1644,10 +1864,10 @@ function Shell({
                 }
               >
                 <Route
-                  parts={parse(hash)}
+                  parts={parsedParts}
                   themeChoice={themeChoice}
                   setTheme={setTheme}
-                  openAssistant={() => !assistant && toggleAssistant()}
+                  openAssistant={openAssistant}
                   switchAssistantToPanel={switchAssistantToPanel}
                   switchAssistantToDock={switchAssistantToDock}
                   companionBoard={companionMode ? firstSyncedBoard : undefined}
@@ -1668,9 +1888,7 @@ function Shell({
               )}
             </div>
           )}
-          {parts[0] !== 'assistant' && (
-            <GuestVisitorBar openAssistant={() => !assistant && toggleAssistant()} />
-          )}
+          {parts[0] !== 'assistant' && <GuestVisitorBar openAssistant={openAssistant} />}
         </main>
       </div>
       <PageAura activity={pageActivity} hidden={parts[0] === 'assistant'} />
@@ -1707,7 +1925,11 @@ function Shell({
           <NewBoard close={() => setCreating(false)} />
         </Suspense>
       )}
-      {hostSwitcherOpen && <AndroidHostSwitcherDialog close={() => setHostSwitcherOpen(false)} />}
+      {hostSwitcherOpen && (
+        <Suspense fallback={null}>
+          <AndroidHostSwitcherDialog close={closeHostSwitcher} />
+        </Suspense>
+      )}
       <MobileBottomNav
         hash={hash}
         boardsHref={defaultBoardHref}
@@ -1717,14 +1939,7 @@ function Shell({
         alertsCount={firing}
         guest={guest}
         assistantOpen={assistant && parts[0] !== 'assistant'}
-        onToggleAssistant={() => {
-          setDrawer(false)
-          if (parts[0] === 'assistant') {
-            switchAssistantFromPage(assistantPlacement)
-          } else {
-            toggleAssistant()
-          }
-        }}
+        onToggleAssistant={onToggleAssistant}
       />
     </div>
   )

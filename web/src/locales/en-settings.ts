@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import type { SettingsMessageKey } from './zh-settings'
+import type { LazySettingsMessageKey } from './zh-settings'
 
-export const enSettings: Record<SettingsMessageKey, string> = {
+export const enSettings: Record<LazySettingsMessageKey, string> = {
   // CloudSettings
   st_cloudCompanionTag: 'Companion',
   st_cloudCompanionSub: 'Mobile companion · views synced boards',
@@ -18,8 +18,6 @@ export const enSettings: Record<SettingsMessageKey, string> = {
   st_storageArchiveShowAll: 'Show all {count} rows',
 
   // Shared
-  st_stateFiring: 'Firing',
-  st_stateResolved: 'Resolved',
   st_sending: 'Sending…',
   st_resendCooldown: 'Resend in {seconds}s',
   st_listSep: ', ',
@@ -57,51 +55,8 @@ export const enSettings: Record<SettingsMessageKey, string> = {
   st_feishuTrialSetupLink: 'Set up Feishu in a new tab ↗',
 
   // AccessDialog & tokenCommand
-  st_accessTokenWebName: 'web',
-  st_accessWhyAdmin: 'Changing settings and saving credentials require an admin token, even on this computer.',
-  st_accessWhyRemote: 'You opened this page from another device with a read-only token.',
-  st_accessWhyService:
-    'lgmon runs as a Windows service, so local browser sessions default to read-only to prevent other local programs from modifying monitors.',
-  st_accessWhyConfigRead: 'Local web access is set to read-only in settings.yaml (localAccess: read).',
-  st_accessTitleAdmin: 'Admin permission required',
-  st_accessTitleConfig: 'Edit permission required',
-  st_accessThisAction: 'This action',
-  st_accessNeedsPermRest: ' requires {role} permission; this page is currently read-only. {why}',
-  st_accessLocalEditHeading: 'Allow editing from local browser',
-  st_accessLocalEditPrefix: 'In ',
-  st_accessLocalEditAdd: ', add ',
-  st_accessLocalEditChange: ', change to ',
-  st_accessLocalEditSuffix: ', save, and refresh this page — no restart needed.',
-  st_accessOrUseToken: 'Or use a token',
-  st_accessUseTokenHeading: 'Use a token',
-  st_accessRunTokenCmdService:
-    'Run the command below in PowerShell (as Administrator) on this computer, paste the printed token here, and choose whether to keep it for this window only or on this computer.',
-  st_accessRunTokenCmd:
-    'Run the command below in PowerShell on this computer, paste the printed token here, and choose whether to keep it for this window only or on this computer.',
-  st_accessAgentAlternative: 'Or leave permissions unchanged and let your connected Agent do it using its own token.',
 
   // LicenseGate
-  st_licReasonMissing:
-    'lgmon is in beta. Enter the beta key from your administrator to get started — this computer will remember it once activated.',
-  st_licReasonExpired: 'Your beta key has expired. Ask your administrator for a new key to continue.',
-  st_licReasonRevoked:
-    'Beta access for this computer has been revoked. Ask your administrator for a new key to continue.',
-  st_licReasonStale:
-    'Could not verify with the license server recently. Access will resume automatically once back online, or you can re-enter your key.',
-  st_licClipboardEmpty: 'Clipboard is empty. Copy your beta key first, then tap Paste.',
-  st_licClipboardIncomplete: 'Pasted from clipboard — please verify the full key.',
-  st_licGateTitle: 'Enter Beta Key',
-  st_licTelemetryNote:
-    'Installed builds anonymously record gate views and activations to measure beta onboarding. Respects browser Do Not Track.',
-  st_licActivateFailed: 'Activation failed. Please try again.',
-  st_licKeyAria: 'Beta key',
-  st_licPasteBtn: 'Paste key from clipboard',
-  st_licDirectHostBtn: 'Connect to existing host',
-  st_licActivating: 'Activating…',
-  st_licActivateDevice: 'Activate this device',
-  st_licActivateComputer: 'Activate this computer',
-  st_licFootNote:
-    'Keys are issued by an administrator with custom expiry and device limits. This screen reappears if your key expires or is revoked.',
 
   // LicenseConsole
   st_licNeverExpires: 'Never expires',
@@ -291,9 +246,6 @@ export const enSettings: Record<SettingsMessageKey, string> = {
   st_feishuMissedFooter: 'You can resend once the cooldown ends.',
 
   // templates.ts
-  st_tplSevCritical: 'Critical',
-  st_tplSevWarning: 'Warning',
-  st_tplSevInfo: 'Info',
   st_tplSevResolved: 'Resolved',
   st_tplFieldHost: 'Host',
   st_tplFieldTarget: 'Target',
@@ -479,69 +431,6 @@ export const enSettings: Record<SettingsMessageKey, string> = {
   st_notifManageRuleChannels: 'Manage rule notification channels',
 
   // NotificationBell
-  st_nbNewAlertFallback: 'New alert firing',
-  st_nbNewAlertsMany: '{count} new alerts firing',
-  st_nbViewAction: 'View',
-  st_nbDesktopTitleFallback: 'lgmon alert',
-  st_nbDesktopTitleMany: 'lgmon · {count} alerts',
-  st_nbErrHistory: 'Failed to load history',
-  st_nbQuickPauseReason: 'Paused from notification center',
-  st_nbPausedToast: 'Notifications paused ({label})',
-  st_nbPauseFailed: 'Pause failed',
-  st_nbResumedToast: 'Notifications resumed',
-  st_nbResumeFailed: 'Resume failed',
-  st_nbAckedToast: 'Alert acknowledged',
-  st_nbAckFailed: 'Ack failed',
-  st_nbSilence1hReason: 'Silenced for 1h from notification center',
-  st_nbSilenced1hToast: 'Silenced for 1 hour',
-  st_nbSilenceFailed: 'Silence failed',
-  st_nbBrowserNotifUnsupported: 'Browser notifications unavailable',
-  st_nbBrowserNotifDenied: 'Notification permission denied',
-  st_nbLabel: 'Notification center',
-  st_nbStatusPaused: 'Paused until {time}',
-  st_nbStatusFiring: '{count} firing',
-  st_nbStatusQuiet: 'All quiet',
-  st_nbBadgePaused: 'Z',
-  st_nbSettingsTitle: 'Notification settings',
-  st_nbMutedUntil: 'Muted until {time}',
-  st_nbSuppressedSuffix: ' · {count} suppressed',
-  st_nbResumeBtn: 'Resume',
-  st_nbSnoozeLabel: 'Snooze:',
-  st_nbDur15m: '15m',
-  st_nbDur15mShort: '15m',
-  st_nbDur1h: '1h',
-  st_nbDur1hShort: '1h',
-  st_nbDur4h: '4h',
-  st_nbDur4hShort: '4h',
-  st_nbDur9am: 'until 09:00',
-  st_nbDur9amShort: '9 AM',
-  st_nbTabFiring: 'Active ({count})',
-  st_nbTabHistory: 'Recent sent',
-  st_nbTabPrefsAndroid: 'In-app',
-  st_nbTabPrefsWeb: 'Browser',
-  st_nbAckedTag: 'Acknowledged',
-  st_nbAckBtn: 'Ack',
-  st_nbSilence1hBtn: 'Silence 1h',
-  st_nbDiagnoseBtn: 'Diagnose',
-  st_nbEmptyTitle: 'Everything looks healthy',
-  st_nbEmptyAndroid: 'No alerts are firing right now.',
-  st_nbEmptyDesktop: 'No alerts are firing right now.',
-  st_nbRetryBtn: 'Retry',
-  st_nbHistoryLoading: 'Loading…',
-  st_nbStatusSkipped: 'Skipped',
-  st_nbStatusSent: 'Sent',
-  st_nbStatusFailed: 'Failed',
-  st_nbHistoryEmpty: 'No notifications sent yet.',
-  st_nbPrefBannerTitle: 'In-page quiet banner',
-  st_nbPrefBannerHintAndroid: 'At most 1 snackbar every 30s on new alerts',
-  st_nbPrefBannerHintDesktop: 'At most 1 snackbar every 30s on new alerts',
-  st_nbPrefSoundTitle: 'Gentle chime',
-  st_nbPrefSoundHint: 'Soft two-note tone with 60s cooldown',
-  st_nbPrefDesktopTitle: 'Browser notification',
-  st_nbPrefDesktopHint: 'Useful when viewing from another computer',
-  st_nbFootAllAlerts: 'All alerts',
-  st_nbFootSettingsAndroid: 'Notification & quiet hours',
-  st_nbFootSettingsDesktop: 'Popup & quiet hours',
 
   // NotificationControls
   st_ncBatch0s: 'No batching (show each immediately)',

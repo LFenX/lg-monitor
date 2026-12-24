@@ -87,7 +87,6 @@ import {
   importAppearanceRecipe,
   isSubPresetMatched,
   normalizeAppearance,
-  openStyleStudio,
   readAppearance,
   readSavedSchemes,
   resetAppearanceSection,
@@ -105,6 +104,9 @@ import {
   type StudioTab,
 } from './uidiy-theme'
 import { getVisualViewportRect } from './viewport'
+import './uidiy-studio.css'
+
+export { StyleStudioTrigger } from './StyleStudioTrigger'
 
 const MAX_HISTORY_STEPS = 25
 const STUDIO_PANEL_KEY = 'lgmon.uidiy.panel.v1'
@@ -272,55 +274,6 @@ function MiniIcon({ kind }: { kind: 'undo' | 'redo' | 'dice' | 'dockLeft' | 'doc
         </svg>
       )
   }
-}
-
-/**
- * Topbar micro-orb trigger for UIDIY Studio.
- * Shows live 3-color crystal orb reflecting active accent, button, and canvas hues.
- */
-export function StyleStudioTrigger({ compact = false }: { compact?: boolean }) {
-  const { t } = useI18n()
-  const [appearance, setAppearance] = useState<Appearance>(readAppearance)
-  const [dark, setDark] = useState(false)
-
-  useEffect(() => {
-    const sync = () => {
-      setAppearance(readAppearance())
-      setDark(document.documentElement.dataset.theme === 'dark')
-    }
-    sync()
-    window.addEventListener(APPEARANCE_EVENT, sync)
-    const obs = new MutationObserver(sync)
-    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
-    return () => {
-      window.removeEventListener(APPEARANCE_EVENT, sync)
-      obs.disconnect()
-    }
-  }, [])
-
-  const accent = resolveAccentPreview(appearance, dark)
-  const btn = resolveButtonPreview(appearance, dark)
-  const customCount = countCustomizations(appearance)
-
-  return (
-    <button
-      type="button"
-      className={'lm-uidiy-trigger' + (compact ? ' is-compact' : '') + (customCount > 0 ? ' is-custom' : '')}
-      title={t('uidiyTriggerTitle')}
-      aria-label={t('uidiyTriggerAria')}
-      onClick={() => openStyleStudio()}
-    >
-      <span
-        className="lm-uidiy-orb"
-        style={{
-          background: `conic-gradient(from 135deg, ${accent.from}, ${accent.to}, ${btn.from}, ${accent.from})`,
-        }}
-        aria-hidden="true"
-      />
-      {!compact && <span className="lm-uidiy-label">UIDIY</span>}
-      {customCount > 0 && <i className="lm-uidiy-dot" aria-hidden="true" />}
-    </button>
-  )
 }
 
 const LiveMiniStage = memo(function LiveMiniStage({
@@ -495,23 +448,46 @@ const LiveMiniStage = memo(function LiveMiniStage({
   )
 })
 
+export type StyleStudioOpenRequest = {
+  seq: number
+  tab?: StudioTab
+  opener?: HTMLElement | null
+}
+
+function clampPanelState(prev: SavedPanelState): SavedPanelState {
+  const width = clampPanelWidth(prev.width)
+  const height = clampPanelHeight(prev.height)
+  const pos = clampPanelPos(prev.x, prev.y, width, height)
+  if (width === prev.width && height === prev.height && pos.x === prev.x && pos.y === prev.y) {
+    return prev
+  }
+  return { ...prev, width, height, x: pos.x, y: pos.y }
+}
+
 export function StyleStudio({
   theme,
   themeChoice,
   onSetTheme,
+  openRequest,
+  onReady,
 }: {
   theme: Theme
   themeChoice: ThemeChoice
   onSetTheme: (next: ThemeChoice) => void
+  openRequest?: StyleStudioOpenRequest | null
+  onReady?: () => void
 }) {
   const { t } = useI18n()
   const dark = theme === 'dark'
 
-  const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<StudioTab>('presets')
+  const [open, setOpen] = useState(() => !!openRequest)
+  const [tab, setTab] = useState<StudioTab>(() => openRequest?.tab ?? 'presets')
   const [appearance, setAppearance] = useState<Appearance>(readAppearance)
   const [schemes, setSchemes] = useState<SavedUiScheme[]>(readSavedSchemes)
-  const [panel, setPanel] = useState<SavedPanelState>(readSavedPanelState)
+  const [panel, setPanel] = useState<SavedPanelState>(() => {
+    const saved = readSavedPanelState()
+    return openRequest ? clampPanelState(saved.minimized ? { ...saved, minimized: false } : saved) : saved
+  })
   const [stageOpen, setStageOpen] = useState(true)
   const [comparing, setComparing] = useState(false)
   const [hoverButtonStyle, setHoverButtonStyle] = useState<ButtonStyleId | null>(null)
@@ -543,8 +519,9 @@ export function StyleStudio({
   const mountedRef = useRef(true)
   const dragCleanupRef = useRef<(() => void) | null>(null)
   const studioRef = useRef<HTMLElement | null>(null)
-  const openerRef = useRef<HTMLElement | null>(null)
+  const openerRef = useRef<HTMLElement | null>(openRequest?.opener ?? null)
   const openRef = useRef(false)
+  const handledRequestSeqRef = useRef<number>(openRequest?.seq ?? 0)
   const importTriggerRef = useRef<HTMLButtonElement | null>(null)
   const presetSearchRef = useRef<HTMLInputElement | null>(null)
   const bodyRef = useRef<HTMLDivElement | null>(null)
@@ -581,17 +558,20 @@ export function StyleStudio({
     return () => window.removeEventListener(APPEARANCE_EVENT, sync)
   }, [])
 
+  // Apply any open requests queued by the lazy host while the StyleStudio chunk was downloading
+  useEffect(() => {
+    if (!openRequest || openRequest.seq === handledRequestSeqRef.current) return
+    handledRequestSeqRef.current = openRequest.seq
+    if (!openRef.current && openRequest.opener) {
+      openerRef.current = openRequest.opener
+    }
+    if (openRequest.tab) setTab(openRequest.tab)
+    setOpen(true)
+    setPanel((prev) => clampPanelState(prev.minimized ? { ...prev, minimized: false } : prev))
+  }, [openRequest])
+
   // Listen to global open-studio events and keep floating/docked bounds clamped on viewport resize
   useEffect(() => {
-    const clampCurrent = (prev: SavedPanelState): SavedPanelState => {
-      const width = clampPanelWidth(prev.width)
-      const height = clampPanelHeight(prev.height)
-      const pos = clampPanelPos(prev.x, prev.y, width, height)
-      if (width === prev.width && height === prev.height && pos.x === prev.x && pos.y === prev.y) {
-        return prev
-      }
-      return { ...prev, width, height, x: pos.x, y: pos.y }
-    }
     const onOpen = (event: Event) => {
       const detail = (event as CustomEvent<{ tab?: StudioTab }>).detail
       if (!openRef.current && document.activeElement instanceof HTMLElement) {
@@ -599,22 +579,24 @@ export function StyleStudio({
       }
       if (detail?.tab) setTab(detail.tab)
       setOpen(true)
-      setPanel((prev) => clampCurrent(prev.minimized ? { ...prev, minimized: false } : prev))
+      setPanel((prev) => clampPanelState(prev.minimized ? { ...prev, minimized: false } : prev))
     }
     const onResize = () => {
+      if (!openRef.current) return
       // Let CSS `:root[data-kb='open'] .el-studio.is-dock-float` handle temporary soft-keyboard height without shrinking saved floating height.
       if (typeof document !== 'undefined' && document.documentElement.dataset.kb === 'open') return
-      setPanel((prev) => clampCurrent(prev))
+      setPanel((prev) => clampPanelState(prev))
     }
     window.addEventListener(OPEN_STUDIO_EVENT, onOpen)
     window.addEventListener('resize', onResize, { passive: true })
     window.addEventListener('lgmon-vv', onResize)
+    onReady?.()
     return () => {
       window.removeEventListener(OPEN_STUDIO_EVENT, onOpen)
       window.removeEventListener('resize', onResize)
       window.removeEventListener('lgmon-vv', onResize)
     }
-  }, [])
+  }, [onReady])
 
   // Manage focus entry into portaled StyleStudio on open, and clean up previews/focus on close
   useEffect(() => {

@@ -24,7 +24,7 @@ import {
   writeClientLocaleChoice,
 } from './locales/meta'
 import type { Lang, LocaleOption, MessageParams } from './locales/meta'
-import { zh } from './locales/zh'
+import { zhCore } from './locales/zh-core'
 import type { MessageKey } from './locales/zh'
 
 export type { Lang, LocaleOption, MessageKey, MessageParams }
@@ -34,37 +34,201 @@ const langEvent = 'lgmon:lang'
 const langReconcileEvent = 'lgmon:lang-reconcile'
 
 export type LocaleSwitchResult = 'applied' | 'superseded' | 'failed'
+export type LocaleNamespace = 'assistant' | 'settings' | 'views' | 'uidiy'
 
-let cachedEn: Record<MessageKey, string> | null = null
-let enPromise: Promise<Record<MessageKey, string>> | null = null
+const ALL_NAMESPACES: readonly LocaleNamespace[] = ['assistant', 'settings', 'views', 'uidiy']
+
+const NAMESPACE_LOADERS: Record<Lang, Record<LocaleNamespace, () => Promise<Record<string, string>>>> = {
+  zh: {
+    assistant: () => import('./locales/zh-assistant').then((mod) => mod.zhAssistant),
+    settings: () => import('./locales/zh-settings').then((mod) => mod.zhSettings),
+    views: () => import('./locales/zh-views').then((mod) => mod.zhViews),
+    uidiy: () => import('./locales/zh-uidiy').then((mod) => mod.zhUidiy),
+  },
+  en: {
+    assistant: () => import('./locales/en-assistant').then((mod) => mod.enAssistant),
+    settings: () => import('./locales/en-settings').then((mod) => mod.enSettings),
+    views: () => import('./locales/en-views').then((mod) => mod.enViews),
+    uidiy: () => import('./locales/en-uidiy').then((mod) => mod.enUidiy),
+  },
+}
+
+let zhDict: Record<string, string> = { ...zhCore }
+let enDict: Record<string, string> = {}
+let enCoreLoaded = false
+let enCorePromise: Promise<void> | null = null
+let activeTargetLang: Lang = defaultLang
+let namespaceVersion = 0
+const loadedNamespaces: Record<Lang, Set<LocaleNamespace>> = {
+  zh: new Set<LocaleNamespace>(),
+  en: new Set<LocaleNamespace>(),
+}
+const requestedNamespaces = new Set<LocaleNamespace>()
+const inFlightNamespaces = new Map<string, Promise<void>>()
+const namespaceListeners = new Set<() => void>()
+
 let testLoaderOverride: ((next: Lang) => Promise<Record<MessageKey, string>>) | null = null
+let testNamespaceLoaderOverride: ((target: Lang, ns: LocaleNamespace) => Promise<Record<string, string>>) | null = null
+
+function bumpNamespaceVersion() {
+  namespaceVersion += 1
+  for (const listener of namespaceListeners) {
+    listener()
+  }
+}
+
+export function preloadTestLocales(zhFull: Record<MessageKey, string>, enFull: Record<MessageKey, string>) {
+  zhDict = { ...zhFull }
+  enDict = { ...enFull }
+  enCoreLoaded = true
+  for (const ns of ALL_NAMESPACES) {
+    loadedNamespaces.zh.add(ns)
+    loadedNamespaces.en.add(ns)
+  }
+  bumpNamespaceVersion()
+}
 
 export function resetLocaleLoaderForTest(
   override: ((next: Lang) => Promise<Record<MessageKey, string>>) | null = null,
 ) {
   testLoaderOverride = override
-  cachedEn = null
-  enPromise = null
+  enCoreLoaded = false
+  enDict = {}
+  enCorePromise = null
+  loadedNamespaces.en.clear()
+  for (const key of Array.from(inFlightNamespaces.keys())) {
+    if (key.startsWith('en:')) inFlightNamespaces.delete(key)
+  }
+  bumpNamespaceVersion()
 }
 
-function loadLocaleMessages(next: Lang): Promise<Record<MessageKey, string>> {
-  if (next === 'zh') return Promise.resolve(zh)
-  if (cachedEn) return Promise.resolve(cachedEn)
-  if (!enPromise) {
+export function resetLocaleNamespacesForTest(
+  override: ((target: Lang, ns: LocaleNamespace) => Promise<Record<string, string>>) | null = null,
+  coreOverride: ((next: Lang) => Promise<Record<string, string>>) | null = null,
+) {
+  testLoaderOverride = coreOverride as ((next: Lang) => Promise<Record<MessageKey, string>>) | null
+  testNamespaceLoaderOverride = override
+  zhDict = { ...zhCore }
+  enDict = {}
+  enCoreLoaded = false
+  enCorePromise = null
+  activeTargetLang = defaultLang
+  loadedNamespaces.zh.clear()
+  loadedNamespaces.en.clear()
+  requestedNamespaces.clear()
+  inFlightNamespaces.clear()
+  bumpNamespaceVersion()
+}
+
+export function isLocaleNamespaceLoaded(ns: LocaleNamespace, target?: Lang): boolean {
+  const resolved = target ?? activeTargetLang
+  return loadedNamespaces[resolved].has(ns)
+}
+
+function inferNamespaceFromKey(key: string): LocaleNamespace | null {
+  if (key.startsWith('as_')) return 'assistant'
+  if (key.startsWith('st_')) return 'settings'
+  if (key.startsWith('vw_')) return 'views'
+  if (
+    key.startsWith('uidiy') ||
+    key.startsWith('uc') ||
+    key.startsWith('rollback') ||
+    key === 'updateCardAria' ||
+    key === 'updateApproxSize'
+  ) {
+    return 'uidiy'
+  }
+  return null
+}
+
+function loadSingleNamespace(target: Lang, ns: LocaleNamespace): Promise<void> {
+  if (loadedNamespaces[target].has(ns)) return Promise.resolve()
+  const flightKey = `${target}:${ns}`
+  const existing = inFlightNamespaces.get(flightKey)
+  if (existing) return existing
+  const loader = testNamespaceLoaderOverride
+    ? () => testNamespaceLoaderOverride!(target, ns)
+    : NAMESPACE_LOADERS[target][ns]
+  const promise = Promise.resolve()
+    .then(() => loader())
+    .then((dict) => {
+      // i18n-exempt: core locale catalog selector
+      if (target === 'zh') {
+        Object.assign(zhDict, dict)
+      } else {
+        Object.assign(enDict, dict)
+      }
+      loadedNamespaces[target].add(ns)
+      bumpNamespaceVersion()
+    })
+    .finally(() => {
+      if (inFlightNamespaces.get(flightKey) === promise) {
+        inFlightNamespaces.delete(flightKey)
+      }
+    })
+  inFlightNamespaces.set(flightKey, promise)
+  return promise
+}
+
+export function loadLocaleNamespace(ns: LocaleNamespace, target?: Lang): Promise<void> {
+  requestedNamespaces.add(ns)
+  return loadSingleNamespace(target ?? activeTargetLang, ns)
+}
+
+export function ensureLocaleNamespace(...namespaces: LocaleNamespace[]): Promise<void> {
+  const target = activeTargetLang
+  const tasks: Promise<void>[] = []
+  // Wait for en-core alongside feature namespaces during cold English boot so lazy routes
+  // never mount under temporary zh fallback and trigger wasted zh namespace downloads.
+  // i18n-exempt: core locale catalog selector
+  if (target === 'en' && !enCoreLoaded) {
+    tasks.push(loadEnCore())
+  }
+  for (const ns of namespaces) {
+    requestedNamespaces.add(ns)
+    if (!loadedNamespaces[target].has(ns)) {
+      tasks.push(loadSingleNamespace(target, ns))
+    }
+  }
+  if (tasks.length === 0) return Promise.resolve()
+  return Promise.all(tasks).then(() => undefined)
+}
+
+function loadEnCore(): Promise<void> {
+  if (enCoreLoaded) return Promise.resolve()
+  if (!enCorePromise) {
+    const useOverride = !!testLoaderOverride
+    const markAllNamespaces = useOverride && !testNamespaceLoaderOverride
     const loader = testLoaderOverride
       ? () => testLoaderOverride!('en')
-      : () => import('./locales/en').then((mod) => mod.en)
-    enPromise = Promise.resolve()
+      : () => import('./locales/en-core').then((mod) => mod.enCore)
+    enCorePromise = Promise.resolve()
       .then(() => loader())
       .then((dict) => {
-        cachedEn = dict
-        return dict
+        Object.assign(enDict, dict)
+        enCoreLoaded = true
+        if (markAllNamespaces) {
+          for (const ns of ALL_NAMESPACES) loadedNamespaces.en.add(ns)
+        }
+        bumpNamespaceVersion()
       })
       .finally(() => {
-        enPromise = null
+        enCorePromise = null
       })
   }
-  return enPromise
+  return enCorePromise
+}
+
+async function loadLocaleMessages(next: Lang): Promise<void> {
+  if (next === 'en') {
+    await loadEnCore()
+  }
+  // Ensure every feature namespace already active in this session is also loaded for the target locale.
+  while (true) {
+    const missing = Array.from(requestedNamespaces).filter((ns) => !loadedNamespaces[next].has(ns))
+    if (missing.length === 0) break
+    await Promise.all(missing.map((ns) => loadSingleNamespace(next, ns)))
+  }
 }
 
 function initialLang(): Lang {
@@ -119,10 +283,35 @@ export function readActiveClientLocale(): Lang {
 
 export type Translate = (key: MessageKey, params?: MessageParams) => string
 
-export function translate(lang: Lang, key: MessageKey, params?: MessageParams): string {
+function lookupMessage(target: Lang, key: MessageKey): string {
   // i18n-exempt: core locale catalog selector
-  const dict = lang === 'en' && cachedEn ? cachedEn : zh
-  return formatMessage(dict[key] ?? zh[key], params, lang)
+  if (target === 'en' && enCoreLoaded) {
+    const enVal = enDict[key]
+    if (enVal !== undefined) return enVal
+    const inferred = inferNamespaceFromKey(key)
+    if (inferred && !loadedNamespaces.en.has(inferred)) {
+      queueMicrotask(() => {
+        void loadLocaleNamespace(inferred, 'en').catch(() => undefined)
+      })
+    }
+    return zhDict[key] ?? ''
+  }
+  const zhVal = zhDict[key]
+  if (zhVal !== undefined) return zhVal
+  const inferred = inferNamespaceFromKey(key)
+  // Do not speculatively fetch zh namespaces when English is the active target locale
+  // (e.g. during cold English boot before en-core finishes).
+  // i18n-exempt: core locale catalog selector
+  if (inferred && !loadedNamespaces.zh.has(inferred) && activeTargetLang === 'zh') {
+    queueMicrotask(() => {
+      void loadLocaleNamespace(inferred, 'zh').catch(() => undefined)
+    })
+  }
+  return ''
+}
+
+export function translate(lang: Lang, key: MessageKey, params?: MessageParams): string {
+  return formatMessage(lookupMessage(lang, key), params, lang)
 }
 
 export function translateCached(lang: Lang, key: MessageKey, params?: MessageParams): string {
@@ -350,7 +539,7 @@ function buildFallbackContext(): I18nValue {
   return {
     lang: defaultLang,
     setLang: async () => 'applied',
-    t: (key, params) => formatMessage(zh[key], params, defaultLang),
+    t: (key, params) => formatMessage(lookupMessage(defaultLang, key), params, defaultLang),
     registerSaver: () => {},
     applyRemoteLang: () => {},
     formatDateTime: (input) => formatLocaleDateTime(defaultLang, input),
@@ -374,37 +563,65 @@ export function I18nProvider({
   children: ReactNode
 }) {
   const bootLang = initialLocale ?? initialLang()
-  const [lang, setLangState] = useState<Lang>(() => (bootLang === 'en' && !cachedEn ? defaultLang : bootLang))
-  const [enMessages, setEnMessages] = useState<Record<MessageKey, string> | null>(() => cachedEn)
+  const [lang, setLangState] = useState<Lang>(() => (bootLang === 'en' && !enCoreLoaded ? defaultLang : bootLang))
+  const [nsVersion, setNsVersion] = useState<number>(() => namespaceVersion)
   const saverRef = useRef<LangSaver | null>(null)
   const saverErrorRef = useRef<((failed: Lang) => void) | undefined>(undefined)
   const switchSeqRef = useRef(0)
   const wantedLangRef = useRef<Lang>(bootLang)
+  const bootEnPendingRef = useRef(bootLang === 'en' && !enCoreLoaded)
   const langRef = useRef<Lang>(lang)
   langRef.current = lang
+  activeTargetLang = wantedLangRef.current
   const localSwitchSeqRef = useRef(0)
+
+  useEffect(() => {
+    const syncNamespaceAndBoot = () => {
+      // Promote cold-boot English state synchronously when en-core finishes so a lazy route
+      // unblocking on the same tick mounts directly under lang='en' with zero zh fallback frame.
+      if (bootEnPendingRef.current && enCoreLoaded && wantedLangRef.current === 'en') {
+        bootEnPendingRef.current = false
+        if (typeof document !== 'undefined') {
+          document.documentElement.lang = getLocaleOption('en').htmlLang
+        }
+        setLangState((current) => (current === 'en' ? current : 'en'))
+      }
+      setNsVersion((prev) => (prev === namespaceVersion ? prev : namespaceVersion))
+    }
+    namespaceListeners.add(syncNamespaceAndBoot)
+    syncNamespaceAndBoot()
+    return () => {
+      namespaceListeners.delete(syncNamespaceAndBoot)
+    }
+  }, [])
 
   const activateLang = useCallback(
     async (next: Lang, persistChoice: boolean): Promise<LocaleSwitchResult> => {
       const seq = ++switchSeqRef.current
       const startStorageEpoch = langStorageEpoch
+      if (persistChoice || next !== 'en') {
+        bootEnPendingRef.current = false
+      }
       wantedLangRef.current = next
-      if (next === 'en' && !cachedEn) {
+      activeTargetLang = next
+      const needsLoad =
+        (next === 'en' && !enCoreLoaded) ||
+        Array.from(requestedNamespaces).some((ns) => !loadedNamespaces[next].has(ns))
+      if (needsLoad) {
         try {
-          const dict = await loadLocaleMessages('en')
+          await loadLocaleMessages(next)
           if (switchSeqRef.current !== seq) return 'superseded'
-          setEnMessages(dict)
         } catch {
           if (switchSeqRef.current !== seq) return 'superseded'
+          bootEnPendingRef.current = false
           // Restore wantedLangRef and <html lang> to match the still-committed UI locale.
           wantedLangRef.current = langRef.current
+          activeTargetLang = langRef.current
           if (typeof document !== 'undefined') {
             document.documentElement.lang = getLocaleOption(langRef.current).htmlLang
           }
           return 'failed'
         }
-      } else if (next === 'en' && cachedEn) {
-        setEnMessages(cachedEn)
       }
       if (switchSeqRef.current !== seq) return 'superseded'
       if (
@@ -417,11 +634,13 @@ export function I18nProvider({
           if (siblingLocale) deferredLangStorageLocale = siblingLocale
         }
         wantedLangRef.current = langRef.current
+        activeTargetLang = langRef.current
         if (typeof document !== 'undefined') {
           document.documentElement.lang = getLocaleOption(langRef.current).htmlLang
         }
         return 'superseded'
       }
+      bootEnPendingRef.current = false
       if (persistChoice) {
         writeClientLocaleChoice(next)
       }
@@ -437,12 +656,12 @@ export function I18nProvider({
   useEffect(() => {
     if (typeof document === 'undefined') return
     // Do not overwrite boot-v2.js's `<html lang="en">` back to zh-CN while the initial English chunk is loading.
-    if (wantedLangRef.current === 'en' && !cachedEn && lang === defaultLang) return
+    if (wantedLangRef.current === 'en' && !enCoreLoaded && lang === defaultLang) return
     document.documentElement.lang = getLocaleOption(lang).htmlLang
   }, [lang])
 
   useEffect(() => {
-    if (wantedLangRef.current === 'en' && !cachedEn) {
+    if (wantedLangRef.current === 'en' && langRef.current !== 'en') {
       void activateLang('en', false)
     }
   }, [activateLang])
@@ -542,12 +761,11 @@ export function I18nProvider({
   }, [activateLang])
 
   const value = useMemo<I18nValue>(() => {
-    // i18n-exempt: core locale catalog selector
-    const dict = lang === 'en' && enMessages ? enMessages : zh
+    void nsVersion
     return {
       lang,
       setLang,
-      t: (key, params) => formatMessage(dict[key] ?? zh[key], params, lang),
+      t: (key, params) => formatMessage(lookupMessage(lang, key), params, lang),
       registerSaver,
       applyRemoteLang,
       formatDateTime: (input) => formatLocaleDateTime(lang, input),
@@ -559,9 +777,19 @@ export function I18nProvider({
       formatNumber: (num, options) => formatNumber(lang, num, options),
       formatPercent: (ratio, digits) => formatPercent(lang, ratio, digits),
     }
-  }, [lang, enMessages, setLang, registerSaver, applyRemoteLang])
+  }, [lang, nsVersion, setLang, registerSaver, applyRemoteLang])
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+}
+
+export function useLocaleNamespace(...namespaces: LocaleNamespace[]) {
+  const { lang } = useI18n()
+  const key = namespaces.join(',')
+  useEffect(() => {
+    if (!key) return
+    const list = key.split(',') as LocaleNamespace[]
+    void Promise.all(list.map((ns) => loadLocaleNamespace(ns, lang))).catch(() => undefined)
+  }, [key, lang])
 }
 
 export function useI18n() {

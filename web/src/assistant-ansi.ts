@@ -5,16 +5,9 @@
  * carriage-return progress normalizer, secret redactor, and semantic exit-code helper.
  */
 
-import { formatMessage } from './locales/meta'
+import { translate } from './i18n'
 import type { Lang, MessageParams } from './locales/meta'
-import { enAssistant } from './locales/en-assistant'
-import { zhAssistant } from './locales/zh-assistant'
 import type { AssistantMessageKey } from './locales/zh-assistant'
-
-const ASSISTANT_CATALOGS: Record<Lang, Record<AssistantMessageKey, string>> = {
-  zh: zhAssistant,
-  en: enAssistant,
-}
 
 export function resolveAssistantLang(langOrEn: Lang | boolean): Lang {
   if (typeof langOrEn === 'boolean') return langOrEn ? 'en' : 'zh'
@@ -27,7 +20,7 @@ export function translateAssistant(
   params?: MessageParams,
 ): string {
   const lang = resolveAssistantLang(langOrEn)
-  return formatMessage(ASSISTANT_CATALOGS[lang][key] ?? zhAssistant[key], params, lang)
+  return translate(lang, key, params)
 }
 
 export type AnsiSpan = {

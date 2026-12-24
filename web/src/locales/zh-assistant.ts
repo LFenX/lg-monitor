@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { EagerAssistantMessageKey } from './zh-core-eager'
+
 export const zhAssistant = {
   // Common / shared across Assistant cluster
   as_toolCall: '工具调用',
@@ -84,29 +86,6 @@ export const zhAssistant = {
   as_kbNoDocsHint: '还没有服务写了文档。',
 
   // PageAura.tsx
-  as_auraLabelTakeover: '波西米亚正在接管并操作左侧界面…',
-  as_auraLabelInspect: '波西米亚正在巡检当前页面数据…',
-  as_auraLabelDiagnose: '波西米亚正在分析当前页面异常…',
-  as_auraLabelNavigate: '波西米亚已为你定位到此视图',
-  as_auraLabelMutate: '波西米亚正在应用界面更新…',
-  as_auraLabelApproval: '已暂停操作 — 等待你在右侧确认',
-  as_auraLabelCompleted: '波西米亚已完成当前页面操作',
-  as_auraBadgeInspect: '巡检扫描',
-  as_auraBadgeDiagnose: '故障排查',
-  as_auraBadgeNavigate: '视图定位',
-  as_auraBadgeMutate: '正在写入',
-  as_auraBadgeApproval: '等待确认',
-  as_auraBadgeTakeover: 'AI 接管中',
-  as_auraBadgeCompleted: '已完成',
-  as_auraOpsCount: '{count} 步',
-  as_auraShieldAria: '波西米亚正在接管左侧操作，当前已暂停手动交互',
-  as_auraControlBarAria: '波西米亚界面接管控制栏',
-  as_auraBlockedToast: '波西米亚正在接管操作中，中途不允许手动交互 — 点击「接管控制」可立即取回',
-  as_auraPreviousDone: '刚完成：{label}',
-  as_auraTakeOverTitle: '立即取回手动控制权（Esc）',
-  as_auraTakeOverBtn: '接管控制',
-  as_auraStopTitle: '停止波西米亚任务',
-  as_auraDismissAria: '关闭提示',
 
   // assistant-suggest.ts
   as_sugSkillProcKind: '本机进程',
@@ -1037,8 +1016,6 @@ export const zhAssistant = {
   as_tlLiveWaitingQuestionGeneric: '正在等待你回答提问卡片…',
   as_storeQuestionPaused: '波西米亚正在等待你的回答…',
   as_storeQuestionPausedDetail: '等待回答：{title}',
-  as_qToastTitle: '波西米亚向你提问',
-  as_qToastReplyBtn: '立即回答',
   as_setQuestionNotifyTitle: '提问系统弹窗通知',
   as_setQuestionNotifyDesc: '波西米亚通过提问卡片等待你回答时，弹出系统桌面通知提醒并可一键跳回对话',
   as_setQuestionNotifyOn: '已开启',
@@ -1047,4 +1024,5 @@ export const zhAssistant = {
   as_setQuestionNotifySavedOff: '已关闭波西米亚提问的系统弹窗通知',
 } as const
 
-export type AssistantMessageKey = keyof typeof zhAssistant
+export type LazyAssistantMessageKey = keyof typeof zhAssistant
+export type AssistantMessageKey = LazyAssistantMessageKey | EagerAssistantMessageKey

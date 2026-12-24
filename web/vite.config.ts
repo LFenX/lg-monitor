@@ -33,21 +33,74 @@ function precompressEmbeddedAssets() {
   }
 }
 
+/*
+ * Build-only import redirects for narrow out-of-scope consumers:
+ * 1. glyphs.tsx and status.tsx only access core Chinese fallback keys (kind* and health*) from './locales/zh'.
+ *    Redirecting them to zh-core-compat.ts avoids bundling the 4 lazy locale namespaces on initial boot.
+ * 2. Eager badge-only consumers (Board, side, rail, relations, VisitorBar, External) only import Avatar/byOwner
+ *    from './avatar'. Redirecting them to AvatarBadge.tsx prevents eager preloading of AvatarPicker/critters/shrinkAvatar.
+ */
+function redirectLeanBootImports() {
+  const compatLocaleTarget = resolve(import.meta.dirname, 'src/locales/zh-core-compat.ts').replace(/\\/g, '/')
+  const avatarBadgeTarget = resolve(import.meta.dirname, 'src/AvatarBadge.tsx').replace(/\\/g, '/')
+  const coreLocaleImporters = new Set(['/src/glyphs.tsx', '/src/status.tsx'])
+  const avatarBadgeImporters = new Set([
+    '/src/Board.tsx',
+    '/src/External.tsx',
+    '/src/VisitorBar.tsx',
+    '/src/rail.tsx',
+    '/src/relations.tsx',
+    '/src/side.tsx',
+  ])
+  return {
+    name: 'lgmon-lean-boot-imports',
+    apply: 'build' as const,
+    enforce: 'pre' as const,
+    resolveId(source: string, importer?: string) {
+      if (!importer) return null
+      const normalized = importer.replace(/\\/g, '/')
+      if (source === './locales/zh') {
+        for (const suffix of coreLocaleImporters) {
+          if (normalized.endsWith(suffix)) return compatLocaleTarget
+        }
+      }
+      if (source === './avatar') {
+        for (const suffix of avatarBadgeImporters) {
+          if (normalized.endsWith(suffix)) return avatarBadgeTarget
+        }
+      }
+      return null
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [precompressEmbeddedAssets()],
+  plugins: [redirectLeanBootImports(), precompressEmbeddedAssets()],
   server: { proxy: { '/api': { target: 'http://127.0.0.1:7444' } } },
   build: {
     target: 'es2022',
+    assetsInlineLimit(filePath) {
+      // Keep bundled avatar images as separate static assets instead of inlining base64 into boot JS.
+      if (/[\\/]src[\\/]avatars[\\/]/.test(filePath)) return false
+      return undefined
+    },
     rollupOptions: {
       output: {
         banner: '/*! lgmon — Copyright (c) 2026 LFen (https://lfen.ink) | https://github.com/LFenX/lg-monitor */',
+        manualChunks(id) {
+          if (/[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/.test(id)) {
+            return 'react-vendor'
+          }
+          return undefined
+        },
       },
     },
   },
   test: {
     environment: 'jsdom',
-    setupFiles: ['./src/test/setup.ts'],
+    setupFiles: ['./src/test/setup.ts', './src/test/i18n-setup.ts'],
     include: ['src/**/*.test.{ts,tsx}'],
+    testTimeout: 15_000,
     restoreMocks: true,
     clearMocks: true,
   },

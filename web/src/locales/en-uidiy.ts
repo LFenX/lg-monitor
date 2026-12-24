@@ -1,20 +1,12 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { enUidiyCatalog } from './en-uidiy-catalog'
-import type { UidiyMessageKey } from './zh-uidiy'
+import type { LazyUidiyMessageKey } from './zh-uidiy'
 
-export const enUidiy: Record<UidiyMessageKey, string> = {
+export const enUidiy: Record<LazyUidiyMessageKey, string> = {
   // Language switcher
-  langSwitcherAria: 'Interface language (current: {current})',
-  langSwitcherLabel: 'Choose interface language',
-  langMenuTitle: 'Language',
-  langLoadFailed: 'Failed to load language pack. Please try again.',
-  langSaveFailed: 'Failed to save language preference to this host.',
 
   // UIDIY entry & topbar
-  uidiyTriggerTitle: 'Open UIDIY Style Studio (colors, materials, aurora & local schemes)',
-  uidiyTriggerAria: 'Open UIDIY Style Studio',
-  uidiySettingsRowTitle: 'UIDIY Style Studio',
   uidiySettingsRowHint: 'Customize dual-tone accents, 2D color picker, canvas aurora & textures, component materials, and local scheme vault.',
   uidiySettingsOpenBtn: 'Open Studio',
 

@@ -1,8 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import type { AssistantMessageKey } from './zh-assistant'
+import type { LazyAssistantMessageKey } from './zh-assistant'
 
-export const enAssistant: Record<AssistantMessageKey, string> = {
+export const enAssistant: Record<LazyAssistantMessageKey, string> = {
   // Common / shared across Assistant cluster
   as_toolCall: 'Tool call',
   as_itemsCount: '{count} items',
@@ -86,29 +86,6 @@ export const enAssistant: Record<AssistantMessageKey, string> = {
   as_kbNoDocsHint: 'No services have documentation yet.',
 
   // PageAura.tsx
-  as_auraLabelTakeover: 'Bohemia is operating this workspace…',
-  as_auraLabelInspect: 'Bohemia is inspecting this page…',
-  as_auraLabelDiagnose: 'Bohemia is diagnosing issues…',
-  as_auraLabelNavigate: 'Bohemia switched to this view',
-  as_auraLabelMutate: 'Bohemia is updating this page…',
-  as_auraLabelApproval: 'Paused — waiting for your approval on the right',
-  as_auraLabelCompleted: 'Bohemia finished updating this page',
-  as_auraBadgeInspect: 'Inspecting',
-  as_auraBadgeDiagnose: 'Diagnosing',
-  as_auraBadgeNavigate: 'Focused',
-  as_auraBadgeMutate: 'Updating',
-  as_auraBadgeApproval: 'Awaiting approval',
-  as_auraBadgeTakeover: 'AI in control',
-  as_auraBadgeCompleted: 'Done',
-  as_auraOpsCount: '{count} ops',
-  as_auraShieldAria: 'Workspace locked while Bohemia is controlling it',
-  as_auraControlBarAria: 'Bohemia computer control bar',
-  as_auraBlockedToast: 'Bohemia is operating this pane — click "Take over" to regain manual control.',
-  as_auraPreviousDone: 'Previous: {label}',
-  as_auraTakeOverTitle: 'Reclaim manual control immediately (Esc)',
-  as_auraTakeOverBtn: 'Take over',
-  as_auraStopTitle: 'Stop Bohemia run',
-  as_auraDismissAria: 'Dismiss indicator',
 
   // assistant-suggest.ts
   as_sugSkillProcKind: 'Processes',
@@ -1038,8 +1015,6 @@ export const enAssistant: Record<AssistantMessageKey, string> = {
   as_tlLiveWaitingQuestionGeneric: 'Waiting for your answer on the question card…',
   as_storeQuestionPaused: 'Bohemia is waiting for your answer…',
   as_storeQuestionPausedDetail: 'Waiting for answer: {title}',
-  as_qToastTitle: 'Bohemia has a question',
-  as_qToastReplyBtn: 'Reply now',
   as_setQuestionNotifyTitle: 'System popup notification for questions',
   as_setQuestionNotifyDesc: 'Pop a native OS desktop notification when Bohemia pauses on a question card so you can jump back immediately',
   as_setQuestionNotifyOn: 'On',

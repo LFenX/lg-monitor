@@ -1,19 +1,13 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { EagerUidiyMessageKey } from './zh-core-eager'
+
 import { zhUidiyCatalog } from './zh-uidiy-catalog'
 
 export const zhUidiy = {
   // Language switcher
-  langSwitcherAria: '界面语言（当前：{current}）',
-  langSwitcherLabel: '选择界面语言',
-  langMenuTitle: '界面语言',
-  langLoadFailed: '切换语言失败，请稍后重试',
-  langSaveFailed: '保存语言偏好到本机失败，请重试',
 
   // UIDIY entry & topbar
-  uidiyTriggerTitle: '打开 UIDIY 界面工坊（配色、材质、光晕与本地配方）',
-  uidiyTriggerAria: '打开 UIDIY 界面工坊',
-  uidiySettingsRowTitle: 'UIDIY 界面工坊',
   uidiySettingsRowHint: '自定义主题双色、2D 取色盘、画布光晕纹理、组件材质与本地多方案库。',
   uidiySettingsOpenBtn: '打开工坊',
 
@@ -395,4 +389,5 @@ export const zhUidiy = {
   ...zhUidiyCatalog,
 } as const
 
-export type UidiyMessageKey = keyof typeof zhUidiy
+export type LazyUidiyMessageKey = keyof typeof zhUidiy
+export type UidiyMessageKey = LazyUidiyMessageKey | EagerUidiyMessageKey

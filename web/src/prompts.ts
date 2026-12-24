@@ -1,9 +1,8 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { ensureLocaleNamespace, translate } from './i18n'
 import type { Lang, MessageParams } from './i18n'
-import { enSettings } from './locales/en-settings'
-import { formatMessage } from './locales/meta'
-import { zhSettings, type SettingsMessageKey } from './locales/zh-settings'
+import type { SettingsMessageKey } from './locales/zh-settings'
 
 /*
  * Every message lgmon hands to an agent, written the same way: a one-line goal, then short titled sections
@@ -11,14 +10,11 @@ import { zhSettings, type SettingsMessageKey } from './locales/zh-settings'
  * the job in a few calls instead of trying things. They never ask the person to fill a blank: the agent asks.
  */
 
-const catalogs: Record<Lang, Record<SettingsMessageKey, string>> = {
-  zh: zhSettings,
-  en: enSettings,
-}
+// Trigger settings namespace preload when this lazy module loads (e.g. via AddService or BoardMap).
+void ensureLocaleNamespace('settings').catch(() => undefined)
 
 function pt(lang: Lang, key: SettingsMessageKey, params?: MessageParams): string {
-  const dict = catalogs[lang] ?? zhSettings
-  return formatMessage(dict[key] ?? zhSettings[key], params, lang)
+  return translate(lang, key, params)
 }
 
 export function quote(value: string) {

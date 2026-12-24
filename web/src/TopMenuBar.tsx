@@ -11,7 +11,7 @@ import type { GlyphName } from './glyphs'
 import { useI18n } from './i18n'
 import type { MessageKey } from './i18n'
 import { LanguageSwitcher } from './LanguageSwitcher'
-import { StyleStudioTrigger } from './StyleStudio'
+import { StyleStudioTrigger } from './StyleStudioTrigger'
 import { openCurrentInBrowser, setHostWindowMode } from './launcher'
 import type { TopResizeEdge } from './launcher'
 import { NotificationBell } from './NotificationBell'
@@ -355,6 +355,7 @@ export const TopMenuBar = memo(function TopMenuBar({
   liveState,
   liveTitle,
   onRefresh,
+  liveNode,
   agentsNode,
   visitorsNode,
   updateNode,
@@ -386,10 +387,11 @@ export const TopMenuBar = memo(function TopMenuBar({
   onToggleAssistant: () => void
   onOpenSearch: () => void
   onOpenShortcuts: () => void
-  liveConnected: boolean
-  liveState: string
-  liveTitle: string
-  onRefresh: () => void
+  liveConnected?: boolean
+  liveState?: string
+  liveTitle?: string
+  onRefresh?: () => void
+  liveNode?: ReactNode
   agentsNode?: ReactNode
   visitorsNode?: ReactNode
   updateNode?: ReactNode
@@ -775,17 +777,19 @@ export const TopMenuBar = memo(function TopMenuBar({
           </>
         )}
 
-        <button
-          type="button"
-          className="lm-mb-live"
-          onClick={onRefresh}
-          aria-label={t('appRefreshAria')}
-          title={liveTitle}
-          data-connected={liveConnected ? 'true' : undefined}
-        >
-          <Dot state={liveConnected ? 'up' : 'unknown'} />
-          <span>{liveState}</span>
-        </button>
+        {liveNode ?? (
+          <button
+            type="button"
+            className="lm-mb-live"
+            onClick={onRefresh}
+            aria-label={t('appRefreshAria')}
+            title={liveTitle}
+            data-connected={liveConnected ? 'true' : undefined}
+          >
+            <Dot state={liveConnected ? 'up' : 'unknown'} />
+            <span>{liveState}</span>
+          </button>
+        )}
 
         <span className="lm-mb-sep" aria-hidden="true" />
 

@@ -1,36 +1,21 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import type { ViewsMessageKey } from './zh-views'
+import type { LazyViewsMessageKey } from './zh-views'
 
-export const enViews: Record<ViewsMessageKey, string> = {
+export const enViews: Record<LazyViewsMessageKey, string> = {
   // Shared separators & CSV headers
-  vw_listSep: ', ',
-  vw_colonSep: ': ',
-  vw_csvId: 'ID',
-  vw_csvName: 'Name',
-  vw_csvDepth: 'Depth',
-  vw_csvState: 'State',
-  vw_csvKind: 'Kind',
-  vw_csvUptime24h: '24h Uptime(%)',
-  vw_csvUptime7d: '7d Uptime(%)',
-  vw_csvUptime30d: '30d Uptime(%)',
-  vw_csvLatency: 'Latency(ms)',
-  vw_csvHost: 'Host',
-  vw_csvWatching: 'Watching',
   vw_csvTimestampIso: 'Timestamp (ISO)',
   vw_csvLatencyMs: 'Latency (ms)',
   vw_csvDate: 'Date',
   vw_csvUptimePct: 'Uptime (%)',
 
   // relations.tsx
-  vw_relationsIssueSep: ' — {issue}',
 
   // team.ts
   vw_teamLoadFailed: 'Failed to load team data, please try again',
   vw_teamCopyUnavailable: 'Clipboard unavailable; please select and copy the text manually',
 
   // External.tsx
-  vw_externalServiceWithDevice: '{name} ({device})',
 
   // HTMLDashboard.tsx & html-dashboard.ts
   vw_htmlDashScriptError: 'HTML dashboard script error: {message}',
@@ -47,15 +32,8 @@ export const enViews: Record<ViewsMessageKey, string> = {
   vw_htmlQueryFailed: 'Read-only query failed',
 
   // Service.tsx
-  vw_serviceSlaUnitValue: '{value}{unit}',
 
   // BoardToolbar.tsx
-  vw_boardMdPaused: ' · Paused {count}',
-  vw_boardMdHeading: '# {name} Status Summary',
-  vw_boardMdGenerated: '- Generated: {time}',
-  vw_boardMdSummary:
-    '- Summary: Up {up} · Down {down} · Waiting {unknown}{paused} ({services} services, {children} sub-services)',
-  vw_boardMdTableHeader: '| Service | State | 24h Uptime | 7d Uptime | Latency | Host | Watching |',
 
   // DashboardPanel.tsx
   vw_dashPanelError: 'Panel "{title}": {error}',
@@ -72,32 +50,8 @@ export const enViews: Record<ViewsMessageKey, string> = {
 
   // Common short labels
   vw_yes: 'Yes',
-  vw_online: 'Online',
-  vw_offline: 'Offline',
 
   // Job.tsx
-  vw_jobMonth1: 'Jan',
-  vw_jobMonth2: 'Feb',
-  vw_jobMonth3: 'Mar',
-  vw_jobMonth4: 'Apr',
-  vw_jobMonth5: 'May',
-  vw_jobMonth6: 'Jun',
-  vw_jobMonth7: 'Jul',
-  vw_jobMonth8: 'Aug',
-  vw_jobMonth9: 'Sep',
-  vw_jobMonth10: 'Oct',
-  vw_jobMonth11: 'Nov',
-  vw_jobMonth12: 'Dec',
-  vw_jobShortDate: '{month} {day}',
-  vw_jobWeekday0: 'Sun',
-  vw_jobWeekday1: 'Mon',
-  vw_jobWeekday2: 'Tue',
-  vw_jobWeekday3: 'Wed',
-  vw_jobWeekday4: 'Thu',
-  vw_jobWeekday5: 'Fri',
-  vw_jobWeekday6: 'Sat',
-  vw_jobDateLabel: '{weekday}, {date}',
-  vw_jobProblemAgo: ' ({ago})',
 
   // DependencyMap.tsx
   vw_depDefaultRelation: 'Depends on',
@@ -122,29 +76,6 @@ export const enViews: Record<ViewsMessageKey, string> = {
   vw_depMermaidPartEdge: ' -.-|Sub-service| ',
 
   // Computers.tsx
-  vw_compConfigApplied: 'Applied',
-  vw_compConfigPending: 'Pending confirmation',
-  vw_compConfigRejected: 'Rejected by collector',
-  vw_compConfigOutdated: 'Collector upgrade needed',
-  vw_compWaitingMetrics: 'Waiting for system metrics',
-  vw_compMemory: 'Memory',
-  vw_compMemValue: '{used} / {total} ({pct}%)',
-  vw_compMonitorConfig: 'Monitor config',
-  vw_compConfigStatus: 'Config: {state}',
-  vw_compConfigMsg: '; {message}',
-  vw_compOfflineCache: 'Offline cache',
-  vw_compCacheUsage: 'Cache usage: {used} / {max} MB',
-  vw_compCacheWriteRate: 'Write rate: {rate}',
-  vw_compEstimating: 'Estimating',
-  vw_compMbPerHour: '{value} MB/h',
-  vw_compCacheProjected: 'Estimated capacity: {value}',
-  vw_compEstimatingNeed5m: 'Estimating (needs at least 5 min of samples)',
-  vw_compHoursValue: '{value} h',
-  vw_compCacheShortNote:
-    'At current volume, offline cache covers about {hours} hours. Reduce targets or increase cache.maxSize.',
-  vw_compResourcesServicesStartup: 'Resources, services & startup',
-  vw_compEmptyNote:
-    'No computers connected yet. Running lgmon with --role both includes this computer automatically; pair others with lgmon pair join.',
 
   // AcquisitionDetails.tsx
   vw_acqChannelGuest: 'Guest dashboard',
@@ -228,35 +159,6 @@ export const enViews: Record<ViewsMessageKey, string> = {
     'Tokens default to config scope: they can add monitors, build boards, and acknowledge alerts, but cannot read secrets, change system settings, or stop/restart existing services. Revoke anytime:',
 
   // ServiceSwitchImport.tsx
-  vw_ssiActionCreate: 'Create',
-  vw_ssiActionUpdate: 'Update',
-  vw_ssiActionUnchanged: 'Unchanged',
-  vw_ssiActionCovered: 'Covered by target',
-  vw_ssiActionMissing: 'Missing from source',
-  vw_ssiActionSkipped: 'Skipped',
-  vw_ssiAborted: 'Cancelled',
-  vw_ssiFailed: 'Failed to import from service-switch',
-  vw_ssiButton: 'Import from service-switch',
-  vw_ssiModalTitle: 'Import from service-switch · {host}',
-  vw_ssiIntro:
-    'Reads the collector host services.json. Confirming saves monitor targets only; add alert rules separately.',
-  vw_ssiPublicProbes: 'Generate public domain probes',
-  vw_ssiBusy: 'Reading and verifying configuration…',
-  vw_ssiResultSummary:
-    'Created {created}, updated {updated}, and removed {removed} targets. Add alert rules as needed.',
-  vw_ssiColSelect: 'Select',
-  vw_ssiColTarget: 'Target',
-  vw_ssiColAction: 'Action',
-  vw_ssiColDetail: 'Notes / Full target',
-  vw_ssiImportItemAria: 'Import {name}',
-  vw_ssiAutostartOff: 'Not started on boot',
-  vw_ssiCoveredBy: 'Existing target: {target}',
-  vw_ssiViewFullTarget: 'View full target to be saved',
-  vw_ssiRemoveMissing: 'Also delete all imported targets marked "Missing from source" (kept by default)',
-  vw_ssiEmptySource: 'No importable items found in source.',
-  vw_ssiReadOnlyWhat: 'save imported targets',
-  vw_ssiRetryPreview: 'Preview again',
-  vw_ssiConfirmSave: 'Confirm and save selected targets',
 
   // Common actions
   vw_refresh: 'Refresh',
@@ -388,7 +290,6 @@ export const enViews: Record<ViewsMessageKey, string> = {
   vw_avatarImageUnusable: 'This image cannot be used',
   vw_avatarCategoriesAria: 'Avatar categories',
   vw_avatarSetGridAria: '{label} avatars',
-  vw_avatarOf: "{label}'s avatar",
   vw_avatarReadFailed: 'Failed to read image',
   vw_avatarBadType: 'Please choose a PNG, JPEG, GIF, or WebP image',
   vw_avatarCannotOpen: 'Cannot open this image; please try another',

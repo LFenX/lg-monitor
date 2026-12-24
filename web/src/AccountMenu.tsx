@@ -1,14 +1,14 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { AnchorHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 import { allows, askAccess, useGate } from './access'
 import { isAndroidApp, triggerAndroidHaptic } from './android'
-import { Avatar, AvatarPicker } from './avatar'
+import { Avatar } from './AvatarBadge'
 import { departmentTree, flatten, useDepartments } from './departments'
 import { Glyph } from './glyphs'
-import { useI18n } from './i18n'
+import { ensureLocaleNamespace, useI18n } from './i18n'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { Dialog } from './parts'
 import { openStyleStudio } from './uidiy-theme'
@@ -17,6 +17,12 @@ import { useApp } from './state'
 import { forgetKeptToken, hasKeptToken } from './tokens'
 import type { Profile } from './types'
 import { getVisualViewportRect, isIMEEvent } from './viewport'
+
+const LazyAvatarPicker = lazy(() =>
+  Promise.all([import('./AvatarPickerDialog'), ensureLocaleNamespace('views')]).then(([mod]) => ({
+    default: mod.AvatarPickerDialog,
+  })),
+)
 
 type MenuPos = { left: number; top?: number; bottom?: number; maxHeight: number; flipUp?: boolean }
 
@@ -220,19 +226,21 @@ export function AccountMenu({
   return (
     <div className="lm-me">
       {picking && (
-        <AvatarPicker
-          value={avatarValue}
-          seed={avatarSeed}
-          save={(avatar) =>
-            api
-              .request<Profile>('/profile', { method: 'PUT', body: JSON.stringify({ avatar }) })
-              .then((saved) => {
-                if (saved?.avatar !== undefined) showProfile(saved)
-                refresh()
-              })
-          }
-          close={() => setPicking(false)}
-        />
+        <Suspense fallback={null}>
+          <LazyAvatarPicker
+            value={avatarValue}
+            seed={avatarSeed}
+            save={(avatar) =>
+              api
+                .request<Profile>('/profile', { method: 'PUT', body: JSON.stringify({ avatar }) })
+                .then((saved) => {
+                  if (saved?.avatar !== undefined) showProfile(saved)
+                  refresh()
+                })
+            }
+            close={() => setPicking(false)}
+          />
+        </Suspense>
       )}
       {confirmRestart && (
         <Dialog title={t('restartConfirmTitle')} close={() => setConfirmRestart(false)}>

@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import type { EagerSettingsMessageKey } from './zh-core-eager'
+
 export const zhSettings = {
   // CloudSettings
   st_cloudCompanionTag: '手机伴侣',
@@ -16,8 +18,6 @@ export const zhSettings = {
   st_storageArchiveShowAll: '展开全部 {count} 条记录',
 
   // Shared
-  st_stateFiring: '触发',
-  st_stateResolved: '恢复',
   st_sending: '正在发送…',
   st_resendCooldown: '{seconds} 秒后可重发',
   st_listSep: '、',
@@ -55,46 +55,8 @@ export const zhSettings = {
   st_feishuTrialSetupLink: '在新页面接入飞书 ↗',
 
   // AccessDialog & tokenCommand
-  st_accessTokenWebName: '网页',
-  st_accessWhyAdmin: '修改设置和保存密钥只接受管理员令牌，在本机打开的网页也一样。',
-  st_accessWhyRemote: '你是从别的设备打开的这个网页，用的令牌只能查看。',
-  st_accessWhyService:
-    'lgmon 以 Windows 服务运行，在本机打开的网页默认只能查看，免得这台电脑上的其他程序借网页改动监控。',
-  st_accessWhyConfigRead: 'settings.yaml 里把本机网页设成了只能查看（localAccess: read）。',
-  st_accessTitleAdmin: '需要管理员权限',
-  st_accessTitleConfig: '需要修改权限',
-  st_accessThisAction: '这个操作',
-  st_accessNeedsPermRest: '需要{role}权限，这个网页现在只能查看。{why}',
-  st_accessLocalEditHeading: '让本机网页可以修改',
-  st_accessLocalEditPrefix: '在 ',
-  st_accessLocalEditAdd: ' 里加一行 ',
-  st_accessLocalEditChange: ' 里改成 ',
-  st_accessLocalEditSuffix: '，保存后刷新这个网页，不用重启。',
-  st_accessOrUseToken: '或者用一个令牌',
-  st_accessUseTokenHeading: '用一个令牌',
-  st_accessRunTokenCmdService:
-    '在这台电脑的 PowerShell（以管理员身份打开）里运行下面这行，把输出的令牌粘贴进来，再选它只在这个窗口用，还是在这台电脑上一直用。',
-  st_accessRunTokenCmd:
-    '在这台电脑的 PowerShell 里运行下面这行，把输出的令牌粘贴进来，再选它只在这个窗口用，还是在这台电脑上一直用。',
-  st_accessAgentAlternative: '不想改权限也可以：让接入的 Agent 来做，它用自己的令牌。',
 
   // LicenseGate
-  st_licReasonMissing: 'lgmon 正在内测。输入管理员发给你的内测密钥就能开始使用，激活后这台电脑会记住它。',
-  st_licReasonExpired: '你的内测密钥已经到期。向管理员要一个新的密钥，输入后继续使用。',
-  st_licReasonRevoked: '这台电脑的内测资格已被收回。需要继续使用的话，向管理员要一个新的密钥。',
-  st_licReasonStale: '已经有一段时间没能和授权服务核对了。连上网络后会自动恢复，也可以重新输入密钥。',
-  st_licClipboardEmpty: '剪贴板为空，请先复制内测密钥后再点粘贴',
-  st_licClipboardIncomplete: '已粘贴剪贴板内容，请核对密钥是否完整',
-  st_licGateTitle: '输入内测密钥',
-  st_licTelemetryNote: '安装版会匿名统计到达此页及后续激活，用于了解内测流程。支持浏览器的“请勿跟踪”设置。',
-  st_licActivateFailed: '激活失败，请重试',
-  st_licKeyAria: '内测密钥',
-  st_licPasteBtn: '粘贴剪贴板密钥',
-  st_licDirectHostBtn: '直连已有主机',
-  st_licActivating: '正在激活…',
-  st_licActivateDevice: '激活这台设备',
-  st_licActivateComputer: '激活这台电脑',
-  st_licFootNote: '密钥由管理员生成，有效期和能用的电脑数各不相同；到期或被收回时这里会再出现。',
 
   // LicenseConsole
   st_licNeverExpires: '不过期',
@@ -282,9 +244,6 @@ export const zhSettings = {
   st_feishuMissedFooter: '倒计时结束后可重新发送。',
 
   // templates.ts
-  st_tplSevCritical: '严重',
-  st_tplSevWarning: '警告',
-  st_tplSevInfo: '提示',
   st_tplSevResolved: '恢复',
   st_tplFieldHost: '主机',
   st_tplFieldTarget: '目标',
@@ -468,69 +427,6 @@ export const zhSettings = {
   st_notifManageRuleChannels: '管理规则通知渠道',
 
   // NotificationBell
-  st_nbNewAlertFallback: '有新的告警触发',
-  st_nbNewAlertsMany: '新增 {count} 条告警触发',
-  st_nbViewAction: '查看',
-  st_nbDesktopTitleFallback: 'lgmon 告警',
-  st_nbDesktopTitleMany: 'lgmon · {count} 条告警',
-  st_nbErrHistory: '读取发送记录失败',
-  st_nbQuickPauseReason: '通知中心快捷暂停',
-  st_nbPausedToast: '已暂停告警通知（{label}）',
-  st_nbPauseFailed: '暂停通知失败',
-  st_nbResumedToast: '已恢复告警通知',
-  st_nbResumeFailed: '恢复通知失败',
-  st_nbAckedToast: '已确认告警',
-  st_nbAckFailed: '确认告警失败',
-  st_nbSilence1hReason: '通知中心静音 1 小时',
-  st_nbSilenced1hToast: '已静音 1 小时',
-  st_nbSilenceFailed: '设置静音失败',
-  st_nbBrowserNotifUnsupported: '当前浏览器不支持系统通知',
-  st_nbBrowserNotifDenied: '未获得浏览器通知权限',
-  st_nbLabel: '通知中心',
-  st_nbStatusPaused: '已暂停至 {time}',
-  st_nbStatusFiring: '{count} 条触发中',
-  st_nbStatusQuiet: '全部正常',
-  st_nbBadgePaused: '静',
-  st_nbSettingsTitle: '通知与弹窗设置',
-  st_nbMutedUntil: '免打扰中，至 {time} 恢复',
-  st_nbSuppressedSuffix: ' · 已拦截 {count} 条',
-  st_nbResumeBtn: '立即恢复',
-  st_nbSnoozeLabel: '快捷暂停：',
-  st_nbDur15m: '15 分钟',
-  st_nbDur15mShort: '15分',
-  st_nbDur1h: '1 小时',
-  st_nbDur1hShort: '1小时',
-  st_nbDur4h: '4 小时',
-  st_nbDur4hShort: '4小时',
-  st_nbDur9am: '至明早 9 点',
-  st_nbDur9amShort: '明早9点',
-  st_nbTabFiring: '触发中 ({count})',
-  st_nbTabHistory: '最近送达',
-  st_nbTabPrefsAndroid: '应用提醒',
-  st_nbTabPrefsWeb: '网页提醒',
-  st_nbAckedTag: '已确认',
-  st_nbAckBtn: '确认',
-  st_nbSilence1hBtn: '静音 1h',
-  st_nbDiagnoseBtn: '诊断',
-  st_nbEmptyTitle: '此刻风平浪静',
-  st_nbEmptyAndroid: '没有触发中的告警。系统通知已自动开启 4 秒合并与 60 秒声音冷却。',
-  st_nbEmptyDesktop: '没有触发中的告警。Windows 桌面弹窗已自动开启 4 秒合并与 60 秒声音冷却。',
-  st_nbRetryBtn: '重试',
-  st_nbHistoryLoading: '正在读取发送记录…',
-  st_nbStatusSkipped: '已跳过',
-  st_nbStatusSent: '已送达',
-  st_nbStatusFailed: '失败',
-  st_nbHistoryEmpty: '还没有通知发送记录。',
-  st_nbPrefBannerTitle: '页内静默横幅',
-  st_nbPrefBannerHintAndroid: '新告警出现时在页面底部轻提示（30 秒内最多 1 条）',
-  st_nbPrefBannerHintDesktop: '新告警出现时在右下角轻提示（30 秒内最多 1 条）',
-  st_nbPrefSoundTitle: '轻柔提示音',
-  st_nbPrefSoundHint: '双音柔和提示，60 秒冷却，默认关闭',
-  st_nbPrefDesktopTitle: '浏览器通知',
-  st_nbPrefDesktopHint: '在远程电脑打开网页时使用，60 秒冷却',
-  st_nbFootAllAlerts: '查看全部告警',
-  st_nbFootSettingsAndroid: '通知与免打扰设置',
-  st_nbFootSettingsDesktop: '弹窗与免打扰设置',
 
   // NotificationControls
   st_ncBatch0s: '不合并（立即逐条弹出）',
@@ -989,4 +885,5 @@ export const zhSettings = {
   st_prChoiceSkillLead: '让 Agent 记住这份操作手册，以后不用再试探，改得更快。',
 } as const
 
-export type SettingsMessageKey = keyof typeof zhSettings
+export type LazySettingsMessageKey = keyof typeof zhSettings
+export type SettingsMessageKey = LazySettingsMessageKey | EagerSettingsMessageKey
