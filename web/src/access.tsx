@@ -5,6 +5,7 @@ import type { ReactNode } from 'react'
 import { API } from './api'
 import { Glyph } from './glyphs'
 import { type MessageKey, type Translate, readActiveClientLocale, translate, useI18n } from './i18n'
+import { inLauncher } from './launcher'
 import { CopyButton, Dialog, quote } from './parts'
 import { useApp } from './state'
 import type { Scope } from './types'
@@ -124,7 +125,11 @@ export function TokenForm({
               {t('accessTokenKeepHere')}
             </button>
           </div>
-          <p className="lm-muted lm-small">{keep ? t('accessTokenKeepHint') : t('accessTokenOnceHint')}</p>
+          <p className="lm-muted lm-small">
+            {keep
+              ? t(inLauncher() ? 'accessTokenKeepHintClient' : 'accessTokenKeepHint')
+              : t('accessTokenOnceHint')}
+          </p>
         </div>
       )}
       {error && <p className="lm-error">{error}</p>}

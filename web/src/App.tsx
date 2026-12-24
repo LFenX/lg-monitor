@@ -137,6 +137,16 @@ const RuleNotifications = lazy(() =>
 )
 
 type Bootstrap = { token: string; scope: Scope; guest: boolean }
+type BootstrapOutcome =
+  | { status: 'ok'; value: Bootstrap }
+  | { status: 'no-session' }
+  | { status: 'unreachable' }
+
+function isLoopbackHost(): boolean {
+  const host = window.location.hostname
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
+}
+
 function bootstrap(): Bootstrap {
   try {
     const value = JSON.parse(document.getElementById('lgmon-session')?.textContent || '{}')
@@ -149,19 +159,85 @@ function bootstrap(): Bootstrap {
     return { token: '', scope: '', guest: false }
   }
 }
-/* The page's own session from a fresh copy of the page: lgmon issues a new one each time it starts. */
-async function freshBootstrap(): Promise<Bootstrap> {
+
+async function fetchLocalSessionFallback(): Promise<BootstrapOutcome> {
   try {
-    const page = await (await fetch(location.pathname || '/', { cache: 'no-store' })).text()
+    const res = await fetch('/api/v1/session', { cache: 'no-store' })
+    if (res.status >= 500) return { status: 'unreachable' }
+    if (!res.ok) return { status: 'no-session' }
+    const value = await res.json()
+    const token = typeof value?.token === 'string' ? value.token : ''
+    if (!token) return { status: 'no-session' }
+    const scope: Scope =
+      value?.scope === 'read' || value?.scope === 'config' || value?.scope === 'admin' ? value.scope : 'read'
+    return { status: 'ok', value: { token, scope, guest: false } }
+  } catch {
+    return { status: 'unreachable' }
+  }
+}
+
+/* The page's own session from a fresh copy of the page: lgmon issues a new one each time it starts. */
+async function freshBootstrap(): Promise<BootstrapOutcome> {
+  const localEligible = inLauncher() || isLoopbackHost()
+  try {
+    const res = await fetch('/', { cache: 'no-store' })
+    if (res.status >= 500) {
+      return localEligible ? fetchLocalSessionFallback() : { status: 'unreachable' }
+    }
+    if (!res.ok) {
+      return localEligible ? fetchLocalSessionFallback() : { status: 'no-session' }
+    }
+    const page = await res.text()
     const script = new DOMParser().parseFromString(page, 'text/html').getElementById('lgmon-session')
     const value = JSON.parse(script?.textContent || '{}')
+    const token = typeof value.token === 'string' ? value.token : ''
+    if (!token) return { status: 'no-session' }
     return {
-      token: typeof value.token === 'string' ? value.token : '',
-      scope: value.scope === 'read' ? 'read' : '',
-      guest: value.guest === true,
+      status: 'ok',
+      value: {
+        token,
+        scope: value.scope === 'read' ? 'read' : '',
+        guest: value.guest === true,
+      },
     }
   } catch {
-    return { token: '', scope: '', guest: false }
+    return localEligible ? fetchLocalSessionFallback() : { status: 'unreachable' }
+  }
+}
+
+const LOCAL_RECOVER_DELAYS_MS = [150, 350, 750, 1250]
+
+async function recoverLocalBootstrap(cancelled: () => boolean): Promise<BootstrapOutcome> {
+  let outcome = await freshBootstrap()
+  for (const delay of LOCAL_RECOVER_DELAYS_MS) {
+    if (cancelled() || outcome.status !== 'unreachable') return outcome
+    await new Promise((resolve) => setTimeout(resolve, delay))
+    if (cancelled()) return outcome
+    outcome = await freshBootstrap()
+  }
+  return outcome
+}
+
+async function verifyLocalToken(token: string): Promise<boolean> {
+  try {
+    const res = await fetch('/api/v1/collectors', {
+      redirect: 'error',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token },
+    })
+    if (res.status !== 401) return true
+    let code = ''
+    try {
+      const body = await res.json()
+      if (typeof body?.error?.code === 'string') code = body.error.code
+    } catch {
+      /* Non-JSON 401 falls through to unauthorized check. */
+    }
+    return !!code && code !== 'unauthorized'
+  } catch {
+    // A transient network glitch while probing does not mean the local token itself was revoked.
+    return true
   }
 }
 function stored(key: string, session = false) {
@@ -243,6 +319,16 @@ export function App() {
     setRequest(null)
     setAuthError('')
   }
+  const reconnectLocal = useCallback((fresh: Bootstrap) => {
+    store('lgmon-token', '', true)
+    store(keptKey, '')
+    local.current = fresh.token
+    setToken(fresh.token)
+    setScope(fresh.scope)
+    setGuest(fresh.guest)
+    setRequest(null)
+    setAuthError('')
+  }, [])
   useEffect(() => {
     let active = true
     api.onScope = setScope
@@ -253,29 +339,56 @@ export function App() {
       setToken('')
       setScope('')
       setGuest(false)
-      setAuthError(translateCached(readActiveClientLocale(), 'sh_authExpired'))
+      setAuthError(
+        translateCached(readActiveClientLocale(), inLauncher() ? 'sh_authExpiredDesktop' : 'sh_authExpired'),
+      )
     }
     api.onUnauthorized = () => {
       if (lanSession && token === lanSession) return leaveLAN()
-      if (token && refreshing.current === token) return
-      if (!token || token !== local.current) return expired()
-      refreshing.current = token
-      void freshBootstrap().then((fresh) => {
-        if (!active) return
-        if (!fresh.token || fresh.token === token) return expired()
-        local.current = fresh.token
-        setToken(fresh.token)
-        setScope(fresh.scope)
-        setGuest(fresh.guest)
-      })
+      if (refreshing.current) return
+      const currentToken = token
+      const canUseLocal = inLauncher() || !!local.current || isLoopbackHost()
+      const usedStored = !!currentToken && currentToken !== local.current
+      if (!currentToken || (usedStored && !canUseLocal)) return expired()
+      refreshing.current = currentToken
+      void (async () => {
+        try {
+          if (usedStored) {
+            // Drop any stale saved/pasted token first so a local desktop/browser client seamlessly
+            // falls back to the host's live local session instead of trapping the user on LoginScreen.
+            store('lgmon-token', '', true)
+            store(keptKey, '')
+          }
+          const outcome = await recoverLocalBootstrap(() => !active)
+          if (!active) return
+          if (outcome.status === 'ok') {
+            const fresh = outcome.value
+            if (fresh.token === currentToken) {
+              // Server still confirms this exact local session; verify once before ever logging out
+              // so a spurious/transient 401 never kicks a healthy client to LoginScreen.
+              const stillValid = await verifyLocalToken(fresh.token)
+              if (!active) return
+              if (stillValid) return
+              expired()
+              return
+            }
+            reconnectLocal(fresh)
+            return
+          }
+          expired()
+        } finally {
+          if (refreshing.current === currentToken) refreshing.current = ''
+        }
+      })()
     }
     return () => {
       active = false
+      if (refreshing.current === token) refreshing.current = ''
       api.onScope = undefined
       api.onGuest = undefined
       api.onUnauthorized = undefined
     }
-  }, [api, token, lanSession, leaveLAN])
+  }, [api, token, lanSession, leaveLAN, reconnectLocal])
   useEffect(() => onAccessRequest(setRequest), [])
   useEffect(() => installVisualViewportSync(), [])
   useLayoutEffect(() => {
@@ -322,7 +435,7 @@ export function App() {
     return (
       <I18nProvider>
         <SelectEnhancer />
-        <LoginScreen authError={authError} onLogin={login} />
+        <LoginScreen authError={authError} onLogin={login} onReconnect={reconnectLocal} />
       </I18nProvider>
     )
   return (
@@ -356,7 +469,7 @@ export function App() {
               request && (
                 <AccessDialog
                   request={request}
-                  local={!!local.current && token === local.current && !guest}
+                  local={(inLauncher() || !!local.current) && !guest}
                   close={() => setRequest(null)}
                   login={login}
                 />
@@ -1851,13 +1964,73 @@ function RuleErrorWarnings() {
 function LoginScreen({
   authError,
   onLogin,
+  onReconnect,
 }: {
   authError: string
   onLogin: (value: string, role: Scope, keep?: boolean) => void
+  onReconnect: (fresh: Bootstrap) => void
 }) {
   const { t } = useI18n()
+  const desktop = inLauncher()
+  const localHost = desktop || isLoopbackHost()
   const customChrome = hasCustomChrome()
   const hostMaximized = useHostMaximized(customChrome)
+  const [reconnecting, setReconnecting] = useState(false)
+  const [reconnectError, setReconnectError] = useState('')
+  const mountedRef = useRef(true)
+  const reconnectingRef = useRef(false)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const tryReconnect = useCallback(
+    async (silent = false) => {
+      if (reconnectingRef.current) return
+      reconnectingRef.current = true
+      if (!silent) {
+        setReconnecting(true)
+        setReconnectError('')
+      }
+      try {
+        let outcome = await freshBootstrap()
+        if (outcome.status !== 'ok' && localHost) {
+          outcome = await fetchLocalSessionFallback()
+        }
+        if (!mountedRef.current) return
+        if (outcome.status === 'ok') {
+          onReconnect(outcome.value)
+          return
+        }
+        if (!silent) {
+          setReconnectError(t('sh_loginReconnectFailed'))
+        }
+      } finally {
+        reconnectingRef.current = false
+        if (mountedRef.current && !silent) setReconnecting(false)
+      }
+    },
+    [localHost, onReconnect, t],
+  )
+  // When the desktop window regains focus after the local service restarts, recover automatically.
+  useEffect(() => {
+    if (!desktop) return
+    const onFocus = () => {
+      void tryReconnect(true)
+    }
+    window.addEventListener('focus', onFocus)
+    return () => window.removeEventListener('focus', onFocus)
+  }, [desktop, tryReconnect])
+  const tokenHelp = (
+    <>
+      <p>{t('sh_loginHelpStep')}</p>
+      <pre>
+        <code>{t('sh_loginHelpCmd')}</code>
+      </pre>
+      <p>{t('sh_loginHelpNote')}</p>
+    </>
+  )
   return (
     <main className={'login-screen' + (customChrome ? ' has-chrome' : '')}>
       <TopResizeStrip enabled={customChrome && !hostMaximized} onResizeTop={startHostResizeTop} />
@@ -1884,18 +2057,57 @@ function LoginScreen({
       <div className="login-card">
         <HTTPWarning />
         <Brand />
-        <h1>{t('sh_loginTitle')}</h1>
-        <p className="muted">{t('sh_loginLead')}</p>
-        <ErrorNotice message={authError} />
-        <TokenForm complete={onLogin} submit={t('sh_loginSubmit')} />
-        <details className="access-help">
-          <summary>{t('sh_loginHelpSummary')}</summary>
-          <p>{t('sh_loginHelpStep')}</p>
-          <pre>
-            <code>{t('sh_loginHelpCmd')}</code>
-          </pre>
-          <p>{t('sh_loginHelpNote')}</p>
-        </details>
+        <h1>{desktop ? t('sh_loginDesktopTitle') : t('sh_loginTitle')}</h1>
+        <p className="muted">
+          {desktop ? t('sh_loginDesktopLead') : localHost ? t('sh_loginLocalLead') : t('sh_loginLead')}
+        </p>
+        <ErrorNotice message={reconnectError || authError} />
+        {desktop ? (
+          <>
+            <div className="login-client-actions">
+              <button
+                type="button"
+                className="lm-btn primary"
+                disabled={reconnecting}
+                onClick={() => void tryReconnect(false)}
+              >
+                <Glyph name="refresh" size={14} />
+                {reconnecting ? t('sh_loginReconnecting') : t('sh_loginReconnect')}
+              </button>
+              <button type="button" className="lm-btn" onClick={closeHostWindow}>
+                {t('sh_loginExitClient')}
+              </button>
+            </div>
+            <details className="access-help login-manual-token">
+              <summary>{t('sh_loginManualTokenSummary')}</summary>
+              <div className="login-manual-token-body">
+                <TokenForm complete={onLogin} submit={t('sh_loginSubmit')} />
+                {tokenHelp}
+              </div>
+            </details>
+          </>
+        ) : (
+          <>
+            {localHost && (
+              <div className="login-client-actions">
+                <button
+                  type="button"
+                  className="lm-btn"
+                  disabled={reconnecting}
+                  onClick={() => void tryReconnect(false)}
+                >
+                  <Glyph name="refresh" size={14} />
+                  {reconnecting ? t('sh_loginReconnecting') : t('sh_loginReconnect')}
+                </button>
+              </div>
+            )}
+            <TokenForm complete={onLogin} submit={t('sh_loginSubmit')} />
+            <details className="access-help">
+              <summary>{t('sh_loginHelpSummary')}</summary>
+              {tokenHelp}
+            </details>
+          </>
+        )}
       </div>
     </main>
   )

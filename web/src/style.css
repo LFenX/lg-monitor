@@ -1088,6 +1088,19 @@ tbody tr:hover {
   width: 100%;
   min-height: 42px;
 }
+.login-client-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 16px 0 14px;
+}
+.login-client-actions .lm-btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+.login-manual-token-body {
+  margin-top: 14px;
+}
 .access-help {
   margin-top: 21px;
   color: var(--muted);

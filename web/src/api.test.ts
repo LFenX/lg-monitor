@@ -44,6 +44,42 @@ describe('HTTP authentication and errors', () => {
     await expect(unauthorized.request('/collectors')).rejects.toEqual(new APIError('访问令牌无效', 401))
     expect(callback).toHaveBeenCalledOnce()
   })
+  it('does not invoke onUnauthorized for non-session 401 error codes', async () => {
+    const callback = vi.fn()
+    const api = new API(
+      'fake',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ error: { code: 'admin_whitelist_required', message: '请使用管理员密码登录' } }),
+            { status: 401 },
+          ),
+      ),
+    )
+    api.onUnauthorized = callback
+    await expect(api.request('/license/admin', { method: 'POST', body: '{}' })).rejects.toEqual(
+      new APIError('请使用管理员密码登录', 401, [], 'admin_whitelist_required'),
+    )
+    expect(callback).not.toHaveBeenCalled()
+  })
+  it('invokes onUnauthorized for lgmon bearer 401 responses with unauthorized code', async () => {
+    const callback = vi.fn()
+    const api = new API(
+      'fake',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ error: { code: 'unauthorized', message: '请提供有效的访问令牌' } }),
+            { status: 401, headers: { 'WWW-Authenticate': 'Bearer realm="lgmon"' } },
+          ),
+      ),
+    )
+    api.onUnauthorized = callback
+    await expect(api.request('/collectors')).rejects.toEqual(
+      new APIError('请提供有效的访问令牌', 401, [], 'unauthorized'),
+    )
+    expect(callback).toHaveBeenCalledOnce()
+  })
   it('quotes collector identities as a single SQL literal', () => {
     expect(quoteSQL("node' OR 1=1 --")).toBe("'node'' OR 1=1 --'")
   })

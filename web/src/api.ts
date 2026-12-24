@@ -20,6 +20,15 @@ export class APIError extends Error {
   }
 }
 
+function isSessionUnauthorized(response: Response, code: string): boolean {
+  if (response.status !== 401) return false
+  const wwwAuth = response.headers?.get?.('WWW-Authenticate') || ''
+  if (wwwAuth && /realm="lgmon"/i.test(wwwAuth)) return true
+  // Only lgmon's own bearer auth (code "unauthorized" or no code in unit mocks) means the panel
+  // session expired; endpoint-specific 401s (such as license admin login) must not log out the client.
+  return !code || code === 'unauthorized'
+}
+
 export class API {
   scope: Scope = ''
   guest = false
@@ -70,7 +79,6 @@ export class API {
       return cached.value as T
     }
     if (!response.ok) {
-      if (response.status === 401) this.onUnauthorized?.()
       let message = msg('sh_apiHttpFailed', { status: response.status })
       let issues: ValidationIssue[] = []
       let code = ''
@@ -90,6 +98,7 @@ export class API {
       } catch {
         /* Upstream bodies are never rendered as HTML. */
       }
+      if (isSessionUnauthorized(response, code)) this.onUnauthorized?.()
       throw new APIError(message, response.status, issues, code)
     }
     try {
@@ -236,8 +245,18 @@ export async function stream(
       })
       api.receiveScope(response)
       if (response.status === 401) {
-        api.onUnauthorized?.()
-        return
+        let code = ''
+        try {
+          const value = await response.json()
+          if (typeof value?.error?.code === 'string') code = value.error.code
+        } catch {
+          /* Non-JSON 401 falls back to unauthorized handling below. */
+        }
+        if (isSessionUnauthorized(response, code)) {
+          api.onUnauthorized?.()
+          return
+        }
+        throw new APIError(msg('sh_apiStreamUnavailable'), 401, [], code)
       }
       if (
         !response.ok ||

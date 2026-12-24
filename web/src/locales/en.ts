@@ -1823,6 +1823,7 @@ export const en: Record<MessageKey, string> = {
   accessTokenThisWindow: 'This window only',
   accessTokenKeepHere: 'Remember on this PC',
   accessTokenKeepHint: 'Saved in this browser on this computer so future tabs keep this access; you can forget it anytime in Settings.',
+  accessTokenKeepHintClient: 'Saved in this desktop client so future windows keep this access; you can forget it anytime in Settings.',
   accessTokenOnceHint: 'One-time: forgotten when this window closes.',
   accessConnectFailed: 'Connection failed; check the address and token',
   warnHostAria: 'Host warnings',

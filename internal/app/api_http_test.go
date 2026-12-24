@@ -3,13 +3,16 @@
 package app
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -216,4 +219,165 @@ func TestHTTPUnexpectedServeFailureIsReportedAndResourcesAreReleased(t *testing.
 	default:
 		t.Fatal("failed HTTP listener leaked")
 	}
+}
+
+func TestHTTPListenerSamePortRebindDrainsInFlightRequestAndResetsSSE(t *testing.T) {
+	// Pick a free ephemeral loopback port so toggling lan.web exercises the real 127.0.0.1 <-> 0.0.0.0 same-port rebind.
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+	listenAddr := net.JoinHostPort("127.0.0.1", strconvItoa(port))
+
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager, err := config.NewManager(config.FSLoader{FS: fstest.MapFS{
+		"settings.yaml": {Data: []byte("httpListen: " + listenAddr + "\n")},
+	}}, logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := make(chan string, 10)
+	broker := api.NewBroker()
+	defer broker.Close()
+
+	rebindStarted := make(chan struct{})
+	actions := map[api.Operation]api.Action{}
+	for _, route := range api.Routes() {
+		actions[route.ID] = func(context.Context, api.Request) (any, error) {
+			return api.Confirmation{OK: true, Message: "完成"}, nil
+		}
+	}
+	actions[api.ConfigureLAN] = func(ctx context.Context, _ api.Request) (any, error) {
+		cfg := manager.Snapshot()
+		cfg.Settings.LAN.Web = true
+		if err := manager.Apply(cfg); err != nil {
+			return nil, err
+		}
+		close(rebindStarted)
+		// Simulate lanOperation finishing up after Editor.Update notified HTTPNode.run.
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(120 * time.Millisecond):
+		}
+		return api.Confirmation{OK: true, Message: "saved"}, nil
+	}
+
+	node, err := NewHTTPNode(context.Background(), HTTPNodeOptions{
+		Config:  manager,
+		Network: NativeHTTPNetwork{},
+		Actions: actions,
+		Broker:  broker,
+		Now:     time.Now,
+		Logger:  logger,
+		Entropy: bytes.NewReader(make([]byte, 32)),
+		Ready:   func(address string) { ready <- address },
+		Tokens: api.TokenLookupFunc(func(context.Context, [32]byte) (api.Principal, bool, error) {
+			return api.Principal{Name: "fake-config", Scope: api.ScopeConfig}, true, nil
+		}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		node.Close()
+		if err := node.Wait(); err != nil {
+			t.Error(err)
+		}
+	}()
+	receiveRuntime(t, ready)
+
+	base := "http://" + listenAddr
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	// Obtain the live local session token.
+	sessReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/session", nil)
+	sessRes, err := client.Do(sessReq)
+	if err != nil || sessRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/session failed: err=%v res=%v", err, sessRes)
+	}
+	localReq := httptest.NewRequest("GET", base+"/", nil)
+	localReq.RemoteAddr = "127.0.0.1:1234"
+	localToken, ok, err := node.LocalSession(localReq)
+	_ = sessRes.Body.Close()
+	if err != nil || !ok || localToken == "" {
+		t.Fatalf("LocalSession failed: ok=%v err=%v", ok, err)
+	}
+
+	// Open a live SSE stream that would block http.Server.Shutdown unless Broker.ResetStreams closes it.
+	sseClient := &http.Client{}
+	sseReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/stream", nil)
+	sseReq.Header.Set("Authorization", "Bearer "+localToken)
+	sseRes, err := sseClient.Do(sseReq)
+	if err != nil || sseRes.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/v1/stream failed: err=%v res=%v", err, sseRes)
+	}
+	defer sseRes.Body.Close()
+	sseReader := bufio.NewReader(sseRes.Body)
+	firstLine, err := sseReader.ReadString('\n')
+	if err != nil || !strings.Contains(firstLine, "connected") {
+		t.Fatalf("SSE did not connect: line=%q err=%v", firstLine, err)
+	}
+	sseDone := make(chan string, 1)
+	go func() {
+		raw, _ := io.ReadAll(sseReader)
+		sseDone <- string(raw)
+	}()
+
+	// Trigger PUT /api/v1/lan which switches 127.0.0.1:<port> -> 0.0.0.0:<port> while in-flight.
+	putReq, _ := http.NewRequest(http.MethodPut, base+"/api/v1/lan", strings.NewReader(`{"web":true}`))
+	putReq.Header.Set("Authorization", "Bearer "+localToken)
+	putReq.Header.Set("Content-Type", "application/json")
+	putRes, err := client.Do(putReq)
+	if err != nil {
+		t.Fatalf("in-flight PUT /api/v1/lan was interrupted during same-port rebind: %v", err)
+	}
+	putBody, _ := io.ReadAll(putRes.Body)
+	_ = putRes.Body.Close()
+	if putRes.StatusCode != http.StatusOK || !strings.Contains(string(putBody), `"ok":true`) {
+		t.Fatalf("PUT /api/v1/lan = %d %s, want 200 ok", putRes.StatusCode, string(putBody))
+	}
+
+	// Wait for the replacement 0.0.0.0:<port> listener to come ready and verify SSE exited with reset.
+	<-rebindStarted
+	rebound := receiveRuntime(t, ready)
+	if !strings.HasSuffix(rebound, ":"+strconvItoa(port)) {
+		t.Fatalf("rebound listener = %q, want port %d", rebound, port)
+	}
+	select {
+	case rest := <-sseDone:
+		if !strings.Contains(rest, "event: reset") {
+			t.Fatalf("SSE stream closed without reset frame: %q", rest)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("SSE stream did not close on rebind")
+	}
+
+	// Verify the same local token still works on the rebound listener.
+	checkReq, _ := http.NewRequest(http.MethodGet, base+"/api/v1/collectors", nil)
+	checkReq.Header.Set("Authorization", "Bearer "+localToken)
+	checkRes, err := client.Do(checkReq)
+	if err != nil {
+		t.Fatalf("request after rebind failed: %v", err)
+	}
+	_ = checkRes.Body.Close()
+	if checkRes.StatusCode != http.StatusOK {
+		t.Fatalf("status after rebind = %d, want 200", checkRes.StatusCode)
+	}
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
 }

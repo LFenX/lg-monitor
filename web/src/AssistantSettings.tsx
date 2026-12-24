@@ -741,36 +741,6 @@ export function AssistantSettings({ open }: { open: () => void }) {
               </button>
             </div>
           </div>
-          <div className="lm-field ai-set-field-full">
-            <span>{t('as_setQuestionNotifyTitle')}</span>
-            <small className="lm-muted">{t('as_setQuestionNotifyDesc')}</small>
-            <div className="ai-set-pills" role="group" aria-label={t('as_setQuestionNotifyTitle')}>
-              <button
-                type="button"
-                aria-pressed={questionNotify}
-                disabled={busy !== ''}
-                onClick={() => {
-                  if (questionNotify) return
-                  setQuestionNotify(true)
-                  runCodexAction('codex', { questionNotify: true }, () => t('as_setQuestionNotifySavedOn'))
-                }}
-              >
-                {t('as_setQuestionNotifyOn')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={!questionNotify}
-                disabled={busy !== ''}
-                onClick={() => {
-                  if (!questionNotify) return
-                  setQuestionNotify(false)
-                  runCodexAction('codex', { questionNotify: false }, () => t('as_setQuestionNotifySavedOff'))
-                }}
-              >
-                {t('as_setQuestionNotifyOff')}
-              </button>
-            </div>
-          </div>
 
           <button
             type="button"

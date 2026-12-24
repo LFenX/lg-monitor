@@ -209,6 +209,29 @@ func closeHTTP(instance *httpInstance) {
 	<-instance.done
 }
 
+// drainHTTP closes long-lived SSE streams first and lets short-lived in-flight API requests
+// (such as PUT /api/v1/lan triggering a 127.0.0.1 <-> 0.0.0.0 listener rebind) finish writing
+// their response before canceling the listener's base context.
+func drainHTTP(instance *httpInstance, broker *api.Broker) {
+	if broker != nil {
+		broker.ResetStreams()
+	}
+	drainCtx, drainCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	err := instance.server.Shutdown(drainCtx)
+	drainCancel()
+	if err != nil {
+		instance.cancel()
+		forceCtx, forceCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		if forceErr := instance.server.Shutdown(forceCtx); forceErr != nil {
+			_ = instance.server.Close()
+		}
+		forceCancel()
+	} else {
+		instance.cancel()
+	}
+	<-instance.done
+}
+
 func (n *HTTPNode) run(ctx context.Context, current *httpInstance, settings config.Settings, updates <-chan *config.Config) {
 	defer close(n.done)
 	defer n.cancel()
@@ -253,7 +276,7 @@ func (n *HTTPNode) run(ctx context.Context, current *httpInstance, settings conf
 			_, oldPort, _ := net.SplitHostPort(settings.HTTPAddress())
 			_, newPort, _ := net.SplitHostPort(next.HTTPAddress())
 			if oldPort != "" && oldPort == newPort {
-				closeHTTP(current)
+				drainHTTP(current, n.options.Broker)
 				listener, policy, err := httpListen(ctx, n.options, next)
 				if err != nil {
 					n.options.Logger.Warn("HTTP listener update failed; restoring previous listener", "error", err)
@@ -280,7 +303,7 @@ func (n *HTTPNode) run(ctx context.Context, current *httpInstance, settings conf
 			old := current
 			current = n.serve(ctx, listener, next)
 			settings = next
-			closeHTTP(old)
+			drainHTTP(old, n.options.Broker)
 		}
 	}
 }

@@ -64,8 +64,17 @@ export const enShell: Record<ShellMessageKey, string> = {
 
   // App shell, auth, sidebar & Android companion
   sh_authExpired: 'Access token expired. Please reconnect to lgmon.',
+  sh_authExpiredDesktop: 'Connection to the local lgmon service was interrupted. Please reconnect.',
   sh_loginTitle: 'Connect to lgmon',
   sh_loginLead: 'You are opening lgmon from another device and need a token to sign in. Direct access on the host computer does not require one.',
+  sh_loginDesktopTitle: 'Reconnect to local lgmon',
+  sh_loginDesktopLead: 'You are using the local lgmon desktop client, which connects to this computer automatically without a token. If the background service restarted or disconnected, reconnect below.',
+  sh_loginLocalLead: 'You are opening lgmon on this computer, but the local session could not be restored automatically. Try reconnecting to the local monitor first, or paste an access token.',
+  sh_loginReconnect: 'Reconnect to local monitor',
+  sh_loginReconnecting: 'Reconnecting…',
+  sh_loginReconnectFailed: 'Unable to reach the local lgmon service. Make sure lgmon is running and try again.',
+  sh_loginExitClient: 'Exit client',
+  sh_loginManualTokenSummary: 'Connect manually with an access token (advanced)',
   sh_loginSubmit: 'Connect',
   sh_loginHelpSummary: 'Where do I get a token?',
   sh_loginHelpStep: 'Open PowerShell on the computer running lgmon and run:',

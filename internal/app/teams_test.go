@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -341,6 +342,24 @@ func TestTeamHTTPFixtureLifecycleScopesAndIdentityBoundaries(t *testing.T) {
 	other.f.request(t, "GET", "/api/v1/team-joins/"+otherJoined.ID+"/shares", "read", "", 503)
 	if len(owner.f.client.sent)+len(member.f.client.sent) != 0 || owner.f.files.writes+member.f.files.writes != 0 {
 		t.Fatal("team fixture changed config or sent notification")
+	}
+}
+
+func TestTeamFaultMapsRemote401ToBadGateway(t *testing.T) {
+	err := teamFault(&transport.TeamRemoteError{
+		Status:  401,
+		Code:    "team_certificate_required",
+		Message: "此接口需要已登记的成员客户端证书",
+	})
+	var fault *api.Fault
+	if !errors.As(err, &fault) {
+		t.Fatalf("expected *api.Fault, got %T", err)
+	}
+	if fault.Status != 502 {
+		t.Fatalf("teamFault remote 401 status = %d, want 502", fault.Status)
+	}
+	if fault.Code != "team_certificate_required" {
+		t.Fatalf("teamFault code = %q, want team_certificate_required", fault.Code)
 	}
 }
 

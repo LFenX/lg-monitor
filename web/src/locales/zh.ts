@@ -1775,6 +1775,7 @@ export const zh = {
   accessTokenThisWindow: '只这个窗口',
   accessTokenKeepHere: '这台电脑上一直用',
   accessTokenKeepHint: '保存在这台电脑的这个浏览器里，以后打开的窗口自动有这个权限；在设置里可以随时忘掉它。',
+  accessTokenKeepHintClient: '保存在本机客户端里，以后打开的窗口自动有这个权限；在设置里可以随时忘掉它。',
   accessTokenOnceHint: '一次性：关掉这个窗口就忘掉，下次需要时再粘贴。',
   accessConnectFailed: '连接失败，请检查地址和令牌',
   warnHostAria: '电脑提醒',

@@ -62,8 +62,17 @@ export const zhShell = {
 
   // App shell, auth, sidebar & Android companion
   sh_authExpired: '访问令牌已失效，请重新连接监控器。',
+  sh_authExpiredDesktop: '与本机监控服务的连接已断开，请重新连接监控器。',
   sh_loginTitle: '连接服务监控',
   sh_loginLead: '你是从别的设备打开的 lgmon 网页，需要一个令牌证明是你。在这台监控电脑上直接打开时不需要。',
+  sh_loginDesktopTitle: '连接本机监控服务',
+  sh_loginDesktopLead: '这是运行在这台电脑上的 lgmon 客户端，正常会自动连接本机服务，无需手动输入令牌。若后台服务刚重启或暂时断开，可点击下方按钮重新连接。',
+  sh_loginLocalLead: '你正在这台监控电脑上打开 lgmon，本地连接会话暂时未能自动获取。你可以先重新连接本机监控器，或粘贴访问令牌继续。',
+  sh_loginReconnect: '重新连接本机监控器',
+  sh_loginReconnecting: '正在重新连接…',
+  sh_loginReconnectFailed: '暂时连不上本机监控服务，请确认 lgmon 服务已运行后再重试。',
+  sh_loginExitClient: '退出客户端',
+  sh_loginManualTokenSummary: '使用访问令牌手动连接（高级）',
   sh_loginSubmit: '连接监控器',
   sh_loginHelpSummary: '令牌从哪里来？',
   sh_loginHelpStep: '在运行 lgmon 的那台电脑上打开 PowerShell，运行：',

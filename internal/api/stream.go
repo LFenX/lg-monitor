@@ -113,6 +113,18 @@ func (b *Broker) subscribe(board bool, now time.Time) (<-chan LiveEvent, func())
 	}
 }
 
+// ResetStreams closes all active SSE subscriber channels without shutting down the broker,
+// allowing an HTTP listener rebind to drain cleanly while clients reconnect automatically.
+func (b *Broker) ResetStreams() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.board = nil
+	for client := range b.clients {
+		delete(b.clients, client)
+		close(client)
+	}
+}
+
 func (b *Broker) Close() {
 	b.mu.Lock()
 	defer b.mu.Unlock()

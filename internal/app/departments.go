@@ -506,7 +506,13 @@ func (m *TeamManager) signedCall(ctx context.Context, host, id, action string, i
 	if err := m.options.Connector.Exchange(ctx, reach.address, path, reach.config, request, output); err != nil {
 		var remote *transport.TeamRemoteError
 		if errors.As(err, &remote) {
-			return &api.Fault{Status: remote.Status, Code: remote.Code, Message: remote.Message}
+			status := remote.Status
+			// Never forward a peer's 401 as HTTP 401 on the local API, or the panel could mistake it
+			// for its own local session expiring.
+			if status == http.StatusUnauthorized || status < 400 || status > 599 {
+				status = http.StatusBadGateway
+			}
+			return &api.Fault{Status: status, Code: remote.Code, Message: remote.Message}
 		}
 		return lanRemoteFault(err)
 	}
