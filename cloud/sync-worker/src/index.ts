@@ -292,12 +292,13 @@ async function authenticate(request: Request, db: D1Database, now: number): Prom
   const token = auth.slice(7).trim()
   if (!token) return null
   const tokenHash = await sha256Hex(token)
+  // Sessions cascade-delete with users (PRAGMA foreign_keys = ON), so a direct PK lookup
+  // avoids doubling D1 rows-read via an unused JOIN users on every authenticated request.
   const row = await db
     .prepare(
-      `SELECT s.user_id, s.device_id, s.expires_at, s.last_seen, s.remember, u.email
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.token_hash = ?`,
+      `SELECT user_id, device_id, expires_at, last_seen, remember
+       FROM sessions
+       WHERE token_hash = ?`,
     )
     .bind(tokenHash)
     .first<{
@@ -306,7 +307,6 @@ async function authenticate(request: Request, db: D1Database, now: number): Prom
       expires_at: number
       last_seen: number
       remember: number
-      email: string
     }>()
   if (!row || row.expires_at <= now) return null
   // Once a day is enough to keep a session in use alive, and spares a write on every request.
@@ -316,7 +316,7 @@ async function authenticate(request: Request, db: D1Database, now: number): Prom
       .bind(now, now + sessionTTL(row.remember !== 0), tokenHash)
       .run()
   }
-  return { userId: row.user_id, email: row.email, deviceId: row.device_id }
+  return { userId: row.user_id, deviceId: row.device_id }
 }
 
 async function verifyOTPCode(
@@ -643,23 +643,30 @@ export async function handleRequest(request: Request, env: Env, deps: WorkerDeps
   if (path === '/v1/auth/logout' && method === 'POST') {
     const parsed = await readJSON<{ unbindDevice?: boolean }>(request)
     const unbind = parsed.ok && !!parsed.data.unbindDevice
-    const auth = (request.headers.get('Authorization') || '').slice(7).trim()
-    const tokenHash = await sha256Hex(auth)
-    await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run()
     if (unbind) {
       await cancelAssistantJobsForDevice(env.DB, session.userId, session.deviceId, now)
-      await env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, session.deviceId)
-        .run()
-      await env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, session.deviceId)
-        .run()
-      await env.DB.prepare('DELETE FROM devices WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, session.deviceId)
-        .run()
-      await env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND device_id = ?')
-        .bind(session.userId, session.deviceId)
-        .run()
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM device_docs WHERE user_id = ? AND device_id = ?').bind(
+          session.userId,
+          session.deviceId,
+        ),
+        env.DB.prepare('DELETE FROM device_jobs WHERE user_id = ? AND device_id = ?').bind(
+          session.userId,
+          session.deviceId,
+        ),
+        env.DB.prepare('DELETE FROM sessions WHERE user_id = ? AND device_id = ?').bind(
+          session.userId,
+          session.deviceId,
+        ),
+        env.DB.prepare('DELETE FROM devices WHERE user_id = ? AND device_id = ?').bind(
+          session.userId,
+          session.deviceId,
+        ),
+      ])
+    } else {
+      const auth = (request.headers.get('Authorization') || '').slice(7).trim()
+      const tokenHash = await sha256Hex(auth)
+      await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(tokenHash).run()
     }
     return jsonResponse({ ok: true })
   }

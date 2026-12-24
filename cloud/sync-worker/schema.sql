@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 
 CREATE INDEX IF NOT EXISTS idx_devices_user_seq ON devices (user_id, seq);
+CREATE INDEX IF NOT EXISTS idx_devices_user_snapshot ON devices (user_id, created_at, device_id, seq, last_seen);
 
 -- Incremental service Markdown docs, uploaded only when content hash changes and fetched on demand.
 CREATE TABLE IF NOT EXISTS device_docs (

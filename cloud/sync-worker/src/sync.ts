@@ -12,8 +12,59 @@ export const DEVICE_ONLINE_WINDOW_MS = 3 * 60 * 1000
 
 export interface SessionContext {
   userId: string
-  email: string
   deviceId: string
+}
+
+interface ParsedIfNoneMatch {
+  wildcard: boolean
+  tags: string[]
+  /** Single normalized strong ETag (or '*') to suppress blob transfer in SQL; '' forces full read. */
+  sqlMatch: string
+}
+
+function parseIfNoneMatch(header: string | null): ParsedIfNoneMatch {
+  if (!header) return { wildcard: false, tags: [], sqlMatch: '' }
+  const trimmed = header.trim()
+  if (!trimmed) return { wildcard: false, tags: [], sqlMatch: '' }
+  if (trimmed === '*') return { wildcard: true, tags: [], sqlMatch: '*' }
+  const tags: string[] = []
+  let i = 0
+  while (i < trimmed.length) {
+    while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t' || trimmed[i] === ',')) i++
+    if (i >= trimmed.length) break
+    if (trimmed.startsWith('W/', i)) i += 2
+    if (trimmed[i] !== '"') {
+      const nextComma = trimmed.indexOf(',', i)
+      if (nextComma === -1) break
+      i = nextComma + 1
+      continue
+    }
+    const end = trimmed.indexOf('"', i + 1)
+    if (end === -1) break
+    tags.push(trimmed.slice(i, end + 1))
+    i = end + 1
+    while (i < trimmed.length && (trimmed[i] === ' ' || trimmed[i] === '\t')) i++
+    if (i < trimmed.length && trimmed[i] === ',') i++
+  }
+  return { wildcard: false, tags, sqlMatch: tags.length === 1 ? tags[0] : '' }
+}
+
+function matchesIfNoneMatch(parsed: ParsedIfNoneMatch, etag: string): boolean {
+  return parsed.wildcard || parsed.tags.includes(etag)
+}
+
+function buildSnapshotETag(
+  rows: { device_id: string; seq: number; last_seen: number }[],
+  now: number,
+): { maxSeq: number; etag: string } {
+  let maxSeq = 0
+  const sigParts: string[] = []
+  for (const row of rows) {
+    if (row.seq > maxSeq) maxSeq = row.seq
+    const online = now - row.last_seen <= DEVICE_ONLINE_WINDOW_MS ? 1 : 0
+    sigParts.push(`${row.device_id}:${row.seq}:${online}`)
+  }
+  return { maxSeq, etag: `"sync-${maxSeq}-${sigParts.join(',')}"` }
 }
 
 interface DeviceRow {
@@ -104,54 +155,96 @@ export async function handleSyncPush(
   const reqMetaHash = clampString(body.metaHash, 64)
   const reqStateHash = clampString(body.stateHash, 64)
 
-  // Ultra-lean heartbeat fast path: when neither meta nor state blobs are included, avoid reading
-  // up to 512 KiB of JSON blobs and parsing them on every 20s keepalive.
+  // Single-round-trip heartbeat fast path: when neither meta, state, nor device metadata are sent,
+  // update last_seen and inspect stored hashes/lengths atomically without reading JSON blobs.
   if (!body.meta && !body.state && !body.device) {
     const light = await env.DB.prepare(
-      `SELECT seq, meta_hash, state_hash, length(meta_json) AS meta_len, length(state_json) AS state_len
-       FROM devices WHERE user_id = ? AND device_id = ?`,
+      `UPDATE devices
+       SET last_seen = ?
+       WHERE user_id = ? AND device_id = ?
+       RETURNING seq, meta_hash, state_hash, length(meta_json) AS meta_len, length(state_json) AS state_len`,
     )
-      .bind(session.userId, session.deviceId)
+      .bind(now, session.userId, session.deviceId)
       .first<{ seq: number; meta_hash: string; state_hash: string; meta_len: number; state_len: number }>()
     if (!light) {
       return { status: 404, payload: { error: { code: 'device_unbound', message: '该设备已被解绑，请重新登录' } } }
     }
     const needMeta = !(light.meta_len > 0) || (reqMetaHash !== '' && reqMetaHash !== light.meta_hash)
     const needState = !(light.state_len > 0) || (reqStateHash !== '' && reqStateHash !== light.state_hash)
-    if (!needMeta && !needState) {
-      await env.DB.prepare('UPDATE devices SET last_seen = ? WHERE user_id = ? AND device_id = ?')
-        .bind(now, session.userId, session.deviceId)
-        .run()
-      return {
-        status: 200,
-        payload: {
-          ok: true,
-          seq: light.seq,
-          needMeta: false,
-          needState: false,
-          needDocs: [],
-          needJobs: [],
-          serverTime: now,
-        },
-      }
+    return {
+      status: 200,
+      payload: {
+        ok: true,
+        seq: light.seq,
+        needMeta,
+        needState,
+        needDocs: [],
+        needJobs: [],
+        serverTime: now,
+      },
     }
   }
 
-  const existing = await env.DB.prepare('SELECT * FROM devices WHERE user_id = ? AND device_id = ?')
+  // Delta-only read: fetch only the columns needed for the slices included in this push.
+  const hasDevice = Boolean(body.device)
+  const hasAvatarInput =
+    hasDevice && typeof body.device!.avatar === 'string' && body.device!.avatar.length <= 65536
+  const hasMeta = Boolean(body.meta)
+  const hasState = Boolean(body.state)
+
+  const selectCols = ['seq', 'meta_seq', 'state_seq', 'meta_hash', 'state_hash']
+  if (hasDevice) {
+    selectCols.push('name', 'os', 'version', 'machine')
+    if (hasAvatarInput) selectCols.push('avatar')
+  }
+  if (hasMeta) {
+    selectCols.push('meta_json')
+  } else {
+    selectCols.push('length(meta_json) AS meta_len')
+  }
+  if (hasState) {
+    selectCols.push('state_json')
+  } else {
+    selectCols.push('length(state_json) AS state_len')
+  }
+
+  interface PartialDeviceRow {
+    seq: number
+    meta_seq: number
+    state_seq: number
+    meta_hash: string
+    state_hash: string
+    name?: string
+    avatar?: string
+    os?: string
+    version?: string
+    machine?: string
+    meta_json?: string
+    meta_len?: number
+    state_json?: string
+    state_len?: number
+  }
+
+  const existing = await env.DB.prepare(
+    `SELECT ${selectCols.join(', ')} FROM devices WHERE user_id = ? AND device_id = ?`,
+  )
     .bind(session.userId, session.deviceId)
-    .first<DeviceRow>()
+    .first<PartialDeviceRow>()
 
   if (!existing) {
     return { status: 404, payload: { error: { code: 'device_unbound', message: '该设备已被解绑，请重新登录' } } }
   }
 
-  let nextName = existing.name
-  let nextAvatar = existing.avatar
-  let nextOS = existing.os
-  let nextVersion = existing.version
-  let nextMachine = existing.machine
   let metaChanged = false
   let stateChanged = false
+  let metaBodyChanged = false
+  let stateBodyChanged = false
+
+  let nextName: string | undefined
+  let nextAvatar: string | undefined
+  let nextOS: string | undefined
+  let nextVersion: string | undefined
+  let nextMachine: string | undefined
 
   if (body.device) {
     const n = clampString(body.device.name, 40)
@@ -159,14 +252,14 @@ export async function handleSyncPush(
       nextName = n
       metaChanged = true
     }
-    if (typeof body.device.avatar === 'string' && body.device.avatar.length <= 65536 && body.device.avatar !== existing.avatar) {
+    if (hasAvatarInput && body.device.avatar !== existing.avatar) {
       nextAvatar = body.device.avatar
       metaChanged = true
     }
     const os = clampString(body.device.os, 32)
-    if (os) nextOS = os
+    if (os && os !== existing.os) nextOS = os
     const ver = clampString(body.device.version, 32)
-    if (ver) nextVersion = ver
+    if (ver && ver !== existing.version) nextVersion = ver
     const machine = cleanMachine(body.device.machine)
     if (machine && machine !== existing.machine) {
       nextMachine = machine
@@ -175,106 +268,104 @@ export async function handleSyncPush(
   }
 
   let nextMetaHash = existing.meta_hash
-  let nextMetaJSON = existing.meta_json
+  let nextMetaJSON = existing.meta_json ?? ''
   let nextStateHash = existing.state_hash
-  let nextStateJSON = existing.state_json
+  let nextStateJSON = existing.state_json ?? ''
 
-  let parsedMeta: CompactMeta | null = null
   if (body.meta) {
     const err = validateMeta(body.meta)
     if (err) return { status: 400, payload: { error: { code: 'invalid_meta', message: err } } }
-    parsedMeta = body.meta
     const serialized = JSON.stringify(body.meta)
     if (serialized.length > 256 * 1024) {
       return { status: 413, payload: { error: { code: 'payload_too_large', message: '元信息体积超过上限' } } }
     }
-    const incomingHash = clampString(body.metaHash, 64)
-    if (incomingHash !== existing.meta_hash || serialized !== existing.meta_json) {
-      nextMetaHash = incomingHash
+    if (reqMetaHash !== existing.meta_hash || serialized !== (existing.meta_json ?? '')) {
+      nextMetaHash = reqMetaHash
       nextMetaJSON = serialized
+      metaBodyChanged = true
       metaChanged = true
-    }
-  } else if (existing.meta_json) {
-    try {
-      parsedMeta = JSON.parse(existing.meta_json) as CompactMeta
-    } catch {
-      parsedMeta = null
     }
   }
 
-  let parsedState: CompactState | null = null
   if (body.state) {
     const err = validateState(body.state)
     if (err) return { status: 400, payload: { error: { code: 'invalid_state', message: err } } }
-    parsedState = body.state
     const serialized = JSON.stringify(body.state)
     if (serialized.length > 256 * 1024) {
       return { status: 413, payload: { error: { code: 'payload_too_large', message: '状态帧体积超过上限' } } }
     }
-    const incomingHash = clampString(body.stateHash, 64)
-    if (incomingHash !== existing.state_hash || serialized !== existing.state_json) {
-      nextStateHash = incomingHash
+    if (reqStateHash !== existing.state_hash || serialized !== (existing.state_json ?? '')) {
+      nextStateHash = reqStateHash
       nextStateJSON = serialized
+      stateBodyChanged = true
       stateChanged = true
-    }
-  } else if (existing.state_json) {
-    try {
-      parsedState = JSON.parse(existing.state_json) as CompactState
-    } catch {
-      parsedState = null
     }
   }
 
-  const needMeta = !nextMetaJSON || (reqMetaHash !== '' && reqMetaHash !== nextMetaHash)
-  const needState = !nextStateJSON || (reqStateHash !== '' && reqStateHash !== nextStateHash)
+  const hasStoredMeta = hasMeta ? nextMetaJSON.length > 0 : (existing.meta_len ?? 0) > 0
+  const hasStoredState = hasState ? nextStateJSON.length > 0 : (existing.state_len ?? 0) > 0
+  const needMeta = !hasStoredMeta || (reqMetaHash !== '' && reqMetaHash !== nextMetaHash)
+  const needState = !hasStoredState || (reqStateHash !== '' && reqStateHash !== nextStateHash)
 
   let seq = existing.seq
-  let metaSeq = existing.meta_seq
-  let stateSeq = existing.state_seq
+  const setClauses: string[] = []
+  const setValues: unknown[] = []
+
+  if (nextName !== undefined) {
+    setClauses.push('name = ?')
+    setValues.push(nextName)
+  }
+  if (nextAvatar !== undefined) {
+    setClauses.push('avatar = ?')
+    setValues.push(nextAvatar)
+  }
+  if (nextOS !== undefined) {
+    setClauses.push('os = ?')
+    setValues.push(nextOS)
+  }
+  if (nextVersion !== undefined) {
+    setClauses.push('version = ?')
+    setValues.push(nextVersion)
+  }
+  if (nextMachine !== undefined) {
+    setClauses.push('machine = ?')
+    setValues.push(nextMachine)
+  }
 
   if (metaChanged || stateChanged) {
     seq = await nextUserSeq(env.DB, session.userId)
-    if (metaChanged) metaSeq = seq
-    if (stateChanged) stateSeq = seq
-    await env.DB.prepare(
-      `UPDATE devices
-       SET name = ?, avatar = ?, os = ?, version = ?, machine = ?,
-           meta_hash = ?, meta_json = ?, meta_seq = ?,
-           state_hash = ?, state_json = ?, state_seq = ?,
-           seq = ?, last_seen = ?, updated_at = ?
-       WHERE user_id = ? AND device_id = ?`,
-    )
-      .bind(
-        nextName,
-        nextAvatar,
-        nextOS,
-        nextVersion,
-        nextMachine,
-        nextMetaHash,
-        nextMetaJSON,
-        metaSeq,
-        nextStateHash,
-        nextStateJSON,
-        stateSeq,
-        seq,
-        now,
-        now,
-        session.userId,
-        session.deviceId,
-      )
-      .run()
+    if (metaBodyChanged) {
+      setClauses.push('meta_hash = ?', 'meta_json = ?')
+      setValues.push(nextMetaHash, nextMetaJSON)
+    }
+    if (metaChanged) {
+      setClauses.push('meta_seq = ?')
+      setValues.push(seq)
+    }
+    if (stateBodyChanged) {
+      setClauses.push('state_hash = ?', 'state_json = ?')
+      setValues.push(nextStateHash, nextStateJSON)
+    }
+    if (stateChanged) {
+      setClauses.push('state_seq = ?')
+      setValues.push(seq)
+    }
+    setClauses.push('seq = ?', 'last_seen = ?', 'updated_at = ?')
+    setValues.push(seq, now, now)
   } else {
-    // Heartbeat-only path: just bump last_seen so other devices know we're online.
-    await env.DB.prepare('UPDATE devices SET last_seen = ?, os = ?, version = ? WHERE user_id = ? AND device_id = ?')
-      .bind(now, nextOS, nextVersion, session.userId, session.deviceId)
-      .run()
+    setClauses.push('last_seen = ?')
+    setValues.push(now)
   }
 
-  // Diff doc hashes against stored device_docs so only modified Markdown docs get uploaded.
+  await env.DB.prepare(`UPDATE devices SET ${setClauses.join(', ')} WHERE user_id = ? AND device_id = ?`)
+    .bind(...setValues, session.userId, session.deviceId)
+    .run()
+
+  // Diff doc hashes only when meta was pushed; state-only pushes skip device_docs entirely.
   const needDocs: string[] = []
-  if (parsedMeta) {
+  if (body.meta) {
     const wanted = new Map<string, string>()
-    for (const m of parsedMeta.monitors) {
+    for (const m of body.meta.monitors) {
       if (m.id && typeof m.dh === 'string' && m.dh.trim() !== '') {
         wanted.set(m.id, m.dh.trim().slice(0, 64))
       }
@@ -313,11 +404,11 @@ export async function handleSyncPush(
     }
   }
 
-  // Diff batch job hashes against stored device_jobs so only updated job daily records get uploaded.
+  // Diff batch job hashes only when state was pushed; meta-only pushes skip device_jobs entirely.
   const needJobs: string[] = []
-  if (parsedState && parsedState.m && typeof parsedState.m === 'object') {
+  if (body.state && body.state.m && typeof body.state.m === 'object') {
     const wantedJobs = new Map<string, string>()
-    for (const [monitorId, st] of Object.entries(parsedState.m)) {
+    for (const [monitorId, st] of Object.entries(body.state.m)) {
       if (monitorId && st && typeof st.jh === 'string' && st.jh.trim() !== '') {
         wantedJobs.set(monitorId, st.jh.trim().slice(0, 64))
       }
@@ -453,50 +544,62 @@ export async function handleSyncSnapshot(
   ifNoneMatch: string | null,
   now: number,
 ): Promise<{ status: number; etag?: string; payload?: Record<string, unknown> }> {
-  // Fast metadata-only scan first so 304 Not Modified polls never read multi-megabyte JSON blobs from D1.
-  const metaRows = await env.DB.prepare(
-    'SELECT device_id, seq, last_seen FROM devices WHERE user_id = ? ORDER BY created_at ASC, device_id ASC',
-  )
-    .bind(session.userId)
-    .all<{ device_id: string; seq: number; last_seen: number }>()
-
-  const metaDevices = metaRows.results || []
-  let maxSeq = 0
-  const sigParts: string[] = []
-  for (const row of metaDevices) {
-    if (row.seq > maxSeq) maxSeq = row.seq
-    const online = now - row.last_seen <= DEVICE_ONLINE_WINDOW_MS ? 1 : 0
-    sigParts.push(`${row.device_id}:${row.seq}:${online}`)
+  interface SnapshotEtagRow {
+    device_id: string
+    seq: number
+    last_seen: number
   }
-  const etag = `"sync-${maxSeq}-${sigParts.join(',')}"`
-  if (ifNoneMatch && ifNoneMatch === etag && since >= maxSeq) {
-    return { status: 304, etag }
+  interface SnapshotRow {
+    device_id: string
+    name: string
+    avatar: string
+    os: string
+    version: string
+    meta_hash: string
+    meta_json: string
+    meta_seq: number
+    state_hash: string
+    state_json: string
+    state_seq: number
+    seq: number
+    last_seen: number
+    machine: string
   }
 
-  // Only read heavy avatar / meta_json / state_json columns for rows whose seq actually advanced past since.
+  const inm = parseIfNoneMatch(ifNoneMatch)
+  if (inm.wildcard || inm.tags.length > 0) {
+    // Pure covering-index scan via idx_devices_user_snapshot: zero table lookups or blob reads on 304.
+    const metaRows = await env.DB.prepare(
+      'SELECT device_id, seq, last_seen FROM devices WHERE user_id = ? ORDER BY created_at ASC, device_id ASC',
+    )
+      .bind(session.userId)
+      .all<SnapshotEtagRow>()
+
+    const { maxSeq, etag } = buildSnapshotETag(metaRows.results || [], now)
+    if (matchesIfNoneMatch(inm, etag) && since >= maxSeq) {
+      return { status: 304, etag }
+    }
+  }
+
+  // Single indexed scan in idx_devices_user_snapshot order (no temp B-tree sort, N base rows instead of N + K),
+  // suppressing unchanged avatar/meta_json/state_json blobs on the wire via CASE WHEN.
   const rows = await env.DB.prepare(
-    `SELECT user_id, device_id, name,
+    `SELECT device_id, name,
             CASE WHEN meta_seq > ?2 OR ?2 = 0 THEN avatar ELSE '' END AS avatar,
             os, version, meta_hash,
             CASE WHEN meta_seq > ?2 OR ?2 = 0 THEN meta_json ELSE '' END AS meta_json,
             meta_seq, state_hash,
             CASE WHEN state_seq > ?2 OR ?2 = 0 THEN state_json ELSE '' END AS state_json,
-            state_seq, seq, last_seen, created_at, updated_at, machine
-     FROM devices WHERE user_id = ?1 ORDER BY created_at ASC, device_id ASC`,
+            state_seq, seq, last_seen, machine
+     FROM devices
+     WHERE user_id = ?1
+     ORDER BY created_at ASC, device_id ASC`,
   )
     .bind(session.userId, since)
-    .all<DeviceRow>()
+    .all<SnapshotRow>()
 
   const devices = rows.results || []
-  maxSeq = 0
-  sigParts.length = 0
-  for (const row of devices) {
-    if (row.seq > maxSeq) maxSeq = row.seq
-    const online = now - row.last_seen <= DEVICE_ONLINE_WINDOW_MS ? 1 : 0
-    sigParts.push(`${row.device_id}:${row.seq}:${online}`)
-  }
-  const freshEtag = `"sync-${maxSeq}-${sigParts.join(',')}"`
-
+  const { maxSeq, etag: freshEtag } = buildSnapshotETag(devices, now)
   const ownMachine = devices.find((row) => row.device_id === session.deviceId)?.machine || ''
 
   const items = devices.map((row) => {
@@ -557,17 +660,23 @@ export async function handleGetDoc(
   monitorId: string,
   ifNoneMatch: string | null,
 ): Promise<{ status: number; etag?: string; payload?: Record<string, unknown> }> {
+  const inm = parseIfNoneMatch(ifNoneMatch)
+  // Conditional SQL projection avoids transferring up to 64 KiB markdown blobs on 304 hits in one round-trip.
   const row = await env.DB.prepare(
-    'SELECT doc_hash, markdown, updated_at FROM device_docs WHERE user_id = ? AND device_id = ? AND monitor_id = ?',
+    `SELECT doc_hash,
+            CASE WHEN ?4 = '*' OR ('"' || doc_hash || '"') = ?4 THEN '' ELSE markdown END AS markdown,
+            updated_at
+     FROM device_docs
+     WHERE user_id = ?1 AND device_id = ?2 AND monitor_id = ?3`,
   )
-    .bind(session.userId, deviceId, monitorId)
+    .bind(session.userId, deviceId, monitorId, inm.sqlMatch)
     .first<{ doc_hash: string; markdown: string; updated_at: number }>()
 
   if (!row) {
     return { status: 404, payload: { error: { code: 'not_found', message: '该服务暂未同步文档' } } }
   }
   const etag = `"${row.doc_hash}"`
-  if (ifNoneMatch && ifNoneMatch === etag) {
+  if (matchesIfNoneMatch(inm, etag)) {
     return { status: 304, etag }
   }
   return {
@@ -591,17 +700,23 @@ export async function handleGetJob(
   monitorId: string,
   ifNoneMatch: string | null,
 ): Promise<{ status: number; etag?: string; payload?: Record<string, unknown> }> {
+  const inm = parseIfNoneMatch(ifNoneMatch)
+  // Conditional SQL projection avoids transferring up to 512 KiB job payloads on 304 hits in one round-trip.
   const row = await env.DB.prepare(
-    'SELECT job_hash, payload_json, updated_at FROM device_jobs WHERE user_id = ? AND device_id = ? AND monitor_id = ?',
+    `SELECT job_hash,
+            CASE WHEN ?4 = '*' OR ('"' || job_hash || '"') = ?4 THEN '' ELSE payload_json END AS payload_json,
+            updated_at
+     FROM device_jobs
+     WHERE user_id = ?1 AND device_id = ?2 AND monitor_id = ?3`,
   )
-    .bind(session.userId, deviceId, monitorId)
+    .bind(session.userId, deviceId, monitorId, inm.sqlMatch)
     .first<{ job_hash: string; payload_json: string; updated_at: number }>()
 
   if (!row) {
     return { status: 404, payload: { error: { code: 'not_found', message: '该批处理任务暂未同步每日记录' } } }
   }
   const etag = `"${row.job_hash}"`
-  if (ifNoneMatch && ifNoneMatch === etag) {
+  if (matchesIfNoneMatch(inm, etag)) {
     return { status: 304, etag }
   }
   let payload: unknown = null

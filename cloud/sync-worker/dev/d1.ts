@@ -63,12 +63,25 @@ export function openLocalD1(path = ':memory:'): LocalD1 {
   db.exec(readFileSync(new URL('../schema.sql', import.meta.url), 'utf8'))
   return {
     prepare: (sql: string) => new Statement(db, sql),
-    // D1 runs a batch as one transaction.
+    // D1 runs a batch as one transaction and returns row results for SELECT / RETURNING statements.
     batch: async (statements: Statement[]) => {
       db.exec('BEGIN')
       try {
         const results: unknown[] = []
-        for (const statement of statements) results.push(await statement.run())
+        for (const statement of statements) {
+          const prepared = db.prepare(statement.sql)
+          if (prepared.columns().length > 0) {
+            const rows = prepared.all(...statement.args) as Record<string, unknown>[]
+            results.push({ results: rows.map((row) => ({ ...row })), success: true, meta: {} })
+          } else {
+            const result = prepared.run(...statement.args)
+            results.push({
+              results: [],
+              success: true,
+              meta: { changes: Number(result.changes), last_row_id: Number(result.lastInsertRowid) },
+            })
+          }
+        }
         db.exec('COMMIT')
         return results
       } catch (err) {
