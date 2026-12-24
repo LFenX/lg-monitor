@@ -18,12 +18,16 @@ export function BohemiaMark({ size = 24, think = false }: { size?: number; think
       aria-hidden="true"
     >
       <svg viewBox="0 0 240 240" width={size} height={size} focusable="false">
-        <defs>
-          <filter id={'bh' + uid} x="-1" y="-1" width="3" height="3">
-            <feGaussianBlur stdDeviation="16" />
-          </filter>
-        </defs>
-        <circle className="bh-glow" cx="120" cy="120" r="44" filter={'url(#bh' + uid + ')'} />
+        {think && (
+          <>
+            <defs>
+              <filter id={'bh' + uid} x="-1" y="-1" width="3" height="3">
+                <feGaussianBlur stdDeviation="16" />
+              </filter>
+            </defs>
+            <circle className="bh-glow" cx="120" cy="120" r="44" filter={'url(#bh' + uid + ')'} />
+          </>
+        )}
         <g className="bh-turn">
           <g className="bh-cloud">
             <path d={CLOUD} className="bh-ink" />

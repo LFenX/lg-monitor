@@ -1330,18 +1330,20 @@
 /* ========================================================================
  * 4. Card Surface Materials (12 Styles x 3 Strips, across all primary surfaces)
  * ======================================================================== */
+/* Replace per-card backdrop-filter on glass grids with semi-opaque specular-bordered surfaces (keep backdrop-filter for chrome/popovers). */
 :root[data-card-style='glass'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-nt-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {
-  background: color-mix(in srgb, var(--card) 78%, transparent);
-  backdrop-filter: blur(10px) saturate(135%);
-  -webkit-backdrop-filter: blur(10px) saturate(135%);
-  border: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
-  box-shadow: var(--shadow);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--card) 92%, rgb(255 255 255 / 14%)) 0%,
+    color-mix(in srgb, var(--card) 86%, transparent) 100%
+  );
+  border: 1px solid color-mix(in srgb, var(--text) 13%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 30%),
+    var(--shadow);
 }
-/* Skip backdrop-filter on high-density matrix tiles (up to 200+ nodes) to keep scrolling locked at 60/120 FPS. */
 :root[data-card-style='glass'] body .lm-mtile {
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  background: color-mix(in srgb, var(--card) 88%, transparent);
+  background: color-mix(in srgb, var(--card) 90%, transparent);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%), var(--shadow);
 }
 :root[data-card-style='outlined'] body :is(.lm-card, .lm-srv-card, .dv-card, .set-card, .lm-nt-card, .lm-stats, .lm-section, .lm-history, .lm-btable-wrap, .lm-mcard, .lm-mtile, .lm-cloud-card, .lm-start-local, .lm-start-list, .agent-card) {

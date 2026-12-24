@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { DashboardPanel } from './DashboardPanel'
 import type { DashboardPanelDefinition, DashboardPanelType } from './dashboard'
@@ -107,4 +107,78 @@ it('shows query failures and truncation without hiding them behind an empty stat
     <DashboardPanel panel={definition('table')} result={{ ...result(['x'], [[1]]), truncated: true }} />,
   )
   expect(screen.getByText(/查询结果已截断/)).toBeVisible()
+})
+it('window-virtualizes SQL table and log panels when row count exceeds 100', () => {
+  const manyTableRows = Array.from({ length: 240 }, (_, i) => [`row-${i}`, i])
+  const manyLogRows = Array.from({ length: 240 }, (_, i) => [1_700_000_000_000 + i * 1000, `log-${i}`, 'info'])
+  const { container } = render(
+    <>
+      <DashboardPanel panel={definition('table', 'BigTable')} result={result(['name', 'val'], manyTableRows)} />
+      <DashboardPanel
+        panel={definition('log', 'BigLog')}
+        result={result(['ts', 'message', 'level'], manyLogRows)}
+      />
+    </>,
+  )
+  const tableWrap = container.querySelector('.table-scroll[data-virtualized="1"]')!
+  expect(tableWrap).toBeTruthy()
+  expect(tableWrap.querySelectorAll('tbody tr:not([aria-hidden="true"])').length).toBeLessThan(100)
+
+  const logList = container.querySelector('ol.dashboard-log[data-virtualized="1"]')!
+  expect(logList).toBeTruthy()
+  expect(logList.querySelectorAll('li:not([aria-hidden="true"])').length).toBeLessThan(100)
+})
+
+it('commits the latest scrollTop across rapid virtual scrolls and resets LogPanel scroll on filter change', () => {
+  const manyTableRows = Array.from({ length: 240 }, (_, i) => [`row-${i}`, i])
+  const manyLogRows = Array.from({ length: 240 }, (_, i) => [1_700_000_000_000 + i * 1000, `log-${i}`, 'info'])
+  const rafQueue: FrameRequestCallback[] = []
+  const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+    rafQueue.push(cb)
+    return rafQueue.length
+  })
+  const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+  try {
+    const { container } = render(
+      <>
+        <DashboardPanel panel={definition('table', 'BigTable')} result={result(['name', 'val'], manyTableRows)} />
+        <DashboardPanel
+          panel={definition('log', 'BigLog')}
+          result={result(['ts', 'message', 'level'], manyLogRows)}
+        />
+      </>,
+    )
+    const tableWrap = container.querySelector('.table-scroll[data-virtualized="1"]') as HTMLDivElement
+    const logList = container.querySelector('ol.dashboard-log[data-virtualized="1"]') as HTMLOListElement
+
+    act(() => {
+      tableWrap.scrollTop = 100
+      fireEvent.scroll(tableWrap)
+      tableWrap.scrollTop = 8000
+      fireEvent.scroll(tableWrap)
+
+      logList.scrollTop = 120
+      fireEvent.scroll(logList)
+      logList.scrollTop = 7500
+      fireEvent.scroll(logList)
+    })
+    expect(rafQueue).toHaveLength(2)
+
+    act(() => {
+      while (rafQueue.length > 0) rafQueue.shift()?.(performance.now())
+    })
+    expect(screen.getByText('row-239')).toBeVisible()
+    expect(screen.queryByText('row-0')).not.toBeInTheDocument()
+    expect(screen.getByText('log-239')).toBeVisible()
+    expect(screen.queryByText('log-0')).not.toBeInTheDocument()
+
+    const search = container.querySelector('input.viz-log-search') as HTMLInputElement
+    fireEvent.change(search, { target: { value: 'log-1' } })
+    expect(logList.scrollTop).toBe(0)
+    expect(screen.getByText('log-1')).toBeVisible()
+  } finally {
+    rafSpy.mockRestore()
+    cancelSpy.mockRestore()
+  }
 })

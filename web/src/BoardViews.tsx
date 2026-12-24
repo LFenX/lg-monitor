@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph, kindLabel } from './glyphs'
@@ -17,6 +17,7 @@ import {
   Dot,
   EntryLink,
   UptimePill,
+  downsampleSeries,
   healthLabel,
   latencyText,
   ownIssue,
@@ -349,7 +350,7 @@ function percentile(sorted: number[], p: number): number {
   return sorted[idx]
 }
 
-function MetricSpark({
+const MetricSpark = memo(function MetricSpark({
   points,
   nowMs,
   state,
@@ -362,10 +363,6 @@ function MetricSpark({
   const width = 240
   const height = 54
   const from = nowMs - 24 * 3600 * 1000
-  const maxMs = Math.max(1, ...points.map((p) => p.ms)) * 1.18
-  const avg = points.reduce((sum, p) => sum + p.ms, 0) / points.length
-  const x = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / Math.max(1, nowMs - from)) * width))
-  const y = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / maxMs) * (height - 8) - 2))
   const stroke =
     state === 'down'
       ? 'var(--down)'
@@ -375,20 +372,45 @@ function MetricSpark({
           ? 'var(--muted)'
           : 'var(--up-ink)'
 
-  if (points.length === 1) {
-    const px = x(points[0].ts)
-    const py = y(points[0].ms)
+  const geometry = useMemo(() => {
+    let peak = 1
+    let sum = 0
+    for (let i = 0; i < points.length; i++) {
+      const ms = points[i].ms
+      if (ms > peak) peak = ms
+      sum += ms
+    }
+    const maxMs = peak * 1.18
+    const avg = sum / Math.max(1, points.length)
+    const spanT = Math.max(1, nowMs - from)
+    const toX = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / spanT) * width))
+    const toY = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / maxMs) * (height - 8) - 2))
+    if (points.length === 1) {
+      return { single: { px: toX(points[0].ts), py: toY(points[0].ms) }, line: '', area: '', avgY: toY(avg) }
+    }
+    const maxPlotPts = Math.max(200, Math.floor(width * 1.5))
+    const sampled = points.length > maxPlotPts ? downsampleSeries(points, maxPlotPts, (p) => p.ms) : points
+    const line = sampled.map((p, i) => `${i ? 'L' : 'M'}${toX(p.ts).toFixed(1)} ${toY(p.ms).toFixed(1)}`).join(' ')
+    const area = `${line} L${toX(sampled[sampled.length - 1].ts).toFixed(1)} ${height} L${toX(sampled[0].ts).toFixed(1)} ${height} Z`
+    return { single: null, line, area, avgY: toY(avg) }
+  }, [points, nowMs, from])
+
+  if (geometry.single) {
     return (
       <svg className="lm-mcard-svg" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-        <line x1={0} x2={width} y1={py} y2={py} stroke={stroke} strokeDasharray="3 3" strokeOpacity="0.45" />
-        <circle cx={px} cy={py} r={3.5} fill={stroke} />
+        <line
+          x1={0}
+          x2={width}
+          y1={geometry.single.py}
+          y2={geometry.single.py}
+          stroke={stroke}
+          strokeDasharray="3 3"
+          strokeOpacity="0.45"
+        />
+        <circle cx={geometry.single.px} cy={geometry.single.py} r={3.5} fill={stroke} />
       </svg>
     )
   }
-
-  const line = points.map((p, i) => `${i ? 'L' : 'M'}${x(p.ts).toFixed(1)} ${y(p.ms).toFixed(1)}`).join(' ')
-  const area = `${line} L${x(points[points.length - 1].ts).toFixed(1)} ${height} L${x(points[0].ts).toFixed(1)} ${height} Z`
-  const avgY = y(avg)
 
   return (
     <svg className="lm-mcard-svg" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" aria-hidden="true">
@@ -398,27 +420,35 @@ function MetricSpark({
           <stop offset="100%" stopColor={stroke} stopOpacity="0" />
         </linearGradient>
       </defs>
-      <line x1={0} x2={width} y1={avgY} y2={avgY} stroke="var(--muted)" strokeOpacity="0.35" strokeDasharray="3 3" />
-      <path d={area} fill={`url(#${gradId})`} />
-      <path d={line} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
+      <line x1={0} x2={width} y1={geometry.avgY} y2={geometry.avgY} stroke="var(--muted)" strokeOpacity="0.35" strokeDasharray="3 3" />
+      <path d={geometry.area} fill={`url(#${gradId})`} />
+      <path d={geometry.line} fill="none" stroke={stroke} strokeWidth="1.8" vectorEffect="non-scaling-stroke" />
     </svg>
   )
-}
+})
 
 export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
   const { now } = useApp()
   const { lang, t } = useI18n()
   const href = useMonitorHref()
   const rows = useMemo(() => flattenGroups(groups), [groups])
+  const metricsByRow = useMemo(
+    () =>
+      rows.map(({ item }) => {
+        const pts = item.latency || []
+        if (!pts.length) return { item, pts, avg: null as number | null, p95: null as number | null }
+        const sorted = pts.map((p) => p.ms).sort((a, b) => a - b)
+        let sum = 0
+        for (let i = 0; i < sorted.length; i++) sum += sorted[i]
+        return { item, pts, avg: sum / sorted.length, p95: percentile(sorted, 95) }
+      }),
+    [rows],
+  )
   const tsNow = now()
 
   return (
     <div className="lm-mwall" role="list" aria-label={t('metricsWallAria')}>
-      {rows.map(({ item }) => {
-        const pts = item.latency || []
-        const sorted = pts.map((p) => p.ms).sort((a, b) => a - b)
-        const avg = sorted.length ? sorted.reduce((s, v) => s + v, 0) / sorted.length : null
-        const p95 = sorted.length ? percentile(sorted, 95) : null
+      {metricsByRow.map(({ item, pts, avg, p95 }) => {
         const role = roleOf(item)
         return (
           <a key={item.id} href={href(item.id)} className="lm-mcard" data-state={item.state} role="listitem">
@@ -546,6 +576,7 @@ export function WallboardOverlay({
       return
     }
     const timer = setInterval(() => {
+      if (document.hidden) return
       const idx = boardList.findIndex((b) => b.id === board.id)
       const next = boardList[(idx + 1) % boardList.length]
       if (next && next.id !== board.id) {

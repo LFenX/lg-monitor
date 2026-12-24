@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 import { quoteSQL } from './api'
 import { Chart } from './Chart'
 import { type MessageKey, useI18n } from './i18n'
@@ -32,7 +32,22 @@ export function HostDetail({ collector }: { collector: string }) {
     [metric, setMetric] = useState('system.cpu_percent')
   const host = data?.collectors.find((item) => item.id === collector),
     summary = data?.summaries.find((row) => row.collector_id === collector)
-  const targets = data?.targets.filter((item) => item.collectorId === collector) || []
+  const targets = useMemo(
+    () => data?.targets.filter((item) => item.collectorId === collector) || [],
+    [data?.targets, collector],
+  )
+  const definitionById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const def of data?.definitions || []) {
+      if (def.name) map.set(def.id, def.name)
+    }
+    return map
+  }, [data?.definitions])
+  const healthyTargetCount = useMemo(() => {
+    let count = 0
+    for (const item of targets) if (item.state === 'up') count++
+    return count
+  }, [targets])
   const resource = useResource(
     async (signal) => {
       const range = period(hours, now())
@@ -115,7 +130,7 @@ export function HostDetail({ collector }: { collector: string }) {
         <DetailStat label={t('detailMemUsed')} value={bytes(summary?.memory_used, lang, t)} />
         <DetailStat
           label={t('detailHealthyTargets')}
-          value={targets.filter((item) => item.state === 'up').length + ' / ' + targets.length}
+          value={healthyTargetCount + ' / ' + targets.length}
         />
       </div>
       <ErrorNotice message={resource.error} />
@@ -157,7 +172,11 @@ export function HostDetail({ collector }: { collector: string }) {
                   <tr key={target.targetId}>
                     <td>
                       <a className="strong" href={targetLink(collector, target.targetId)}>
-                        {title(data!.definitions, target.targetId, lang, t)}
+                        {target.targetId === '@eventlog'
+                          ? t('detailEventLog')
+                          : target.targetId
+                            ? definitionById.get(target.targetId) || target.targetId
+                            : t('detailHostAlert')}
                       </a>
                       <p className="muted small mono">{target.targetId}</p>
                     </td>
@@ -229,24 +248,47 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
   const [query, setQuery] = useState(''),
     [filter, setFilter] = useState<'attention' | 'running' | 'stopped' | ''>(''),
     [shown, setShown] = useState(servicePage)
+  const deferredQuery = useDeferredValue(query)
+
+  // Pre-parse service.detail JSON once per fetch instead of re-parsing inside filter, sort (O(N log N)), and render.
+  const all = useMemo(
+    () =>
+      (services || [])
+        .filter((service) => service.state !== 'deleted' && service.state !== 'missing')
+        .map((service) => {
+          const displayName = serviceName(service)
+          const needsAttention = attention(service)
+          return {
+            service,
+            displayName,
+            searchKey: (service.name + ' ' + displayName).toLowerCase(),
+            needsAttention,
+            rank: needsAttention ? 0 : service.state === 'running' ? 1 : 2,
+          }
+        }),
+    [services],
+  )
+  const counts = useMemo(() => {
+    let attentionCount = 0
+    let runningCount = 0
+    let stoppedCount = 0
+    for (const entry of all) {
+      if (entry.needsAttention) attentionCount++
+      if (entry.service.state === 'running') runningCount++
+      else if (entry.service.state === 'stopped') stoppedCount++
+    }
+    return { attention: attentionCount, running: runningCount, stopped: stoppedCount }
+  }, [all])
   const rows = useMemo(() => {
-    const keyword = query.trim().toLowerCase()
-    const rank = (service: Service) => (attention(service) ? 0 : service.state === 'running' ? 1 : 2)
-    return (services || [])
-      .filter((service) => service.state !== 'deleted' && service.state !== 'missing')
+    const keyword = deferredQuery.trim().toLowerCase()
+    return all
       .filter(
-        (service) =>
-          (!keyword || (service.name + ' ' + serviceName(service)).toLowerCase().includes(keyword)) &&
-          (!filter || (filter === 'attention' ? attention(service) : service.state === filter)),
+        (entry) =>
+          (!keyword || entry.searchKey.includes(keyword)) &&
+          (!filter || (filter === 'attention' ? entry.needsAttention : entry.service.state === filter)),
       )
-      .sort((a, b) => rank(a) - rank(b) || serviceName(a).localeCompare(serviceName(b)))
-  }, [services, query, filter])
-  const all = (services || []).filter((service) => service.state !== 'deleted' && service.state !== 'missing')
-  const counts = {
-    attention: all.filter(attention).length,
-    running: all.filter((service) => service.state === 'running').length,
-    stopped: all.filter((service) => service.state === 'stopped').length,
-  }
+      .sort((a, b) => a.rank - b.rank || a.displayName.localeCompare(b.displayName))
+  }, [all, deferredQuery, filter])
   return (
     <Panel
       title={t('kindService')}
@@ -307,10 +349,10 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.slice(0, shown).map((service) => (
+                  {rows.slice(0, shown).map(({ service, displayName, needsAttention }) => (
                     <tr key={service.name}>
                       <td>
-                        <strong>{serviceName(service)}</strong>
+                        <strong>{displayName}</strong>
                         <p className="muted small mono">{service.name}</p>
                       </td>
                       <td>
@@ -318,7 +360,7 @@ function ServiceList({ services, loading }: { services?: Service[]; loading: boo
                           state={
                             service.state === 'running'
                               ? 'up'
-                              : attention(service)
+                              : needsAttention
                                 ? 'warning'
                                 : service.state === 'stopped'
                                   ? 'down'

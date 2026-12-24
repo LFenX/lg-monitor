@@ -9,9 +9,13 @@ import {
   ApprovalCard,
   QuestionCard,
   UsageTelemetry,
+  countOutputLines,
+  countUnifiedDiffStats,
   deriveLiveThinkingState,
   parseReasoningSummary,
 } from './AssistantTimeline'
+import * as assistantAnsi from './assistant-ansi'
+import * as assistantDiff from './assistant-diff'
 import type { Ask, Turn, UserQuestion } from './assistant-types'
 
 function wrap(ui: React.ReactElement) {
@@ -237,5 +241,78 @@ describe('AssistantTimeline Codex UI standard', () => {
     fireEvent.change(input, { target: { value: 'https://internal.example.test/hook' } })
     fireEvent.keyDown(input, { key: 'Enter' })
     expect(onSubmit).toHaveBeenCalledWith({ endpoint: ['https://internal.example.test/hook'] }, false)
+  })
+
+  it('skips parseUnifiedDiff and parseAnsiOutput when collapsed and parses unified diff only once on expand', () => {
+    expect(countOutputLines('')).toBe(0)
+    expect(countOutputLines('a\nb\nc\n\n')).toBe(3)
+    expect(countUnifiedDiffStats('--- a/x.ts\n+++ b/x.ts\n@@ -1,2 +1,3 @@\n-old\n+new1\n+new2\n ctx')).toEqual({
+      add: 2,
+      del: 1,
+    })
+
+    const diffSpy = vi.spyOn(assistantDiff, 'parseUnifiedDiff')
+    const ansiSpy = vi.spyOn(assistantAnsi, 'parseAnsiOutput')
+
+    try {
+      const turn: Turn = {
+        question: '更新配置',
+        answer: '完成。',
+        ms: 4100,
+        items: [
+          {
+            kind: 'command',
+            id: 'cmd-done-1',
+            command: 'go test ./...',
+            displayCommand: 'go test ./...',
+            output: '\x1b[32mPASS\x1b[0m\nline 2\nline 3\n',
+            exitCode: 0,
+            durationMs: 420,
+            state: 'done',
+          },
+          {
+            kind: 'file_change',
+            id: 'fc-done-1',
+            state: 'done',
+            changes: [
+              {
+                path: 'config/targets.yaml',
+                kind: 'update',
+                diff: '--- a/config/targets.yaml\n+++ b/config/targets.yaml\n@@ -1,2 +1,3 @@\n-interval: 30s\n+interval: 15s\n+timeout: 5s',
+              },
+            ],
+          },
+        ],
+        changes: [],
+        asks: [],
+        at: Date.now() - 5000,
+      }
+
+      const view = wrap(<AgentTimeline turn={turn} live={false} />)
+      // Fold header already shows lightweight +2 -1 stats with ZERO full diff or ANSI parses!
+      const foldBtn = screen.getByRole('button', { name: /用时 4 秒/ })
+      expect(foldBtn.textContent).toContain('+2')
+      expect(foldBtn.textContent).toContain('-1')
+      expect(diffSpy).not.toHaveBeenCalled()
+      expect(ansiSpy).not.toHaveBeenCalled()
+
+      // Expand timeline fold: individual completed command & file diff rows are still collapsed -> still 0 parses!
+      fireEvent.click(foldBtn)
+      expect(diffSpy).not.toHaveBeenCalled()
+      expect(ansiSpy).not.toHaveBeenCalled()
+
+      // Expand file diff: parseUnifiedDiff runs ONCE (shared from FileChangeRow into DiffViewer, not 3x!).
+      fireEvent.click(screen.getByRole('button', { name: /targets\.yaml/ }))
+      expect(view.container.querySelector('.ai-diff-table')).toBeTruthy()
+      expect(diffSpy).toHaveBeenCalledTimes(1)
+
+      // Expand completed command: parseAnsiOutput runs ONCE now that the console is open.
+      fireEvent.click(screen.getByRole('button', { name: /go test/ }))
+      expect(view.container.querySelector('.ai-ca-console')).toBeTruthy()
+      expect(ansiSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      diffSpy.mockRestore()
+      ansiSpy.mockRestore()
+    }
   })
 })

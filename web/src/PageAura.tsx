@@ -320,14 +320,37 @@ export function PageAura({
     }
 
     let rafId = 0
-    const measure = (allowEffects: boolean) => {
+    // Cache resolved operator target across scroll/resize so scrolling never re-scans all cards with querySelectorAll.
+    let cachedTargetEl: HTMLElement | null = null
+
+    const updateTargetRect = (next: TargetRect) => {
+      setTargetRect((prev) =>
+        prev &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.w === next.w &&
+        prev.h === next.h &&
+        prev.cx === next.cx &&
+        prev.cy === next.cy &&
+        prev.found === next.found &&
+        prev.tagInside === next.tagInside
+          ? prev
+          : next,
+      )
+    }
+
+    const measure = (allowEffects: boolean, forceResolve = false) => {
       const frame = frameRef.current
       if (!frame) return
       const frameRect = frame.getBoundingClientRect()
       if (frameRect.width <= 0 || frameRect.height <= 0) return
 
-      const main = document.getElementById('main-content')
-      const el = resolveOperatorElement(main, activity.activeTarget)
+      let el = !forceResolve && cachedTargetEl && cachedTargetEl.isConnected ? cachedTargetEl : null
+      if (!el) {
+        const main = document.getElementById('main-content')
+        el = resolveOperatorElement(main, activity.activeTarget)
+        cachedTargetEl = el
+      }
 
       if (el && allowEffects && typeof el.scrollIntoView === 'function') {
         try {
@@ -343,7 +366,7 @@ export function PageAura({
         if (scrolledOut) {
           const cx = Math.round(frameRect.width * 0.46)
           const cy = Math.round(Math.min(180, frameRect.height * 0.34))
-          setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
+          updateTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
         } else {
           const relX = r.left - frameRect.left
           const relY = r.top - frameRect.top
@@ -353,7 +376,7 @@ export function PageAura({
           const y = Math.max(10, Math.min(frameRect.height - clampedH - 86, relY))
           const cx = Math.max(24, Math.min(frameRect.width - 36, x + Math.min(clampedW * 0.58, 160)))
           const cy = Math.max(24, Math.min(frameRect.height - 96, y + Math.min(clampedH * 0.52, 64)))
-          setTargetRect({ x, y, w: clampedW, h: clampedH, cx, cy, found: true, tagInside: y < 32 })
+          updateTargetRect({ x, y, w: clampedW, h: clampedH, cx, cy, found: true, tagInside: y < 32 })
         }
 
         const seq = activity.activeTarget?.seq || 0
@@ -381,28 +404,30 @@ export function PageAura({
         // Fallback resting coordinate inside upper-center workspace while route mounts
         const cx = Math.round(frameRect.width * 0.44)
         const cy = Math.round(Math.min(180, frameRect.height * 0.34))
-        setTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
+        updateTargetRect({ x: cx - 72, y: cy - 22, w: 144, h: 44, cx, cy, found: false, tagInside: false })
       }
     }
 
-    const scheduleMeasure = (allowEffects = false) => {
+    const scheduleMeasure = (allowEffects = false, forceResolve = false) => {
       cancelAnimationFrame(rafId)
-      rafId = requestAnimationFrame(() => measure(allowEffects))
+      rafId = requestAnimationFrame(() => measure(allowEffects, forceResolve))
     }
 
-    scheduleMeasure(true)
-    const retryTimer = window.setTimeout(() => scheduleMeasure(false), 260)
+    scheduleMeasure(true, true)
+    const retryTimer = window.setTimeout(() => {
+      if (!cachedTargetEl || !cachedTargetEl.isConnected) scheduleMeasure(false, true)
+    }, 260)
 
-    const onResize = () => scheduleMeasure(false)
-    window.addEventListener('resize', onResize)
+    const onViewportChange = () => scheduleMeasure(false, false)
+    window.addEventListener('resize', onViewportChange, { passive: true })
     const mainWrap = document.querySelector('.lm-main')
-    mainWrap?.addEventListener('scroll', onResize, { passive: true })
+    mainWrap?.addEventListener('scroll', onViewportChange, { passive: true })
 
     return () => {
       cancelAnimationFrame(rafId)
       window.clearTimeout(retryTimer)
-      window.removeEventListener('resize', onResize)
-      mainWrap?.removeEventListener('scroll', onResize)
+      window.removeEventListener('resize', onViewportChange)
+      mainWrap?.removeEventListener('scroll', onViewportChange)
     }
   }, [isTakeover, activity.activeTarget, activity.mutationSeq, spawnRipple])
 

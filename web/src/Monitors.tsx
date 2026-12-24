@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { type Lang, type MessageKey, type Translate, useI18n } from './i18n'
 import { AskAgent, Heartbeat, SectionTitle, ago, canConfigure, stateName } from './kit'
 import { localizeReason, localizeWatchingList } from './monitor-text'
@@ -404,36 +404,50 @@ export function Monitors() {
   const [removing, setRemoving] = useState<Monitor>(),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
-  const counts = useMemo(
-    () => ({
-      all: monitors.length,
-      down: monitors.filter((item) => item.state === 'down').length,
-      unknown: monitors.filter((item) => item.state === 'unknown').length,
-      up: monitors.filter((item) => item.state === 'up').length,
-    }),
-    [monitors],
-  )
+  const deferredQuery = useDeferredValue(query)
+  const { counts, average } = useMemo(() => {
+    let down = 0
+    let unknown = 0
+    let up = 0
+    let uptimeSum = 0
+    let uptimeCount = 0
+    for (const item of monitors) {
+      if (item.state === 'down') down++
+      else if (item.state === 'unknown') unknown++
+      else if (item.state === 'up') up++
+      if (item.uptime != null) {
+        uptimeSum += item.uptime
+        uptimeCount++
+      }
+    }
+    return {
+      counts: { all: monitors.length, down, unknown, up },
+      average: uptimeCount ? uptimeSum / uptimeCount : null,
+    }
+  }, [monitors])
   const kinds = useMemo(() => [...new Set(monitors.map((item) => item.kind))], [monitors])
-  const keyword = query.trim().toLowerCase()
-  const shown = monitors
-    .filter(
-      (item) =>
-        (filter === 'all' || item.state === filter) &&
-        (!kind || item.kind === kind) &&
-        (!keyword ||
-          (
-            item.name +
-            ' ' +
-            item.id +
-            ' ' +
-            item.watching.join(' ') +
-            ' ' +
-            localizeWatchingList(item.watching, lang, t).join(' ')
-          )
-            .toLowerCase()
-            .includes(keyword)),
-    )
-    .sort(bySeverity)
+  const shown = useMemo(() => {
+    const keyword = deferredQuery.trim().toLowerCase()
+    return monitors
+      .filter(
+        (item) =>
+          (filter === 'all' || item.state === filter) &&
+          (!kind || item.kind === kind) &&
+          (!keyword ||
+            (
+              item.name +
+              ' ' +
+              item.id +
+              ' ' +
+              item.watching.join(' ') +
+              ' ' +
+              localizeWatchingList(item.watching, lang, t).join(' ')
+            )
+              .toLowerCase()
+              .includes(keyword)),
+      )
+      .sort(bySeverity)
+  }, [monitors, filter, kind, deferredQuery, lang, t])
   const pick = (value: 'cards' | 'list') => {
     setView(value)
     try {
@@ -443,8 +457,6 @@ export function Monitors() {
     }
   }
   if (!data) return null
-  const uptimes = monitors.map((item) => item.uptime).filter((value): value is number => value != null)
-  const average = uptimes.length ? uptimes.reduce((sum, value) => sum + value, 0) / uptimes.length : null
   return (
     <div className="fade-in">
       <div className="page-head">

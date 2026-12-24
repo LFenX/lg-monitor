@@ -18,6 +18,8 @@ import {
   parseUnifiedDiff,
   splitFilePath,
 } from './assistant-diff'
+import type { ParsedUnifiedDiff } from './assistant-diff'
+import type { ParsedTerminalLine } from './assistant-ansi'
 import { displayCodeLang, highlightCode } from './assistant-syntax'
 import { isIMEEvent } from './viewport'
 import {
@@ -736,9 +738,49 @@ function renderSingleTerminalLine(line: ReturnType<typeof parseAnsiOutput>[numbe
   return <span className="ai-tl">{renderEnrichedPlainTokens(plain)}</span>
 }
 
+/* Lightweight linear line counter used while CommandRow is collapsed to avoid ANSI parsing. */
+export function countOutputLines(raw?: string): number {
+  if (!raw) return 0
+  let end = raw.length
+  while (end > 0 && (raw.charCodeAt(end - 1) === 10 || raw.charCodeAt(end - 1) === 13)) {
+    end--
+  }
+  if (end === 0) return 0
+  let lines = 1
+  for (let i = 0; i < end; i++) {
+    if (raw.charCodeAt(i) === 10) lines++
+  }
+  return lines
+}
+
+/* Lightweight linear diff +/- counter used while FileChangeRow/AgentTimeline is collapsed. */
+export function countUnifiedDiffStats(diff?: string): { add: number; del: number } {
+  if (!diff) return { add: 0, del: 0 }
+  let add = 0
+  let del = 0
+  let start = 0
+  const len = diff.length
+  while (start < len) {
+    let end = diff.indexOf('\n', start)
+    if (end < 0) end = len
+    const ch = diff.charCodeAt(start)
+    if (ch === 43 /* '+' */) {
+      if (!(end - start >= 4 && diff.startsWith('+++ ', start))) add++
+    } else if (ch === 45 /* '-' */) {
+      if (!(end - start >= 4 && diff.startsWith('--- ', start))) del++
+    }
+    start = end + 1
+  }
+  return { add, del }
+}
+
+const EMPTY_PARSED_LINES: ParsedTerminalLine[] = []
+const EMPTY_TIMELINE_BLOCKS: TimelineBlock[] = []
+const EMPTY_COALESCED: CoalescedEntry[] = []
+
 /* ---------- Individual Codex Hairline Rows ---------- */
 
-function ReasoningRow({
+const ReasoningRow = memo(function ReasoningRow({
   item,
   forceOpen,
   deviceId,
@@ -845,9 +887,9 @@ function ReasoningRow({
       )}
     </div>
   )
-}
+})
 
-function PlanRow({
+const PlanRow = memo(function PlanRow({
   item,
   live,
   deviceId,
@@ -979,9 +1021,9 @@ function PlanRow({
       )}
     </div>
   )
-}
+})
 
-function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolean | null }) {
+const CommandRow = memo(function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolean | null }) {
   const { lang, t } = useI18n()
   const running = item.state === 'running'
   const declined = item.state === 'declined'
@@ -1016,22 +1058,31 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
     () => summarizeCommandRich(item.displayCommand || item.command, item.actionKind, lang),
     [item.displayCommand, item.command, item.actionKind, lang],
   )
-  const parsedLines = useMemo(() => parseAnsiOutput(item.output || ''), [item.output])
+  const parsedLines = useMemo(
+    () => (open ? parseAnsiOutput(item.output || '') : EMPTY_PARSED_LINES),
+    [open, item.output],
+  )
+  const lineCount = useMemo(
+    () => (open ? parsedLines.length : countOutputLines(item.output)),
+    [open, parsedLines.length, item.output],
+  )
   const filteredLines = useMemo(() => {
+    if (!open) return EMPTY_PARSED_LINES
     const q = filterText.trim().toLowerCase()
     if (!q) return parsedLines
     return parsedLines.filter((l) => l.plain.toLowerCase().includes(q))
-  }, [parsedLines, filterText])
+  }, [open, parsedLines, filterText])
 
   // i18n-exempt: matches Go backend terminal truncation sentinel string
-  const isTruncatedByBackend = item.output?.includes('…（输出过长已截断）')
+  const isTruncatedByBackend = open && !!item.output?.includes('…（输出过长已截断）')
   const visibleLines = useMemo(() => {
+    if (!open) return EMPTY_PARSED_LINES
     const src = filteredLines
     if (showAllLines || filterText.trim() || src.length <= TERMINAL_PREVIEW_CAP) {
       return src.slice(0, MAX_COLORED_LINES)
     }
     return src.slice(0, TERMINAL_PREVIEW_CAP)
-  }, [filteredLines, showAllLines, filterText])
+  }, [open, filteredLines, showAllLines, filterText])
   const hiddenCount = Math.max(0, filteredLines.length - visibleLines.length)
 
   const errPreview = useMemo(
@@ -1119,8 +1170,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
             $ {cmdSummary.oneLine}
           </code>
           <span className="ai-rail-meta">
-            {parsedLines.length > 0 && !running && (
-              <span>{t('as_tlLinesShort', { count: parsedLines.length })}</span>
+            {lineCount > 0 && !running && (
+              <span>{t('as_tlLinesShort', { count: lineCount })}</span>
             )}
             {item.durationMs ? (
               <span className={slowCmd ? 'is-slow' : undefined}>{formatMs(item.durationMs)}</span>
@@ -1134,8 +1185,8 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
             )}
             {running && (
               <span className="ai-rail-live-tag">
-                {parsedLines.length > 0
-                  ? t('as_tlRunningLines', { count: parsedLines.length })
+                {lineCount > 0
+                  ? t('as_tlRunningLines', { count: lineCount })
                   : t('as_tlRunning')}
               </span>
             )}
@@ -1300,7 +1351,7 @@ function CommandRow({ item, forceOpen }: { item: CommandItem; forceOpen?: boolea
       )}
     </div>
   )
-}
+})
 
 /* ---------- Codex Dual-Column Line-Numbered & Word-Diff File Viewer ---------- */
 
@@ -1308,9 +1359,11 @@ const DIFF_INITIAL_LINE_CAP = 120
 
 function DiffViewer({
   fc,
+  parsed: parsedProp,
   onAskExplain,
 }: {
   fc: FileChangeEntry
+  parsed?: ParsedUnifiedDiff
   onAskExplain?: (prompt: string) => void
 }) {
   const { lang, t } = useI18n()
@@ -1321,7 +1374,7 @@ function DiffViewer({
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timerRef.current), [])
 
-  const parsed = useMemo(() => parseUnifiedDiff(fc.diff), [fc.diff])
+  const parsed = useMemo(() => parsedProp ?? parseUnifiedDiff(fc.diff), [parsedProp, fc.diff])
   const pathMeta = useMemo(() => splitFilePath(fc.path), [fc.path])
 
   const filteredRows = useMemo(() => {
@@ -1457,7 +1510,7 @@ function DiffViewer({
   )
 }
 
-function FileChangeRow({
+const FileChangeRow = memo(function FileChangeRow({
   item,
   forceOpen,
   onActionPrompt,
@@ -1471,12 +1524,30 @@ function FileChangeRow({
   const [showAllFiles, setShowAllFiles] = useState(false)
   const [copiedKey, setCopiedKey] = useState('')
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const parsedCacheRef = useRef<Map<string, { raw: string | undefined; parsed: ParsedUnifiedDiff }>>(new Map())
   useEffect(() => () => clearTimeout(timerRef.current), [])
 
   const statsList = useMemo(
-    () => item.changes.map((fc) => parseUnifiedDiff(fc.diff)),
+    () => item.changes.map((fc) => countUnifiedDiffStats(fc.diff)),
     [item.changes],
   )
+  // Lazily parse full unified diffs ONLY for files that are currently open, reusing cached results.
+  const parsedOpenDiffs = useMemo(() => {
+    const cache = parsedCacheRef.current
+    const out = new Map<string, ParsedUnifiedDiff>()
+    for (const fc of item.changes) {
+      if (!openMap[fc.path] || !fc.diff) continue
+      const cached = cache.get(fc.path)
+      if (cached && cached.raw === fc.diff) {
+        out.set(fc.path, cached.parsed)
+      } else {
+        const parsed = parseUnifiedDiff(fc.diff)
+        cache.set(fc.path, { raw: fc.diff, parsed })
+        out.set(fc.path, parsed)
+      }
+    }
+    return out
+  }, [item.changes, openMap])
   const totals = useMemo(() => {
     let add = 0
     let del = 0
@@ -1637,7 +1708,9 @@ function FileChangeRow({
                 <Glyph name={copiedKey === fc.path ? 'check' : 'copy'} size={11} />
               </button>
             </div>
-            {isOpen && <DiffViewer fc={fc} onAskExplain={onActionPrompt} />}
+            {isOpen && (
+              <DiffViewer fc={fc} parsed={parsedOpenDiffs.get(fc.path)} onAskExplain={onActionPrompt} />
+            )}
           </div>
         )
       })}
@@ -1648,11 +1721,11 @@ function FileChangeRow({
       )}
     </div>
   )
-}
+})
 
 /* ---------- Bespoke lg-monitor Adapted Tool Row ---------- */
 
-function ToolRow({
+const ToolRow = memo(function ToolRow({
   item,
   forceOpen,
   deviceId,
@@ -1678,7 +1751,10 @@ function ToolRow({
     () => localizedToolLabel(item.name, item.label, lang, item.server),
     [item.name, item.label, lang, item.server],
   )
-  const parsedArgs = useMemo(() => parseToolArgs(item.name, item.args, lang), [item.name, item.args, lang])
+  const parsedArgs = useMemo(
+    () => (open ? parseToolArgs(item.name, item.args, lang) : null),
+    [open, item.name, item.args, lang],
+  )
   const hasPayload = !!(item.args || item.output)
   const running = item.state === 'running'
   const failed = item.state === 'failed'
@@ -1698,12 +1774,12 @@ function ToolRow({
   )
 
   const sqlTokens = useMemo(
-    () => (parsedArgs.sql ? highlightCode(parsedArgs.sql, 'sql') : null),
-    [parsedArgs.sql],
+    () => (open && parsedArgs?.sql ? highlightCode(parsedArgs.sql, 'sql') : null),
+    [open, parsedArgs?.sql],
   )
 
   const prettyOut = useMemo(() => {
-    if (!item.output) return ''
+    if (!open || !item.output) return ''
     const trimmed = item.output.trim()
     if (trimmed[0] === '{' || trimmed[0] === '[') {
       try {
@@ -1713,7 +1789,7 @@ function ToolRow({
       }
     }
     return trimmed
-  }, [item.output])
+  }, [open, item.output])
 
   return (
     <div
@@ -1777,7 +1853,7 @@ function ToolRow({
             </div>
           )}
 
-          {item.args && (
+          {item.args && parsedArgs && (
             <div className="ai-ca-tool-sec">
               <div className="ai-ca-tool-sec-h">
                 <small>{t('as_tlToolParams')}</small>
@@ -1853,7 +1929,7 @@ function ToolRow({
       )}
     </div>
   )
-}
+})
 
 function AnsweredAskRow({ ask, forceOpen }: { ask: Ask; forceOpen?: boolean | null }) {
   const { lang, t } = useI18n()
@@ -2333,7 +2409,7 @@ function renderClusterEntry(
   }
 }
 
-function StepClusterBlock({
+const StepClusterBlock = memo(function StepClusterBlock({
   entries,
   defaultCollapsed,
   isLiveTail,
@@ -2367,6 +2443,34 @@ function StepClusterBlock({
     }
   }, [defaultCollapsed, userToggled])
 
+  const livePartition = useMemo(() => {
+    if (!isLiveTail || entries.length <= 1) return null
+    const settled: ClusterEntry[] = []
+    const active: ClusterEntry[] = []
+    for (const e of entries) {
+      if (isEntryRunning(e)) active.push(e)
+      else settled.push(e)
+    }
+    return { settled, active }
+  }, [isLiveTail, entries])
+
+  const clusterEntries = useMemo(() => {
+    if (entries.length <= 1) return null
+    if (isLiveTail) {
+      return livePartition && livePartition.settled.length >= 2 ? livePartition.settled : null
+    }
+    return entries
+  }, [entries, isLiveTail, livePartition])
+
+  const summary = useMemo(
+    () => (clusterEntries ? summarizeStepCluster(clusterEntries, lang) : null),
+    [clusterEntries, lang],
+  )
+  const coalesced = useMemo(
+    () => (clusterEntries && open ? coalesceClusterEntries(clusterEntries) : EMPTY_COALESCED),
+    [clusterEntries, open],
+  )
+
   if (entries.length === 1) {
     return (
       <div className="ai-step-single">
@@ -2376,11 +2480,7 @@ function StepClusterBlock({
   }
 
   if (isLiveTail) {
-    const settled = entries.filter((e) => !isEntryRunning(e))
-    const active = entries.filter((e) => isEntryRunning(e))
-    if (settled.length >= 2) {
-      const summary = summarizeStepCluster(settled, lang)
-      const coalesced = coalesceClusterEntries(settled)
+    if (livePartition && livePartition.settled.length >= 2 && summary) {
       return (
         <div className="ai-step-cluster-wrap">
           <div className={`ai-step-cluster${open ? ' is-open' : ''}${summary.hasErr ? ' has-err' : ''}`}>
@@ -2423,9 +2523,9 @@ function StepClusterBlock({
               </div>
             )}
           </div>
-          {active.length > 0 && (
+          {livePartition.active.length > 0 && (
             <div className="ai-step-active">
-              {active.map((e) => renderClusterEntry(e, forceOpen, deviceId, onActionPrompt, onNavigate))}
+              {livePartition.active.map((e) => renderClusterEntry(e, forceOpen, deviceId, onActionPrompt, onNavigate))}
             </div>
           )}
         </div>
@@ -2438,8 +2538,7 @@ function StepClusterBlock({
     )
   }
 
-  const summary = summarizeStepCluster(entries, lang)
-  const coalesced = coalesceClusterEntries(entries)
+  if (!summary) return null
   return (
     <div className={`ai-step-cluster${open ? ' is-open' : ''}${summary.hasErr ? ' has-err' : ''}`}>
       <button
@@ -2485,7 +2584,7 @@ function StepClusterBlock({
       )}
     </div>
   )
-}
+})
 
 /* Memoized phase stream renderer (B-036) */
 const PhaseStream = memo(function PhaseStream({
@@ -2611,7 +2710,7 @@ export function AgentTimeline({
           fileCount += item.changes.length
           if (item.state === 'failed' || item.state === 'declined') hasIssue = true
           for (const ch of item.changes) {
-            const p = parseUnifiedDiff(ch.diff)
+            const p = countUnifiedDiffStats(ch.diff)
             fileAdd += p.add
             fileDel += p.del
           }
@@ -2687,6 +2786,7 @@ export function AgentTimeline({
     return { runningCmd: cmd, runningTool: tool, runningReason: reason }
   }, [rawTraceItems])
 
+  const needBlocks = live || expanded
   const displayItems = useMemo(
     () =>
       live
@@ -2694,7 +2794,10 @@ export function AgentTimeline({
         : traceItems.filter((it) => it.kind !== 'steer'),
     [live, traceItems],
   )
-  const blocks = useMemo(() => buildTimelineBlocks(displayItems, answeredAsks), [displayItems, answeredAsks])
+  const blocks = useMemo(
+    () => (needBlocks ? buildTimelineBlocks(displayItems, answeredAsks) : EMPTY_TIMELINE_BLOCKS),
+    [needBlocks, displayItems, answeredAsks],
+  )
 
   const foldLabel = useMemo(() => {
     if (foldMeta.onlySingleReason) {
@@ -2712,7 +2815,19 @@ export function AgentTimeline({
     return parts.join(' · ')
   }, [foldMeta, t])
 
-  const hasTrace = blocks.length > 0
+  const hasTrace = useMemo(() => {
+    if (needBlocks) return blocks.length > 0
+    if (answeredAsks.length > 0) return true
+    for (const item of displayItems) {
+      if (item.kind === 'widget') continue
+      if (item.kind === 'commentary') {
+        if (item.text.trim().length > 0) return true
+        continue
+      }
+      return true
+    }
+    return false
+  }, [needBlocks, blocks.length, answeredAsks.length, displayItems])
 
   const [thinkOpen, setThinkOpen] = useState(false)
   const thinkDrawerRef = useRef<HTMLDivElement>(null)

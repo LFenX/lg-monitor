@@ -1,11 +1,15 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { PointerEvent as ReactPointerEvent } from 'react'
 import { useI18n } from './i18n'
 import { useApp } from './state'
+import { downsampleSeries, findNearestIndex, useInViewport } from './status'
 import { APPEARANCE_EVENT, APPEARANCE_PREVIEW_EVENT } from './uidiy-theme'
 import { Empty } from './ui'
 import { bytes } from './model'
+
+export { downsampleSeries, findNearestIndex, useInViewport }
 
 export type Tokens = { series: string[]; text: string; muted: string; border: string; surface: string }
 
@@ -110,22 +114,146 @@ function buildSegmentPath(pts: Pt[], step: boolean): string {
   return d
 }
 
-function findNearestPoint(data: [number, number | null][], targetTs: number): [number, number] | null {
-  let lo = 0
-  let hi = data.length - 1
-  if (hi < 0) return null
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1
-    if (data[mid][0] < targetTs) lo = mid + 1
-    else hi = mid
-  }
-  let bestIdx = lo
-  if (lo > 0 && Math.abs(data[lo - 1][0] - targetTs) < Math.abs(data[lo][0] - targetTs)) {
-    bestIdx = lo - 1
-  }
+export function findNearestPoint(data: [number, number | null][], targetTs: number): [number, number] | null {
+  const bestIdx = findNearestIndex(data, targetTs, (point) => point[0])
+  if (bestIdx < 0) return null
   const val = data[bestIdx][1]
   return typeof val === 'number' && Number.isFinite(val) ? [data[bestIdx][0], val] : null
 }
+
+type RenderedSeriesItem = {
+  item: ChartSeries
+  sIdx: number
+  color: string
+  segments: { line: string; area: string; pts: Pt[] }[]
+}
+
+const ChartStaticLayer = memo(function ChartStaticLayer({
+  uid,
+  series,
+  renderedSeries,
+  ticks,
+  xTicks,
+  pad,
+  plotW,
+  plotH,
+  baseLineY,
+  spanT,
+  minT,
+  yMin,
+  spanY,
+  state,
+  area,
+  colors,
+  format,
+}: {
+  uid: string
+  series: ChartSeries[]
+  renderedSeries: RenderedSeriesItem[]
+  ticks: number[]
+  xTicks: number[]
+  pad: { top: number; right: number; bottom: number; left: number }
+  plotW: number
+  plotH: number
+  baseLineY: number
+  spanT: number
+  minT: number
+  yMin: number
+  spanY: number
+  state: boolean
+  area: boolean
+  colors: Tokens
+  format: (value: unknown) => string
+}) {
+  const toX = (ts: number) => pad.left + ((ts - minT) / spanT) * plotW
+  const toY = (val: number) => pad.top + (1 - (val - yMin) / spanY) * plotH
+  return (
+    <>
+      <defs>
+        <clipPath id={`clip-${uid}`}>
+          <rect x={pad.left} y={pad.top - 4} width={plotW} height={plotH + 8} />
+        </clipPath>
+        {series.map((_, idx) => {
+          const color = colors.series[idx % colors.series.length]
+          return (
+            <linearGradient key={idx} id={`grad-${uid}-${idx}`} x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stopColor={color} stopOpacity={state ? 0.16 : area ? 0.34 : 0.08} />
+              <stop offset="100%" stopColor={color} stopOpacity={0} />
+            </linearGradient>
+          )
+        })}
+      </defs>
+
+      {/* Horizontal gridlines & Y-axis labels */}
+      {ticks.map((val) => {
+        const y = toY(val)
+        return (
+          <g key={val}>
+            <line
+              x1={pad.left}
+              x2={pad.left + plotW}
+              y1={y}
+              y2={y}
+              stroke={colors.border}
+              strokeDasharray="3 3"
+            />
+            <text
+              x={pad.left - 8}
+              y={y + 4}
+              textAnchor="end"
+              fill={colors.muted}
+              fontSize={11}
+              fontFamily="inherit"
+            >
+              {format(val)}
+            </text>
+          </g>
+        )
+      })}
+
+      {/* X-axis baseline & time ticks */}
+      <line x1={pad.left} x2={pad.left + plotW} y1={baseLineY} y2={baseLineY} stroke={colors.border} />
+      {xTicks.map((ts, i) => (
+        <text
+          key={i}
+          x={toX(ts)}
+          y={baseLineY + 16}
+          textAnchor={i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}
+          fill={colors.muted}
+          fontSize={11}
+          fontFamily="inherit"
+        >
+          {formatTimeTick(ts, spanT)}
+        </text>
+      ))}
+
+      {/* Clipped series curves & areas */}
+      <g clipPath={`url(#clip-${uid})`}>
+        {renderedSeries.map(({ item, sIdx, color, segments }) => (
+          <g key={`${sIdx}:${item.name}`}>
+            {segments.map((seg, i) => (
+              <g key={i}>
+                {seg.area && <path d={seg.area} fill={`url(#grad-${uid}-${sIdx})`} />}
+                {seg.pts.length >= 2 && (
+                  <path
+                    d={seg.line}
+                    fill="none"
+                    stroke={color}
+                    strokeWidth={2}
+                    strokeLinejoin="round"
+                    strokeLinecap="round"
+                  />
+                )}
+                {(seg.pts.length < 3 || item.data.length < 3) &&
+                  seg.pts.map((pt, j) => <circle key={j} cx={pt.x} cy={pt.y} r={3.5} fill={color} />)}
+              </g>
+            ))}
+          </g>
+        ))}
+      </g>
+    </>
+  )
+})
 
 export function Chart({
   title,
@@ -144,7 +272,11 @@ export function Chart({
 }) {
   const ref = useRef<HTMLDivElement>(null)
   const svgRef = useRef<SVGSVGElement | null>(null)
+  const rectRef = useRef<DOMRect | null>(null)
+  const moveRafRef = useRef(0)
+  const pendingMoveRef = useRef<{ clientX: number } | null>(null)
   const wheelHandlerRef = useRef<((event: WheelEvent) => void) | null>(null)
+  const inViewport = useInViewport(ref)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
   const { theme } = useApp()
   const { lang, t } = useI18n()
@@ -163,8 +295,17 @@ export function Chart({
   const [zoom, setZoom] = useState<[number, number] | null>(null)
   const [hoverTs, setHoverTs] = useState<number | null>(null)
   const [drag, setDrag] = useState<{ startX: number; curX: number } | null>(null)
+  const dragRef = useRef(drag)
+  dragRef.current = drag
   const hasData = series.some((item) => item.data.length > 0)
   const seriesKey = series.map((item) => item.name).join('\0')
+
+  useEffect(
+    () => () => {
+      if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current)
+    },
+    [],
+  )
 
   useEffect(() => {
     setZoom(null)
@@ -178,15 +319,27 @@ export function Chart({
     const el = ref.current
     if (!el || !hasData) return
     const sync = () => {
+      rectRef.current = null
       const w = Math.max(240, Math.round(el.clientWidth || 640))
       const h = Math.max(160, Math.round(el.clientHeight || 240))
       setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
     }
     sync()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(sync)
+    let raf = 0
+    const schedule = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        sync()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(el)
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [hasData])
 
   useEffect(() => {
@@ -201,7 +354,7 @@ export function Chart({
     void theme
     void styleTick
     return tokens(ref.current ?? (typeof document !== 'undefined' ? document.documentElement : null))
-  }, [theme, styleTick, size.width])
+  }, [theme, styleTick])
 
   const format = useMemo(() => {
     return (value: unknown) => {
@@ -240,60 +393,156 @@ export function Chart({
     return { fullMinT: minT, fullMaxT: maxT, minT: viewMinT, maxT: Math.max(viewMaxT, viewMinT + 1), ...yAxis }
   }, [series, hidden, period?.from, period?.to, zoom, state, unit])
 
-  if (!hasData) {
-    return <Empty title={t('chartEmptyTitle')}>{t('chartEmptyBody')}</Empty>
-  }
-
   const showLegend = series.length > 1
   const legendH = showLegend ? 28 : 0
-  const maxLabelChars = Math.max(3, ...domain.ticks.map((v) => format(v).length))
-  const pad = {
-    top: 14,
-    right: 16,
-    bottom: 24 + legendH,
-    left: Math.min(82, Math.max(40, maxLabelChars * 7.2 + 12)),
-  }
+  const pad = useMemo(() => {
+    const maxLabelChars = Math.max(3, ...domain.ticks.map((v) => format(v).length))
+    return {
+      top: 14,
+      right: 16,
+      bottom: 24 + legendH,
+      left: Math.min(82, Math.max(40, maxLabelChars * 7.2 + 12)),
+    }
+  }, [domain.ticks, format, legendH])
+
   const plotW = Math.max(40, size.width - pad.left - pad.right)
   const plotH = Math.max(40, size.height - pad.top - pad.bottom)
   const baseLineY = pad.top + plotH
   const spanT = Math.max(1, domain.maxT - domain.minT)
   const spanY = Math.max(1e-9, domain.yMax - domain.yMin)
 
+  const xTicks = useMemo(() => {
+    const xTickCount = Math.max(2, Math.min(7, Math.floor(plotW / 92)))
+    return Array.from({ length: xTickCount }, (_, i) => domain.minT + (spanT * i) / (xTickCount - 1))
+  }, [plotW, domain.minT, spanT])
+
+  const renderedSeries = useMemo<RenderedSeriesItem[]>(() => {
+    if (!hasData || !inViewport) return []
+    const toXVal = (ts: number) => pad.left + ((ts - domain.minT) / spanT) * plotW
+    const toYVal = (val: number) => pad.top + (1 - (val - domain.yMin) / spanY) * plotH
+    const maxSegmentPts = Math.max(200, Math.floor(plotW * 1.5))
+    return series.map((item, sIdx) => {
+      const color = colors.series[sIdx % colors.series.length]
+      if (showLegend && hidden.has(sIdx)) {
+        return { item, sIdx, color, segments: [] }
+      }
+      const segments: { line: string; area: string; pts: Pt[] }[] = []
+      let current: [number, number][] = []
+      const flush = () => {
+        if (!current.length) return
+        const sampled =
+          current.length > maxSegmentPts ? downsampleSeries(current, maxSegmentPts, (pt) => pt[1]) : current
+        const pts: Pt[] = sampled.map(([ts, val]) => ({ x: toXVal(ts), y: toYVal(val) }))
+        const line = buildSegmentPath(pts, state)
+        const first = pts[0]
+        const last = pts[pts.length - 1]
+        const areaPath =
+          pts.length >= 2
+            ? `${line} L${last.x.toFixed(1)} ${baseLineY.toFixed(1)} L${first.x.toFixed(1)} ${baseLineY.toFixed(1)} Z`
+            : ''
+        segments.push({ line, area: areaPath, pts })
+        current = []
+      }
+      for (const [ts, val] of item.data) {
+        if (val == null || !Number.isFinite(val)) {
+          flush()
+          continue
+        }
+        if (ts < domain.minT - spanT * 0.1 || ts > domain.maxT + spanT * 0.1) continue
+        current.push([ts, val])
+      }
+      flush()
+      return { item, sIdx, color, segments }
+    })
+  }, [
+    hasData,
+    inViewport,
+    series,
+    showLegend,
+    hidden,
+    colors.series,
+    pad.left,
+    pad.top,
+    plotW,
+    plotH,
+    baseLineY,
+    domain.minT,
+    domain.maxT,
+    domain.yMin,
+    spanT,
+    spanY,
+    state,
+  ])
+
   const toX = (ts: number) => pad.left + ((ts - domain.minT) / spanT) * plotW
   const toY = (val: number) => pad.top + (1 - (val - domain.yMin) / spanY) * plotH
-  const fromX = (px: number) => domain.minT + ((px - pad.left) / plotW) * spanT
+  const fromX = useCallback(
+    (px: number) => domain.minT + ((px - pad.left) / plotW) * spanT,
+    [domain.minT, pad.left, plotW, spanT],
+  )
 
-  const xTickCount = Math.max(2, Math.min(7, Math.floor(plotW / 92)))
-  const xTicks = Array.from({ length: xTickCount }, (_, i) => domain.minT + (spanT * i) / (xTickCount - 1))
+  const onPointerEnter = useCallback((event: ReactPointerEvent<SVGSVGElement>) => {
+    rectRef.current = event.currentTarget.getBoundingClientRect()
+  }, [])
 
-  const renderedSeries = series.map((item, sIdx) => {
-    if (showLegend && hidden.has(sIdx)) return { item, sIdx, color: colors.series[sIdx % colors.series.length], segments: [] as { line: string; area: string; pts: Pt[] }[] }
-    const color = colors.series[sIdx % colors.series.length]
-    const segments: { line: string; area: string; pts: Pt[] }[] = []
-    let current: Pt[] = []
-    const flush = () => {
-      if (!current.length) return
-      const line = buildSegmentPath(current, state)
-      const first = current[0]
-      const last = current[current.length - 1]
-      const areaPath =
-        current.length >= 2
-          ? `${line} L${last.x.toFixed(1)} ${baseLineY.toFixed(1)} L${first.x.toFixed(1)} ${baseLineY.toFixed(1)} Z`
-          : ''
-      segments.push({ line, area: areaPath, pts: current })
-      current = []
+  const onPointerMove = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      const target = event.currentTarget
+      if (!rectRef.current) rectRef.current = target.getBoundingClientRect()
+      pendingMoveRef.current = { clientX: event.clientX }
+      if (moveRafRef.current) return
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = 0
+        const pending = pendingMoveRef.current
+        pendingMoveRef.current = null
+        if (!pending) return
+        const rect = rectRef.current ?? target.getBoundingClientRect()
+        rectRef.current = rect
+        const px = Math.max(pad.left, Math.min(pad.left + plotW, pending.clientX - rect.left))
+        setHoverTs(fromX(px))
+        if (dragRef.current) setDrag({ startX: dragRef.current.startX, curX: px })
+      })
+    },
+    [pad.left, plotW, fromX],
+  )
+
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      if (event.button !== 0) return
+      const rect = event.currentTarget.getBoundingClientRect()
+      rectRef.current = rect
+      const px = Math.max(pad.left, Math.min(pad.left + plotW, event.clientX - rect.left))
+      setDrag({ startX: px, curX: px })
+    },
+    [pad.left, plotW],
+  )
+
+  const finishDrag = useCallback(() => {
+    const cur = dragRef.current
+    if (!cur) return
+    const dx = Math.abs(cur.curX - cur.startX)
+    if (dx >= 14) {
+      const a = fromX(Math.min(cur.startX, cur.curX))
+      const b = fromX(Math.max(cur.startX, cur.curX))
+      if (b - a > 1000) setZoom([a, b])
     }
-    for (const [ts, val] of item.data) {
-      if (val == null || !Number.isFinite(val)) {
-        flush()
-        continue
-      }
-      if (ts < domain.minT - spanT * 0.1 || ts > domain.maxT + spanT * 0.1) continue
-      current.push({ x: toX(ts), y: toY(val) })
+    setDrag(null)
+  }, [fromX])
+
+  const onPointerLeave = useCallback(() => {
+    if (moveRafRef.current) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = 0
     }
-    flush()
-    return { item, sIdx, color, segments }
-  })
+    pendingMoveRef.current = null
+    rectRef.current = null
+    setHoverTs(null)
+    setDrag(null)
+  }, [])
+
+  if (!hasData) {
+    return <Empty title={t('chartEmptyTitle')}>{t('chartEmptyBody')}</Empty>
+  }
 
   const hoverRows =
     hoverTs == null
@@ -317,31 +566,6 @@ export function Chart({
   const cursorTs = hoverRows.length ? hoverRows[0].ts : hoverTs
   const cursorX = cursorTs != null ? Math.max(pad.left, Math.min(pad.left + plotW, toX(cursorTs))) : null
   const tipOnLeft = cursorX != null && cursorX > pad.left + plotW * 0.58
-
-  const onPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    const px = Math.max(pad.left, Math.min(pad.left + plotW, event.clientX - rect.left))
-    setHoverTs(fromX(px))
-    if (drag) setDrag({ startX: drag.startX, curX: px })
-  }
-
-  const onPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (event.button !== 0) return
-    const rect = event.currentTarget.getBoundingClientRect()
-    const px = Math.max(pad.left, Math.min(pad.left + plotW, event.clientX - rect.left))
-    setDrag({ startX: px, curX: px })
-  }
-
-  const finishDrag = () => {
-    if (!drag) return
-    const dx = Math.abs(drag.curX - drag.startX)
-    if (dx >= 14) {
-      const a = fromX(Math.min(drag.startX, drag.curX))
-      const b = fromX(Math.max(drag.startX, drag.curX))
-      if (b - a > 1000) setZoom([a, b])
-    }
-    setDrag(null)
-  }
 
   wheelHandlerRef.current = (event: WheelEvent) => {
     if (!event.ctrlKey && !event.metaKey) return
@@ -385,99 +609,38 @@ export function Chart({
         height={size.height}
         viewBox={`0 0 ${size.width} ${size.height}`}
         style={{ display: 'block', width: '100%', height: '100%', overflow: 'visible', touchAction: 'pan-y' }}
+        onPointerEnter={onPointerEnter}
         onPointerMove={onPointerMove}
         onPointerDown={onPointerDown}
         onPointerUp={finishDrag}
         onPointerCancel={() => setDrag(null)}
-        onPointerLeave={() => {
-          setHoverTs(null)
-          setDrag(null)
-        }}
+        onPointerLeave={onPointerLeave}
         onDoubleClick={() => setZoom(null)}
       >
-        <defs>
-          <clipPath id={`clip-${uid}`}>
-            <rect x={pad.left} y={pad.top - 4} width={plotW} height={plotH + 8} />
-          </clipPath>
-          {series.map((_, idx) => {
-            const color = colors.series[idx % colors.series.length]
-            return (
-              <linearGradient key={idx} id={`grad-${uid}-${idx}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={color} stopOpacity={state ? 0.16 : area ? 0.34 : 0.08} />
-                <stop offset="100%" stopColor={color} stopOpacity={0} />
-              </linearGradient>
-            )
-          })}
-        </defs>
+        {inViewport && (
+          <ChartStaticLayer
+            uid={uid}
+            series={series}
+            renderedSeries={renderedSeries}
+            ticks={domain.ticks}
+            xTicks={xTicks}
+            pad={pad}
+            plotW={plotW}
+            plotH={plotH}
+            baseLineY={baseLineY}
+            spanT={spanT}
+            minT={domain.minT}
+            yMin={domain.yMin}
+            spanY={spanY}
+            state={state}
+            area={area}
+            colors={colors}
+            format={format}
+          />
+        )}
 
-        {/* Horizontal gridlines & Y-axis labels */}
-        {domain.ticks.map((val) => {
-          const y = toY(val)
-          return (
-            <g key={val}>
-              <line
-                x1={pad.left}
-                x2={pad.left + plotW}
-                y1={y}
-                y2={y}
-                stroke={colors.border}
-                strokeDasharray="3 3"
-              />
-              <text
-                x={pad.left - 8}
-                y={y + 4}
-                textAnchor="end"
-                fill={colors.muted}
-                fontSize={11}
-                fontFamily="inherit"
-              >
-                {format(val)}
-              </text>
-            </g>
-          )
-        })}
-
-        {/* X-axis baseline & time ticks */}
-        <line x1={pad.left} x2={pad.left + plotW} y1={baseLineY} y2={baseLineY} stroke={colors.border} />
-        {xTicks.map((ts, i) => (
-          <text
-            key={i}
-            x={toX(ts)}
-            y={baseLineY + 16}
-            textAnchor={i === 0 ? 'start' : i === xTicks.length - 1 ? 'end' : 'middle'}
-            fill={colors.muted}
-            fontSize={11}
-            fontFamily="inherit"
-          >
-            {formatTimeTick(ts, spanT)}
-          </text>
-        ))}
-
-        {/* Clipped series curves & areas */}
-        <g clipPath={`url(#clip-${uid})`}>
-          {renderedSeries.map(({ item, sIdx, color, segments }) => (
-            <g key={`${sIdx}:${item.name}`}>
-              {segments.map((seg, i) => (
-                <g key={i}>
-                  {seg.area && <path d={seg.area} fill={`url(#grad-${uid}-${sIdx})`} />}
-                  {seg.pts.length >= 2 && (
-                    <path
-                      d={seg.line}
-                      fill="none"
-                      stroke={color}
-                      strokeWidth={2}
-                      strokeLinejoin="round"
-                      strokeLinecap="round"
-                    />
-                  )}
-                  {(seg.pts.length < 3 || item.data.length < 3) &&
-                    seg.pts.map((pt, j) => <circle key={j} cx={pt.x} cy={pt.y} r={3.5} fill={color} />)}
-                </g>
-              ))}
-            </g>
-          ))}
-
-          {/* Brush zoom selection */}
+        {/* Interactive overlay: brush zoom & hover crosshair isolated from static SVG paths */}
+        <g clipPath={`url(#clip-${uid})`} pointerEvents="none">
           {drag && Math.abs(drag.curX - drag.startX) > 3 && (
             <rect
               x={Math.min(drag.startX, drag.curX)}
@@ -491,9 +654,8 @@ export function Chart({
             />
           )}
 
-          {/* Hover crosshair & active dots */}
           {cursorX != null && hoverRows.length > 0 && (
-            <g pointerEvents="none">
+            <g>
               <line
                 x1={cursorX}
                 x2={cursorX}

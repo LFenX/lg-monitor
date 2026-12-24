@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useMonitorHref } from './shared'
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent, ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { Glyph, kindLabel } from './glyphs'
@@ -12,8 +12,8 @@ import { localizeReason, localizeWatchingList } from './monitor-text'
 import { isMonitorPaused } from './MonitorPause'
 import { placeActionMenu, type ActionMenuPos } from './parts'
 import { RoleIcon, roleLabel, roleOf } from './roles'
-import { ago } from './kit'
 import { useApp } from './state'
+import { ago } from './kit'
 import { isIMEEvent } from './viewport'
 import {
   Beats,
@@ -21,12 +21,15 @@ import {
   EntryLink,
   UptimePill,
   dayText,
+  downsampleSeries,
+  findNearestIndex,
   healthLabel,
   ownIssue,
   latencyText,
   percentText,
   rowSlots,
 } from './status'
+import type { BeatSlot } from './status'
 import type { BoardView, CardStyle, Health, Monitor } from './types'
 
 /*
@@ -143,7 +146,40 @@ function calcPercentile(sorted: number[], p: number) {
   return sorted[idx]
 }
 
-function Spark({
+const SparkStaticPaths = memo(function SparkStaticPaths({
+  width,
+  avgY,
+  showAverage,
+  area,
+  line,
+}: {
+  width: number
+  avgY: number
+  showAverage: boolean
+  area: string
+  line: string
+}) {
+  return (
+    <>
+      {showAverage && (
+        <line
+          x1={0}
+          x2={width}
+          y1={avgY}
+          y2={avgY}
+          stroke="var(--muted)"
+          strokeOpacity="0.4"
+          strokeDasharray="3 3"
+          vectorEffect="non-scaling-stroke"
+        />
+      )}
+      <path d={area} className="area" />
+      <path d={line} className="line" vectorEffect="non-scaling-stroke" />
+    </>
+  )
+})
+
+const Spark = memo(function Spark({
   points,
   now,
   showAverage = false,
@@ -155,46 +191,121 @@ function Spark({
   const { t } = useI18n()
   const clipId = 'spark-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
-  const width = 260,
-    height = 56,
-    from = now - 24 * 3600 * 1000
-  let maxMs = 1
-  for (let i = 0; i < points.length; i++) {
-    if (points[i].ms > maxMs) maxMs = points[i].ms
-  }
-  const top = maxMs * 1.2
+  const rectRef = useRef<DOMRect | null>(null)
+  const rafRef = useRef(0)
+  const pendingXRef = useRef<number | null>(null)
+  const width = 260
+  const height = 56
+  const from = now - 24 * 3600 * 1000
+
+  useEffect(
+    () => () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    },
+    [],
+  )
+
+  const geometry = useMemo(() => {
+    let maxMs = 1
+    let sumMs = 0
+    for (let i = 0; i < points.length; i++) {
+      const ms = points[i].ms
+      if (ms > maxMs) maxMs = ms
+      sumMs += ms
+    }
+    const top = maxMs * 1.2
+    const spanT = Math.max(1, now - from)
+    const toX = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / spanT) * width))
+    const toY = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / top) * (height - 6)))
+    const avg = sumMs / Math.max(1, points.length)
+    const avgY = toY(avg)
+    if (points.length <= 1) {
+      return {
+        top,
+        avgY,
+        single: points.length === 1 ? { px: toX(points[0].ts), py: toY(points[0].ms) } : null,
+        line: '',
+        area: '',
+      }
+    }
+    const maxPlotPts = Math.max(200, Math.floor(width * 1.5))
+    const sampled =
+      points.length > maxPlotPts ? downsampleSeries(points, maxPlotPts, (point) => point.ms) : points
+    const line = sampled
+      .map((point, index) => (index ? 'L' : 'M') + toX(point.ts).toFixed(1) + ' ' + toY(point.ms).toFixed(1))
+      .join(' ')
+    const area =
+      line +
+      ' L' +
+      toX(sampled[sampled.length - 1].ts).toFixed(1) +
+      ' ' +
+      height +
+      ' L' +
+      toX(sampled[0].ts).toFixed(1) +
+      ' ' +
+      height +
+      ' Z'
+    return { top, avgY, single: null, line, area }
+  }, [points, now, from])
+
+  const onMouseEnter = useCallback((event: ReactMouseEvent<SVGSVGElement>) => {
+    rectRef.current = event.currentTarget.getBoundingClientRect()
+  }, [])
+
+  const onMouseMove = useCallback(
+    (event: ReactMouseEvent<SVGSVGElement>) => {
+      const target = event.currentTarget
+      if (!rectRef.current) rectRef.current = target.getBoundingClientRect()
+      pendingXRef.current = event.clientX
+      if (rafRef.current) return
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0
+        const cx = pendingXRef.current
+        pendingXRef.current = null
+        if (cx == null || !points.length) return
+        const rect = rectRef.current ?? target.getBoundingClientRect()
+        rectRef.current = rect
+        if (!rect.width) return
+        const ts = from + ((cx - rect.left) / rect.width) * (now - from)
+        const best = findNearestIndex(points, ts, (p) => p.ts)
+        if (best >= 0) setHoverIdx((prev) => (prev === best ? prev : best))
+      })
+    },
+    [points, from, now],
+  )
+
+  const onMouseLeave = useCallback(() => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
+    pendingXRef.current = null
+    rectRef.current = null
+    setHoverIdx(null)
+  }, [])
+
   const x = (ts: number) => Math.max(0, Math.min(width, ((ts - from) / Math.max(1, now - from)) * width))
-  const y = (ms: number) => Math.max(3, Math.min(height - 3, height - (ms / top) * (height - 6)))
-  const avg = points.reduce((sum, p) => sum + p.ms, 0) / Math.max(1, points.length)
   const active = hoverIdx != null && points[hoverIdx] ? points[hoverIdx] : null
 
-  if (points.length === 1) {
-    const px = x(points[0].ts)
-    const py = y(points[0].ms)
+  if (geometry.single) {
     return (
       <div className="lm-spark-wrap">
         <svg className="lm-spark" viewBox={'0 0 ' + width + ' ' + height} role="img" aria-label={t('cardLatency24hAria')}>
-          <line x1={0} x2={width} y1={py} y2={py} className="line" strokeDasharray="4 4" opacity="0.45" />
-          <circle cx={px} cy={py} r={3.5} fill="var(--up-ink)" />
+          <line
+            x1={0}
+            x2={width}
+            y1={geometry.single.py}
+            y2={geometry.single.py}
+            className="line"
+            strokeDasharray="4 4"
+            opacity="0.45"
+          />
+          <circle cx={geometry.single.px} cy={geometry.single.py} r={3.5} fill="var(--up-ink)" />
         </svg>
       </div>
     )
   }
 
-  const line = points
-    .map((point, index) => (index ? 'L' : 'M') + x(point.ts).toFixed(1) + ' ' + y(point.ms).toFixed(1))
-    .join(' ')
-  const area =
-    line +
-    ' L' +
-    x(points[points.length - 1].ts).toFixed(1) +
-    ' ' +
-    height +
-    ' L' +
-    x(points[0].ts).toFixed(1) +
-    ' ' +
-    height +
-    ' Z'
   return (
     <div className="lm-spark-wrap">
       {active && (
@@ -208,17 +319,9 @@ function Spark({
         preserveAspectRatio="none"
         role="img"
         aria-label={t('cardLatency24hAria')}
-        onMouseMove={(event) => {
-          const rect = event.currentTarget.getBoundingClientRect()
-          if (!rect.width) return
-          const ts = from + ((event.clientX - rect.left) / rect.width) * (now - from)
-          let best = 0
-          for (let i = 1; i < points.length; i++) {
-            if (Math.abs(points[i].ts - ts) < Math.abs(points[best].ts - ts)) best = i
-          }
-          setHoverIdx(best)
-        }}
-        onMouseLeave={() => setHoverIdx(null)}
+        onMouseEnter={onMouseEnter}
+        onMouseMove={onMouseMove}
+        onMouseLeave={onMouseLeave}
       >
         <defs>
           <clipPath id={clipId}>
@@ -226,20 +329,13 @@ function Spark({
           </clipPath>
         </defs>
         <g clipPath={`url(#${clipId})`}>
-          {showAverage && (
-            <line
-              x1={0}
-              x2={width}
-              y1={y(avg)}
-              y2={y(avg)}
-              stroke="var(--muted)"
-              strokeOpacity="0.4"
-              strokeDasharray="3 3"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
-          <path d={area} className="area" />
-          <path d={line} className="line" vectorEffect="non-scaling-stroke" />
+          <SparkStaticPaths
+            width={width}
+            avgY={geometry.avgY}
+            showAverage={showAverage}
+            area={geometry.area}
+            line={geometry.line}
+          />
           {active && (
             <line
               x1={x(active.ts)}
@@ -250,13 +346,14 @@ function Spark({
               strokeOpacity="0.55"
               strokeWidth="1"
               vectorEffect="non-scaling-stroke"
+              pointerEvents="none"
             />
           )}
         </g>
       </svg>
     </div>
   )
-}
+})
 
 function SemiGauge({ value, state }: { value: number | null | undefined; state: Health }) {
   const { t } = useI18n()
@@ -295,11 +392,27 @@ function SemiGauge({ value, state }: { value: number | null | undefined; state: 
   )
 }
 
-function Body({ item, style }: { item: Monitor; style: CardStyle }) {
-  const { now } = useApp()
+const EMPTY_BEAT_SLOTS: BeatSlot[] = []
+
+function Body({ item, style, now }: { item: Monitor; style: CardStyle; now: () => number }) {
   const { lang, t } = useI18n()
   const current = now()
   const { state: overall, uptime, beatSlots: slots } = item
+  const pulseSlots = useMemo(
+    () => (style === 'pulse' && item.kind !== 'job' ? rowSlots(item.beats, now(), slots) : EMPTY_BEAT_SLOTS),
+    [style, item.kind, item.beats, slots, now],
+  )
+  const pctStats = useMemo(() => {
+    if (style !== 'percentiles') return null
+    const points = item.latency || []
+    if (!points.length) return null
+    const sorted = points.map((p) => p.ms).sort((a, b) => a - b)
+    return {
+      p50: calcPercentile(sorted, 50),
+      p95: calcPercentile(sorted, 95),
+      peak: sorted[sorted.length - 1],
+    }
+  }, [style, item.latency])
   switch (style) {
     case 'minimal':
       return (
@@ -442,11 +555,8 @@ function Body({ item, style }: { item: Monitor; style: CardStyle }) {
     }
     case 'percentiles': {
       const points = item.latency || []
-      if (!points.length) return <p className="lm-card-note">{t('cardNoProbePercentiles')}</p>
-      const sorted = points.map((p) => p.ms).sort((a, b) => a - b)
-      const p50 = calcPercentile(sorted, 50)
-      const p95 = calcPercentile(sorted, 95)
-      const peak = sorted[sorted.length - 1]
+      if (!points.length || !pctStats) return <p className="lm-card-note">{t('cardNoProbePercentiles')}</p>
+      const { p50, p95, peak } = pctStats
       return (
         <div className="lm-card-pct">
           <div className="lm-pct-grid">
@@ -553,7 +663,7 @@ function Body({ item, style }: { item: Monitor; style: CardStyle }) {
         </span>
       </div>
       <Beats
-        slots={rowSlots(item.beats, current, slots)}
+        slots={pulseSlots}
         liveState={overall}
         label={t('serviceLast24hLabel', { name: item.name })}
       />
@@ -732,12 +842,42 @@ function StylePicker({
 }
 
 const foldKey = 'lgmon-card-kids'
+let foldCache: Record<string, boolean> | null = null
+let foldStorageBound = false
+
+function bindFoldStorageListener() {
+  if (foldStorageBound || typeof window === 'undefined') return
+  foldStorageBound = true
+  window.addEventListener('storage', (event) => {
+    if (event.key === null || event.key === foldKey) {
+      foldCache = null
+    }
+  })
+}
+
+export function resetCardFoldCacheForTest() {
+  foldCache = null
+}
 
 function readFolds(): Record<string, boolean> {
+  bindFoldStorageListener()
+  if (foldCache !== null) return foldCache
   try {
-    return JSON.parse(localStorage.getItem(foldKey) || '{}') as Record<string, boolean>
+    const parsed = JSON.parse(localStorage.getItem(foldKey) || '{}')
+    foldCache = parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {}
   } catch {
-    return {}
+    foldCache = {}
+  }
+  return foldCache
+}
+
+function writeFold(id: string, nextOpen: boolean) {
+  const next = { ...readFolds(), [id]: nextOpen }
+  foldCache = next
+  try {
+    localStorage.setItem(foldKey, JSON.stringify(next))
+  } catch {
+    // A window without storage still folds until it closes.
   }
 }
 
@@ -754,11 +894,7 @@ function SubServices({ id, below, href }: { id: string; below: Monitor[]; href?:
   const toggle = () => {
     const next = !open
     setOpen(next)
-    try {
-      localStorage.setItem(foldKey, JSON.stringify({ ...readFolds(), [id]: next }))
-    } catch {
-      // A window without storage still folds until it closes.
-    }
+    writeFold(id, next)
   }
   const chips = (items: Monitor[]) => (
     <div className="lm-chips" aria-label={t('statChildren')}>
@@ -810,15 +946,32 @@ function SubServices({ id, below, href }: { id: string; below: Monitor[]; href?:
   )
 }
 
+const EMPTY_MONITORS: Monitor[] = []
+
+function useSafeAppNow(): () => number {
+  try {
+    return useApp().now
+  } catch {
+    return Date.now
+  }
+}
+
+/* Fallback mounted only when a standalone caller omits the `now` prop (keeps `memo(ServiceCard)` off AppContext in boards). */
+function BodyWithAppNow({ item, style }: { item: Monitor; style: CardStyle }) {
+  const now = useSafeAppNow()
+  return <Body item={item} style={style} now={now} />
+}
+
 export const ServiceCard = memo(function ServiceCard({
   item,
-  below = [],
+  below = EMPTY_MONITORS,
   style,
   pick,
   more,
   sample = false,
   onTogglePause,
   pauseBusyId,
+  now,
 }: {
   item: Monitor
   below?: Monitor[]
@@ -828,6 +981,7 @@ export const ServiceCard = memo(function ServiceCard({
   sample?: boolean
   onTogglePause?: (item: Monitor) => void
   pauseBusyId?: string
+  now?: () => number
 }) {
   const { t } = useI18n()
   const href = useMonitorHref()
@@ -883,7 +1037,7 @@ export const ServiceCard = memo(function ServiceCard({
         )}
         {pick && more && <StylePicker value={style} pick={onPickStyle} more={more} />}
       </header>
-      <Body item={item} style={style} />
+      {now ? <Body item={item} style={style} now={now} /> : <BodyWithAppNow item={item} style={style} />}
       {below.length > 0 && <SubServices id={item.id} below={below} href={sample ? undefined : href} />}
     </article>
   )

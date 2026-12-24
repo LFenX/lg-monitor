@@ -1,6 +1,18 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { isValidElement, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  createContext,
+  isValidElement,
+  memo,
+  useCallback,
+  useContext,
+  useDeferredValue,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react'
 import { edges, useFrame } from './assistant-window'
 import { resolveActivePageContext } from './assistant-page-context'
@@ -868,19 +880,30 @@ function CodeBlock({ lang, filename, code }: { lang: string; filename?: string; 
   )
 }
 
+const MarkdownLiveContext = createContext(false)
+
 function MarkdownTable({ children }: { children?: ReactNode }) {
   const { t } = useI18n()
+  const live = useContext(MarkdownLiveContext)
   const tableRef = useRef<HTMLTableElement>(null)
   const [copied, setCopied] = useState<'' | 'csv' | 'md'>('')
   const [meta, setMeta] = useState({ rows: 0, cols: 0 })
 
   useEffect(() => {
-    const tbl = tableRef.current
-    if (!tbl) return
-    const headCols = tbl.querySelectorAll('thead th').length
-    const bodyRows = tbl.querySelectorAll('tbody tr').length
-    setMeta({ rows: bodyRows, cols: headCols })
-  }, [children])
+    if (live) return
+    const measure = () => {
+      const tbl = tableRef.current
+      if (!tbl) return
+      const headCols = tbl.querySelectorAll('thead th').length
+      const bodyRows = tbl.querySelectorAll('tbody tr').length
+      setMeta((prev) => (prev.rows === bodyRows && prev.cols === headCols ? prev : { rows: bodyRows, cols: headCols }))
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      const raf = requestAnimationFrame(measure)
+      return () => cancelAnimationFrame(raf)
+    }
+    measure()
+  }, [children, live])
 
   const exportTable = (kind: 'csv' | 'md') => {
     const tbl = tableRef.current
@@ -961,7 +984,11 @@ function CalloutBlockquote({ children }: { children?: ReactNode }) {
   )
 }
 
-function makeMarkdownComponents(deviceId?: string, liveHash?: string, lang: Lang = 'zh'): Components {
+function makeMarkdownComponents(
+  deviceId?: string,
+  liveHash?: string,
+  lang: Lang = 'zh',
+): Components {
   return {
     a: ({ href, children }) => {
       const inside = typeof href === 'string' && href.startsWith('#/')
@@ -1015,6 +1042,116 @@ function makeMarkdownComponents(deviceId?: string, liveHash?: string, lang: Lang
 }
 const plugins = [remarkGfm]
 
+const REF_LINK_OR_FOOTNOTE_RE = /(?:^|\n) {0,3}\[[^\]]+\]:|\[\^[^\]]+\]/
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})/
+const INDENTED_CONTINUATION_RE = /^(?: {2,}|\t)/
+const ORDERED_LIST_ITEM_RE = /^ {0,3}\d+[.)]\s/
+const UNORDERED_LIST_ITEM_RE = /^ {0,3}[-*+]\s/
+const THEMATIC_BREAK_RE = /^ {0,3}(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/
+
+function isMarkdownListContinuation(current: string[], nextLine: string): boolean {
+  if (INDENTED_CONTINUATION_RE.test(nextLine)) return true
+  if (THEMATIC_BREAK_RE.test(nextLine)) return false
+  if (ORDERED_LIST_ITEM_RE.test(nextLine)) {
+    return current.some((line) => ORDERED_LIST_ITEM_RE.test(line))
+  }
+  if (UNORDERED_LIST_ITEM_RE.test(nextLine)) {
+    return current.some((line) => UNORDERED_LIST_ITEM_RE.test(line))
+  }
+  return false
+}
+
+/*
+ * Splits live streaming Markdown into immutable settled blocks and a single trailing open block.
+ * Respects fenced code blocks (``` / ~~~), GFM tables, ordered lists, and indented continuations
+ * so settled paragraphs/code/tables stay memoized across 32ms streaming deltas.
+ */
+export function splitStreamingMarkdownBlocks(text: string): { settled: string[]; tail: string } {
+  if (!text || text.indexOf('\n\n') === -1 && text.indexOf('\r\n\r\n') === -1) {
+    return { settled: [], tail: text }
+  }
+  if (REF_LINK_OR_FOOTNOTE_RE.test(text)) {
+    return { settled: [], tail: text }
+  }
+  const normalized = text.includes('\r') ? text.replace(/\r\n/g, '\n') : text
+  const lines = normalized.split('\n')
+  const settled: string[] = []
+  let current: string[] = []
+  let fenceChar = ''
+  let fenceLen = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    const trimmed = line.trim()
+
+    if (fenceChar) {
+      current.push(line)
+      const closeMatch = FENCE_OPEN_RE.exec(line)
+      if (
+        closeMatch &&
+        closeMatch[1][0] === fenceChar &&
+        closeMatch[1].length >= fenceLen &&
+        line.slice(closeMatch[0].length).trim() === ''
+      ) {
+        fenceChar = ''
+        fenceLen = 0
+      }
+      continue
+    }
+
+    const openMatch = FENCE_OPEN_RE.exec(line)
+    if (openMatch) {
+      const marker = openMatch[1]
+      const info = line.slice(openMatch[0].length)
+      // Backtick info strings cannot contain backticks per CommonMark.
+      if (marker[0] !== '`' || !info.includes('`')) {
+        fenceChar = marker[0]
+        fenceLen = marker.length
+      }
+      current.push(line)
+      continue
+    }
+
+    if (trimmed === '') {
+      // Find next non-blank line to decide if the current block is completely settled.
+      let nextIdx = i + 1
+      while (nextIdx < lines.length && lines[nextIdx].trim() === '') nextIdx++
+      if (nextIdx >= lines.length) {
+        current.push(line)
+        continue
+      }
+      const nextLine = lines[nextIdx]
+      const hasContent = current.some((l) => l.trim() !== '')
+      if (hasContent && !isMarkdownListContinuation(current, nextLine)) {
+        settled.push(current.join('\n'))
+        current = []
+        i = nextIdx - 1
+        continue
+      }
+      current.push(line)
+      continue
+    }
+
+    current.push(line)
+  }
+
+  return { settled, tail: current.join('\n') }
+}
+
+const MemoMarkdownBlock = memo(function MemoMarkdownBlock({
+  content,
+  components,
+}: {
+  content: string
+  components: Components
+}) {
+  return (
+    <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>
+      {content}
+    </ReactMarkdown>
+  )
+})
+
 const Reply = memo(function Reply({
   text,
   deviceId,
@@ -1027,17 +1164,84 @@ const Reply = memo(function Reply({
   liveHash?: string
 }) {
   const { lang } = useI18n()
+  // Keep components object identity invariant across live -> done so mounted CodeBlock/table nodes never remount.
   const components = useMemo(
     () => makeMarkdownComponents(deviceId, liveHash, lang),
     [deviceId, liveHash, lang],
   )
-  const content = useMemo(() => (live ? stabilizeStreamingMarkdown(text) : text), [text, live])
+  // Keep block structure stable across live -> done transitions so settled blocks never unmount/re-parse on completion.
+  const split = useMemo(() => splitStreamingMarkdownBlocks(text), [text])
+  const tailContent = useMemo(
+    () => (live && split.tail ? stabilizeStreamingMarkdown(split.tail) : split.tail),
+    [split.tail, live],
+  )
+
   return (
-    <ReactMarkdown remarkPlugins={plugins} skipHtml components={components}>
-      {content}
-    </ReactMarkdown>
+    <>
+      {split.settled.map((block, idx) => (
+        <MemoMarkdownBlock key={idx} content={block} components={components} />
+      ))}
+      {tailContent && (
+        <MarkdownLiveContext.Provider value={!!live}>
+          <MemoMarkdownBlock key={split.settled.length} content={tailContent} components={components} />
+        </MarkdownLiveContext.Provider>
+      )}
+    </>
   )
 })
+
+const EMPTY_SUPERSEDED = new Set<string>()
+
+function setsEqual(a: Set<string>, b: Set<string>): boolean {
+  if (a === b) return true
+  if (a.size !== b.size) return false
+  for (const v of a) {
+    if (!b.has(v)) return false
+  }
+  return true
+}
+
+/*
+ * Computes per-turn superseded widget sets while preserving Set object identity across ticks
+ * whenever a turn's superseded set has not changed, allowing memo(TurnSection) to skip historical turns.
+ */
+export function computeStableSupersededByTurn(
+  turns: readonly Turn[],
+  prevSets: readonly Set<string>[],
+): Set<string>[] {
+  const seenLater = new Set<string>()
+  const result: Set<string>[] = new Array(turns.length)
+  for (let i = turns.length - 1; i >= 0; i--) {
+    if (seenLater.size === 0) {
+      result[i] = EMPTY_SUPERSEDED
+    } else {
+      const prev = prevSets[i]
+      result[i] = prev && setsEqual(prev, seenLater) ? prev : new Set(seenLater)
+    }
+    for (const item of turns[i].items) {
+      if (item.kind === 'widget' && item.widget.kind !== 'receipt') {
+        seenLater.add(item.widget.kind)
+      }
+    }
+  }
+  return result
+}
+
+let cachedFieldSizingSupport: boolean | null = null
+function supportsFieldSizing(): boolean {
+  if (cachedFieldSizingSupport !== null) return cachedFieldSizingSupport
+  cachedFieldSizingSupport =
+    typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('field-sizing', 'content')
+  return cachedFieldSizingSupport
+}
+
+function countNewlines(text: string): number {
+  let count = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count++
+  }
+  return count
+}
 
 function clock(at: number, lang: Lang) {
   if (!at) return ''
@@ -1514,11 +1718,15 @@ export function Assistant({
   const [copied, setCopied] = useState(-1)
   const [threadSearchOpen, setThreadSearchOpen] = useState(false)
   const [threadQuery, setThreadQuery] = useState('')
+  const deferredThreadQuery = useDeferredValue(threadQuery)
   const [exportedChat, setExportedChat] = useState(false)
   const [openMenu, setOpenMenu] = useState<'' | 'device' | 'model' | 'effort' | 'sandbox' | 'mobile_opts'>('')
   const [modelQuery, setModelQuery] = useState('')
+  const deferredModelQuery = useDeferredValue(modelQuery)
   const [slashIdx, setSlashIdx] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
+  const inputMetricsRef = useRef({ len: 0, lines: 0, height: 0 })
+  const supersededCacheRef = useRef<Set<string>[]>([])
 
   const starters = useMemo(
     () => suggestions({ monitors, boardList, lan, remoteBoards, page: pageCtx.path, lang, guest }),
@@ -1736,10 +1944,27 @@ export function Assistant({
   }, [turns.length, canChat])
 
   useLayoutEffect(() => {
+    if (supportsFieldSizing()) return
     const element = field.current
     if (!element) return
-    element.style.height = 'auto'
-    element.style.height = Math.min(132, element.scrollHeight) + 'px'
+    const prev = inputMetricsRef.current
+    const len = input.length
+    const lines = countNewlines(input)
+    if (len === 0) {
+      if (prev.height !== 0 || element.style.height) element.style.height = ''
+      inputMetricsRef.current = { len: 0, lines: 0, height: 0 }
+      return
+    }
+    const shrinking = len < prev.len || lines < prev.lines
+    if (shrinking) {
+      // Only force a shrink-measurement pass when text length or line count decreased.
+      element.style.height = 'auto'
+    }
+    const nextHeight = Math.min(132, element.scrollHeight)
+    if (nextHeight !== prev.height || shrinking) {
+      element.style.height = nextHeight + 'px'
+    }
+    inputMetricsRef.current = { len, lines, height: nextHeight }
   }, [input])
 
   useEffect(() => {
@@ -1961,7 +2186,7 @@ export function Assistant({
   }, [turns, t, lang])
 
   const filteredTurns = useMemo(() => {
-    const q = threadQuery.trim().toLowerCase()
+    const q = deferredThreadQuery.trim().toLowerCase()
     if (!q) return turns.map((turn, index) => ({ turn, index }))
     return turns
       .map((turn, index) => ({ turn, index }))
@@ -1984,7 +2209,15 @@ export function Assistant({
           return false
         })
       })
-  }, [turns, threadQuery])
+  }, [turns, deferredThreadQuery])
+
+  const filteredCatalog = useMemo(() => {
+    const q = deferredModelQuery.trim().toLowerCase()
+    if (!q) return catalog
+    return catalog.filter(
+      (m) => m.id.toLowerCase().includes(q) || (m.displayName || '').toLowerCase().includes(q),
+    )
+  }, [catalog, deferredModelQuery])
 
   const remoteStarters = useMemo(() => {
     if (!isRemoteTarget || !activeTarget) return null
@@ -2008,17 +2241,9 @@ export function Assistant({
 
   // Track which auto-widget kinds appear again in later turns so older turns auto-collapse duplicates.
   const supersededByTurn = useMemo(() => {
-    const seenLater = new Set<string>()
-    const result: Set<string>[] = new Array(turns.length)
-    for (let i = turns.length - 1; i >= 0; i--) {
-      result[i] = new Set(seenLater)
-      for (const item of turns[i].items) {
-        if (item.kind === 'widget' && item.widget.kind !== 'receipt') {
-          seenLater.add(item.widget.kind)
-        }
-      }
-    }
-    return result
+    const next = computeStableSupersededByTurn(turns, supersededCacheRef.current)
+    supersededCacheRef.current = next
+    return next
   }, [turns])
 
   const codexVerTag = activeTarget?.codexVersion ? `v${activeTarget.codexVersion.replace(/^v/i, '')}` : ''
@@ -2615,16 +2840,7 @@ export function Assistant({
                                     )}
                                   </button>
                                 )}
-                                {catalog
-                                  .filter((m) => {
-                                    const q = modelQuery.trim().toLowerCase()
-                                    if (!q) return true
-                                    return (
-                                      m.id.toLowerCase().includes(q) ||
-                                      (m.displayName || '').toLowerCase().includes(q)
-                                    )
-                                  })
-                                  .map((m) => {
+                                {filteredCatalog.map((m) => {
                                     const selected = activeModel === m.id && modelChoice !== ''
                                     return (
                                       <button
@@ -2877,16 +3093,7 @@ export function Assistant({
                                       )}
                                     </button>
                                   )}
-                                  {catalog
-                                    .filter((m) => {
-                                      const q = modelQuery.trim().toLowerCase()
-                                      if (!q) return true
-                                      return (
-                                        m.id.toLowerCase().includes(q) ||
-                                        (m.displayName || '').toLowerCase().includes(q)
-                                      )
-                                    })
-                                    .map((m) => {
+                                  {filteredCatalog.map((m) => {
                                       const selected = activeModel === m.id && modelChoice !== ''
                                       return (
                                         <button

@@ -2,7 +2,12 @@
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { TopMenuBar, resetChromeClickForTest } from './TopMenuBar'
+import {
+  TopMenuBar,
+  clampTierWidthsMonotonic,
+  computeCompactLevel,
+  resetChromeClickForTest,
+} from './TopMenuBar'
 import type { RailPage } from './rail'
 
 afterEach(() => {
@@ -148,6 +153,18 @@ describe('TopMenuBar', () => {
   it('adaptively raises and relaxes data-compact via ResizeObserver to eliminate overflow', () => {
     const callbacks: Array<() => void> = []
     const origRO = globalThis.ResizeObserver
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const next = rafQueue.shift()
+        next?.(performance.now())
+      }
+    }
     globalThis.ResizeObserver = class MockRO {
       cb: () => void
       constructor(cb: ResizeObserverCallback) {
@@ -186,18 +203,283 @@ describe('TopMenuBar', () => {
         get: () => tierWidths[header.dataset.compact ?? '0'] ?? 1340,
       })
 
-      act(() => callbacks.forEach((fn) => fn()))
+      act(() => {
+        callbacks.forEach((fn) => fn())
+        flushRaf()
+      })
       expect(header).toHaveAttribute('data-compact', '3')
 
       available = 850
-      act(() => callbacks.forEach((fn) => fn()))
+      act(() => {
+        callbacks.forEach((fn) => fn())
+        flushRaf()
+      })
       expect(header).toHaveAttribute('data-compact', '5')
 
       available = 1440
-      act(() => callbacks.forEach((fn) => fn()))
+      act(() => {
+        callbacks.forEach((fn) => fn())
+        flushRaf()
+      })
       expect(header).toHaveAttribute('data-compact', '0')
     } finally {
       globalThis.ResizeObserver = origRO
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+  })
+
+  it('computes compact level in a single slot-read pass, coalesces ResizeObserver into rAF, and narrows MutationObserver', () => {
+    expect(computeCompactLevel(1400, [1300, 1200, 1100, 1000, 900, 800])).toBe(0)
+    expect(computeCompactLevel(1050, [1300, 1200, 1100, 1000, 900, 800])).toBe(3)
+    expect(computeCompactLevel(700, [1300, 1200, 1100, 1000, 900, 800])).toBe(5)
+
+    const roCallbacks: Array<() => void> = []
+    const moObserveCalls: MutationObserverInit[] = []
+    const origRO = globalThis.ResizeObserver
+    const origMO = globalThis.MutationObserver
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    globalThis.ResizeObserver = class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        roCallbacks.push(() => cb([], this as unknown as ResizeObserver))
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    globalThis.MutationObserver = class MockMO {
+      observe(_target: Node, opts?: MutationObserverInit) {
+        if (opts) moObserveCalls.push(opts)
+      }
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    } as unknown as typeof MutationObserver
+
+    try {
+      renderBar({ launcher: true })
+      const header = screen.getByRole('banner', { name: '顶部菜单栏' })
+
+      // MutationObserver must NOT watch characterData (high-frequency text updates).
+      expect(moObserveCalls.length).toBeGreaterThan(0)
+      for (const opts of moObserveCalls) {
+        expect(opts.characterData).toBeFalsy()
+      }
+
+      // Mock real non-zero slot widths so single-pass slot measurement runs without read/write while-loops.
+      let available = 960
+      let scrollReads = 0
+      const mockRect = (width: number, left = 0): DOMRect =>
+        ({
+          x: left,
+          y: 0,
+          left,
+          top: 0,
+          right: left + width,
+          bottom: 40,
+          width,
+          height: 40,
+          toJSON: () => ({}),
+        }) as DOMRect
+
+      const leftEl = header.querySelector('.lm-mb-left') as HTMLElement
+      const navEl = header.querySelector('.lm-mb-nav') as HTMLElement
+      const rightEl = header.querySelector('.lm-mb-right') as HTMLElement
+      vi.spyOn(leftEl, 'getBoundingClientRect').mockImplementation(() => mockRect(220, 0))
+      vi.spyOn(navEl, 'getBoundingClientRect').mockImplementation(() => mockRect(420, 230))
+      vi.spyOn(rightEl, 'getBoundingClientRect').mockImplementation(() => mockRect(520, 660))
+      const kbd = header.querySelector('.lm-mb-search kbd') as HTMLElement | null
+      if (kbd) vi.spyOn(kbd, 'getBoundingClientRect').mockImplementation(() => mockRect(60, 0))
+      const searchText = header.querySelector('.lm-mb-search-text') as HTMLElement | null
+      if (searchText) vi.spyOn(searchText, 'getBoundingClientRect').mockImplementation(() => mockRect(80, 0))
+      const liveText = header.querySelector('.lm-mb-live span:last-child') as HTMLElement | null
+      if (liveText) vi.spyOn(liveText, 'getBoundingClientRect').mockImplementation(() => mockRect(60, 0))
+
+      Object.defineProperty(header, 'clientWidth', { configurable: true, get: () => available })
+      Object.defineProperty(header, 'scrollWidth', {
+        configurable: true,
+        get: () => {
+          scrollReads++
+          return 1200
+        },
+      })
+
+      // Firing ResizeObserver 5 times rapidly coalesces into a single rAF callback.
+      act(() => {
+        for (let i = 0; i < 5; i++) roCallbacks.forEach((fn) => fn())
+      })
+      expect(rafQueue).toHaveLength(1)
+      expect(scrollReads).toBe(0)
+
+      act(() => {
+        rafQueue.shift()?.(performance.now())
+      })
+      // Single read pass per rAF frame: header.scrollWidth read ONCE (no 6-iteration synchronous read/write while loop!).
+      expect(scrollReads).toBe(1)
+      expect(Number(header.dataset.compact)).toBeGreaterThan(0)
+      // Tier change schedules at most ONE bounded follow-up verification rAF.
+      expect(rafQueue).toHaveLength(1)
+      act(() => {
+        rafQueue.shift()?.(performance.now())
+      })
+      expect(scrollReads).toBe(2)
+      expect(rafQueue).toHaveLength(0)
+    } finally {
+      globalThis.ResizeObserver = origRO
+      globalThis.MutationObserver = origMO
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
+    }
+  })
+
+  it('self-calibrates overflowing estimates in one verification rAF and prevents oscillation on pill arrival', () => {
+    // Bidirectional monotonic clamp: growing tier 2 above stale tier 0 lifts tiers 0 and 1 so computeCompactLevel never snaps back to 0.
+    const tiers = [900, 840, 780, 720, 660, 600]
+    tiers[2] = 960
+    clampTierWidthsMonotonic(tiers, 2)
+    expect(tiers).toEqual([960, 960, 960, 720, 660, 600])
+    expect(computeCompactLevel(920, tiers)).toBe(3)
+
+    vi.useFakeTimers()
+    const roCallbacks: Array<() => void> = []
+    const moCallbacks: Array<() => void> = []
+    const origRO = globalThis.ResizeObserver
+    const origMO = globalThis.MutationObserver
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    globalThis.ResizeObserver = class MockRO {
+      constructor(cb: ResizeObserverCallback) {
+        roCallbacks.push(() => cb([], this as unknown as ResizeObserver))
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+
+    globalThis.MutationObserver = class MockMO {
+      constructor(cb: MutationCallback) {
+        moCallbacks.push(() => cb([], this as unknown as MutationObserver))
+      }
+      observe() {}
+      disconnect() {}
+      takeRecords() {
+        return []
+      }
+    } as unknown as typeof MutationObserver
+
+    try {
+      renderBar({
+        launcher: true,
+        agentsNode: (
+          <span className="lm-side-agents">
+            <span className="name">Agent</span>
+          </span>
+        ),
+      })
+      const header = screen.getByRole('banner', { name: '顶部菜单栏' })
+      const mockRect = (width: number, left = 0): DOMRect =>
+        ({
+          x: left,
+          y: 0,
+          left,
+          top: 0,
+          right: left + width,
+          bottom: 40,
+          width,
+          height: 40,
+          toJSON: () => ({}),
+        }) as DOMRect
+
+      const leftEl = header.querySelector('.lm-mb-left') as HTMLElement
+      const navEl = header.querySelector('.lm-mb-nav') as HTMLElement
+      const rightEl = header.querySelector('.lm-mb-right') as HTMLElement
+
+      // Initial width 900 at tier 0: estimated savings look big enough for tier 3,
+      // but actual rendered layout at tier 3 still overflows (requires 940px) while tier 4 fits (860px).
+      let available = 900
+      let pillBonus = 0
+      const requiredForTier = (tier: number) => {
+        const base = [1150, 1080, 1010, 940, 860, 760][tier] ?? 760
+        return base + pillBonus
+      }
+
+      vi.spyOn(leftEl, 'getBoundingClientRect').mockImplementation(() => mockRect(200, 0))
+      vi.spyOn(navEl, 'getBoundingClientRect').mockImplementation(() => mockRect(320, 210))
+      vi.spyOn(rightEl, 'getBoundingClientRect').mockImplementation(() => {
+        const tier = Number(header.dataset.compact || '0')
+        const rightW = Math.max(100, requiredForTier(tier) - 200 - 320 - 44)
+        return mockRect(rightW, 540)
+      })
+      // Over-estimate savings on tier 1..3 so pass 0 optimistically jumps straight to tier 3.
+      const kbd = header.querySelector('.lm-mb-search kbd') as HTMLElement | null
+      if (kbd) vi.spyOn(kbd, 'getBoundingClientRect').mockImplementation(() => mockRect(66, 0))
+      const agentName = header.querySelector('.lm-mb-status-pills .lm-side-agents .name') as HTMLElement | null
+      if (agentName) vi.spyOn(agentName, 'getBoundingClientRect').mockImplementation(() => mockRect(66, 0))
+      const searchText = header.querySelector('.lm-mb-search-text') as HTMLElement | null
+      if (searchText) vi.spyOn(searchText, 'getBoundingClientRect').mockImplementation(() => mockRect(110, 0))
+      const liveText = header.querySelector('.lm-mb-live span:last-child') as HTMLElement | null
+      if (liveText) vi.spyOn(liveText, 'getBoundingClientRect').mockImplementation(() => mockRect(90, 0))
+
+      Object.defineProperty(header, 'clientWidth', { configurable: true, get: () => available })
+      Object.defineProperty(header, 'scrollWidth', {
+        configurable: true,
+        get: () => {
+          const tier = Number(header.dataset.compact || '0')
+          return Math.max(available, requiredForTier(tier))
+        },
+      })
+
+      // Pass 0: RO fires -> optimistic jump from 0 -> 3 -> schedules 1 follow-up verification rAF.
+      act(() => {
+        roCallbacks.forEach((fn) => fn())
+        rafQueue.shift()?.(performance.now())
+      })
+      expect(header.dataset.compact).toBe('3')
+      expect(rafQueue).toHaveLength(1)
+
+      // Pass 1 (bounded verification rAF): sees tier 3 still overflows (940 > 900) and steps up to tier 4 without looping.
+      act(() => {
+        rafQueue.shift()?.(performance.now())
+      })
+      expect(header.dataset.compact).toBe('4')
+      expect(rafQueue).toHaveLength(0)
+
+      // Now widen so tier 2 fits (tiers[1]=1080 > 1020, tiers[2]=1010 <= 1020), then simulate a new pill arriving at tier 2.
+      available = 1020
+      act(() => {
+        roCallbacks.forEach((fn) => fn())
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now())
+      })
+      expect(header.dataset.compact).toBe('2')
+
+      // Pill arrives (+180px): MutationObserver clears cached tiers, debounced rAF measures without snapping back to 0.
+      pillBonus = 180
+      act(() => {
+        moCallbacks.forEach((fn) => fn())
+        vi.advanceTimersByTime(60)
+        while (rafQueue.length > 0) rafQueue.shift()?.(performance.now())
+      })
+      expect(Number(header.dataset.compact)).toBeGreaterThanOrEqual(3)
+      expect(rafQueue).toHaveLength(0)
+    } finally {
+      vi.useRealTimers()
+      globalThis.ResizeObserver = origRO
+      globalThis.MutationObserver = origMO
+      rafSpy.mockRestore()
+      cancelSpy.mockRestore()
     }
   })
 

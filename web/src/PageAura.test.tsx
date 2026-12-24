@@ -3,6 +3,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { I18nProvider } from './i18n'
+import { BohemiaMark } from './bohemia'
 import { PageAura, resolveOperatorElement } from './PageAura'
 import { IDLE_PAGE_ACTIVITY, registerPageControlHandlers } from './assistant-signals'
 import type { PageActivity } from './assistant-signals'
@@ -128,5 +129,15 @@ describe('PageAura scenario visuals & ChatGPT Computer-Use takeover', () => {
       toJSON: () => ({}),
     })
     expect(resolveOperatorElement(main, { action: 'focus', label: 'PG', href: '#/monitors/pg', seq: 1 })).toBe(card)
+  })
+
+  it('mounts SVG feGaussianBlur filter and glow in BohemiaMark only when think is true', () => {
+    const { container, rerender } = render(<BohemiaMark size={20} think={false} />)
+    expect(container.querySelector('filter')).toBeNull()
+    expect(container.querySelector('.bh-glow')).toBeNull()
+
+    rerender(<BohemiaMark size={20} think />)
+    expect(container.querySelector('filter')).not.toBeNull()
+    expect(container.querySelector('.bh-glow')).not.toBeNull()
   })
 })

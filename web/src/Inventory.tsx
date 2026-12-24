@@ -1,5 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { UIEvent } from 'react'
 import { quoteSQL } from './api'
 import { type MessageKey, readActiveClientLocale, type Translate, translate, useI18n } from './i18n'
 import { timestamp } from './model'
@@ -47,6 +49,49 @@ const changeKeys: Record<string, MessageKey> = {
   removed: 'vw_invChangeRemoved',
 }
 
+const NARROW_QUERY = '(max-width: 700px)'
+export const TASK_WINDOW_THRESHOLD = 100
+const TASK_ROW_HEIGHT = 54
+const TASK_CARD_HEIGHT = 188
+const TASK_VIEWPORT_HEIGHT = 520
+const TASK_OVERSCAN = 10
+
+function useNarrowViewport(): boolean {
+  const [narrow, setNarrow] = useState(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+    return window.matchMedia(NARROW_QUERY).matches
+  })
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia(NARROW_QUERY)
+    const update = () => setNarrow(mq.matches)
+    update()
+    if (mq.addEventListener) {
+      mq.addEventListener('change', update)
+      return () => mq.removeEventListener('change', update)
+    }
+    mq.addListener(update)
+    return () => mq.removeListener(update)
+  }, [])
+  return narrow
+}
+
+function parseTaskDetail(raw: string): Task {
+  try {
+    const parsed = JSON.parse(raw) as Partial<Task>
+    return {
+      enabled: !!parsed.enabled,
+      state: typeof parsed.state === 'string' ? parsed.state : 'unknown',
+      lastRun: typeof parsed.lastRun === 'number' ? parsed.lastRun : 0,
+      nextRun: typeof parsed.nextRun === 'number' ? parsed.nextRun : 0,
+      lastResult: typeof parsed.lastResult === 'number' ? parsed.lastResult : 0,
+      missedRuns: typeof parsed.missedRuns === 'number' ? parsed.missedRuns : 0,
+    }
+  } catch {
+    return { enabled: false, state: 'unknown', lastRun: 0, nextRun: 0, lastResult: 0, missedRuns: 0 }
+  }
+}
+
 export function taskResult(task: Task, t?: Translate) {
   const tr: Translate = t ?? ((key, params) => translate(readActiveClientLocale(), key, params))
   if (!task.lastRun) return tr('vw_invNeverRun')
@@ -57,6 +102,26 @@ export function taskResult(task: Task, t?: Translate) {
 export function Inventory({ collector }: { collector: string }) {
   const { api, version } = useApp()
   const { lang, t } = useI18n()
+  const narrow = useNarrowViewport()
+  const [taskScrollTop, setTaskScrollTop] = useState(0)
+  const taskRafRef = useRef(0)
+  const taskPendingScrollTopRef = useRef(0)
+  const taskScrollElRef = useRef<HTMLDivElement | null>(null)
+  useEffect(
+    () => () => {
+      if (taskRafRef.current) cancelAnimationFrame(taskRafRef.current)
+    },
+    [],
+  )
+  useEffect(() => {
+    if (taskRafRef.current) {
+      cancelAnimationFrame(taskRafRef.current)
+      taskRafRef.current = 0
+    }
+    taskPendingScrollTopRef.current = 0
+    if (taskScrollElRef.current) taskScrollElRef.current.scrollTop = 0
+    setTaskScrollTop(0)
+  }, [collector, narrow])
   const source = useResource(
     async (signal) => {
       const where = ' WHERE collector_id=' + quoteSQL(collector)
@@ -85,17 +150,53 @@ export function Inventory({ collector }: { collector: string }) {
     [api, collector, version],
     collector,
   )
-  const entries = source.value?.entries.slice(0, 1000) || []
   const scopes = source.value?.scopes || []
-  const tasks = entries.filter((entry) => entry.kind === 'tasks')
-  const startup = entries.filter((entry) => entry.kind === 'startup')
-  const problems = scopes.filter((scope) => scope.error_code)
+  const { tasks, startup } = useMemo(() => {
+    const raw = source.value?.entries.slice(0, 1000) || []
+    const parsedTasks: { entry: Entry; task: Task }[] = []
+    const parsedStartup: Entry[] = []
+    for (const entry of raw) {
+      if (entry.kind === 'tasks') {
+        parsedTasks.push({ entry, task: parseTaskDetail(entry.detail) })
+      } else if (entry.kind === 'startup') {
+        parsedStartup.push(entry)
+      }
+    }
+    return { tasks: parsedTasks, startup: parsedStartup }
+  }, [source.value?.entries])
+  const problems = useMemo(() => scopes.filter((scope) => scope.error_code), [scopes])
   const formatTaskState = (task: Task) =>
     !task.enabled
       ? t('vw_invTaskStateDisabled')
       : taskStateKeys[task.state]
         ? t(taskStateKeys[task.state])
         : task.state
+
+  const virtualizeTasks = tasks.length > TASK_WINDOW_THRESHOLD
+  const rowHeight = narrow ? TASK_CARD_HEIGHT : TASK_ROW_HEIGHT
+  const taskWindow = useMemo(() => {
+    if (!virtualizeTasks) return null
+    const visibleCount = Math.ceil(TASK_VIEWPORT_HEIGHT / rowHeight)
+    const maxStart = Math.max(0, tasks.length - visibleCount)
+    const start = Math.max(0, Math.min(maxStart, Math.floor(taskScrollTop / rowHeight) - TASK_OVERSCAN))
+    const end = Math.min(tasks.length, start + visibleCount + TASK_OVERSCAN * 2)
+    return {
+      start,
+      end,
+      topPad: start * rowHeight,
+      bottomPad: Math.max(0, (tasks.length - end) * rowHeight),
+    }
+  }, [virtualizeTasks, taskScrollTop, rowHeight, tasks.length])
+  const visibleTasks = taskWindow ? tasks.slice(taskWindow.start, taskWindow.end) : tasks
+
+  const onTaskScroll = useCallback((e: UIEvent<HTMLDivElement>) => {
+    taskPendingScrollTopRef.current = e.currentTarget.scrollTop
+    if (taskRafRef.current) return
+    taskRafRef.current = requestAnimationFrame(() => {
+      taskRafRef.current = 0
+      setTaskScrollTop(taskPendingScrollTopRef.current)
+    })
+  }, [])
   return (
     <div className="inventory-section">
       <ErrorNotice message={source.error} />
@@ -147,21 +248,31 @@ export function Inventory({ collector }: { collector: string }) {
         {(source.value?.entries.length || 0) > 1000 && <p className="notice">{t('vw_invLimitNotice')}</p>}
         <h3>{t('vw_invTasksHeading', { count: tasks.length })}</h3>
         {tasks.length ? (
-          <div className="table-scroll inventory-task-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>{t('vw_invColTask')}</th>
-                  <th>{t('vw_invColState')}</th>
-                  <th>{t('vw_invColLastRunResult')}</th>
-                  <th>{t('vw_invColNextRun')}</th>
-                  <th>{t('vw_invColMissedRuns')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {tasks.map((entry) => {
-                  const task = JSON.parse(entry.detail) as Task
-                  return (
+          !narrow ? (
+            <div
+              ref={taskScrollElRef}
+              className="table-scroll inventory-task-table"
+              data-virtualized={virtualizeTasks ? '1' : undefined}
+              style={virtualizeTasks ? { maxHeight: TASK_VIEWPORT_HEIGHT, overflowY: 'auto' } : undefined}
+              onScroll={virtualizeTasks ? onTaskScroll : undefined}
+            >
+              <table className="inv-table">
+                <thead>
+                  <tr>
+                    <th>{t('vw_invColTask')}</th>
+                    <th>{t('vw_invColState')}</th>
+                    <th>{t('vw_invColLastRunResult')}</th>
+                    <th>{t('vw_invColNextRun')}</th>
+                    <th>{t('vw_invColMissedRuns')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {taskWindow && taskWindow.topPad > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={5} style={{ height: taskWindow.topPad, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                  {visibleTasks.map(({ entry, task }) => (
                     <tr key={entry.scope + entry.id}>
                       <td>
                         <strong>{entry.name}</strong>
@@ -175,19 +286,25 @@ export function Inventory({ collector }: { collector: string }) {
                       <td>{task.nextRun ? timestamp(task.nextRun, lang, t) : t('vw_invUnscheduled')}</td>
                       <td>{task.missedRuns}</td>
                     </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <p className="muted">{t('vw_invNoTasks')}</p>
-        )}
-        {!!tasks.length && (
-          <div className="inventory-task-cards">
-            {tasks.map((entry) => {
-              const task = JSON.parse(entry.detail) as Task
-              return (
+                  ))}
+                  {taskWindow && taskWindow.bottomPad > 0 && (
+                    <tr aria-hidden="true">
+                      <td colSpan={5} style={{ height: taskWindow.bottomPad, padding: 0, border: 0 }} />
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div
+              ref={taskScrollElRef}
+              className="inventory-task-cards"
+              data-virtualized={virtualizeTasks ? '1' : undefined}
+              style={virtualizeTasks ? { maxHeight: TASK_VIEWPORT_HEIGHT, overflowY: 'auto' } : undefined}
+              onScroll={virtualizeTasks ? onTaskScroll : undefined}
+            >
+              {taskWindow && taskWindow.topPad > 0 && <div aria-hidden="true" style={{ height: taskWindow.topPad }} />}
+              {visibleTasks.map(({ entry, task }) => (
                 <article key={entry.scope + entry.id}>
                   <strong>{entry.name}</strong>
                   <p className="mono small muted">{entry.id}</p>
@@ -204,9 +321,14 @@ export function Inventory({ collector }: { collector: string }) {
                     <dd>{task.missedRuns}</dd>
                   </dl>
                 </article>
-              )
-            })}
-          </div>
+              ))}
+              {taskWindow && taskWindow.bottomPad > 0 && (
+                <div aria-hidden="true" style={{ height: taskWindow.bottomPad }} />
+              )}
+            </div>
+          )
+        ) : (
+          <p className="muted">{t('vw_invNoTasks')}</p>
         )}
         <h3>{t('vw_invStartupHeading', { count: startup.length })}</h3>
         {startup.length ? (

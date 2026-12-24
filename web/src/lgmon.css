@@ -195,6 +195,9 @@ body {
   color: var(--text);
   font: 14px/1.55 var(--sans);
   -webkit-font-smoothing: antialiased;
+}
+h1,
+h2 {
   text-rendering: optimizeLegibility;
 }
 :root[data-theme] body {
@@ -4064,6 +4067,51 @@ summary:focus-visible,
 [role='button']:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
   outline-offset: 1px;
+}
+
+/* 6-mode board view switcher kept in base stylesheet so board-views.css loads lazily for non-list views. */
+.lm-view-seg {
+  display: inline-flex;
+  flex-wrap: nowrap;
+}
+.lm-view-seg button span {
+  white-space: nowrap;
+}
+@media (max-width: 960px) {
+  .lm-view-seg button span {
+    display: none;
+  }
+  .lm-view-seg button {
+    padding-inline: 8px;
+  }
+}
+
+/* Paint containment & off-screen rendering deferral for dense block/grid/list items (skip table-rows and virtualized spacers). */
+.lm-mtile {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 74px;
+  contain: layout style;
+}
+.lm-mtile:hover,
+.lm-mtile:focus-visible {
+  content-visibility: visible;
+}
+.lm-mcard {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 186px;
+  contain: layout style;
+}
+.log-line,
+.dashboard-log:not([data-virtualized='1']) li:not([aria-hidden='true']) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 28px;
+  contain: layout style;
+}
+.alert-row,
+.dashboard-alerts li {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 68px;
+  contain: layout style;
 }
 
 /* Global reduced-motion respect across pulsing status orbs & loaders */

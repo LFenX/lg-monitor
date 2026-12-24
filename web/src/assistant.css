@@ -555,30 +555,35 @@ a.ai-change:hover {
   line-height: 1.65;
 }
 .ai-shimmer {
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
+  color: var(--t2);
+}
+.ai-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: linear-gradient(
-      90deg,
-      var(--t3) 0%,
-      var(--t3) 35%,
-      var(--t1) 50%,
-      var(--t3) 65%,
-      var(--t3) 100%
-    )
-    0 0 / 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--card) 62%, transparent) 50%,
+    transparent 100%
+  );
+  will-change: transform;
   animation: ai-shimmer 1.6s linear infinite;
 }
 .ai-shimmer b,
 .ai-shimmer q {
-  color: transparent;
+  color: inherit;
 }
 @keyframes ai-shimmer {
   from {
-    background-position: 110% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -110% 0;
+    transform: translateX(100%);
   }
 }
 .ai-skel {
@@ -588,9 +593,18 @@ a.ai-change:hover {
   padding: 4px 0 2px;
 }
 .ai-skel i {
+  position: relative;
+  overflow: hidden;
   height: 11px;
   border-radius: 6px;
-  background: linear-gradient(90deg, var(--fill) 0%, var(--fill-2) 50%, var(--fill) 100%) 0 0 / 200% 100%;
+  background: var(--fill);
+}
+.ai-skel i::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, var(--fill-2) 50%, transparent 100%);
+  will-change: transform;
   animation: ai-sweep 1.4s ease-in-out infinite;
 }
 .ai-skel i:nth-child(1) {
@@ -598,18 +612,22 @@ a.ai-change:hover {
 }
 .ai-skel i:nth-child(2) {
   width: 78%;
+}
+.ai-skel i:nth-child(2)::after {
   animation-delay: 0.12s;
 }
 .ai-skel i:nth-child(3) {
   width: 52%;
+}
+.ai-skel i:nth-child(3)::after {
   animation-delay: 0.24s;
 }
 @keyframes ai-sweep {
   from {
-    background-position: 100% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -100% 0;
+    transform: translateX(100%);
   }
 }
 .ai-text {
@@ -975,24 +993,38 @@ a.ai-change:hover {
   right: 0;
   bottom: -1px;
   height: 2px;
-  background: linear-gradient(90deg, transparent, var(--text) 20%, var(--accent) 50%, var(--accent-2) 70%, transparent) 0 0 /
-    200% 100%;
+  overflow: hidden;
   opacity: 0;
   transition: opacity 0.4s;
   pointer-events: none;
 }
+.ai-head-line::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 55%;
+  background: linear-gradient(90deg, transparent, var(--text) 20%, var(--accent) 50%, var(--accent-2) 70%, transparent);
+  will-change: transform;
+}
 .ai-head.busy .ai-head-line {
   opacity: 0.85;
+}
+.ai-head.busy .ai-head-line::after {
   animation: ai-flow 1.6s linear infinite;
 }
 @keyframes ai-flow {
+  from {
+    transform: translateX(-100%);
+  }
   to {
-    background-position: -200% 0;
+    transform: translateX(282%);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ai-head.busy .ai-head-line {
+  .ai-head.busy .ai-head-line::after,
+  .ai-shimmer::after,
+  .ai-skel i::after {
     animation: none;
   }
 }
@@ -5203,7 +5235,8 @@ pre.ai-tool-sql-pre {
   display: block;
   width: 100%;
   min-height: 26px;
-  max-height: 176px;
+  max-height: 132px;
+  field-sizing: content;
   padding: 0;
   margin: 0;
   border: 0;
@@ -6619,18 +6652,18 @@ pre.ai-tool-sql-pre {
   font-style: normal;
 }
 
-/* Frosted Glass Anchored Popovers */
+/* Frosted Glass Anchored Popovers (blur capped <= 12px for fast compositing) */
 .ai-pop-menu {
-  background: color-mix(in srgb, var(--elev) 94%, transparent);
-  backdrop-filter: blur(20px) saturate(1.38);
-  -webkit-backdrop-filter: blur(20px) saturate(1.38);
+  background: color-mix(in srgb, var(--elev) 95%, transparent);
+  backdrop-filter: blur(12px) saturate(1.25);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 62%),
     0 20px 48px -12px rgb(20 20 19 / 22%),
     0 4px 14px -4px rgb(20 20 19 / 8%);
 }
 :root[data-theme='dark'] .ai-pop-menu {
-  background: color-mix(in srgb, var(--raised) 94%, transparent);
+  background: color-mix(in srgb, var(--raised) 95%, transparent);
 }
 .ai-pop-opt {
   transition:
@@ -6654,9 +6687,9 @@ pre.ai-tool-sql-pre {
   padding: 6px;
   border: 1px solid var(--line-2);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--elev) 95%, transparent);
-  backdrop-filter: blur(20px) saturate(1.35);
-  -webkit-backdrop-filter: blur(20px) saturate(1.35);
+  background: color-mix(in srgb, var(--elev) 96%, transparent);
+  backdrop-filter: blur(12px) saturate(1.25);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 64%),
     0 20px 46px -12px rgb(20 20 19 / 22%),
@@ -7636,8 +7669,8 @@ a.ai-change:hover {
   border-radius: 17px;
   border-color: color-mix(in srgb, var(--line-2) 92%, transparent);
   background: color-mix(in srgb, var(--elev) 97%, transparent);
-  backdrop-filter: blur(24px) saturate(1.45);
-  -webkit-backdrop-filter: blur(24px) saturate(1.45);
+  backdrop-filter: blur(12px) saturate(1.25);
+  -webkit-backdrop-filter: blur(12px) saturate(1.25);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 78%),
     0 22px 54px -14px rgb(20 20 19 / 26%),
@@ -10023,6 +10056,12 @@ a.ai-change:hover {
 .ai-turn {
   gap: 10px;
   padding: 6px 0 18px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+  contain: layout style;
+}
+.ai-turn:has(.ai-tel-pop) {
+  content-visibility: visible;
 }
 .ai-a {
   gap: 9px;
@@ -10117,9 +10156,7 @@ a.ai-change:hover {
   padding: 2px;
   border-radius: 8px;
   border: 1px solid var(--sep);
-  background: color-mix(in srgb, var(--elev) 92%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--elev) 96%, transparent);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;
@@ -10846,9 +10883,7 @@ a.ai-change:hover {
   padding: 2px 4px;
   border-radius: 7px;
   border: 1px solid var(--sep);
-  background: color-mix(in srgb, var(--elev) 92%, transparent);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
+  background: color-mix(in srgb, var(--elev) 96%, transparent);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.14s ease;

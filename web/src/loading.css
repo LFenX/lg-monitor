@@ -1,25 +1,33 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-/* Skeletons: soft blocks with a light sweeping across, calm enough to watch for a few seconds. */
+/* Skeletons: soft blocks with a GPU-composited light sweeping across, calm enough to watch for a few seconds. */
 .lm-skel {
+  position: relative;
+  overflow: hidden;
   display: block;
   flex: none;
   border-radius: 7px;
+  background: var(--fill);
+}
+.lm-skel::after {
+  content: '';
+  position: absolute;
+  inset: 0;
   background: linear-gradient(
     100deg,
-    var(--fill) 20%,
-    color-mix(in srgb, var(--fill-2) 70%, var(--card)) 40%,
-    var(--fill) 60%
+    transparent 15%,
+    color-mix(in srgb, var(--fill-2) 70%, var(--card)) 48%,
+    transparent 80%
   );
-  background-size: 220% 100%;
+  will-change: transform;
   animation: lm-skel-sweep 1.4s ease-in-out infinite;
 }
 @keyframes lm-skel-sweep {
   from {
-    background-position: 120% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: -120% 0;
+    transform: translateX(100%);
   }
 }
 .lm-loading {
@@ -91,7 +99,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .lm-skel,
+  .lm-skel::after,
   .lm-loading-dot {
     animation: none;
   }

@@ -154,50 +154,100 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const toastHostRef = useRef<HTMLElement | null>(null)
   toastHostRef.current = toastHost
 
-  // Reconcile synchronously after commit so a toast created in the same batch that unmounts/closes a
-  // <dialog open> is never stranded inside a detached or closed dialog host.
+  // Reconcile synchronously after commit when toasts or host change so a toast triggered in the same batch
+  // that unmounts/closes a <dialog open> is never stranded inside a detached or closed dialog host.
   useLayoutEffect(() => {
     if (!hasToasts || !toastHost) return
     const current = resolveToastHost()
     if (!toastHost.isConnected || toastHost !== current) {
       setHostTick((n) => (n + 1) % 1000000)
     }
-  })
+  }, [hasToasts, items, toastHost])
 
   useEffect(() => {
     if (!hasToasts || typeof document === 'undefined') return
-    const sync = () => setHostTick((n) => (n + 1) % 1000000)
-    // Also catch dialogs closed by child useEffect cleanups before the observer attached.
-    if (toastHostRef.current && (!toastHostRef.current.isConnected || toastHostRef.current !== resolveToastHost())) {
-      sync()
+    let raf = 0
+    const reconcile = () => {
+      const current = resolveToastHost()
+      if (toastHostRef.current && (!toastHostRef.current.isConnected || toastHostRef.current !== current)) {
+        setHostTick((n) => (n + 1) % 1000000)
+      }
     }
-    const mo =
+    const scheduleReconcile = () => {
+      if (raf) return
+      if (typeof requestAnimationFrame === 'function') {
+        raf = requestAnimationFrame(() => {
+          raf = 0
+          reconcile()
+        })
+      } else {
+        reconcile()
+      }
+    }
+    // Catch dialogs closed by child useEffect cleanups before listeners attached.
+    reconcile()
+
+    const onDialogEvent = (event: Event) => {
+      const target = event.target
+      if (target instanceof HTMLElement && target.tagName === 'DIALOG') {
+        scheduleReconcile()
+      }
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+      if (target instanceof Element && target.closest('dialog')) {
+        scheduleReconcile()
+      }
+    }
+
+    // Observe only direct children of document.body (portal dialogs) without global subtree/querySelector overhead.
+    const bodyMo =
       typeof MutationObserver !== 'undefined'
         ? new MutationObserver((records) => {
             for (const rec of records) {
-              if (rec.type === 'attributes') {
-                if (rec.target instanceof HTMLElement && rec.target.tagName === 'DIALOG') {
-                  sync()
+              for (const node of rec.addedNodes) {
+                if (node instanceof HTMLElement && node.tagName === 'DIALOG') {
+                  scheduleReconcile()
                   return
                 }
-              } else {
-                for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
-                  if (node instanceof HTMLElement && (node.tagName === 'DIALOG' || node.querySelector?.('dialog'))) {
-                    sync()
-                    return
-                  }
+              }
+              for (const node of rec.removedNodes) {
+                if (node instanceof HTMLElement && node.tagName === 'DIALOG') {
+                  scheduleReconcile()
+                  return
                 }
               }
             }
           })
         : null
-    mo?.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['open'] })
-    document.addEventListener('fullscreenchange', sync)
-    return () => {
-      mo?.disconnect()
-      document.removeEventListener('fullscreenchange', sync)
+    bodyMo?.observe(document.body, { childList: true })
+
+    // If currently hosted inside a <dialog>, observe only that single dialog's `open` attribute.
+    const activeDialog = toastHost && toastHost.tagName === 'DIALOG' ? toastHost : null
+    const dialogMo =
+      activeDialog && typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(scheduleReconcile)
+        : null
+    if (activeDialog) {
+      dialogMo?.observe(activeDialog, { attributes: true, attributeFilter: ['open'] })
     }
-  }, [hasToasts])
+
+    document.addEventListener('toggle', onDialogEvent, true)
+    document.addEventListener('close', onDialogEvent, true)
+    document.addEventListener('cancel', onDialogEvent, true)
+    document.addEventListener('focusin', onFocusIn, true)
+    document.addEventListener('fullscreenchange', scheduleReconcile)
+    return () => {
+      if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
+      bodyMo?.disconnect()
+      dialogMo?.disconnect()
+      document.removeEventListener('toggle', onDialogEvent, true)
+      document.removeEventListener('close', onDialogEvent, true)
+      document.removeEventListener('cancel', onDialogEvent, true)
+      document.removeEventListener('focusin', onFocusIn, true)
+      document.removeEventListener('fullscreenchange', scheduleReconcile)
+    }
+  }, [hasToasts, toastHost])
 
   const dismiss = useCallback((id: number) => {
     setItems((prev) => prev.filter((item) => item.id !== id))

@@ -199,18 +199,102 @@ export function WindowControls({
   )
 }
 
-function hasBarOverflow(el: HTMLElement): boolean {
-  if (el.scrollWidth > el.clientWidth + 1) return true
-  const right = el.querySelector<HTMLElement>('.lm-mb-right')
-  if (right && right.scrollWidth > right.clientWidth + 1) return true
-  const pills = el.querySelector<HTMLElement>('.lm-mb-status-pills')
-  if (pills && pills.scrollWidth > pills.clientWidth + 1) return true
-  const nav = el.querySelector<HTMLElement>('.lm-mb-nav')
-  if (nav && nav.scrollWidth > nav.clientWidth + 1) return true
+export function computeCompactLevel(available: number, tierWidths: readonly number[]): number {
+  for (let tier = 0; tier <= MAX_COMPACT; tier++) {
+    const needed = tierWidths[tier]
+    if (needed !== undefined && needed <= available + 1) return tier
+  }
+  return MAX_COMPACT
+}
+
+/* Keeps calibrated tier width thresholds non-increasing across tiers in both directions from `pivot`. */
+export function clampTierWidthsMonotonic(tiers: number[], pivot: number): void {
+  for (let t = pivot + 1; t <= MAX_COMPACT; t++) {
+    if (tiers[t] > tiers[t - 1]) tiers[t] = tiers[t - 1]
+  }
+  for (let t = pivot - 1; t >= 0; t--) {
+    if (tiers[t] < tiers[t + 1]) tiers[t] = tiers[t + 1]
+  }
+}
+
+function sumOuterWidths(root: HTMLElement, selector: string, gapPx = 0): number {
+  const nodes = root.querySelectorAll<HTMLElement>(selector)
+  let sum = 0
+  nodes.forEach((node) => {
+    const w = node.getBoundingClientRect().width
+    if (w > 0) sum += w + gapPx
+  })
+  return sum
+}
+
+function readBarSnapshot(el: HTMLElement) {
+  const clientWidth = el.clientWidth
+  const scrollWidth = el.scrollWidth
   const left = el.querySelector<HTMLElement>('.lm-mb-left')
-  if (left && nav && left.getBoundingClientRect().right > nav.getBoundingClientRect().left + 0.5) return true
-  if (nav && right && nav.getBoundingClientRect().right > right.getBoundingClientRect().left + 0.5) return true
-  return false
+  const nav = el.querySelector<HTMLElement>('.lm-mb-nav')
+  const right = el.querySelector<HTMLElement>('.lm-mb-right')
+  const pills = el.querySelector<HTMLElement>('.lm-mb-status-pills')
+
+  const leftRect = left ? left.getBoundingClientRect() : null
+  const navRect = nav ? nav.getBoundingClientRect() : null
+  const rightRect = right ? right.getBoundingClientRect() : null
+
+  const hasSlotLayout =
+    (leftRect ? leftRect.width > 0 : false) ||
+    (navRect ? navRect.width > 0 : false) ||
+    (rightRect ? rightRect.width > 0 : false)
+
+  const overflow =
+    scrollWidth > clientWidth + 1 ||
+    (!!right && right.scrollWidth > right.clientWidth + 1) ||
+    (!!pills && pills.scrollWidth > pills.clientWidth + 1) ||
+    (!!nav && nav.scrollWidth > nav.clientWidth + 1) ||
+    (!!leftRect && !!navRect && leftRect.right > navRect.left + 0.5) ||
+    (!!navRect && !!rightRect && navRect.right > rightRect.left + 0.5)
+
+  let slotRequired = scrollWidth
+  if (hasSlotLayout) {
+    const leftW = left ? Math.max(leftRect?.width ?? 0, left.scrollWidth) : 0
+    const navW = nav ? Math.max(navRect?.width ?? 0, nav.scrollWidth) : 0
+    const rightW = right ? Math.max(rightRect?.width ?? 0, right.scrollWidth) : 0
+    // Account for header horizontal padding + inter-slot gaps (~44px baseline).
+    slotRequired = Math.max(scrollWidth, Math.ceil(leftW + navW + rightW + 44))
+  }
+
+  return { clientWidth, scrollWidth, overflow, hasSlotLayout, slotRequired }
+}
+
+function estimateTierWidthsFromFullBar(el: HTMLElement, baseWidth: number): number[] {
+  const navItems = el.querySelectorAll('.lm-mb-item').length
+  const save1 = sumOuterWidths(el, '.lm-brand .lm-sign, .lm-mb-search kbd', 4)
+  const save2 = sumOuterWidths(
+    el,
+    '.lm-mb-status-pills .lm-cloud-pill.is-signed .lm-cloud-pill-label, .lm-mb-status-pills .lm-side-agents .name, .lm-uidiy-label',
+    4,
+  )
+  const save3 =
+    sumOuterWidths(el, '.lm-mb-search-text, .lm-mb-live span:last-child', 4) + Math.max(0, navItems * 6) + 12
+  const save4 =
+    sumOuterWidths(
+      el,
+      '.lm-mb-sep, .lm-mb-status-pills .lm-visitors-label, .lm-mb-status-pills .lm-cloud-pill:not(.is-signed) .lm-cloud-pill-label',
+      4,
+    ) +
+    Math.max(0, navItems * 3) +
+    12
+  const save5 = sumOuterWidths(el, '.lm-brand .wordmark, .lm-mb-item .lm-glyph, .lm-mb-item > .bh', 4) + 18
+
+  const w0 = baseWidth
+  const w1 = Math.max(0, w0 - save1)
+  const w2 = Math.max(0, w1 - save2)
+  const w3 = Math.max(0, w2 - save3)
+  const w4 = Math.max(0, w3 - save4)
+  const w5 = Math.max(0, w4 - save5)
+  return [w0, w1, w2, w3, w4, w5]
+}
+
+function hasBarOverflow(el: HTMLElement): boolean {
+  return readBarSnapshot(el).overflow
 }
 
 const MOBILE_QUERY = '(max-width: 820px)'
@@ -417,6 +501,8 @@ export const TopMenuBar = memo(function TopMenuBar({
   const popRef = useRef<HTMLDivElement | null>(null)
 
   const compactRef = useRef(0)
+  const tierWidthsRef = useRef<number[] | null>(null)
+  const observedWidthsRef = useRef<(number | undefined)[]>([])
 
   useEffect(() => {
     setMenuOpen(false)
@@ -425,25 +511,102 @@ export const TopMenuBar = memo(function TopMenuBar({
   useLayoutEffect(() => {
     if (isMobile) {
       compactRef.current = 0
+      tierWidthsRef.current = null
+      observedWidthsRef.current = []
       setCompactLevel(0)
       return
     }
     const el = barRef.current
     if (!el) return
-    // Probe incrementally from the current compaction tier to avoid 6 forced reflows on every resize tick.
-    const measure = () => {
-      if (el.clientWidth === 0 && el.scrollWidth === 0) return
+    tierWidthsRef.current = null
+    observedWidthsRef.current = []
+
+    const applyCompact = (chosen: number) => {
+      compactRef.current = chosen
+      if (el.dataset.compact !== String(chosen)) {
+        el.dataset.compact = String(chosen)
+      }
+      setCompactLevel((prev) => (prev === chosen ? prev : chosen))
+    }
+
+    let raf = 0
+    let verifyRaf = 0
+    let moTimer: ReturnType<typeof setTimeout> | undefined
+
+    const scheduleVerify = () => {
+      if (verifyRaf || raf) return
+      verifyRaf = requestAnimationFrame(() => {
+        verifyRaf = 0
+        measure(true)
+      })
+    }
+
+    const schedule = () => {
+      if (verifyRaf) {
+        cancelAnimationFrame(verifyRaf)
+        verifyRaf = 0
+      }
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        measure(false)
+      })
+    }
+
+    // Read slot widths ONCE per rAF pass to choose compaction tier cleanly without synchronous read/write reflow loops.
+    const measure = (isVerifyPass = false) => {
+      const snap = readBarSnapshot(el)
+      if (snap.clientWidth === 0 && snap.scrollWidth === 0) return
+
+      if (snap.hasSlotLayout) {
+        const cur = compactRef.current
+        let tiers = tierWidthsRef.current
+        if (!tiers) {
+          tiers =
+            cur === 0
+              ? estimateTierWidthsFromFullBar(el, snap.slotRequired)
+              : Array.from({ length: MAX_COMPACT + 1 }, (_, t) =>
+                  t === cur ? snap.slotRequired : snap.slotRequired + (cur - t) * 72,
+                )
+          tierWidthsRef.current = tiers
+        } else {
+          // Self-calibrate current tier width from actual layout without probing other tiers synchronously.
+          tiers[cur] = snap.slotRequired
+          clampTierWidthsMonotonic(tiers, cur)
+        }
+        let chosen = computeCompactLevel(snap.clientWidth, tiers)
+        if (snap.overflow && chosen <= cur && cur < MAX_COMPACT) {
+          tiers[cur] = Math.max(tiers[cur], snap.clientWidth + 2)
+          clampTierWidthsMonotonic(tiers, cur)
+          chosen = cur + 1
+        }
+        applyCompact(chosen)
+        // Schedule at most one follow-up verification rAF when switching tiers so estimated savings self-calibrate.
+        if (chosen !== cur && !isVerifyPass) {
+          scheduleVerify()
+        }
+        return
+      }
+
+      // Synthetic environment fallback (e.g. jsdom tests mocking only header clientWidth/scrollWidth with 0-width slots):
+      // cache observed tier widths so repeated resizes resolve in a single pass.
+      const observed = observedWidthsRef.current
       let chosen = compactRef.current
-      el.dataset.compact = String(chosen)
-      if (hasBarOverflow(el)) {
+      observed[chosen] = snap.scrollWidth
+      const allKnown = observed.length > MAX_COMPACT && observed.every((v) => typeof v === 'number')
+      if (allKnown) {
+        chosen = computeCompactLevel(snap.clientWidth, observed as number[])
+      } else if (snap.overflow) {
         while (chosen < MAX_COMPACT) {
           chosen++
           el.dataset.compact = String(chosen)
+          observed[chosen] = el.scrollWidth
           if (!hasBarOverflow(el)) break
         }
       } else {
         while (chosen > 0) {
           el.dataset.compact = String(chosen - 1)
+          observed[chosen - 1] = el.scrollWidth
           if (hasBarOverflow(el)) {
             el.dataset.compact = String(chosen)
             break
@@ -451,32 +614,34 @@ export const TopMenuBar = memo(function TopMenuBar({
           chosen--
         }
       }
-      compactRef.current = chosen
-      el.dataset.compact = String(chosen)
-      setCompactLevel((prev) => (prev === chosen ? prev : chosen))
+      applyCompact(chosen)
     }
-    measure()
-    let raf = 0
-    const schedule = () => {
-      if (raf) return
-      raf = requestAnimationFrame(() => {
-        raf = 0
-        measure()
-      })
+
+    measure(false)
+    const onMutation = () => {
+      tierWidthsRef.current = null
+      observedWidthsRef.current = []
+      clearTimeout(moTimer)
+      moTimer = setTimeout(schedule, 50)
     }
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null
     ro?.observe(el)
-    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null
-    mo?.observe(el, { childList: true, subtree: true, characterData: true })
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(onMutation) : null
+    mo?.observe(el, { childList: true, subtree: true })
     window.addEventListener('resize', schedule, { passive: true })
     const fonts = (document as Document & { fonts?: { ready?: Promise<unknown> } }).fonts
     let alive = true
     void fonts?.ready?.then(() => {
-      if (alive) schedule()
+      if (alive) {
+        tierWidthsRef.current = null
+        schedule()
+      }
     })
     return () => {
       alive = false
       if (raf) cancelAnimationFrame(raf)
+      if (verifyRaf) cancelAnimationFrame(verifyRaf)
+      clearTimeout(moTimer)
       ro?.disconnect()
       mo?.disconnect()
       window.removeEventListener('resize', schedule)

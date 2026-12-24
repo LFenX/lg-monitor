@@ -2642,18 +2642,12 @@ details[open] > summary::before {
 }
 
 /* ---------- U57: Scenario-Adaptive PageAura & ChatGPT Operator-Style Left Takeover ---------- */
-@property --ai-aura-angle {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
 @keyframes lm-ai-aura-spin {
   from {
-    --ai-aura-angle: 0deg;
+    transform: translate(-50%, -50%) rotate(0deg);
   }
   to {
-    --ai-aura-angle: 360deg;
+    transform: translate(-50%, -50%) rotate(360deg);
   }
 }
 
@@ -2819,37 +2813,44 @@ details[open] > summary::before {
 }
 
 .lm-ai-aura-ring {
+  overflow: hidden;
   padding: 2.5px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  background: none;
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  --aura-spin-dur: 4s;
+  --aura-ring-bg: conic-gradient(
     var(--accent) 0deg,
     var(--accent-2) 78deg,
     #8b7cf6 188deg,
     #38bdf8 282deg,
     var(--accent) 360deg
   );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  mask-composite: exclude;
-  animation: lm-ai-aura-spin 4s linear infinite;
+}
+.lm-ai-aura-ring::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 160vmax;
+  height: 160vmax;
+  background: var(--aura-ring-bg);
+  will-change: transform;
+  animation: lm-ai-aura-spin var(--aura-spin-dur) linear infinite;
 }
 
+/* Soft perimeter glow via radial/alpha falloff + GPU-composited rotation (no full-viewport blur repaint). */
 .lm-ai-aura-bloom {
   inset: 0;
-  padding: 12px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
-    color-mix(in srgb, var(--accent) 58%, transparent) 0deg,
-    color-mix(in srgb, var(--accent-2) 52%, transparent) 78deg,
-    rgb(139 124 246 / 52%) 188deg,
-    rgb(56 189 248 / 50%) 282deg,
-    color-mix(in srgb, var(--accent) 58%, transparent) 360deg
-  );
+  overflow: hidden;
+  padding: 14px;
+  background: none;
   -webkit-mask:
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
@@ -2858,11 +2859,28 @@ details[open] > summary::before {
     linear-gradient(#000 0 0) content-box,
     linear-gradient(#000 0 0);
   mask-composite: exclude;
-  filter: blur(14px);
-  opacity: 0.36;
-  animation:
-    lm-ai-aura-spin 4s linear infinite,
-    lm-ai-aura-breathe 2.6s ease-in-out infinite;
+  box-shadow: inset 0 0 22px 2px var(--aura-bloom-tint, color-mix(in srgb, var(--accent) 26%, transparent));
+  opacity: 0.34;
+  --aura-bloom-dur: 4s;
+  --aura-bloom-bg: conic-gradient(
+    color-mix(in srgb, var(--accent) 26%, transparent) 0deg,
+    color-mix(in srgb, var(--accent-2) 22%, transparent) 78deg,
+    rgb(139 124 246 / 22%) 188deg,
+    rgb(56 189 248 / 20%) 282deg,
+    color-mix(in srgb, var(--accent) 26%, transparent) 360deg
+  );
+  animation: lm-ai-aura-breathe 2.6s ease-in-out infinite;
+}
+.lm-ai-aura-bloom::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 160vmax;
+  height: 160vmax;
+  background: var(--aura-bloom-bg);
+  will-change: transform;
+  animation: lm-ai-aura-spin var(--aura-bloom-dur) linear infinite;
 }
 
 .lm-ai-aura-corners {
@@ -2890,19 +2908,20 @@ details[open] > summary::before {
 /* Scenario 1: Inspect — Cool Cyan Optical Scan */
 .lm-ai-aura-host[data-scenario='inspect'] .lm-ai-aura-ring {
   padding: 2px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     #0ea5e9 0deg,
     #06b6d4 110deg,
     #38bdf8 220deg,
     #22d3ee 310deg,
     #0ea5e9 360deg
   );
+  --aura-spin-dur: 6.2s;
   opacity: 0.72;
-  animation-duration: 6.2s;
 }
 .lm-ai-aura-host[data-scenario='inspect'] .lm-ai-aura-bloom {
-  background: conic-gradient(from var(--ai-aura-angle), rgb(14 165 233 / 55%), rgb(6 182 212 / 48%), rgb(56 189 248 / 55%));
+  --aura-bloom-tint: rgb(14 165 233 / 22%);
+  --aura-bloom-bg: conic-gradient(rgb(14 165 233 / 26%), rgb(6 182 212 / 22%), rgb(56 189 248 / 26%));
+  --aura-bloom-dur: 6.2s;
   opacity: 0.28;
 }
 .lm-ai-aura-host[data-scenario='inspect'] .lm-ai-aura-corners {
@@ -2919,18 +2938,19 @@ details[open] > summary::before {
 /* Scenario 2: Diagnose — Amber + Indigo Root-Cause Radar */
 .lm-ai-aura-host[data-scenario='diagnose'] .lm-ai-aura-ring {
   padding: 2.5px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     #f59e0b 0deg,
     #ea580c 90deg,
     #6366f1 210deg,
     #f59e0b 360deg
   );
-  animation-duration: 3.4s;
+  --aura-spin-dur: 3.4s;
 }
 .lm-ai-aura-host[data-scenario='diagnose'] .lm-ai-aura-bloom {
-  background: conic-gradient(from var(--ai-aura-angle), rgb(245 158 11 / 64%), rgb(234 88 12 / 58%), rgb(99 102 241 / 62%), rgb(245 158 11 / 64%));
-  opacity: 0.44;
+  --aura-bloom-tint: rgb(245 158 11 / 28%);
+  --aura-bloom-bg: conic-gradient(rgb(245 158 11 / 30%), rgb(234 88 12 / 26%), rgb(99 102 241 / 28%), rgb(245 158 11 / 30%));
+  --aura-bloom-dur: 3.4s;
+  opacity: 0.42;
 }
 .lm-ai-aura-host[data-scenario='diagnose'] .lm-ai-aura-corners {
   background:
@@ -2944,17 +2964,18 @@ details[open] > summary::before {
 /* Scenario 3: Navigate — Crisp Violet-Blue Spatial Portal */
 .lm-ai-aura-host[data-scenario='navigate'] .lm-ai-aura-ring {
   padding: 2px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     #6366f1 0deg,
     #3b82f6 120deg,
     #a855f7 240deg,
     #6366f1 360deg
   );
-  animation-duration: 4.5s;
+  --aura-spin-dur: 4.5s;
 }
 .lm-ai-aura-host[data-scenario='navigate'] .lm-ai-aura-bloom {
-  background: conic-gradient(from var(--ai-aura-angle), rgb(99 102 241 / 55%), rgb(59 130 246 / 52%), rgb(168 85 247 / 52%));
+  --aura-bloom-tint: rgb(99 102 241 / 24%);
+  --aura-bloom-bg: conic-gradient(rgb(99 102 241 / 26%), rgb(59 130 246 / 24%), rgb(168 85 247 / 24%));
+  --aura-bloom-dur: 4.5s;
   opacity: 0.34;
 }
 .lm-ai-aura-host[data-scenario='navigate'] .lm-ai-aura-corners {
@@ -2966,14 +2987,13 @@ details[open] > summary::before {
 /* Scenario 4: Mutate — Theme-Adaptive Accent Studio Edit */
 .lm-ai-aura-host[data-scenario='mutate'] .lm-ai-aura-ring {
   padding: 3px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     var(--accent) 0deg,
     var(--accent-2) 120deg,
     color-mix(in srgb, var(--accent) 72%, #ffffff) 230deg,
     var(--accent) 360deg
   );
-  animation-duration: 3s;
+  --aura-spin-dur: 3s;
 }
 
 /* Scenario 5: Approval — Amber Caution Hold Frame (Never locks left pane) */
@@ -2985,10 +3005,15 @@ details[open] > summary::before {
   border: 2px dashed rgb(245 158 11 / 72%);
   animation: lm-ai-aura-breathe 1.8s ease-in-out infinite;
 }
+.lm-ai-aura-host[data-scenario='approval'] .lm-ai-aura-ring::before {
+  display: none;
+}
 .lm-ai-aura-host[data-scenario='approval'] .lm-ai-aura-bloom {
-  background: conic-gradient(from var(--ai-aura-angle), rgb(245 158 11 / 48%), rgb(217 119 6 / 44%), rgb(245 158 11 / 48%));
+  --aura-bloom-tint: rgb(245 158 11 / 22%);
+  --aura-bloom-bg: conic-gradient(rgb(245 158 11 / 22%), rgb(217 119 6 / 20%), rgb(245 158 11 / 22%));
+  --aura-bloom-dur: 7s;
   opacity: 0.3;
-  animation-duration: 7s, 2.2s;
+  animation-duration: 2.2s;
 }
 .lm-ai-aura-host[data-scenario='approval'] .lm-ai-aura-corners {
   background:
@@ -2998,27 +3023,27 @@ details[open] > summary::before {
 /* Scenario 6: Computer-Use Takeover — Electric Cobalt Perimeter + Live Rail + Vignette */
 .lm-ai-aura-host[data-scenario='takeover'] .lm-ai-aura-ring {
   padding: 3.5px;
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     #2563eb 0deg,
     #38bdf8 85deg,
     #6366f1 175deg,
     #0ea5e9 265deg,
     #2563eb 360deg
   );
-  animation-duration: 2.8s;
+  --aura-spin-dur: 2.8s;
 }
 .lm-ai-aura-host[data-scenario='takeover'] .lm-ai-aura-bloom {
-  background: conic-gradient(
-    from var(--ai-aura-angle),
-    rgb(37 99 235 / 78%) 0deg,
-    rgb(56 189 248 / 72%) 90deg,
-    rgb(99 102 241 / 72%) 185deg,
-    rgb(14 165 233 / 70%) 275deg,
-    rgb(37 99 235 / 78%) 360deg
+  --aura-bloom-tint: rgb(37 99 235 / 32%);
+  --aura-bloom-bg: conic-gradient(
+    rgb(37 99 235 / 34%) 0deg,
+    rgb(56 189 248 / 30%) 90deg,
+    rgb(99 102 241 / 30%) 185deg,
+    rgb(14 165 233 / 28%) 275deg,
+    rgb(37 99 235 / 34%) 360deg
   );
-  opacity: 0.56;
-  animation-duration: 2.8s, 2.2s;
+  --aura-bloom-dur: 2.8s;
+  opacity: 0.52;
+  animation-duration: 2.2s;
 }
 .lm-ai-aura-host[data-scenario='takeover'] .lm-ai-aura-corners {
   background:
@@ -3031,24 +3056,24 @@ details[open] > summary::before {
 
 /* Scenario 7: Completed — Calm Emerald Handback Pulse */
 .lm-ai-aura-host[data-scenario='completed'] .lm-ai-aura-ring {
-  background: conic-gradient(
-    from var(--ai-aura-angle),
+  --aura-ring-bg: conic-gradient(
     #16a34a 0deg,
     #10b981 110deg,
     #34d399 200deg,
     #22c55e 290deg,
     #16a34a 360deg
   );
-  animation-duration: 5s;
+  --aura-spin-dur: 5s;
 }
 .lm-ai-aura-host[data-scenario='completed'] .lm-ai-aura-bloom {
-  background: conic-gradient(
-    from var(--ai-aura-angle),
-    rgb(22 163 74 / 62%) 0deg,
-    rgb(16 185 129 / 60%) 120deg,
-    rgb(52 211 153 / 52%) 240deg,
-    rgb(22 163 74 / 62%) 360deg
+  --aura-bloom-tint: rgb(22 163 74 / 26%);
+  --aura-bloom-bg: conic-gradient(
+    rgb(22 163 74 / 28%) 0deg,
+    rgb(16 185 129 / 26%) 120deg,
+    rgb(52 211 153 / 22%) 240deg,
+    rgb(22 163 74 / 28%) 360deg
   );
+  --aura-bloom-dur: 5s;
   opacity: 0.36;
 }
 .lm-ai-aura-host[data-scenario='completed'] .lm-ai-aura-corners {
@@ -4034,7 +4059,9 @@ details[open] > summary::before {
   .lm-mb-menu,
   .lm-mb-set-caret svg,
   .lm-ai-aura-ring,
+  .lm-ai-aura-ring::before,
   .lm-ai-aura-bloom,
+  .lm-ai-aura-bloom::before,
   .lm-ai-aura-scan,
   .lm-ai-aura-pill,
   .lm-ai-aura-pill-dot,

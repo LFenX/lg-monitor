@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
 import { useMonitorHref } from './shared'
-import { Fragment, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { downloadText, safeFilename } from './export'
 import { RelationLine, RoleIcon, headPath, relationLabel, relations, roleLabel, roleOf, roles } from './roles'
@@ -154,8 +154,18 @@ export function layoutMap(ids: string[], edges: MapEdge[], columns = 4): MapLayo
   const above = new Map<string, string[]>()
   const below = new Map<string, string[]>()
   for (const [a, b] of links) {
-    below.set(a, [...(below.get(a) || []), b])
-    above.set(b, [...(above.get(b) || []), a])
+    let bList = below.get(a)
+    if (!bList) {
+      bList = []
+      below.set(a, bList)
+    }
+    bList.push(b)
+    let aList = above.get(b)
+    if (!aList) {
+      aList = []
+      above.set(b, aList)
+    }
+    aList.push(a)
   }
   const position = new Map<string, number>()
   rows.forEach((row) => row.forEach((id, index) => position.set(id, index)))
@@ -209,8 +219,18 @@ export function layoutMap(ids: string[], edges: MapEdge[], columns = 4): MapLayo
     const { chain } = edge
     const toward = centers.get(chain[0] ?? edge.to)!
     const from = centers.get(chain[chain.length - 1] ?? edge.from)!
-    leaving.set(edge.from, [...(leaving.get(edge.from) || []), { index, toward }])
-    entering.set(edge.to, [...(entering.get(edge.to) || []), { index, from }])
+    let outList = leaving.get(edge.from)
+    if (!outList) {
+      outList = []
+      leaving.set(edge.from, outList)
+    }
+    outList.push({ index, toward })
+    let inList = entering.get(edge.to)
+    if (!inList) {
+      inList = []
+      entering.set(edge.to, inList)
+    }
+    inList.push({ index, from })
   })
   const startX = new Map<number, number>()
   const endX = new Map<number, number>()
@@ -360,8 +380,16 @@ export function relationsText(
     monitor.externalOf && monitor.description ? localizeReason(monitor.description, lang, tr) : monitor.description || ''
   const links = edges.filter((edge) => edge.relation !== 'part')
   const parts = new Map<string, string[]>()
-  for (const edge of edges)
-    if (edge.relation === 'part') parts.set(edge.from, [...(parts.get(edge.from) || []), name(edge.to)])
+  for (const edge of edges) {
+    if (edge.relation === 'part') {
+      let kids = parts.get(edge.from)
+      if (!kids) {
+        kids = []
+        parts.set(edge.from, kids)
+      }
+      kids.push(name(edge.to))
+    }
+  }
   const relationName = (edge: MapEdge) =>
     edge.relation in relations ? relationLabel(edge.relation as Relation, tr) : tr('vw_depDefaultRelation')
   const cell = (text: string) => text.replace(/\|/g, '\\|').replace(/\n/g, ' ')
@@ -553,6 +581,358 @@ export function edgeText(edge: MapEdge, t?: Translate) {
 const labelled = (edge: MapEdge) =>
   edge.relation !== 'part' && (edge.relation !== 'uses' || !!edge.note || !!edge.optional)
 
+const RELATION_KEYS = Object.keys(relations) as Relation[]
+
+const MarkerDefs = memo(function MarkerDefs({ markerPrefix }: { markerPrefix: string }) {
+  return (
+    <defs>
+      {RELATION_KEYS.map((relation) => (
+        <marker
+          key={relation}
+          id={markerPrefix + relation}
+          className="dm-head"
+          data-relation={relation}
+          data-head={relations[relation].head}
+          viewBox="-1 -1 12 12"
+          refX="9"
+          refY="5"
+          markerWidth="7.5"
+          markerHeight="7.5"
+          orient="auto-start-reverse"
+        >
+          <path d={headPath(relations[relation].head)} />
+        </marker>
+      ))}
+    </defs>
+  )
+})
+
+const EdgeItem = memo(function EdgeItem({
+  edge,
+  index,
+  markerPrefix,
+  failing,
+  dim,
+  isCrowded,
+  fromName,
+  toName,
+  colonSep,
+  edgeLabel,
+  onHoverLine,
+}: {
+  edge: MapLayout['edges'][number]
+  index: number
+  markerPrefix: string
+  failing: boolean
+  dim: boolean
+  isCrowded: boolean
+  fromName: string
+  toName: string
+  colonSep: string
+  edgeLabel: string
+  onHoverLine: (idx: number | undefined) => void
+}) {
+  const meta = edge.relation === 'part' ? undefined : relations[edge.relation]
+  const head = meta ? `url(#${markerPrefix}${edge.relation})` : undefined
+  return (
+    <g
+      className="dm-link"
+      data-relation={edge.relation}
+      data-failing={failing || undefined}
+      data-dim={dim ? '' : undefined}
+      tabIndex={isCrowded ? 0 : undefined}
+      onFocus={() => onHoverLine(index)}
+      onBlur={() => onHoverLine(undefined)}
+      onMouseEnter={() => onHoverLine(index)}
+      onMouseLeave={() => onHoverLine(undefined)}
+    >
+      <title>{fromName + ' → ' + toName + colonSep + edgeLabel}</title>
+      <path className="dm-hit" d={edge.path} />
+      <path
+        className="dm-edge"
+        data-relation={edge.relation}
+        data-dash={meta?.dash}
+        data-optional={edge.optional || undefined}
+        data-failing={failing || undefined}
+        d={edge.path}
+        markerEnd={head}
+        markerStart={meta?.both ? head : undefined}
+      />
+    </g>
+  )
+})
+
+const NodeItem = memo(function NodeItem({
+  node,
+  monitor,
+  locked,
+  outside,
+  focused,
+  alone,
+  dim,
+  kidsDim,
+  hit,
+  kids,
+  opened,
+  href,
+  lang,
+  t,
+  onHoverNode,
+  onToggleKids,
+}: {
+  node: MapNode
+  monitor: Monitor
+  locked: boolean
+  outside: boolean
+  focused: boolean
+  alone: boolean
+  dim: boolean
+  kidsDim: boolean
+  hit: boolean
+  kids?: Monitor[]
+  opened: boolean
+  href: (id: string) => string
+  lang: Lang
+  t: Translate
+  onHoverNode: (id: string | undefined) => void
+  onToggleKids: (id: string) => void
+}) {
+  const Node = locked ? 'span' : 'a'
+  const role = roleOf(monitor)
+  const state = monitor.state
+  const remote = monitor.externalOf
+  const failing = kids?.filter((kid) => kid.state === 'down').length || 0
+  return (
+    <Fragment>
+      <Node
+        className="dm-node"
+        aria-disabled={locked || undefined}
+        data-restricted={locked || undefined}
+        data-external={remote ? '' : undefined}
+        href={locked ? undefined : remote ? cloudMonitorHref(remote.device, remote.id) : href(node.id)}
+        style={{ left: node.x, top: node.y, width: nodeWidth, height: nodeHeight }}
+        data-state={state}
+        data-focus={focused || undefined}
+        data-outside={outside || undefined}
+        data-dim={dim ? '' : undefined}
+        data-hit={hit ? '' : undefined}
+        data-alone={alone ? '' : undefined}
+        onMouseEnter={() => onHoverNode(node.id)}
+        onMouseLeave={() => onHoverNode(undefined)}
+        onFocus={() => onHoverNode(node.id)}
+        onBlur={() => onHoverNode(undefined)}
+        title={
+          (remote && monitor.description ? localizeReason(monitor.description, lang, t) : monitor.description) ||
+          monitor.name
+        }
+      >
+        <RoleIcon role={role} size={30} title="" />
+        <span className="dm-text">
+          <b>{monitor.name}</b>
+          <small>
+            {remote
+              ? t('externalNodeLabel', { device: remote.deviceName })
+              : locked
+                ? t('lanRestrictedService')
+                : roleLabel(role, t)}
+            {locked || remote
+              ? ''
+              : outside
+                ? t('depOutsideBoard')
+                : monitor.latencyMs != null
+                  ? ' · ' + latencyText(monitor.latencyMs)
+                  : monitor.uptime != null
+                    ? ' · ' + percentText(monitor.uptime)
+                    : monitor.parent
+                      ? t('depChildSuffix')
+                      : ''}
+          </small>
+        </span>
+        <i
+          className="dm-dot"
+          aria-label={
+            state === 'up'
+              ? healthLabel('up', t)
+              : state === 'down'
+                ? healthLabel('down', t)
+                : state === 'paused'
+                  ? healthLabel('paused', t)
+                  : t('unknown')
+          }
+        />
+      </Node>
+      {kids && (
+        <button
+          className="dm-kids"
+          style={{ left: node.x + nodeWidth / 2, top: node.y + nodeHeight }}
+          data-dim={kidsDim ? '' : undefined}
+          data-failing={failing || undefined}
+          aria-expanded={opened}
+          aria-label={
+            opened
+              ? t('depCollapseKidsAria', { name: monitor.name, count: kids.length })
+              : t('depExpandKidsAria', { name: monitor.name, count: kids.length })
+          }
+          onClick={() => onToggleKids(node.id)}
+        >
+          <span aria-hidden="true">
+            {kids.slice(0, 6).map((kid) => (
+              <i key={kid.id} data-state={kid.state} />
+            ))}
+          </span>
+          {opened
+            ? t('depCollapseKids')
+            : t('boardSubServicesCount', { count: kids.length }) +
+              (failing ? t('depKidsFailing', { count: failing }) : '')}
+        </button>
+      )}
+    </Fragment>
+  )
+})
+
+const DependencyCanvas = memo(function DependencyCanvas({
+  map,
+  labels,
+  crowded,
+  neighbours,
+  byID,
+  restricted,
+  inside,
+  focus,
+  folded,
+  open,
+  matchedIds,
+  hasQuery,
+  markerPrefix,
+  scale,
+  href,
+  lang,
+  t,
+  onToggleKids,
+}: {
+  map: MapLayout
+  labels: { edge: number; text: string; at: [number, number] | null }[]
+  crowded: Set<number>
+  neighbours: Map<string, Set<string>>
+  byID: Map<string, Monitor>
+  restricted: Map<string, Monitor>
+  inside?: Set<string>
+  focus?: string
+  folded: Map<string, Monitor[]>
+  open: Set<string>
+  matchedIds: Set<string> | null
+  hasQuery: boolean
+  markerPrefix: string
+  scale: number
+  href: (id: string) => string
+  lang: Lang
+  t: Translate
+  onToggleKids: (id: string) => void
+}) {
+  // Isolate hover/focus highlight state here so hovering never triggers DependencyMap layout/search re-renders.
+  const [active, setActive] = useState<string>()
+  const [line, setLine] = useState<number>()
+
+  const onHoverNode = useCallback((id: string | undefined) => setActive(id), [])
+  const onHoverLine = useCallback((idx: number | undefined) => setLine(idx), [])
+
+  const edgeLabels = useMemo(() => map.edges.map((edge) => edgeText(edge, t)), [map.edges, t])
+  const colonSep = t('vw_colonSep')
+
+  const lit = (edge: MapEdge, index: number) =>
+    line !== undefined ? index === line : !active || edge.from === active || edge.to === active
+  const near = (id: string) => {
+    if (line !== undefined && map.edges[line]) return id === map.edges[line].from || id === map.edges[line].to
+    return !active || id === active || !!neighbours.get(id)?.has(active)
+  }
+  const nodeMatches = (id: string) => !matchedIds || matchedIds.has(id)
+
+  return (
+    <div
+      className="dm-canvas"
+      style={{
+        width: map.width,
+        height: map.height,
+        transform: scale !== 1 ? 'scale(' + scale + ')' : undefined,
+      }}
+    >
+      <svg className="dm-edges" width={map.width} height={map.height} aria-hidden="true">
+        <MarkerDefs markerPrefix={markerPrefix} />
+        {map.edges.map((edge, index) => {
+          const failing = byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
+          const searchDim = hasQuery && !nodeMatches(edge.from) && !nodeMatches(edge.to)
+          return (
+            <EdgeItem
+              key={edge.from + '>' + edge.to + ':' + edge.relation + ':' + index}
+              edge={edge}
+              index={index}
+              markerPrefix={markerPrefix}
+              failing={failing}
+              dim={!lit(edge, index) || searchDim}
+              isCrowded={crowded.has(index)}
+              fromName={byID.get(edge.from)?.name || edge.from}
+              toName={byID.get(edge.to)?.name || edge.to}
+              colonSep={colonSep}
+              edgeLabel={edgeLabels[index]}
+              onHoverLine={onHoverLine}
+            />
+          )
+        })}
+      </svg>
+      {labels.map((item, idx) => {
+        const edge = map.edges[item.edge]
+        if (line !== item.edge && (!item.at || (line !== undefined && crowded.has(line)))) return null
+        const [x, y] = item.at ?? edge.mid
+        const left = item.at ? x : Math.max(labelMax / 2, Math.min(map.width - labelMax / 2, x))
+        const searchDim = hasQuery && !nodeMatches(edge.from) && !nodeMatches(edge.to)
+        return (
+          <span
+            key={'label' + edge.from + '>' + edge.to + ':' + edge.relation + ':' + idx}
+            className="dm-label"
+            data-relation={edge.relation}
+            data-optional={edge.optional || undefined}
+            data-dim={!lit(edge, item.edge) || searchDim ? '' : undefined}
+            style={{ left, top: y, maxWidth: labelMax }}
+            title={item.text}
+          >
+            {item.text}
+          </span>
+        )
+      })}
+      {map.nodes.map((node) => {
+        const monitor = byID.get(node.id)!
+        const locked = restricted.has(node.id)
+        const remote = monitor.externalOf
+        // An external service is outside the board too, but its trouble must stand out, not fade.
+        const outside = !!(inside && !inside.has(node.id) && !remote)
+        const isNear = near(node.id)
+        const isMatch = nodeMatches(node.id)
+        return (
+          <NodeItem
+            key={node.id}
+            node={node}
+            monitor={monitor}
+            locked={locked}
+            outside={outside}
+            focused={node.id === focus}
+            alone={!neighbours.get(node.id)?.size}
+            dim={!isNear || (hasQuery && !isMatch)}
+            kidsDim={!isNear}
+            hit={hasQuery && isMatch}
+            kids={folded.get(node.id)}
+            opened={open.has(node.id)}
+            href={href}
+            lang={lang}
+            t={t}
+            onHoverNode={onHoverNode}
+            onToggleKids={onToggleKids}
+          />
+        )
+      })}
+    </div>
+  )
+})
+
 export function DependencyMap({
   monitors: services,
   boardGraph,
@@ -594,10 +974,8 @@ export function DependencyMap({
     }
     return { nodes: [...byID.values()], hidden: graph.hidden }
   }, [services, boardGraph])
-  const [active, setActive] = useState<string>()
   const href = useMonitorHref()
   const [open, setOpen] = useState<Set<string>>(() => new Set())
-  const [line, setLine] = useState<number>()
   const byID = useMemo(() => new Map(monitors.map((monitor) => [monitor.id, monitor])), [monitors])
   const folded = useMemo(() => {
     const result = new Map<string, Monitor[]>()
@@ -611,8 +989,14 @@ export function DependencyMap({
         parents.has(monitor.id)
       // A failing part stays on the map: trouble is never folded away.
       const failing = monitor.state === 'down'
-      if (!restricted.has(monitor.id) && !linked && !failing)
-        result.set(monitor.parent, [...(result.get(monitor.parent) || []), monitor])
+      if (!restricted.has(monitor.id) && !linked && !failing) {
+        let kids = result.get(monitor.parent)
+        if (!kids) {
+          kids = []
+          result.set(monitor.parent, kids)
+        }
+        kids.push(monitor)
+      }
     }
     return result
   }, [fold, monitors, ids, restricted])
@@ -626,13 +1010,16 @@ export function DependencyMap({
     [monitors, shown],
   )
   const edges = useMemo(() => mapEdges(monitors, shown), [monitors, shown])
-  const toggle = (id: string) =>
-    setOpen((previous) => {
-      const next = new Set(previous)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const toggle = useCallback(
+    (id: string) =>
+      setOpen((previous) => {
+        const next = new Set(previous)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      }),
+    [],
+  )
   const [room, setRoom] = useState(0)
   const columns = room ? columnsFor(room) : 4
   const map = useMemo(() => layoutMap(ordered, edges, columns), [ordered, edges, columns])
@@ -655,15 +1042,16 @@ export function DependencyMap({
     }
     return links
   }, [ordered, edges])
-  const lit = (edge: MapEdge, index: number) =>
-    line !== undefined ? index === line : !active || edge.from === active || edge.to === active
-  const near = (id: string) => {
-    if (line !== undefined && map.edges[line]) return id === map.edges[line].from || id === map.edges[line].to
-    return !active || id === active || neighbours.get(id)?.has(active)
-  }
-  const used = [...new Set(edges.map((edge) => edge.relation))]
-  const anyOptional = edges.some((edge) => edge.optional)
-  const anyExternal = map.nodes.some((node) => byID.get(node.id)?.externalOf)
+  const { used, anyOptional, anyExternal } = useMemo(() => {
+    const relSet = new Set<MapEdge['relation']>()
+    let opt = false
+    for (const edge of edges) {
+      relSet.add(edge.relation)
+      if (edge.optional) opt = true
+    }
+    const ext = map.nodes.some((node) => byID.get(node.id)?.externalOf)
+    return { used: [...relSet], anyOptional: opt, anyExternal: ext }
+  }, [edges, map.nodes, byID])
   const markerPrefix = 'dm-head-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_') + '-'
   const figureRef = useRef<HTMLElement>(null)
   const fullscreenBtnRef = useRef<HTMLButtonElement>(null)
@@ -686,25 +1074,47 @@ export function DependencyMap({
   }, [whole])
   const [zoom, setZoom] = useState<number | null>(null)
   const [search, setSearch] = useState('')
+  const deferredSearch = useDeferredValue(search)
   const { copied, copy } = useCopy()
   const [copiedAs, setCopiedAs] = useState('')
-  const query = search.trim().toLowerCase()
-  const nodeMatches = (id: string) => {
-    if (!query) return true
-    const m = byID.get(id)
-    if (!m) return false
-    const r = roleOf(m)
-    return (m.name + ' ' + m.id + ' ' + roleLabel(r, t) + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)
-  }
+  const query = deferredSearch.trim().toLowerCase()
+  const matchedIds = useMemo(() => {
+    if (!query) return null
+    const hits = new Set<string>()
+    for (const node of map.nodes) {
+      const m = byID.get(node.id)
+      if (!m) continue
+      const r = roleOf(m)
+      if ((m.name + ' ' + m.id + ' ' + roleLabel(r, t) + ' ' + (roles[r]?.name || '')).toLowerCase().includes(query)) {
+        hits.add(node.id)
+      }
+    }
+    return hits
+  }, [query, map.nodes, byID, t])
   // Rebuild the layout only when column capacity changes. Smaller resizes only adjust the scale.
   useEffect(() => {
     const box = scroller.current
     if (!box) return
-    setRoom(box.clientWidth)
+    const sync = () => {
+      const w = box.clientWidth
+      setRoom((prev) => (prev === w ? prev : w))
+    }
+    sync()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => setRoom(box.clientWidth))
+    let raf = 0
+    const schedule = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        sync()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(box)
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [whole])
   const fitScale = room > 0 ? Math.min(1, Math.max(0.55, room / map.width)) : 1
   const scale = zoom ?? fitScale
@@ -890,197 +1300,26 @@ export function DependencyMap({
           className="dm-fit"
           style={{ width: map.width * scale, height: map.height * scale }}
         >
-          <div
-            className="dm-canvas"
-            style={{
-              width: map.width,
-              height: map.height,
-              transform: scale !== 1 ? 'scale(' + scale + ')' : undefined,
-            }}
-          >
-            <svg className="dm-edges" width={map.width} height={map.height} aria-hidden="true">
-              <defs>
-                {(Object.keys(relations) as Relation[]).map((relation) => (
-                  <marker
-                    key={relation}
-                    id={markerPrefix + relation}
-                    className="dm-head"
-                    data-relation={relation}
-                    data-head={relations[relation].head}
-                    viewBox="-1 -1 12 12"
-                    refX="9"
-                    refY="5"
-                    markerWidth="7.5"
-                    markerHeight="7.5"
-                    orient="auto-start-reverse"
-                  >
-                    <path d={headPath(relations[relation].head)} />
-                  </marker>
-                ))}
-              </defs>
-              {map.edges.map((edge, index) => {
-                const meta = edge.relation === 'part' ? undefined : relations[edge.relation]
-                const head = meta ? `url(#${markerPrefix}${edge.relation})` : undefined
-                const failing =
-                  byID.get(edge.from)?.state === 'down' || byID.get(edge.to)?.state === 'down'
-                const searchDim = !!query && !nodeMatches(edge.from) && !nodeMatches(edge.to)
-                return (
-                  <g
-                    key={edge.from + '>' + edge.to + ':' + edge.relation + ':' + index}
-                    className="dm-link"
-                    data-relation={edge.relation}
-                    data-failing={failing || undefined}
-                    data-dim={!lit(edge, index) || searchDim ? '' : undefined}
-                    tabIndex={crowded.has(index) ? 0 : undefined}
-                    onFocus={() => setLine(index)}
-                    onBlur={() => setLine(undefined)}
-                    onMouseEnter={() => setLine(index)}
-                    onMouseLeave={() => setLine(undefined)}
-                  >
-                    <title>
-                      {(byID.get(edge.from)?.name || edge.from) +
-                        ' → ' +
-                        (byID.get(edge.to)?.name || edge.to) +
-                        t('vw_colonSep') +
-                        edgeText(edge, t)}
-                    </title>
-                    <path className="dm-hit" d={edge.path} />
-                    <path
-                      className="dm-edge"
-                      data-relation={edge.relation}
-                      data-dash={meta?.dash}
-                      data-optional={edge.optional || undefined}
-                      data-failing={failing || undefined}
-                      d={edge.path}
-                      markerEnd={head}
-                      markerStart={meta?.both ? head : undefined}
-                    />
-                  </g>
-                )
-              })}
-            </svg>
-            {labels.map((item, idx) => {
-              const edge = map.edges[item.edge]
-              if (line !== item.edge && (!item.at || (line !== undefined && crowded.has(line)))) return null
-              const [x, y] = item.at ?? edge.mid
-              const left = item.at ? x : Math.max(labelMax / 2, Math.min(map.width - labelMax / 2, x))
-              const searchDim = !!query && !nodeMatches(edge.from) && !nodeMatches(edge.to)
-              return (
-                <span
-                  key={'label' + edge.from + '>' + edge.to + ':' + edge.relation + ':' + idx}
-                  className="dm-label"
-                  data-relation={edge.relation}
-                  data-optional={edge.optional || undefined}
-                  data-dim={!lit(edge, item.edge) || searchDim ? '' : undefined}
-                  style={{ left, top: y, maxWidth: labelMax }}
-                  title={item.text}
-                >
-                  {item.text}
-                </span>
-              )
-            })}
-            {map.nodes.map((node) => {
-              const monitor = byID.get(node.id)!
-              const locked = restricted.has(node.id)
-              const Node = locked ? 'span' : 'a'
-              const role = roleOf(monitor)
-              const state = monitor.state
-              const remote = monitor.externalOf
-              // An external service is outside the board too, but its trouble must stand out, not fade.
-              const outside = inside && !inside.has(node.id) && !remote
-              const kids = folded.get(node.id)
-              const opened = open.has(node.id)
-              const failing = kids?.filter((kid) => kid.state === 'down').length || 0
-              return (
-                <Fragment key={node.id}>
-                  <Node
-                    className="dm-node"
-                    aria-disabled={locked || undefined}
-                    data-restricted={locked || undefined}
-                    data-external={remote ? '' : undefined}
-                    href={
-                      locked ? undefined : remote ? cloudMonitorHref(remote.device, remote.id) : href(node.id)
-                    }
-                    style={{ left: node.x, top: node.y, width: nodeWidth, height: nodeHeight }}
-                    data-state={state}
-                    data-focus={node.id === focus || undefined}
-                    data-outside={outside || undefined}
-                    data-dim={!near(node.id) || (!!query && !nodeMatches(node.id)) ? '' : undefined}
-                    data-hit={query && nodeMatches(node.id) ? '' : undefined}
-                    data-alone={neighbours.get(node.id)?.size ? undefined : ''}
-                    onMouseEnter={() => setActive(node.id)}
-                    onMouseLeave={() => setActive(undefined)}
-                    onFocus={() => setActive(node.id)}
-                    onBlur={() => setActive(undefined)}
-                    title={
-                      (remote && monitor.description ? localizeReason(monitor.description, lang, t) : monitor.description) ||
-                      monitor.name
-                    }
-                  >
-                    <RoleIcon role={role} size={30} title="" />
-                    <span className="dm-text">
-                      <b>{monitor.name}</b>
-                      <small>
-                        {remote
-                          ? t('externalNodeLabel', { device: remote.deviceName })
-                          : locked
-                            ? t('lanRestrictedService')
-                            : roleLabel(role, t)}
-                        {locked || remote
-                          ? ''
-                          : outside
-                            ? t('depOutsideBoard')
-                            : monitor.latencyMs != null
-                              ? ' · ' + latencyText(monitor.latencyMs)
-                              : monitor.uptime != null
-                                ? ' · ' + percentText(monitor.uptime)
-                                : monitor.parent
-                                  ? t('depChildSuffix')
-                                  : ''}
-                      </small>
-                    </span>
-                    <i
-                      className="dm-dot"
-                      aria-label={
-                        state === 'up'
-                          ? healthLabel('up', t)
-                          : state === 'down'
-                            ? healthLabel('down', t)
-                            : state === 'paused'
-                              ? healthLabel('paused', t)
-                              : t('unknown')
-                      }
-                    />
-                  </Node>
-                  {kids && (
-                    <button
-                      className="dm-kids"
-                      style={{ left: node.x + nodeWidth / 2, top: node.y + nodeHeight }}
-                      data-dim={near(node.id) ? undefined : ''}
-                      data-failing={failing || undefined}
-                      aria-expanded={opened}
-                      aria-label={
-                        opened
-                          ? t('depCollapseKidsAria', { name: monitor.name, count: kids.length })
-                          : t('depExpandKidsAria', { name: monitor.name, count: kids.length })
-                      }
-                      onClick={() => toggle(node.id)}
-                    >
-                      <span aria-hidden="true">
-                        {kids.slice(0, 6).map((kid) => (
-                          <i key={kid.id} data-state={kid.state} />
-                        ))}
-                      </span>
-                      {opened
-                        ? t('depCollapseKids')
-                        : t('boardSubServicesCount', { count: kids.length }) +
-                          (failing ? t('depKidsFailing', { count: failing }) : '')}
-                    </button>
-                  )}
-                </Fragment>
-              )
-            })}
-          </div>
+          <DependencyCanvas
+            map={map}
+            labels={labels}
+            crowded={crowded}
+            neighbours={neighbours}
+            byID={byID}
+            restricted={restricted}
+            inside={inside}
+            focus={focus}
+            folded={folded}
+            open={open}
+            matchedIds={matchedIds}
+            hasQuery={!!query}
+            markerPrefix={markerPrefix}
+            scale={scale}
+            href={href}
+            lang={lang}
+            t={t}
+            onToggleKids={toggle}
+          />
         </div>
       </div>
       {used.length > 0 && (

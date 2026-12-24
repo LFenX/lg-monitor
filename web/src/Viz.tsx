@@ -1,9 +1,11 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { useId, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import { display, level, parts } from './format'
 import type { Unit } from './format'
 import { getLocaleOption, useI18n } from './i18n'
+import { downsampleSeries, findNearestIndex } from './status'
 
 const palette = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--muted)']
 
@@ -97,6 +99,35 @@ export function Gauge({
   )
 }
 
+const TrendStaticPaths = memo(function TrendStaticPaths({
+  id,
+  line,
+  area,
+}: {
+  id: string
+  line: string
+  area: string
+}) {
+  return (
+    <>
+      <defs>
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="var(--tone, var(--c1))" stopOpacity="0.38" />
+          <stop offset="1" stopColor="var(--tone, var(--c1))" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <path d={area} fill={'url(#' + id + ')'} />
+      <path
+        d={line}
+        fill="none"
+        stroke="var(--tone, var(--c1))"
+        strokeWidth="2"
+        vectorEffect="non-scaling-stroke"
+      />
+    </>
+  )
+})
+
 export function Trend({
   points,
   unit,
@@ -107,24 +138,86 @@ export function Trend({
   const { lang, t } = useI18n()
   const id = 'viz-' + useId().replace(/[^a-zA-Z0-9_-]/g, '_')
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
-  const known = points.filter((point): point is [number, number] => typeof point[1] === 'number')
-  const last = known.length ? known[known.length - 1][1] : null
+  const rectRef = useRef<DOMRect | null>(null)
+  const rafRef = useRef(0)
+  const pendingXRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current)
+    },
+    [],
+  )
+
+  const geometry = useMemo(() => {
+    const known = points.filter((point): point is [number, number] => typeof point[1] === 'number')
+    const last = known.length ? known[known.length - 1][1] : null
+    let low = Infinity
+    let high = -Infinity
+    for (let i = 0; i < known.length; i++) {
+      const v = known[i][1]
+      if (v < low) low = v
+      if (v > high) high = v
+    }
+    if (!known.length) low = high = 0
+    if (high === low) {
+      high += 1
+      low -= 1
+    }
+    const from = known[0]?.[0] ?? 0
+    const to = known[known.length - 1]?.[0] ?? 1
+    const maxPlotPts = Math.max(200, Math.floor(300 * 1.5))
+    const sampled = known.length > maxPlotPts ? downsampleSeries(known, maxPlotPts, (p) => p[1]) : known
+    const toX = (ts: number) => (to === from ? 150 : ((ts - from) / (to - from)) * 300)
+    const toY = (value: number) => 52 - ((value - low) / (high - low)) * 46
+    const line = sampled
+      .map((point, index) => (index ? 'L' : 'M') + toX(point[0]).toFixed(1) + ' ' + toY(point[1]).toFixed(1))
+      .join(' ')
+    const area = line + ' L300 58 L0 58 Z'
+    return { known, last, from, to, line, area }
+  }, [points])
+
+  const { known, last, from, to, line, area } = geometry
+  const x = (ts: number) => (to === from ? 150 : ((ts - from) / (to - from)) * 300)
   const active = hoverIdx != null && known[hoverIdx] ? known[hoverIdx] : null
   const [figure, suffix] = parts(active ? active[1] : last, unit, lang, t)
-  let low = Math.min(...known.map((point) => point[1])),
-    high = Math.max(...known.map((point) => point[1]))
-  if (!known.length) low = high = 0
-  if (high === low) {
-    high += 1
-    low -= 1
-  }
-  const from = known[0]?.[0] ?? 0,
-    to = known[known.length - 1]?.[0] ?? 1
-  const x = (ts: number) => (to === from ? 150 : ((ts - from) / (to - from)) * 300)
-  const y = (value: number) => 52 - ((value - low) / (high - low)) * 46
-  const line = known
-    .map((point, index) => (index ? 'L' : 'M') + x(point[0]).toFixed(1) + ' ' + y(point[1]).toFixed(1))
-    .join(' ')
+
+  const onMouseEnter = useCallback((e: ReactMouseEvent<SVGSVGElement>) => {
+    rectRef.current = e.currentTarget.getBoundingClientRect()
+  }, [])
+
+  const onMouseMove = useCallback(
+    (e: ReactMouseEvent<SVGSVGElement>) => {
+      const target = e.currentTarget
+      if (!rectRef.current) rectRef.current = target.getBoundingClientRect()
+      pendingXRef.current = e.clientX
+      if (rafRef.current) return
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = 0
+        const cx = pendingXRef.current
+        pendingXRef.current = null
+        if (cx == null || !known.length) return
+        const rect = rectRef.current ?? target.getBoundingClientRect()
+        rectRef.current = rect
+        if (!rect.width) return
+        const ts = from + ((cx - rect.left) / rect.width) * (to - from)
+        const best = findNearestIndex(known, ts, (p) => p[0])
+        if (best >= 0) setHoverIdx((prev) => (prev === best ? prev : best))
+      })
+    },
+    [known, from, to],
+  )
+
+  const onMouseLeave = useCallback(() => {
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
+    }
+    pendingXRef.current = null
+    rectRef.current = null
+    setHoverIdx(null)
+  }, [])
+
   return (
     <div className="viz-trend" data-level={level(last, warn, critical)}>
       <div className="viz-stat">
@@ -137,32 +230,11 @@ export function Trend({
           preserveAspectRatio="none"
           role="img"
           aria-label={t('vizTrendAria', { label })}
-          onMouseMove={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect()
-            if (!rect.width) return
-            const ts = from + ((e.clientX - rect.left) / rect.width) * (to - from)
-            let best = 0
-            for (let i = 1; i < known.length; i++) {
-              if (Math.abs(known[i][0] - ts) < Math.abs(known[best][0] - ts)) best = i
-            }
-            setHoverIdx(best)
-          }}
-          onMouseLeave={() => setHoverIdx(null)}
+          onMouseEnter={onMouseEnter}
+          onMouseMove={onMouseMove}
+          onMouseLeave={onMouseLeave}
         >
-          <defs>
-            <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stopColor="var(--tone, var(--c1))" stopOpacity="0.38" />
-              <stop offset="1" stopColor="var(--tone, var(--c1))" stopOpacity="0" />
-            </linearGradient>
-          </defs>
-          <path d={line + ' L300 58 L0 58 Z'} fill={'url(#' + id + ')'} />
-          <path
-            d={line}
-            fill="none"
-            stroke="var(--tone, var(--c1))"
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-          />
+          <TrendStaticPaths id={id} line={line} area={area} />
           {active && (
             <line
               x1={x(active[0])}
@@ -172,6 +244,7 @@ export function Trend({
               stroke="var(--accent)"
               strokeOpacity="0.55"
               vectorEffect="non-scaling-stroke"
+              pointerEvents="none"
             />
           )}
         </svg>

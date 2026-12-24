@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
-import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useDeferredValue, useMemo, useState } from 'react'
 import type { KeyboardEvent, MouseEvent } from 'react'
 import {
   BoardToolbar,
@@ -12,21 +12,12 @@ import {
   writePinnedMonitors,
 } from './BoardToolbar'
 import type { BoardFilterState } from './BoardToolbar'
-import {
-  BoardViewSwitcher,
-  ServiceMatrix,
-  ServiceMetricsWall,
-  ServiceTable,
-  WallboardOverlay,
-  clearWallboardRotate,
-  parseBoardLayout,
-  readWallboardRotate,
-} from './BoardViews'
 import type { BoardLayout } from './BoardViews'
 import { ServiceCard, styleOf } from './cards'
 import type { StyleChoice } from './cards'
 import type { ParentOption } from './AddService'
 import { Glyph, kindLabel } from './glyphs'
+import type { GlyphName } from './glyphs'
 import { Avatar } from './avatar'
 import { OSBadge } from './os'
 import { useI18n } from './i18n'
@@ -49,6 +40,7 @@ import {
   rowSlots,
   severity,
 } from './status'
+import type { BeatSlot } from './status'
 import { useMonitorHref } from './shared'
 import { PageLoading } from './loading'
 import { useApp, useResource } from './state'
@@ -61,6 +53,78 @@ const CardGallery = lazy(() => import('./CardGallery').then((value) => ({ defaul
 const BoardMapContent = lazy(() =>
   import('./BoardMap').then((value) => ({ default: value.BoardMapContent })),
 )
+const loadBoardViews = () => import('./BoardViews')
+const ServiceTable = lazy(() => loadBoardViews().then((value) => ({ default: value.ServiceTable })))
+const ServiceMatrix = lazy(() => loadBoardViews().then((value) => ({ default: value.ServiceMatrix })))
+const ServiceMetricsWall = lazy(() => loadBoardViews().then((value) => ({ default: value.ServiceMetricsWall })))
+const WallboardOverlay = lazy(() => loadBoardViews().then((value) => ({ default: value.WallboardOverlay })))
+
+const WALLBOARD_ROTATE_KEY = 'lgmon-wallboard-rotate'
+
+function readWallboardRotate(): number {
+  try {
+    const raw = sessionStorage.getItem(WALLBOARD_ROTATE_KEY)
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+  } catch {
+    return 0
+  }
+}
+
+function clearWallboardRotate() {
+  try {
+    sessionStorage.removeItem(WALLBOARD_ROTATE_KEY)
+  } catch {
+    /* Ignore storage failures. */
+  }
+}
+
+function parseBoardLayout(saved: string): BoardLayout {
+  return saved === 'cards' ||
+    saved === 'table' ||
+    saved === 'matrix' ||
+    saved === 'metrics' ||
+    saved === 'map'
+    ? saved
+    : 'list'
+}
+
+function BoardViewSwitcher({
+  layout,
+  onChange,
+  includeMap = true,
+}: {
+  layout: BoardLayout
+  onChange: (next: BoardLayout) => void
+  includeMap?: boolean
+}) {
+  const { t } = useI18n()
+  const items: { id: BoardLayout; glyph: GlyphName; label: string }[] = [
+    { id: 'list', glyph: 'list', label: t('viewList') },
+    { id: 'cards', glyph: 'cards', label: t('viewCards') },
+    { id: 'table', glyph: 'table', label: t('viewTable') },
+    { id: 'matrix', glyph: 'grid', label: t('viewMatrix') },
+    { id: 'metrics', glyph: 'activity', label: t('viewMetrics') },
+    ...(includeMap ? [{ id: 'map' as const, glyph: 'graph' as const, label: t('viewMap') }] : []),
+  ]
+  return (
+    <div className="lm-seg lm-view-seg" role="group" aria-label={t('boardDisplayMode')}>
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-pressed={layout === item.id}
+          aria-label={item.label}
+          title={item.label}
+          onClick={() => onChange(item.id)}
+        >
+          <Glyph name={item.glyph} size={15} />
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </div>
+  )
+}
 
 type Group = { item: Monitor; below: Monitor[] }
 type Layout = BoardLayout
@@ -137,21 +201,17 @@ function subtitle(item: Monitor, childCount: number, lang: Lang, t: Translate) {
 }
 
 const EMPTY_GUIDES: boolean[] = []
+const EMPTY_BEAT_SLOTS: BeatSlot[] = []
 
-export const ServiceRow = memo(function ServiceRow({
-  item,
-  depth = 0,
-  childCount = 0,
-  expanded,
-  toggle,
-  onToggleExpand,
-  guides = EMPTY_GUIDES,
-  last = false,
-  pinned = false,
-  onTogglePin,
-  onTogglePause,
-  pauseBusyId,
-}: {
+function useSafeAppNow(): () => number {
+  try {
+    return useApp().now
+  } catch {
+    return Date.now
+  }
+}
+
+type ServiceRowProps = {
   item: Monitor
   depth?: number
   childCount?: number
@@ -165,12 +225,37 @@ export const ServiceRow = memo(function ServiceRow({
   onTogglePin?: (id: string) => void
   onTogglePause?: (item: Monitor) => void
   pauseBusyId?: string
-}) {
-  const { now } = useApp()
+  now?: () => number
+}
+
+function ServiceRowWithAppNow(props: Omit<ServiceRowProps, 'now'>) {
+  const now = useSafeAppNow()
+  return <ServiceRowInner {...props} now={now} />
+}
+
+function ServiceRowInner({
+  item,
+  depth = 0,
+  childCount = 0,
+  expanded,
+  toggle,
+  onToggleExpand,
+  guides = EMPTY_GUIDES,
+  last = false,
+  pinned = false,
+  onTogglePin,
+  onTogglePause,
+  pauseBusyId,
+  now,
+}: Omit<ServiceRowProps, 'now'> & { now: () => number }) {
   const { lang, t } = useI18n()
   const href = useMonitorHref()
   const overall = item.state
   const { beats, uptime } = item
+  const beatSlots = useMemo(
+    () => (item.kind === 'job' ? EMPTY_BEAT_SLOTS : rowSlots(beats, now(), item.beatSlots)),
+    [item.kind, beats, item.beatSlots, now],
+  )
   const canToggle = !!(toggle || (childCount > 0 && onToggleExpand))
   const doToggle = () => {
     if (toggle) toggle()
@@ -277,7 +362,7 @@ export const ServiceRow = memo(function ServiceRow({
         <span className="lm-job-row">{item.job && <JobStatusBadge status={item.job.status} />}</span>
       ) : (
         <Beats
-          slots={rowSlots(beats, now(), item.beatSlots)}
+          slots={beatSlots}
           liveState={overall}
           label={t('serviceLast24hLabel', { name: item.name })}
         />
@@ -291,17 +376,13 @@ export const ServiceRow = memo(function ServiceRow({
       </span>
     </div>
   )
+}
+
+export const ServiceRow = memo(function ServiceRow(props: ServiceRowProps) {
+  return props.now ? <ServiceRowInner {...props} now={props.now} /> : <ServiceRowWithAppNow {...props} />
 })
 
-export function ServiceList({
-  groups,
-  forceOpen,
-  expandOverride,
-  pins,
-  onTogglePin,
-  onTogglePause,
-  pauseBusyId,
-}: {
+type ServiceListProps = {
   groups: Group[]
   forceOpen: boolean
   expandOverride?: { mode: 'all' | 'none'; seq: number }
@@ -309,7 +390,28 @@ export function ServiceList({
   onTogglePin?: (id: string) => void
   onTogglePause?: (item: Monitor) => void
   pauseBusyId?: string
-}) {
+  now?: () => number
+}
+
+function ServiceListWithAppNow(props: Omit<ServiceListProps, 'now'>) {
+  const now = useSafeAppNow()
+  return <ServiceListInner {...props} now={now} />
+}
+
+export function ServiceList(props: ServiceListProps) {
+  return props.now ? <ServiceListInner {...props} now={props.now} /> : <ServiceListWithAppNow {...props} />
+}
+
+function ServiceListInner({
+  groups,
+  forceOpen,
+  expandOverride,
+  pins,
+  onTogglePin,
+  onTogglePause,
+  pauseBusyId,
+  now,
+}: Omit<ServiceListProps, 'now'> & { now: () => number }) {
   const { t } = useI18n()
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
   const [lastSeq, setLastSeq] = useState(0)
@@ -324,6 +426,27 @@ export function ServiceList({
   const handleToggleExpand = useCallback((id: string, currentExpanded: boolean) => {
     setToggled((value) => ({ ...value, [id]: !currentExpanded }))
   }, [])
+  // Precompute stable tree-guide arrays per child row so memo(ServiceRow) skips re-renders on sibling toggles.
+  const childTreeMeta = useMemo(() => {
+    const meta = new Map<string, { depth: number; guides: boolean[]; last: boolean }>()
+    for (const { below } of groups) {
+      for (let index = 0; index < below.length; index++) {
+        const child = below[index]
+        const depth = child.depth || 1
+        const runs = (level: number) => {
+          for (let i = index + 1; i < below.length; i++) {
+            const at = below[i].depth || 1
+            if (at < level) return false
+            if (at === level) return true
+          }
+          return false
+        }
+        const guides = depth > 1 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : EMPTY_GUIDES
+        meta.set(child.id, { depth, guides, last: !runs(depth) })
+      }
+    }
+    return meta
+  }, [groups])
   return (
     <div className="lm-list" role="list" aria-label={t('boardServiceListAria')}>
       {groups.map(({ item, below }) => {
@@ -341,28 +464,21 @@ export function ServiceList({
             onTogglePause={onTogglePause}
             pauseBusyId={pauseBusyId}
             onToggleExpand={below.length ? handleToggleExpand : undefined}
+            now={now}
           />,
           ...(expanded
-            ? below.map((child, index) => {
-                const depth = child.depth || 1
-                // A level's line runs on while a later row still sits at that level before the tree climbs out.
-                const runs = (level: number) => {
-                  for (let i = index + 1; i < below.length; i++) {
-                    const at = below[i].depth || 1
-                    if (at < level) return false
-                    if (at === level) return true
-                  }
-                  return false
-                }
+            ? below.map((child) => {
+                const tree = childTreeMeta.get(child.id)
                 return (
                   <ServiceRow
                     key={child.id}
                     item={child}
-                    depth={depth}
-                    guides={depth > 1 ? Array.from({ length: depth - 1 }, (_, level) => runs(level + 1)) : EMPTY_GUIDES}
-                    last={!runs(depth)}
+                    depth={tree?.depth ?? (child.depth || 1)}
+                    guides={tree?.guides ?? EMPTY_GUIDES}
+                    last={tree?.last ?? false}
                     onTogglePause={onTogglePause}
                     pauseBusyId={pauseBusyId}
+                    now={now}
                   />
                 )
               })
@@ -373,21 +489,34 @@ export function ServiceList({
   )
 }
 
-export function ServiceCards({
-  groups,
-  board,
-  pick,
-  more,
-  onTogglePause,
-  pauseBusyId,
-}: {
+type ServiceCardsProps = {
   groups: Group[]
   board?: Pick<BoardView, 'cardStyle' | 'cards'>
   pick?: (id: string, style: CardStyle) => void
   more?: () => void
   onTogglePause?: (item: Monitor) => void
   pauseBusyId?: string
-}) {
+  now?: () => number
+}
+
+function ServiceCardsWithAppNow(props: Omit<ServiceCardsProps, 'now'>) {
+  const now = useSafeAppNow()
+  return <ServiceCardsInner {...props} now={now} />
+}
+
+export function ServiceCards(props: ServiceCardsProps) {
+  return props.now ? <ServiceCardsInner {...props} now={props.now} /> : <ServiceCardsWithAppNow {...props} />
+}
+
+function ServiceCardsInner({
+  groups,
+  board,
+  pick,
+  more,
+  onTogglePause,
+  pauseBusyId,
+  now,
+}: Omit<ServiceCardsProps, 'now'> & { now: () => number }) {
   const { t } = useI18n()
   return (
     <div className="lm-cards" role="list" aria-label={t('boardServiceCardsAria')}>
@@ -401,6 +530,7 @@ export function ServiceCards({
           more={more}
           onTogglePause={onTogglePause}
           pauseBusyId={pauseBusyId}
+          now={now}
         />
       ))}
     </div>
@@ -583,7 +713,7 @@ function RemoveBoard({ board, close }: { board: BoardView; close: () => void }) 
 }
 
 export function BoardPage({ id }: { id: string }) {
-  const { api, pulse, refresh, guest, lan } = useApp()
+  const { api, pulse, refresh, guest, lan, now } = useApp()
   const { lang, t } = useI18n()
   const resource = useResource(
     (signal) => api.request<BoardView>('/boards/' + encodeURIComponent(id), { signal }),
@@ -653,15 +783,20 @@ export function BoardPage({ id }: { id: string }) {
     (patch: Partial<BoardFilterState>) => setFilterState((prev) => ({ ...prev, ...patch })),
     [],
   )
+  const deferredQuery = useDeferredValue(filterState.query)
+  const deferredFilter = useMemo(
+    () => (deferredQuery === filterState.query ? filterState : { ...filterState, query: deferredQuery }),
+    [filterState, deferredQuery],
+  )
   const groups = useMemo(() => groupItems(board?.items || []), [board])
   const hasChildren = useMemo(() => groups.some((g) => g.below.length > 0), [groups])
   const shown = useMemo(
-    () => filterAndSortGroups(groups, filterState, pins, lang, t),
-    [groups, filterState, pins, lang, t],
+    () => filterAndSortGroups(groups, deferredFilter, pins, lang, t),
+    [groups, deferredFilter, pins, lang, t],
   )
   const sections = useMemo(
-    () => sectionizeGroups(shown, filterState.groupBy, lang, t),
-    [shown, filterState.groupBy, lang, t],
+    () => sectionizeGroups(shown, deferredFilter.groupBy, lang, t),
+    [shown, deferredFilter.groupBy, lang, t],
   )
   const filteredActive = hasActiveBoardFilter(filterState)
   const pickCardStyle = useCallback(
@@ -848,29 +983,31 @@ export function BoardPage({ id }: { id: string }) {
             onCollapseAll={() => setExpandOverride((prev) => ({ mode: 'none', seq: (prev?.seq || 0) + 1 }))}
           />
           {wallboard ? (
-            <WallboardOverlay
-              board={board}
-              layout={layout}
-              onLayout={choose}
-              onExit={() => {
-                clearWallboardRotate()
-                setWallboard(false)
-              }}
-            >
-              {layout === 'map' ? (
-                <BoardMap board={board} />
-              ) : layout === 'cards' ? (
-                <ServiceCards groups={shown} board={board} />
-              ) : layout === 'table' ? (
-                <ServiceTable groups={shown} />
-              ) : layout === 'matrix' ? (
-                <ServiceMatrix groups={shown} />
-              ) : layout === 'metrics' ? (
-                <ServiceMetricsWall groups={shown} />
-              ) : (
-                <ServiceList groups={shown} forceOpen={!!filterState.query.trim()} />
-              )}
-            </WallboardOverlay>
+            <Suspense fallback={<PageLoading label={t('boardLoading')} />}>
+              <WallboardOverlay
+                board={board}
+                layout={layout}
+                onLayout={choose}
+                onExit={() => {
+                  clearWallboardRotate()
+                  setWallboard(false)
+                }}
+              >
+                {layout === 'map' ? (
+                  <BoardMap board={board} />
+                ) : layout === 'cards' ? (
+                  <ServiceCards groups={shown} board={board} now={now} />
+                ) : layout === 'table' ? (
+                  <ServiceTable groups={shown} />
+                ) : layout === 'matrix' ? (
+                  <ServiceMatrix groups={shown} />
+                ) : layout === 'metrics' ? (
+                  <ServiceMetricsWall groups={shown} />
+                ) : (
+                  <ServiceList groups={shown} forceOpen={!!deferredQuery.trim()} now={now} />
+                )}
+              </WallboardOverlay>
+            </Suspense>
           ) : layout === 'map' ? (
             <BoardMap board={board} />
           ) : shown.length === 0 ? (
@@ -904,22 +1041,29 @@ export function BoardPage({ id }: { id: string }) {
                       more={openCardsDialog}
                       onTogglePause={guest ? undefined : pause.toggle}
                       pauseBusyId={pause.busyId}
+                      now={now}
                     />
                   ) : layout === 'table' ? (
-                    <ServiceTable
-                      groups={section.groups}
-                      onTogglePause={guest ? undefined : pause.toggle}
-                      pauseBusyId={pause.busyId}
-                    />
+                    <Suspense fallback={<PageLoading label={t('boardLoading')} />}>
+                      <ServiceTable
+                        groups={section.groups}
+                        onTogglePause={guest ? undefined : pause.toggle}
+                        pauseBusyId={pause.busyId}
+                      />
+                    </Suspense>
                   ) : layout === 'matrix' ? (
-                    <ServiceMatrix groups={section.groups} />
+                    <Suspense fallback={<PageLoading label={t('boardLoading')} />}>
+                      <ServiceMatrix groups={section.groups} />
+                    </Suspense>
                   ) : layout === 'metrics' ? (
-                    <ServiceMetricsWall groups={section.groups} />
+                    <Suspense fallback={<PageLoading label={t('boardLoading')} />}>
+                      <ServiceMetricsWall groups={section.groups} />
+                    </Suspense>
                   ) : (
                     <ServiceList
                       groups={section.groups}
                       forceOpen={
-                        !!filterState.query.trim() ||
+                        !!deferredQuery.trim() ||
                         filterState.status === 'down' ||
                         filterState.status === 'paused'
                       }
@@ -928,6 +1072,7 @@ export function BoardPage({ id }: { id: string }) {
                       onTogglePin={guest ? undefined : togglePin}
                       onTogglePause={guest ? undefined : pause.toggle}
                       pauseBusyId={pause.busyId}
+                      now={now}
                     />
                   )}
                 </section>

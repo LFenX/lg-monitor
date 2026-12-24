@@ -18,12 +18,26 @@ export function initScrollbars(): () => void {
 
   let hotEl: HTMLElement | null = null
   const activeTimers = new WeakMap<HTMLElement, number>()
+  let overflowCache = new WeakMap<HTMLElement, { x: boolean; y: boolean }>()
   let rafId = 0
   let pendingEvent: PointerEvent | null = null
 
+  const getScrollableAxes = (el: HTMLElement): { x: boolean; y: boolean } => {
+    const cached = overflowCache.get(el)
+    if (cached) return cached
+    const style = window.getComputedStyle(el)
+    const entry = { x: isScrollableAxis(style.overflowX), y: isScrollableAxis(style.overflowY) }
+    overflowCache.set(el, entry)
+    return entry
+  }
+
+  const onResize = () => {
+    overflowCache = new WeakMap<HTMLElement, { x: boolean; y: boolean }>()
+  }
+
   const clearHot = () => {
     if (hotEl) {
-      delete hotEl.dataset.sbHot
+      if (hotEl.dataset.sbHot !== undefined) delete hotEl.dataset.sbHot
       hotEl = null
     }
   }
@@ -32,15 +46,22 @@ export function initScrollbars(): () => void {
     let node: Node | null = target instanceof Node ? target : null
     while (node && node !== document) {
       if (node instanceof HTMLElement) {
+        const cached = overflowCache.get(node)
+        if (cached && !cached.x && !cached.y) {
+          node = node.parentNode
+          continue
+        }
         const canV = node.scrollHeight > node.clientHeight + 1
         const canH = node.scrollWidth > node.clientWidth + 1
         if (canV || canH) {
-          const rect = node.getBoundingClientRect()
-          const nearRight = canV && x >= rect.right - EDGE_HIT_PX && x <= rect.right + 2
-          const nearBottom = canH && y >= rect.bottom - EDGE_HIT_PX && y <= rect.bottom + 2
-          if (nearRight || nearBottom) {
-            const style = window.getComputedStyle(node)
-            if ((nearRight && isScrollableAxis(style.overflowY)) || (nearBottom && isScrollableAxis(style.overflowX))) {
+          const axes = cached ?? getScrollableAxes(node)
+          const scrollV = canV && axes.y
+          const scrollH = canH && axes.x
+          if (scrollV || scrollH) {
+            const rect = node.getBoundingClientRect()
+            const nearRight = scrollV && x >= rect.right - EDGE_HIT_PX && x <= rect.right + 2
+            const nearBottom = scrollH && y >= rect.bottom - EDGE_HIT_PX && y <= rect.bottom + 2
+            if (nearRight || nearBottom) {
               return node
             }
           }
@@ -64,7 +85,7 @@ export function initScrollbars(): () => void {
       if (next !== hotEl) {
         clearHot()
         if (next) {
-          next.dataset.sbHot = '1'
+          if (next.dataset.sbHot !== '1') next.dataset.sbHot = '1'
           hotEl = next
         }
       }
@@ -76,13 +97,13 @@ export function initScrollbars(): () => void {
     const el = raw === document ? document.documentElement : raw instanceof HTMLElement ? raw : null
     if (!el) return
     if (el.scrollHeight <= el.clientHeight + 1 && el.scrollWidth <= el.clientWidth + 1) return
-    el.dataset.sbActive = '1'
+    if (el.dataset.sbActive !== '1') el.dataset.sbActive = '1'
     const prev = activeTimers.get(el)
     if (prev) window.clearTimeout(prev)
     activeTimers.set(
       el,
       window.setTimeout(() => {
-        delete el.dataset.sbActive
+        if (el.dataset.sbActive !== undefined) delete el.dataset.sbActive
         activeTimers.delete(el)
       }, ACTIVE_HOLD_MS),
     )
@@ -91,6 +112,7 @@ export function initScrollbars(): () => void {
   document.addEventListener('pointermove', onPointerMove, { passive: true })
   document.addEventListener('pointerleave', clearHot, { passive: true })
   window.addEventListener('blur', clearHot, { passive: true })
+  window.addEventListener('resize', onResize, { passive: true })
   document.addEventListener('scroll', onScroll, { capture: true, passive: true })
 
   return () => {
@@ -99,6 +121,7 @@ export function initScrollbars(): () => void {
     document.removeEventListener('pointermove', onPointerMove)
     document.removeEventListener('pointerleave', clearHot)
     window.removeEventListener('blur', clearHot)
+    window.removeEventListener('resize', onResize)
     document.removeEventListener('scroll', onScroll, { capture: true })
   }
 }

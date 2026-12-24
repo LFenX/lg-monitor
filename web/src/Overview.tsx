@@ -1,11 +1,12 @@
 /* Copyright (c) 2026 LFen (https://lfen.ink) — lg-monitor */
 
+import { useMemo } from 'react'
 import { type MessageKey, useI18n } from './i18n'
 import { localizeReason } from './monitor-text'
 import { useApp } from './state'
-import { bytes, clockWarning, hostLink, percent, targetLink, timestamp, title } from './model'
+import { bytes, clockWarning, hostLink, percent, targetLink, timestamp } from './model'
 import { Badge, Empty, Icon, Panel } from './ui'
-import type { Alert, Collector } from './types'
+import type { Alert, Collector, Summary, TargetState } from './types'
 import { ServiceSwitchImport } from './ServiceSwitchImport'
 
 const configLabelKeys: Record<string, MessageKey> = {
@@ -18,9 +19,28 @@ const configLabelKeys: Record<string, MessageKey> = {
 export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }) {
   const { data } = useApp()
   const { lang, t } = useI18n()
+  const collectorById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const host of data?.collectors || []) {
+      if (host.hostname) map.set(host.id, host.hostname)
+    }
+    return map
+  }, [data?.collectors])
+  const definitionById = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const def of data?.definitions || []) {
+      if (def.name) map.set(def.id, def.name)
+    }
+    return map
+  }, [data?.definitions])
+  const visible = useMemo(() => (limit != null ? alerts.slice(0, limit) : alerts), [alerts, limit])
+  const targetTitle = (targetId: string) => {
+    if (targetId === '@eventlog') return t('detailEventLog')
+    return targetId ? definitionById.get(targetId) || targetId : t('detailHostAlert')
+  }
   return (
     <div className="alert-rows">
-      {alerts.slice(0, limit).map((alert) => (
+      {visible.map((alert) => (
         <article className="alert-row" key={alert.id}>
           <span className={'alert-symbol ' + alert.severity}>
             <Icon name="alert" />
@@ -33,12 +53,11 @@ export function AlertRows({ alerts, limit }: { alerts: Alert[]; limit?: number }
             </div>
             <p>
               <a href={hostLink(alert.collectorId)}>
-                {data?.collectors.find((host) => host.id === alert.collectorId)?.hostname ||
-                  alert.collectorId}
+                {collectorById.get(alert.collectorId) || alert.collectorId}
               </a>
               <span className="separator">/</span>
               <a href={targetLink(alert.collectorId, alert.targetId)}>
-                {title(data?.definitions || [], alert.targetId, lang, t)}
+                {targetTitle(alert.targetId)}
               </a>
               <span className="separator">·</span>
               {timestamp(alert.startedAt, lang, t)}
@@ -68,12 +87,33 @@ function Meter({ label, value }: { label: string; value?: number }) {
   )
 }
 
-export function HostCard({ host }: { host: Collector }) {
-  const { data } = useApp(),
-    summary = data?.summaries.find((row) => row.collector_id === host.id)
+const EMPTY_TARGET_STATES: TargetState[] = []
+
+export function HostCard({
+  host,
+  summary: summaryProp,
+  targets: targetsProp,
+}: {
+  host: Collector
+  summary?: Summary
+  targets?: TargetState[]
+}) {
+  const { data } = useApp()
+  const summary =
+    summaryProp !== undefined ? summaryProp : data?.summaries.find((row) => row.collector_id === host.id)
   const { lang, t } = useI18n()
-  const targets = data?.targets.filter((row) => row.collectorId === host.id) || [],
-    healthy = targets.filter((row) => row.state === 'up').length
+  const targets = useMemo(
+    () =>
+      targetsProp !== undefined
+        ? targetsProp
+        : data?.targets.filter((row) => row.collectorId === host.id) || EMPTY_TARGET_STATES,
+    [targetsProp, data?.targets, host.id],
+  )
+  const healthy = useMemo(() => {
+    let count = 0
+    for (const row of targets) if (row.state === 'up') count++
+    return count
+  }, [targets])
   const warning = clockWarning(host.clockOffsetMs, lang, t)
   const configuration = host.config
   const cache = host.cache
@@ -178,18 +218,46 @@ export function HostCard({ host }: { host: Collector }) {
   )
 }
 
+const SEVERITY_RANK: Record<string, number> = { critical: 0, warning: 1, info: 2 }
+
 export function Overview() {
   const { data } = useApp()
   const { t } = useI18n()
+  const alerts = useMemo(() => {
+    if (!data?.alerts?.length) return []
+    return [...data.alerts].sort(
+      (a, b) => (SEVERITY_RANK[a.severity] ?? 3) - (SEVERITY_RANK[b.severity] ?? 3) || b.startedAt - a.startedAt,
+    )
+  }, [data?.alerts])
+  const { online, healthy, summaryByCollector, targetsByCollector } = useMemo(() => {
+    let onlineCount = 0
+    for (const host of data?.collectors || []) {
+      if (host.online) onlineCount++
+    }
+    let healthyCount = 0
+    const byCollector = new Map<string, TargetState[]>()
+    for (const target of data?.targets || []) {
+      if (target.state === 'up') healthyCount++
+      let list = byCollector.get(target.collectorId)
+      if (!list) {
+        list = []
+        byCollector.set(target.collectorId, list)
+      }
+      list.push(target)
+    }
+    const summaries = new Map<string, Summary>()
+    for (const row of data?.summaries || []) {
+      summaries.set(row.collector_id, row)
+    }
+    return {
+      online: onlineCount,
+      healthy: healthyCount,
+      summaryByCollector: summaries,
+      targetsByCollector: byCollector,
+    }
+  }, [data?.collectors, data?.targets, data?.summaries])
   if (!data) return null
-  const alerts = [...data.alerts].sort(
-    (a, b) =>
-      (({ critical: 0, warning: 1, info: 2 })[a.severity as 'critical'] ?? 3) -
-        ({ critical: 0, warning: 1, info: 2 }[b.severity as 'critical'] ?? 3) || b.startedAt - a.startedAt,
-  )
-  const channels = data.notifiers.notifiers || [],
-    online = data.collectors.filter((host) => host.online).length,
-    healthy = data.targets.filter((target) => target.state === 'up').length
+  const channels = data.notifiers.notifiers || []
   return (
     <>
       {!channels.length && (
@@ -274,7 +342,12 @@ export function Overview() {
       {data.collectors.length ? (
         <div className="host-grid">
           {data.collectors.map((host) => (
-            <HostCard key={host.id} host={host} />
+            <HostCard
+              key={host.id}
+              host={host}
+              summary={summaryByCollector.get(host.id)}
+              targets={targetsByCollector.get(host.id) || EMPTY_TARGET_STATES}
+            />
           ))}
         </div>
       ) : (

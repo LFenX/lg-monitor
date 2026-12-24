@@ -5,8 +5,8 @@ import { useI18n } from './i18n'
 import type { Lang, Translate } from './i18n'
 import { getLocaleOption } from './locales/meta'
 import { zh } from './locales/zh'
-import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { CSSProperties, PointerEvent as ReactPointerEvent, RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import type { Beat, Health, Monitor, StatusSegment, StatusSlot } from './types'
 import { getVisualViewportRect } from './viewport'
@@ -331,6 +331,206 @@ export function rowSlots(beats: Beat[], now: number, slots?: StatusSlot[]): Beat
   return beats.map((state, index) => ({ state, from: now - (beats.length - index) * span, span }))
 }
 
+/*
+ * Spike-preserving min-max bucket downsampling: preserves first/last endpoints plus the exact
+ * minimum and maximum value inside each pixel bucket so latency/error spikes are never smoothed out.
+ */
+export function downsampleSeries<T>(
+  points: readonly T[],
+  maxPoints: number,
+  getY: (point: T) => number | null,
+): T[] {
+  const n = points.length
+  if (n <= maxPoints || maxPoints < 4) return points as T[]
+  const bucketCount = Math.max(1, Math.floor((maxPoints - 2) / 2))
+  const out: T[] = [points[0]]
+  const inner = n - 2
+  for (let b = 0; b < bucketCount; b++) {
+    const start = 1 + Math.floor((b * inner) / bucketCount)
+    const end = 1 + Math.floor(((b + 1) * inner) / bucketCount)
+    if (start >= end) continue
+    let minIdx = start
+    let maxIdx = start
+    let minVal = Infinity
+    let maxVal = -Infinity
+    let hasFinite = false
+    for (let i = start; i < end; i++) {
+      const v = getY(points[i])
+      if (v != null && Number.isFinite(v)) {
+        if (!hasFinite || v < minVal) {
+          minVal = v
+          minIdx = i
+        }
+        if (!hasFinite || v > maxVal) {
+          maxVal = v
+          maxIdx = i
+        }
+        hasFinite = true
+      }
+    }
+    if (!hasFinite) {
+      out.push(points[start])
+    } else if (minIdx === maxIdx) {
+      out.push(points[minIdx])
+    } else if (minIdx < maxIdx) {
+      out.push(points[minIdx], points[maxIdx])
+    } else {
+      out.push(points[maxIdx], points[minIdx])
+    }
+  }
+  out.push(points[n - 1])
+  return out
+}
+
+/* Binary search for the nearest sorted timestamp in O(log N). */
+export function findNearestIndex<T>(
+  items: readonly T[],
+  targetTs: number,
+  getTs: (item: T) => number,
+): number {
+  const n = items.length
+  if (n === 0) return -1
+  let lo = 0
+  let hi = n - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (getTs(items[mid]) < targetTs) lo = mid + 1
+    else hi = mid
+  }
+  if (lo > 0 && Math.abs(getTs(items[lo - 1]) - targetTs) < Math.abs(getTs(items[lo]) - targetTs)) {
+    return lo - 1
+  }
+  return lo
+}
+
+/* Defers heavy SVG rendering until the container enters near the viewport; falls back immediately in jsdom. */
+export function useInViewport(ref: RefObject<Element | null>, rootMargin = '200px'): boolean {
+  const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
+  useEffect(() => {
+    if (visible || typeof IntersectionObserver === 'undefined') return
+    const el = ref.current
+    if (!el) return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true)
+          observer.disconnect()
+        }
+      },
+      { rootMargin },
+    )
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [ref, rootMargin, visible])
+  return visible
+}
+
+const LATENCY_PAD = { top: 12, bottom: 22, left: 4, right: 4 }
+const LATENCY_HEIGHT = 168
+
+const LatencyStaticLayer = memo(function LatencyStaticLayer({
+  id,
+  width,
+  height,
+  from,
+  to,
+  top,
+  average,
+  line,
+  area,
+  sparsePoints,
+  pointCount,
+  startLabel,
+  nowLabel,
+  avgLabel,
+  maxLabel,
+}: {
+  id: string
+  width: number
+  height: number
+  from: number
+  to: number
+  top: number
+  average: number
+  line: string
+  area: string
+  sparsePoints: { ts: number; ms: number }[]
+  pointCount: number
+  startLabel: string
+  nowLabel: string
+  avgLabel: string
+  maxLabel: string
+}) {
+  const pad = LATENCY_PAD
+  const x = (ts: number) => pad.left + ((ts - from) / Math.max(1, to - from)) * (width - pad.left - pad.right)
+  const y = (ms: number) => pad.top + (1 - ms / top) * (height - pad.top - pad.bottom)
+  const avgY = y(average)
+  return (
+    <>
+      <defs>
+        <linearGradient id={'fill' + id} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="var(--up)" stopOpacity="0.28" />
+          <stop offset="1" stopColor="var(--up)" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {[0.25, 0.5, 0.75].map((ratio) => (
+        <line
+          key={ratio}
+          x1={pad.left}
+          x2={width - pad.right}
+          y1={pad.top + ratio * (height - pad.top - pad.bottom)}
+          y2={pad.top + ratio * (height - pad.top - pad.bottom)}
+          className="grid"
+        />
+      ))}
+      <path d={area} fill={'url(#fill' + id + ')'} />
+      {pointCount > 1 && (
+        <g>
+          <line
+            x1={pad.left}
+            x2={width - pad.right}
+            y1={avgY}
+            y2={avgY}
+            stroke="var(--accent)"
+            strokeOpacity="0.45"
+            strokeDasharray="4 4"
+          />
+          <text x={pad.left + 2} y={Math.max(pad.top + 10, avgY - 4)} className="axis" fill="var(--accent)">
+            {avgLabel}
+          </text>
+        </g>
+      )}
+      <path d={line} className="line" fill="none" />
+      {/* Sparse datasets (1-3 samples) have near-zero path length; draw visible markers so the chart never reads blank. */}
+      {pointCount === 1 && sparsePoints[0] && (
+        <line
+          x1={pad.left}
+          x2={x(sparsePoints[0].ts)}
+          y1={y(sparsePoints[0].ms)}
+          y2={y(sparsePoints[0].ms)}
+          className="line"
+          strokeDasharray="4 4"
+          opacity={0.45}
+        />
+      )}
+      {sparsePoints.map((point) => (
+        <circle key={point.ts} cx={x(point.ts)} cy={y(point.ms)} r={3.5} className="point" />
+      ))}
+      <text x={pad.left} y={height - 6} className="axis">
+        {startLabel}
+      </text>
+      <text x={width - pad.right} y={height - 6} className="axis" textAnchor="end">
+        {nowLabel}
+      </text>
+      <text x={width - pad.right} y={pad.top + 10} className="axis" textAnchor="end">
+        {maxLabel}
+      </text>
+    </>
+  )
+})
+
+const EMPTY_SPARSE: { ts: number; ms: number }[] = []
+
 export function LatencyChart({
   points,
   from,
@@ -343,65 +543,156 @@ export function LatencyChart({
   const { t } = useI18n()
   const id = useId().replace(/[^a-zA-Z0-9]/g, '')
   const box = useRef<HTMLDivElement>(null)
+  const rectRef = useRef<DOMRect | null>(null)
+  const moveRafRef = useRef(0)
+  const pendingXRef = useRef<number | null>(null)
   const [width, setWidth] = useState(640)
   const [hover, setHover] = useState<number | null>(null)
   useEffect(() => {
     const element = box.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => setWidth(Math.max(240, element.clientWidth)))
+    if (!element) return
+    const sync = () => {
+      rectRef.current = null
+      const next = Math.max(240, element.clientWidth || 640)
+      setWidth((prev) => (prev === next ? prev : next))
+    }
+    sync()
+    if (typeof ResizeObserver === 'undefined') return
+    let raf = 0
+    const schedule = () => {
+      if (raf) return
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        sync()
+      })
+    }
+    const observer = new ResizeObserver(schedule)
     observer.observe(element)
-    setWidth(Math.max(240, element.clientWidth))
-    return () => observer.disconnect()
+    return () => {
+      if (raf) cancelAnimationFrame(raf)
+      observer.disconnect()
+    }
   }, [])
-  const height = 168
-  const pad = { top: 12, bottom: 22, left: 4, right: 4 }
-  if (!points.length)
+  useEffect(
+    () => () => {
+      if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current)
+    },
+    [],
+  )
+  const height = LATENCY_HEIGHT
+  const pad = LATENCY_PAD
+  const geometry = useMemo(() => {
+    if (!points.length) return null
+    let maxMs = 1
+    let sumMs = 0
+    for (let i = 0; i < points.length; i++) {
+      const ms = points[i].ms
+      if (ms > maxMs) maxMs = ms
+      sumMs += ms
+    }
+    const top = maxMs * 1.15
+    const innerW = Math.max(1, width - pad.left - pad.right)
+    const spanT = Math.max(1, to - from)
+    const innerH = height - pad.top - pad.bottom
+    const maxPlotPts = Math.max(200, Math.floor(innerW * 1.5))
+    const sampled =
+      points.length > maxPlotPts ? downsampleSeries(points, maxPlotPts, (point) => point.ms) : points
+    const toX = (ts: number) => pad.left + ((ts - from) / spanT) * innerW
+    const toY = (ms: number) => pad.top + (1 - ms / top) * innerH
+    const line = sampled
+      .map((point, index) => (index ? 'L' : 'M') + toX(point.ts).toFixed(1) + ' ' + toY(point.ms).toFixed(1))
+      .join(' ')
+    const area =
+      line +
+      ' L' +
+      toX(sampled[sampled.length - 1].ts).toFixed(1) +
+      ' ' +
+      (height - pad.bottom) +
+      ' L' +
+      toX(sampled[0].ts).toFixed(1) +
+      ' ' +
+      (height - pad.bottom) +
+      ' Z'
+    const average = sumMs / points.length
+    const sparsePoints = points.length <= 3 ? points : EMPTY_SPARSE
+    return { top, average, line, area, sparsePoints }
+  }, [points, from, to, width, height, pad])
+
+  const spanMs = Math.max(0, to - from)
+  const startLabel = useMemo(
+    () =>
+      spanMs >= 48 * 3600_000
+        ? t('agoDays', { n: Math.round(spanMs / 86400_000) })
+        : spanMs >= 2 * 3600_000
+          ? t('agoHours', { n: Math.round(spanMs / 3600_000) })
+          : spanMs >= 60_000
+            ? t('agoMinutes', { n: Math.round(spanMs / 60_000) })
+            : clock(from),
+    [spanMs, from, t],
+  )
+
+  const scrubAtClientX = useCallback(
+    (clientX: number, rect: DOMRect) => {
+      if (!points.length) return
+      const inner = Math.max(1, width - pad.left - pad.right)
+      const ts = from + ((clientX - rect.left - pad.left) / inner) * (to - from)
+      const best = findNearestIndex(points, ts, (p) => p.ts)
+      if (best >= 0) setHover((prev) => (prev === best ? prev : best))
+    },
+    [points, width, pad.left, pad.right, from, to],
+  )
+
+  const onPointerEnter = useCallback((event: ReactPointerEvent<SVGSVGElement>) => {
+    rectRef.current = event.currentTarget.getBoundingClientRect()
+  }, [])
+
+  const onPointerMove = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      const target = event.currentTarget
+      if (!rectRef.current) rectRef.current = target.getBoundingClientRect()
+      pendingXRef.current = event.clientX
+      if (moveRafRef.current) return
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = 0
+        const cx = pendingXRef.current
+        pendingXRef.current = null
+        if (cx == null) return
+        const rect = rectRef.current ?? target.getBoundingClientRect()
+        rectRef.current = rect
+        scrubAtClientX(cx, rect)
+      })
+    },
+    [scrubAtClientX],
+  )
+
+  const onPointerDown = useCallback(
+    (event: ReactPointerEvent<SVGSVGElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect()
+      rectRef.current = rect
+      scrubAtClientX(event.clientX, rect)
+    },
+    [scrubAtClientX],
+  )
+
+  const clearHover = useCallback(() => {
+    if (moveRafRef.current) {
+      cancelAnimationFrame(moveRafRef.current)
+      moveRafRef.current = 0
+    }
+    pendingXRef.current = null
+    rectRef.current = null
+    setHover(null)
+  }, [])
+
+  if (!geometry)
     return (
       <div className="lm-chart-empty" ref={box}>
         {t('latencyChartEmpty')}
       </div>
     )
-  let maxMs = 1
-  for (let i = 0; i < points.length; i++) {
-    if (points[i].ms > maxMs) maxMs = points[i].ms
-  }
-  const top = maxMs * 1.15
   const x = (ts: number) => pad.left + ((ts - from) / Math.max(1, to - from)) * (width - pad.left - pad.right)
-  const y = (ms: number) => pad.top + (1 - ms / top) * (height - pad.top - pad.bottom)
-  const line = points
-    .map((point, index) => (index ? 'L' : 'M') + x(point.ts).toFixed(1) + ' ' + y(point.ms).toFixed(1))
-    .join(' ')
-  const area =
-    line +
-    ' L' +
-    x(points[points.length - 1].ts).toFixed(1) +
-    ' ' +
-    (height - pad.bottom) +
-    ' L' +
-    x(points[0].ts).toFixed(1) +
-    ' ' +
-    (height - pad.bottom) +
-    ' Z'
-  const active = hover == null ? null : points[hover]
-  const average = points.reduce((sum, point) => sum + point.ms, 0) / points.length
-  const spanMs = Math.max(0, to - from)
-  const startLabel =
-    spanMs >= 48 * 3600_000
-      ? t('agoDays', { n: Math.round(spanMs / 86400_000) })
-      : spanMs >= 2 * 3600_000
-        ? t('agoHours', { n: Math.round(spanMs / 3600_000) })
-        : spanMs >= 60_000
-          ? t('agoMinutes', { n: Math.round(spanMs / 60_000) })
-          : clock(from)
-  const scrubAt = (clientX: number, rect: DOMRect) => {
-    const inner = Math.max(1, width - pad.left - pad.right)
-    const ts = from + ((clientX - rect.left - pad.left) / inner) * (to - from)
-    let best = 0
-    for (let i = 1; i < points.length; i++) {
-      if (Math.abs(points[i].ts - ts) < Math.abs(points[best].ts - ts)) best = i
-    }
-    setHover(best)
-  }
+  const y = (ms: number) => pad.top + (1 - ms / geometry.top) * (height - pad.top - pad.bottom)
+  const active = hover == null ? null : points[hover] ?? null
   return (
     <div className="lm-chart" ref={box}>
       <svg
@@ -411,10 +702,11 @@ export function LatencyChart({
         role="img"
         aria-label={t('latencyChartAria')}
         style={{ touchAction: 'pan-y', outline: 'none' }}
-        onPointerMove={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
-        onPointerDown={(event) => scrubAt(event.clientX, event.currentTarget.getBoundingClientRect())}
-        onMouseLeave={() => setHover(null)}
-        onBlur={() => setHover(null)}
+        onPointerEnter={onPointerEnter}
+        onPointerMove={onPointerMove}
+        onPointerDown={onPointerDown}
+        onMouseLeave={clearHover}
+        onBlur={clearHover}
         onKeyDown={(event) => {
           if (event.key === 'ArrowLeft') {
             event.preventDefault()
@@ -433,63 +725,25 @@ export function LatencyChart({
           }
         }}
       >
-        <defs>
-          <linearGradient id={'fill' + id} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0" stopColor="var(--up)" stopOpacity="0.28" />
-            <stop offset="1" stopColor="var(--up)" stopOpacity="0" />
-          </linearGradient>
-        </defs>
-        {[0.25, 0.5, 0.75].map((ratio) => (
-          <line
-            key={ratio}
-            x1={pad.left}
-            x2={width - pad.right}
-            y1={pad.top + ratio * (height - pad.top - pad.bottom)}
-            y2={pad.top + ratio * (height - pad.top - pad.bottom)}
-            className="grid"
-          />
-        ))}
-        <path d={area} fill={'url(#fill' + id + ')'} />
-        {points.length > 1 && (
-          <g>
-            <line
-              x1={pad.left}
-              x2={width - pad.right}
-              y1={y(average)}
-              y2={y(average)}
-              stroke="var(--accent)"
-              strokeOpacity="0.45"
-              strokeDasharray="4 4"
-            />
-            <text
-              x={pad.left + 2}
-              y={Math.max(pad.top + 10, y(average) - 4)}
-              className="axis"
-              fill="var(--accent)"
-            >
-              {t('latencyChartAvg', { value: latencyText(average) })}
-            </text>
-          </g>
-        )}
-        <path d={line} className="line" fill="none" />
-        {/* Sparse datasets (1-3 samples) have near-zero path length; draw visible markers so the chart never reads blank. */}
-        {points.length === 1 && (
-          <line
-            x1={pad.left}
-            x2={x(points[0].ts)}
-            y1={y(points[0].ms)}
-            y2={y(points[0].ms)}
-            className="line"
-            strokeDasharray="4 4"
-            opacity={0.45}
-          />
-        )}
-        {points.length <= 3 &&
-          points.map((point) => (
-            <circle key={point.ts} cx={x(point.ts)} cy={y(point.ms)} r={3.5} className="point" />
-          ))}
+        <LatencyStaticLayer
+          id={id}
+          width={width}
+          height={height}
+          from={from}
+          to={to}
+          top={geometry.top}
+          average={geometry.average}
+          line={geometry.line}
+          area={geometry.area}
+          sparsePoints={geometry.sparsePoints}
+          pointCount={points.length}
+          startLabel={startLabel}
+          nowLabel={t('latencyChartNow')}
+          avgLabel={t('latencyChartAvg', { value: latencyText(geometry.average) })}
+          maxLabel={latencyText(geometry.top / 1.15)}
+        />
         {active && (
-          <g>
+          <g pointerEvents="none">
             <line
               x1={x(active.ts)}
               x2={x(active.ts)}
@@ -500,15 +754,6 @@ export function LatencyChart({
             <circle cx={x(active.ts)} cy={y(active.ms)} r={3.5} className="point" />
           </g>
         )}
-        <text x={pad.left} y={height - 6} className="axis">
-          {startLabel}
-        </text>
-        <text x={width - pad.right} y={height - 6} className="axis" textAnchor="end">
-          {t('latencyChartNow')}
-        </text>
-        <text x={width - pad.right} y={pad.top + 10} className="axis" textAnchor="end">
-          {latencyText(top / 1.15)}
-        </text>
       </svg>
       {active && (
         <div className="lm-chart-tip" style={{ left: Math.min(width - 120, Math.max(0, x(active.ts) - 60)) }}>
