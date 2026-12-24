@@ -406,6 +406,16 @@ function parseBatchPanelResults(
     const item = raw as Record<string, unknown>
     if (typeof item.error === 'string' && item.error) {
       map[panelId] = { error: item.error }
+    } else if (item.error && typeof item.error === 'object') {
+      const errObj = item.error as Record<string, unknown>
+      if (typeof errObj.message === 'string' && errObj.message) {
+        map[panelId] = { error: errObj.message }
+      }
+    } else if (item.data && typeof item.data === 'object') {
+      const dataObj = item.data as Record<string, unknown>
+      if (Array.isArray(dataObj.columns) && Array.isArray(dataObj.rows)) {
+        map[panelId] = { data: dataObj as unknown as Data }
+      }
     } else if (Array.isArray(item.columns) && Array.isArray(item.rows)) {
       map[panelId] = { data: item as unknown as Data }
     }
@@ -422,7 +432,6 @@ function useDashboardPanels({
   page,
   definition,
   query,
-  htmlParams,
   invalid,
   reload,
   refreshKey,
@@ -432,7 +441,6 @@ function useDashboardPanels({
   page: string
   definition?: Definition
   query: string
-  htmlParams: Record<string, unknown>
   invalid: string
   reload: () => void
   refreshKey: number
@@ -443,8 +451,6 @@ function useDashboardPanels({
   tRef.current = t
   const reloadRef = useRef(reload)
   reloadRef.current = reload
-  const paramsRef = useRef(htmlParams)
-  paramsRef.current = htmlParams
   const [pollTick, setPollTick] = useState(0)
   const [results, setResults] = useState<Record<string, PanelState>>({})
 
@@ -547,8 +553,7 @@ function useDashboardPanels({
           const payload = await api.request<unknown>(base + '/panels/data?' + query, {
             method: 'POST',
             body: JSON.stringify({
-              panelIds: runnable.map((panel) => panel.id),
-              params: paramsRef.current,
+              panels: runnable.map((panel) => panel.id),
             }),
             signal: controller.signal,
           })
@@ -650,7 +655,6 @@ function DashboardView({ id }: { id: string }) {
     page: id,
     definition,
     query,
-    htmlParams,
     invalid: request.error,
     reload,
     refreshKey: revision,

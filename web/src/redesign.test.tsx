@@ -20,6 +20,7 @@ const refresh = vi.fn()
 vi.mock('./state', async (original) => ({
   ...(await original<typeof import('./state')>()),
   useApp: () => ({ api, scope, refresh, version: 1, now: () => 1000, theme: 'dark' }),
+  useAppEnv: () => ({ api, scope, refresh, now: () => 1000, theme: 'dark' }),
 }))
 vi.mock('./Chart', () => ({ Chart: ({ title }: { title: string }) => <div role="img" aria-label={title} /> }))
 

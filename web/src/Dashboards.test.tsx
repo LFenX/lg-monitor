@@ -59,8 +59,9 @@ function Providers({ api, children }: { api: API; children: React.ReactNode }) {
 }
 
 describe('Dashboards batch panel fallback', () => {
-  it('fetches omitted panels individually when POST /dashboards/:id/panels/data returns a partial batch', async () => {
+  it('sends backend BatchPanelDataInput schema, parses nested data/error entries, and falls back only for omitted panels', async () => {
     const requestedPaths: string[] = []
+    let batchBody: unknown
     const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input).replace('/api/v1', '')
       requestedPaths.push((init?.method || 'GET').toUpperCase() + ' ' + path)
@@ -75,31 +76,40 @@ describe('Dashboards batch panel fallback', () => {
           panels: [
             { id: 'p1', type: 'stat', title: 'Panel One', query: 'SELECT 1', width: 6, parameters: [] },
             { id: 'p2', type: 'stat', title: 'Panel Two', query: 'SELECT 2', width: 6, parameters: [] },
+            { id: 'p3', type: 'stat', title: 'Panel Three', query: 'SELECT 3', width: 6, parameters: [] },
           ],
         })
       }
       if (path.startsWith('/dashboards/ops/panels/data') && init?.method === 'POST') {
-        // Partial batch response: returns ONLY p1, omitting p2.
+        batchBody = typeof init.body === 'string' ? JSON.parse(init.body) : undefined
+        // Backend BatchPanelDataResult schema: nested data/error entries, omitting p2 to verify partial fallback.
         return Response.json({
-          version: 'v1',
           panels: {
             p1: {
-              panelId: 'p1',
-              version: 'v1',
-              columns: ['value'],
-              rows: [[111]],
-              truncated: false,
+              data: {
+                version: 'v1',
+                columns: ['value'],
+                rows: [[111]],
+                truncated: false,
+                params: { from: 0, to: 1000, collector: null },
+              },
+            },
+            p3: {
+              error: {
+                code: 'invalid_query',
+                message: 'panel query failed',
+              },
             },
           },
         })
       }
       if (path.startsWith('/dashboards/ops/panels/p2/data')) {
         return Response.json({
-          panelId: 'p2',
           version: 'v1',
           columns: ['value'],
           rows: [[222]],
           truncated: false,
+          params: { from: 0, to: 1000, collector: null },
         })
       }
       return Response.json({})
@@ -115,11 +125,14 @@ describe('Dashboards batch panel fallback', () => {
     expect(await screen.findByText('111')).toBeVisible()
     // Missing p2 MUST be fetched individually and rendered instead of staying stuck in loading state!
     expect(await screen.findByText('222')).toBeVisible()
+    expect(await screen.findByText(/panel query failed/)).toBeVisible()
+    expect(batchBody).toEqual({ panels: ['p1', 'p2', 'p3'] })
     await waitFor(() => {
       expect(requestedPaths.some((entry) => entry.startsWith('POST /dashboards/ops/panels/data'))).toBe(true)
       expect(requestedPaths.some((entry) => entry.startsWith('GET /dashboards/ops/panels/p2/data'))).toBe(true)
     })
-    // p1 was already served by the batch response and must NOT be re-fetched individually.
+    // p1 and p3 were already served by the batch response and must NOT be re-fetched individually.
     expect(requestedPaths.some((entry) => entry.startsWith('GET /dashboards/ops/panels/p1/data'))).toBe(false)
+    expect(requestedPaths.some((entry) => entry.startsWith('GET /dashboards/ops/panels/p3/data'))).toBe(false)
   })
 })

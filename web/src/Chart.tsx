@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent } from 'react'
 import { useI18n } from './i18n'
-import { useApp } from './state'
+import { useAppEnv } from './state'
 import { downsampleSeries, findNearestIndex, useInViewport } from './status'
 import { APPEARANCE_EVENT, APPEARANCE_PREVIEW_EVENT } from './uidiy-theme'
 import { Empty } from './ui'
@@ -278,7 +278,7 @@ export function Chart({
   const wheelHandlerRef = useRef<((event: WheelEvent) => void) | null>(null)
   const inViewport = useInViewport(ref)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')
-  const { theme } = useApp()
+  const { theme } = useAppEnv()
   const { lang, t } = useI18n()
   const [size, setSize] = useState({ width: 640, height: 240 })
   const [styleTick, setStyleTick] = useState(0)

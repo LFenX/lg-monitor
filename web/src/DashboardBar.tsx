@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { tokens } from './Chart'
 import { display } from './format'
 import type { Unit } from './format'
-import { useApp } from './state'
+import { useAppEnv } from './state'
 import { useInViewport } from './status'
 import { APPEARANCE_EVENT, APPEARANCE_PREVIEW_EVENT } from './uidiy-theme'
 
@@ -33,7 +33,7 @@ export function DashboardBar({
   values: (number | null)[]
   unit?: Unit
 }) {
-  const { theme } = useApp()
+  const { theme } = useAppEnv()
   const root = useRef<HTMLDivElement>(null)
   const inViewport = useInViewport(root)
   const uid = useId().replace(/[^a-zA-Z0-9]/g, '')

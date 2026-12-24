@@ -82,7 +82,7 @@ import {
 import { SideRail, useSideRail } from './rail'
 import type { RailPage } from './rail'
 import { CrossDeviceCard } from './relations'
-import { State, useApp } from './state'
+import { State, useAppEnv, useAppLive, useAppNav } from './state'
 import { useRevealWhenAsked } from './reveal'
 import { Dot, percentText } from './status'
 import { ErrorNotice } from './ui'
@@ -300,7 +300,8 @@ function LazyStyleStudioHost({
 
 /* Isolated live status button so 15s SSE timestamp ticks do not re-render Shell or memo(TopMenuBar). */
 function LiveStatusButton({ variant }: { variant: 'topbar' | 'rail' | 'drawer' }) {
-  const { status, updated, now, refresh } = useApp()
+  const { now, refresh } = useAppEnv()
+  const { status, updated } = useAppLive()
   const { t } = useI18n()
   const liveConnected = status === 'connected'
   const liveState =
@@ -762,20 +763,10 @@ function Shell({
   leaveLAN?: () => void
 }) {
   useRevealWhenAsked()
-  const {
-      api,
-      data,
-      error,
-      boardList,
-      boardsLoaded,
-      refresh,
-      lan,
-      remoteBoards,
-      cloudStatus,
-      cloudDevices,
-      guest,
-    } = useApp(),
-    { lang, setLang, t } = useI18n(),
+  const { api, refresh, guest } = useAppEnv()
+  const { boardList, boardsLoaded, lan, remoteBoards, cloudStatus, cloudDevices } = useAppNav()
+  const { data, error } = useAppLive()
+  const { lang, setLang, t } = useI18n(),
     [hash, setHash] = useState(() => window.location.hash || '#/')
   const parsedParts = useMemo(() => parse(hash), [hash])
   const parts = parsedParts ?? EMPTY_PARTS
@@ -1981,7 +1972,7 @@ function Route({
   switchAssistantToDock: () => void
   companionBoard?: { deviceId: string; boardId: string }
 }) {
-  const { boardList, boardsLoaded, boards: views } = useApp()
+  const { boardList, boardsLoaded, boards: views } = useAppNav()
   const { t } = useI18n()
   if (!parts) return <Missing title={t('appInvalidUrl')} />
   const [section, first, second, third] = parts
@@ -2139,7 +2130,7 @@ function Route({
 }
 
 function CollectorConfigWarnings() {
-  const { data } = useApp()
+  const { data } = useAppLive()
   const { t } = useI18n()
   return (
     <>
@@ -2158,7 +2149,7 @@ function CollectorConfigWarnings() {
 }
 
 function RuleErrorWarnings() {
-  const { data } = useApp()
+  const { data } = useAppLive()
   const { t } = useI18n()
   const active = data?.ruleErrors.filter((row) => row.active) || []
   if (!active.length) return null
@@ -2329,7 +2320,8 @@ function LoginScreen({
 }
 
 function NotificationPauseBanner() {
-  const { api, data, scope, refresh } = useApp()
+  const { api, scope, refresh } = useAppEnv()
+  const { data } = useAppLive()
   const { lang, t } = useI18n()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')

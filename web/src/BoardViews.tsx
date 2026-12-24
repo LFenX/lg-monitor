@@ -11,7 +11,7 @@ import { isMonitorPaused } from './MonitorPause'
 import { localizeReason, localizeWatchingList } from './monitor-text'
 import { RoleIcon, roleLabel, roleOf } from './roles'
 import { useMonitorHref } from './shared'
-import { useApp } from './state'
+import { useAppEnv, useAppNav } from './state'
 import {
   Beats,
   Dot,
@@ -124,7 +124,7 @@ export function ServiceTable({
   onTogglePause?: (item: Monitor) => void
   pauseBusyId?: string
 }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const href = useMonitorHref()
   const [sortKey, setSortKey] = useState<TableSortKey>('severity')
@@ -291,7 +291,7 @@ export function ServiceTable({
 }
 
 export function ServiceMatrix({ groups }: { groups: GroupItem[] }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const href = useMonitorHref()
   const rows = useMemo(() => flattenGroups(groups), [groups])
@@ -428,7 +428,7 @@ const MetricSpark = memo(function MetricSpark({
 })
 
 export function ServiceMetricsWall({ groups }: { groups: GroupItem[] }) {
-  const { now } = useApp()
+  const { now } = useAppEnv()
   const { lang, t } = useI18n()
   const href = useMonitorHref()
   const rows = useMemo(() => flattenGroups(groups), [groups])
@@ -503,7 +503,7 @@ export function WallboardOverlay({
   onExit: () => void
   children: ReactNode
 }) {
-  const { boardList } = useApp()
+  const { boardList } = useAppNav()
   const { t } = useI18n()
   const [clock, setClock] = useState(() => new Date().toLocaleTimeString([], { hour12: false }))
   const [rotateSec, setRotateSec] = useState<number>(() => readWallboardRotate())

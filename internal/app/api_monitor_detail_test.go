@@ -21,6 +21,12 @@ import (
 	"github.com/LFenX/lg-monitor/internal/store"
 )
 
+// Compile-time assertions that *store.View satisfies the optional batch interfaces in api_monitor_detail.go.
+var (
+	_ targetAlertHistoryReader  = (*store.View)(nil)
+	_ targetSampleReasonsReader = (*store.View)(nil)
+)
+
 func attachMonitorRunsBruteForce(detail *api.MonitorDetail, runs []monitorRun, now int64) {
 	type edge struct {
 		ts        int64

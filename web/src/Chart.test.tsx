@@ -7,6 +7,7 @@ import { I18nProvider } from './i18n'
 
 vi.mock('./state', () => ({
   useApp: () => ({ theme: 'light' as const }),
+  useAppEnv: () => ({ theme: 'light' as const }),
 }))
 
 describe('Chart downsampling, binary search, hover isolation, and viewport deferral', () => {
