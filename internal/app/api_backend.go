@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -33,6 +35,200 @@ import (
 	"github.com/LFenX/lg-monitor/internal/rules"
 	"github.com/LFenX/lg-monitor/internal/store"
 )
+
+var teamOrLANOps = func() map[api.Operation]bool {
+	ops := make(map[api.Operation]bool)
+	for _, route := range api.TeamRoutes() {
+		ops[route.ID] = true
+	}
+	for _, route := range api.LANRoutes() {
+		ops[route.ID] = true
+	}
+	return ops
+}()
+
+type flightCall[V any] struct {
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	value   V
+	err     error
+}
+
+// flightGroup coalesces concurrent identical work by key while canceling the underlying call
+// immediately if every waiting caller cancels its context.
+type flightGroup[K comparable, V any] struct {
+	mu    sync.Mutex
+	calls map[K]*flightCall[V]
+}
+
+func (g *flightGroup[K, V]) Do(ctx context.Context, key K, timeout time.Duration, fn func(context.Context) (V, error)) (V, error) {
+	if err := ctx.Err(); err != nil {
+		var zero V
+		return zero, err
+	}
+	g.mu.Lock()
+	if call, ok := g.calls[key]; ok {
+		call.waiters++
+		g.mu.Unlock()
+		return g.await(ctx, key, call)
+	}
+	if g.calls == nil {
+		g.calls = make(map[K]*flightCall[V])
+	}
+	fctx := context.WithoutCancel(ctx)
+	var cancel context.CancelFunc
+	if timeout > 0 {
+		fctx, cancel = context.WithTimeout(fctx, timeout)
+	} else {
+		fctx, cancel = context.WithCancel(fctx)
+	}
+	call := &flightCall[V]{done: make(chan struct{}), cancel: cancel, waiters: 1}
+	g.calls[key] = call
+	g.mu.Unlock()
+
+	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				call.err = fmt.Errorf("singleflight panic: %v", rec)
+			}
+			cancel()
+			g.mu.Lock()
+			if g.calls[key] == call {
+				delete(g.calls, key)
+			}
+			g.mu.Unlock()
+			close(call.done)
+		}()
+		call.value, call.err = fn(fctx)
+	}()
+
+	return g.await(ctx, key, call)
+}
+
+func (g *flightGroup[K, V]) await(ctx context.Context, key K, call *flightCall[V]) (V, error) {
+	select {
+	case <-call.done:
+		return call.value, call.err
+	case <-ctx.Done():
+		var cancel context.CancelFunc
+		g.mu.Lock()
+		call.waiters--
+		if call.waiters == 0 {
+			if g.calls[key] == call {
+				delete(g.calls, key)
+			}
+			cancel = call.cancel
+		}
+		g.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+		var zero V
+		return zero, ctx.Err()
+	}
+}
+
+const readCacheTTL = 1500 * time.Millisecond
+
+type cachedSlice[T any] struct {
+	mu     sync.Mutex
+	at     time.Time
+	ver    uint64
+	items  []T
+	flight flightGroup[uint64, []T]
+}
+
+func (c *cachedSlice[T]) clear() {
+	c.mu.Lock()
+	c.at, c.items = time.Time{}, nil
+	c.mu.Unlock()
+}
+
+func (c *cachedSlice[T]) get(ctx context.Context, now func() time.Time, curVer func() uint64, load func(context.Context) ([]T, error)) ([]T, error) {
+	ver := curVer()
+	ts := now()
+	c.mu.Lock()
+	if c.items != nil && c.ver == ver {
+		if age := ts.Sub(c.at); age > 0 && age < readCacheTTL {
+			hit := slices.Clone(c.items)
+			c.mu.Unlock()
+			return hit, nil
+		}
+	}
+	c.mu.Unlock()
+	res, err := c.flight.Do(ctx, ver, 15*time.Second, func(fctx context.Context) ([]T, error) {
+		ts := now()
+		c.mu.Lock()
+		if c.items != nil && c.ver == ver {
+			if age := ts.Sub(c.at); age > 0 && age < readCacheTTL {
+				hit := slices.Clone(c.items)
+				c.mu.Unlock()
+				return hit, nil
+			}
+		}
+		c.mu.Unlock()
+		items, err := load(fctx)
+		if err != nil {
+			return nil, err
+		}
+		// Never let a pre-invalidation flight write stale results back after version advanced.
+		if curVer() == ver {
+			stored := slices.Clone(items)
+			c.mu.Lock()
+			if curVer() == ver && (c.items == nil || c.ver <= ver) {
+				c.at, c.ver, c.items = ts, ver, stored
+			}
+			c.mu.Unlock()
+		}
+		return items, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(res), nil
+}
+
+type readCacheState struct {
+	collectors cachedSlice[collectorDetail]
+	targets    cachedSlice[store.TargetRecord]
+	alerts     cachedSlice[rules.Alert]
+}
+
+type sqlFlightKey struct {
+	sql       string
+	collector string
+	hasCol    bool
+	from      int64
+	to        int64
+}
+
+type monitorDetailFlightKey struct {
+	id     string
+	ver    uint64
+	cfgRev uint64
+}
+
+type cachedMonitorDetail struct {
+	at     time.Time
+	cfg    *config.Config
+	ver    uint64
+	detail api.MonitorDetail
+}
+
+type cachedCloudJob struct {
+	cfg     *config.Config
+	day     string
+	ver     uint64
+	at      time.Time
+	trimmed api.JobDays
+	raw     []byte
+	hash    string
+}
+
+type eventStateVersioner interface {
+	StateVersion() uint64
+}
 
 type APIReader interface {
 	Collector(context.Context, string) (store.CollectorRecord, bool, error)
@@ -140,6 +336,30 @@ type APIBackend struct {
 	agent              agentState
 	cardsMu            sync.Mutex
 	cards              map[string]cardFacts
+	cardFlights        flightGroup[string, cardFacts]
+	cardSemOnce        sync.Once
+	cardSem            chan struct{}
+	detailMu           sync.Mutex
+	details            map[string]cachedMonitorDetail
+	detailFlight       flightGroup[monitorDetailFlightKey, api.MonitorDetail]
+	processFlight      flightGroup[string, collector.ProcessList]
+	devicesFlight      flightGroup[struct{}, []api.Device]
+	sqlFlight          flightGroup[sqlFlightKey, api.QueryResult]
+	readCache          readCacheState
+	localMutSeq        atomic.Uint64
+	cfgRevMu           sync.Mutex
+	cfgRevOf           *config.Config
+	cfgRevNum          uint64
+	schemaMu           sync.Mutex
+	schemaLoaded       bool
+	schemaCached       store.DatabaseSchema
+	schemaETag         string
+	cloudDocMu         sync.Mutex
+	cloudDocCfg        *config.Config
+	cloudDocHashes     map[string]string
+	cloudJobMu         sync.Mutex
+	cloudJobs          map[string]cachedCloudJob
+	cloudJobVer        atomic.Uint64
 	help               helpIndex
 	docs               docChoices
 	// background tracks work started for later, such as building 波西米亚's index, so a shutdown can wait for it.
@@ -160,6 +380,101 @@ func (b *APIBackend) SetOutboxCompactor(fn func(context.Context) error) {
 	b.outboxCompactMu.Lock()
 	b.outboxCompact = fn
 	b.outboxCompactMu.Unlock()
+}
+
+func (b *APIBackend) cardFactsSem() chan struct{} {
+	b.cardSemOnce.Do(func() {
+		b.cardSem = make(chan struct{}, 4)
+	})
+	return b.cardSem
+}
+
+func (b *APIBackend) readCacheVersion() uint64 {
+	v := b.localMutSeq.Load()
+	if ev, ok := b.options.Events.(eventStateVersioner); ok {
+		v += ev.StateVersion()
+	}
+	return v
+}
+
+func (b *APIBackend) invalidateReadCache() {
+	b.localMutSeq.Add(1)
+	b.readCache.collectors.clear()
+	b.readCache.targets.clear()
+	b.readCache.alerts.clear()
+	b.detailMu.Lock()
+	b.details = nil
+	b.detailMu.Unlock()
+}
+
+func (b *APIBackend) configRev(cfg *config.Config) uint64 {
+	b.cfgRevMu.Lock()
+	defer b.cfgRevMu.Unlock()
+	if b.cfgRevOf == nil || !b.cfgRevOf.SameRevision(cfg) {
+		b.cfgRevNum++
+		b.cfgRevOf = cfg
+	}
+	return b.cfgRevNum
+}
+
+func (b *APIBackend) cfgETag(op string, cfg *config.Config, suffix string) string {
+	if suffix != "" {
+		return fmt.Sprintf(`W/"%s-r%d-%s"`, op, b.configRev(cfg), suffix)
+	}
+	return fmt.Sprintf(`W/"%s-r%d"`, op, b.configRev(cfg))
+}
+
+func (b *APIBackend) cachedCollectorDetails(ctx context.Context) ([]collectorDetail, error) {
+	return b.readCache.collectors.get(ctx, b.options.Now, b.readCacheVersion, func(fctx context.Context) ([]collectorDetail, error) {
+		if source, ok := b.options.Collectors.(collectorDetailSource); ok {
+			return source.CollectorDetails(fctx)
+		}
+		presences, err := b.options.Collectors.Collectors(fctx)
+		if err != nil {
+			return nil, err
+		}
+		details := make([]collectorDetail, 0, len(presences))
+		var byID map[string]store.CollectorRecord
+		if rows, ok := b.options.Read.(collectorRows); ok {
+			if list, err := rows.Collectors(fctx); err == nil {
+				byID = make(map[string]store.CollectorRecord, len(list))
+				for _, row := range list {
+					byID[row.ID] = row
+				}
+			}
+		}
+		for _, item := range presences {
+			var metadata store.CollectorRecord
+			if byID != nil {
+				metadata = byID[item.ID]
+			} else {
+				var err error
+				metadata, _, err = b.options.Read.Collector(fctx, item.ID)
+				if err != nil {
+					return nil, err
+				}
+			}
+			details = append(details, collectorDetail{
+				CollectorPresence: item,
+				Version:           metadata.Version,
+				ClockOffsetMS:     metadata.ClockOffsetMS,
+				Cache:             metadata.Cache,
+			})
+		}
+		return details, nil
+	})
+}
+
+func (b *APIBackend) cachedCurrentTargets(ctx context.Context) ([]store.TargetRecord, error) {
+	return b.readCache.targets.get(ctx, b.options.Now, b.readCacheVersion, func(fctx context.Context) ([]store.TargetRecord, error) {
+		return b.options.Read.CurrentTargets(fctx)
+	})
+}
+
+func (b *APIBackend) cachedFiringAlerts(ctx context.Context) ([]rules.Alert, error) {
+	return b.readCache.alerts.get(ctx, b.options.Now, b.readCacheVersion, func(fctx context.Context) ([]rules.Alert, error) {
+		return b.options.Read.AlertHistory(fctx, rules.StateFiring, 0)
+	})
 }
 
 type apiSnapshot struct{ cfg *config.Config }
@@ -246,12 +561,20 @@ func (b *APIBackend) Actions() map[api.Operation]api.Action {
 				}
 			}
 			if err == nil {
+				if route.Method != http.MethodGet && route.Scope != api.ScopeRead {
+					b.invalidateReadCache()
+				}
 				b.maybeNotifyTelemetry(route.ID)
 			}
 			return value, err
 		}
 	}
 	return result
+}
+
+func avatarURL(avatar string) string {
+	url, _ := api.RegisterAvatar(avatar)
+	return url
 }
 
 func invalidAPI(message string) error {
@@ -296,6 +619,7 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 			return api.LANState{
 				Name:       state.Name,
 				Avatar:     state.Avatar,
+				AvatarURL:  state.AvatarURL,
 				Hostname:   state.Hostname,
 				DeviceName: state.DeviceName,
 				OS:         state.OS,
@@ -323,8 +647,11 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		return b.agentPresence(ctx, r)
 	case api.ReportJobEvents:
 		res, err := b.reportJobEvents(ctx, cfg, r)
-		if err == nil && res.Accepted > 0 && b.options.Cloud != nil {
-			b.options.Cloud.NotifyChange()
+		if err == nil && res.Accepted > 0 {
+			b.InvalidateCloudJobCache()
+			if b.options.Cloud != nil {
+				b.options.Cloud.NotifyChange()
+			}
 		}
 		return res, err
 	case api.ListJobDays:
@@ -333,8 +660,11 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		return b.getJobDay(ctx, cfg, r)
 	case api.PutJobMonitor:
 		res, err := b.putJobMonitor(ctx, cfg, r)
-		if err == nil && b.options.Cloud != nil {
-			b.options.Cloud.NotifyChange()
+		if err == nil {
+			b.InvalidateCloudJobCache()
+			if b.options.Cloud != nil {
+				b.options.Cloud.NotifyChange()
+			}
 		}
 		return res, err
 	case api.ListAgents:
@@ -351,8 +681,12 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 	}
 	b.noteAgent(ctx, r)
 	if op == api.ExportMetrics || op == api.PrometheusMetrics {
-		if op == api.PrometheusMetrics && !cfg.Settings.Exports.Prometheus.Enabled {
-			return nil, missingAPI("Prometheus 导出未启用，请在监控器设置 exports.prometheus.enabled")
+		if op == api.PrometheusMetrics {
+			if !cfg.Settings.Exports.Prometheus.Enabled {
+				return nil, missingAPI("Prometheus 导出未启用，请在监控器设置 exports.prometheus.enabled")
+			}
+			// Server.serveMetrics validates the snapshot once while encoding Prometheus text.
+			return b.metricSnapshotRaw(ctx)
 		}
 		return b.metricSnapshot(ctx)
 	}
@@ -383,16 +717,14 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		}
 		return value, b.syncDepartmentFlag(ctx)
 	}
-	for _, route := range append(api.TeamRoutes(), api.LANRoutes()...) {
-		if route.ID == op {
-			if b.options.Teams == nil {
-				if op == api.TeamState {
-					return api.TeamStateResult{}, nil
-				}
-				return nil, &api.Fault{Status: 503, Code: "team_unavailable", Message: "团队功能未就绪，请启动新版 monitor 或 both"}
+	if teamOrLANOps[op] {
+		if b.options.Teams == nil {
+			if op == api.TeamState {
+				return api.TeamStateResult{}, nil
 			}
-			return b.options.Teams.Execute(ctx, op, r)
+			return nil, &api.Fault{Status: 503, Code: "team_unavailable", Message: "团队功能未就绪，请启动新版 monitor 或 both"}
 		}
+		return b.options.Teams.Execute(ctx, op, r)
 	}
 	switch op {
 	case api.GetAlertDiagnostics:
@@ -476,27 +808,54 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		}
 		return b.options.Editor.Validate(ctx, input.Files)
 	case api.Schema:
-		return b.options.SQL.Schema(ctx)
+		b.schemaMu.Lock()
+		loaded, cached, etag := b.schemaLoaded, b.schemaCached, b.schemaETag
+		b.schemaMu.Unlock()
+		if loaded {
+			if nm, ok := api.CheckETag(r, etag); ok {
+				return nm, nil
+			}
+			return api.PrecomputedETag{ETag: etag, Value: cached}, nil
+		}
+		schema, err := b.options.SQL.Schema(ctx)
+		if err != nil {
+			return nil, err
+		}
+		etag = `W/"schema-v1"`
+		b.schemaMu.Lock()
+		b.schemaLoaded, b.schemaCached, b.schemaETag = true, schema, etag
+		b.schemaMu.Unlock()
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		return api.PrecomputedETag{ETag: etag, Value: schema}, nil
 	case api.Query:
 		var body api.QueryInput
 		if err := api.DecodeBody(r.Body, &body); err != nil {
 			return nil, err
 		}
 		return b.runSQL(ctx, body.SQL, body.Params, "1h")
-	case api.ListDashboards, api.GetDashboard, api.GetPanelData:
+	case api.ListDashboards, api.GetDashboard, api.GetPanelData, api.BatchPanelData:
 		return b.dashboard(ctx, cfg, op, r)
 	case api.ListCollectors:
-		presences, err := b.options.Collectors.Collectors(ctx)
+		details, err := b.cachedCollectorDetails(ctx)
 		if err != nil {
 			return nil, err
 		}
-		result := []api.Collector{}
-		for _, item := range presences {
-			metadata, _, err := b.options.Read.Collector(ctx, item.ID)
-			if err != nil {
-				return nil, err
-			}
-			result = append(result, api.Collector{ID: item.ID, Hostname: item.Hostname, Version: metadata.Version, LastSeen: item.LastSeen, Connected: item.Connected, Online: item.Connected && b.options.Now().UnixMilli()-item.LastSeen <= 30000, ClockOffsetMS: metadata.ClockOffsetMS, Config: b.collectorConfiguration(item.ID), Cache: metadata.Cache})
+		nowMS := b.options.Now().UnixMilli()
+		result := make([]api.Collector, 0, len(details))
+		for _, item := range details {
+			result = append(result, api.Collector{
+				ID:            item.ID,
+				Hostname:      item.Hostname,
+				Version:       item.Version,
+				LastSeen:      item.LastSeen,
+				Connected:     item.Connected,
+				Online:        item.Connected && nowMS-item.LastSeen <= 30000,
+				ClockOffsetMS: item.ClockOffsetMS,
+				Config:        b.collectorConfiguration(item.ID),
+				Cache:         item.Cache,
+			})
 		}
 		slices.SortFunc(result, func(a, c api.Collector) int { return strings.Compare(a.ID, c.ID) })
 		return result, nil
@@ -527,6 +886,12 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		if op == api.TargetHistory {
 			return b.options.Read.TargetHistory(ctx, r.Params["collector"], r.Params["target"], period)
 		}
+		if rawNames := strings.TrimSpace(r.Query.Get("names")); rawNames != "" {
+			if strings.TrimSpace(r.Query.Get("name")) != "" {
+				return nil, invalidAPI("name 和 names 不能同时指定")
+			}
+			return b.batchMetricHistory(ctx, r.Query.Get("collector"), rawNames, period)
+		}
 		return b.options.Read.MetricHistory(ctx, r.Query.Get("collector"), r.Query.Get("name"), period)
 	case api.ListAlerts:
 		state := r.Query.Get("state")
@@ -540,7 +905,14 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		if err != nil {
 			return nil, err
 		}
-		alerts, err := b.options.Read.AlertHistory(ctx, state, since)
+		limitRaw := strings.TrimSpace(r.Query.Get("limit"))
+		cursorRaw := strings.TrimSpace(r.Query.Get("cursor"))
+		var alerts []rules.Alert
+		if state == rules.StateFiring && since == 0 {
+			alerts, err = b.cachedFiringAlerts(ctx)
+		} else {
+			alerts, err = b.options.Read.AlertHistory(ctx, state, since)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -551,9 +923,12 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 					filtered = append(filtered, alert)
 				}
 			}
-			return filtered, nil
+			alerts = filtered
 		}
-		return alerts, nil
+		if limitRaw == "" && cursorRaw == "" {
+			return alerts, nil
+		}
+		return paginateAlerts(alerts, limitRaw, cursorRaw)
 	case api.AckAlert:
 		if err := b.options.Write.AcknowledgeAlert(ctx, r.Params["id"]); err != nil {
 			if errors.Is(err, store.ErrAlertUnavailable) {
@@ -622,6 +997,14 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		}
 		return api.Confirmation{OK: true, Message: "静音已删除"}, nil
 	case api.GetTargetsConfig:
+		suffix := ""
+		if share != nil {
+			suffix = "guest"
+		}
+		etag := b.cfgETag("cfg-targets", cfg, suffix)
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
 		if share != nil {
 			filtered := make([]config.Target, 0, len(cfg.Targets))
 			for _, t := range cfg.Targets {
@@ -633,17 +1016,29 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 					filtered = append(filtered, t)
 				}
 			}
-			return config.TargetsFile{Targets: filtered}, nil
+			return api.PrecomputedETag{ETag: etag, Value: config.TargetsFile{Targets: filtered}}, nil
 		}
-		return config.TargetsFile{Targets: cfg.Targets}, nil
+		return api.PrecomputedETag{ETag: etag, Value: config.TargetsFile{Targets: cfg.Targets}}, nil
 	case api.GetRulesConfig:
-		return config.RulesFile{Rules: cfg.Rules}, nil
+		etag := b.cfgETag("cfg-rules", cfg, "")
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		return api.PrecomputedETag{ETag: etag, Value: config.RulesFile{Rules: cfg.Rules}}, nil
 	case api.GetNotifiersConfig:
-		return config.NotifiersFile{FeishuApps: cfg.FeishuApps, Notifiers: cfg.Notifiers}, nil
+		etag := b.cfgETag("cfg-notifiers", cfg, "")
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		return api.PrecomputedETag{ETag: etag, Value: config.NotifiersFile{FeishuApps: cfg.FeishuApps, Notifiers: cfg.Notifiers}}, nil
 	case api.GetCardActions, api.PutCardActions:
 		return b.cardActions(ctx, cfg, op, r)
 	case api.GetSettingsConfig:
-		return cfg.Settings, nil
+		etag := b.cfgETag("cfg-settings", cfg, "")
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		return api.PrecomputedETag{ETag: etag, Value: cfg.Settings}, nil
 	case api.PutTargetsConfig, api.PutRulesConfig, api.PutNotifiersConfig, api.PutSettingsConfig:
 		kind := map[api.Operation]string{api.PutTargetsConfig: "targets", api.PutRulesConfig: "rules", api.PutNotifiersConfig: "notifiers", api.PutSettingsConfig: "settings"}[op]
 		if op == api.PutNotifiersConfig {
@@ -746,18 +1141,18 @@ func (b *APIBackend) call(ctx context.Context, op api.Operation, r api.Request) 
 		return b.saveApp(ctx, cfg, r)
 	case api.PutNotifierCredentials:
 		return b.saveWebhook(ctx, cfg, r)
-	case api.ListTemplates, api.GetTemplate, api.PutTemplate, api.DeleteTemplate, api.PreviewTemplate:
+	case api.ListTemplates, api.GetTemplate, api.PutTemplate, api.DeleteTemplate, api.PreviewTemplate, api.BatchPreviewTemplates:
 		return b.template(ctx, op, cfg, r)
 	}
 	return nil, fmt.Errorf("HTTP 业务操作 %s 未实现", op)
 }
 
 func (b *APIBackend) targets(ctx context.Context, cfg *config.Config) ([]store.TargetRecord, error) {
-	items, err := b.options.Read.CurrentTargets(ctx)
+	items, err := b.cachedCurrentTargets(ctx)
 	if err != nil {
 		return nil, err
 	}
-	presences, err := b.options.Collectors.Collectors(ctx)
+	presences, err := b.cachedCollectorDetails(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -789,6 +1184,133 @@ func (b *APIBackend) targets(ctx context.Context, cfg *config.Config) ([]store.T
 		return strings.Compare(a.TargetID, c.TargetID)
 	})
 	return result, nil
+}
+
+type alertCursor struct {
+	StartedAt int64  `json:"s"`
+	ID        string `json:"i"`
+}
+
+func paginateAlerts(alerts []rules.Alert, limitRaw, cursorRaw string) (api.AlertPage, error) {
+	limit := 50
+	if limitRaw != "" {
+		parsed, err := strconv.Atoi(limitRaw)
+		if err != nil || parsed < 1 || parsed > 500 {
+			return api.AlertPage{}, invalidAPI("limit 必须为 1～500 的整数")
+		}
+		limit = parsed
+	}
+	var cursor *alertCursor
+	if cursorRaw != "" {
+		raw, err := base64.RawURLEncoding.DecodeString(cursorRaw)
+		if err != nil {
+			return api.AlertPage{}, invalidAPI("cursor 无效，请从第一页重新读取")
+		}
+		var parsed alertCursor
+		if err := json.Unmarshal(raw, &parsed); err != nil || parsed.ID == "" {
+			return api.AlertPage{}, invalidAPI("cursor 无效，请从第一页重新读取")
+		}
+		cursor = &parsed
+	}
+	ordered := slices.Clone(alerts)
+	slices.SortFunc(ordered, func(a, b rules.Alert) int {
+		if a.StartedAt != b.StartedAt {
+			if a.StartedAt > b.StartedAt {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	if cursor != nil {
+		start := 0
+		for start < len(ordered) {
+			item := ordered[start]
+			if item.StartedAt < cursor.StartedAt || (item.StartedAt == cursor.StartedAt && item.ID > cursor.ID) {
+				break
+			}
+			start++
+		}
+		ordered = ordered[start:]
+	}
+	hasMore := len(ordered) > limit
+	page := ordered
+	if hasMore {
+		page = ordered[:limit]
+	}
+	if page == nil {
+		page = []rules.Alert{}
+	}
+	var nextCursor *string
+	if hasMore && len(page) > 0 {
+		last := page[len(page)-1]
+		encoded, err := json.Marshal(alertCursor{StartedAt: last.StartedAt, ID: last.ID})
+		if err == nil {
+			token := base64.RawURLEncoding.EncodeToString(encoded)
+			nextCursor = &token
+		}
+	}
+	return api.AlertPage{Alerts: page, NextCursor: nextCursor, HasMore: hasMore}, nil
+}
+
+func (b *APIBackend) batchMetricHistory(ctx context.Context, collectorID, rawNames string, period store.HistoryRange) (api.MetricSeriesBatch, error) {
+	seen := make(map[string]bool)
+	names := make([]string, 0, 8)
+	for _, part := range strings.Split(rawNames, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return api.MetricSeriesBatch{}, invalidAPI("names 不能为空")
+	}
+	if len(names) > 20 {
+		return api.MetricSeriesBatch{}, invalidAPI("names 最多同时查询 20 个指标")
+	}
+	series := make(map[string][]store.MetricPoint, len(names))
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+	)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := make(chan struct{}, min(4, len(names)))
+	for _, name := range names {
+		wg.Add(1)
+		go func(metricName string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-runCtx.Done():
+				return
+			}
+			res, err := b.options.Read.MetricHistory(runCtx, collectorID, metricName, period)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				return
+			}
+			points := res.Metrics
+			if points == nil {
+				points = []store.MetricPoint{}
+			}
+			series[metricName] = points
+		}(name)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return api.MetricSeriesBatch{}, firstErr
+	}
+	return api.MetricSeriesBatch{HistoryRange: period, Series: series}, nil
 }
 
 func apiTimestamp(text string) (int64, error) {
@@ -893,23 +1415,44 @@ func (b *APIBackend) renderer(cfg *config.Config) (*cards.Renderer, error) {
 }
 
 func (b *APIBackend) template(ctx context.Context, op api.Operation, cfg *config.Config, r api.Request) (any, error) {
-	renderer, err := b.renderer(cfg)
-	if err != nil {
-		return nil, err
+	if op == api.ListTemplates {
+		etag := b.cfgETag("templates", cfg, "")
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		renderer, err := b.renderer(cfg)
+		if err != nil {
+			return nil, err
+		}
+		return api.PrecomputedETag{ETag: etag, Value: renderer.List()}, nil
+	}
+	if op == api.BatchPreviewTemplates {
+		return b.batchPreviewTemplates(cfg, r)
 	}
 	id := r.Params["id"]
-	if op != api.ListTemplates && !apiID.MatchString(id) {
+	if !apiID.MatchString(id) {
 		return nil, invalidAPI("模板 ID 必须由小写字母、数字或横线组成")
 	}
-	switch op {
-	case api.ListTemplates:
-		return renderer.List(), nil
-	case api.GetTemplate:
+	if op == api.GetTemplate {
+		etag := b.cfgETag("template", cfg, id)
+		if nm, ok := api.CheckETag(r, etag); ok {
+			return nm, nil
+		}
+		renderer, err := b.renderer(cfg)
+		if err != nil {
+			return nil, err
+		}
 		spec, err := renderer.Definition(id)
 		if err != nil {
 			return nil, missingAPI("指定的卡片模板不存在")
 		}
-		return spec, nil
+		return api.PrecomputedETag{ETag: etag, Value: spec}, nil
+	}
+	renderer, err := b.renderer(cfg)
+	if err != nil {
+		return nil, err
+	}
+	switch op {
 	case api.DeleteTemplate:
 		if slices.Contains([]string{"standard", "compact", "detailed", "digest"}, id) {
 			return nil, invalidAPI("预设模板不能删除，请新建自定义模板")
@@ -976,6 +1519,70 @@ func (b *APIBackend) template(ctx context.Context, op api.Operation, cfg *config
 		return renderer.Render(id, input), nil
 	}
 	return nil, fmt.Errorf("未知模板操作")
+}
+
+func (b *APIBackend) batchPreviewTemplates(cfg *config.Config, r api.Request) (api.BatchTemplatePreviewsResult, error) {
+	var body api.BatchTemplatePreviewsInput
+	if len(strings.TrimSpace(string(r.Body))) > 0 {
+		if err := api.DecodeBody(r.Body, &body); err != nil {
+			return api.BatchTemplatePreviewsResult{}, err
+		}
+	}
+	states := body.States
+	if len(states) == 0 {
+		states = []string{rules.StateFiring, rules.StateResolved}
+	}
+	uniqueStates := make([]string, 0, len(states))
+	for _, state := range states {
+		if !slices.Contains([]string{rules.StateFiring, rules.StateResolved, "digest"}, state) {
+			return api.BatchTemplatePreviewsResult{}, invalidAPI("预览 state 必须为 firing、resolved 或 digest")
+		}
+		if !slices.Contains(uniqueStates, state) {
+			uniqueStates = append(uniqueStates, state)
+		}
+	}
+	renderer, err := b.renderer(cfg)
+	if err != nil {
+		return api.BatchTemplatePreviewsResult{}, err
+	}
+	ids := body.IDs
+	if len(ids) == 0 {
+		entries := renderer.List()
+		ids = make([]string, 0, len(entries))
+		for _, entry := range entries {
+			ids = append(ids, entry.ID)
+		}
+	} else if len(ids) > 64 {
+		return api.BatchTemplatePreviewsResult{}, invalidAPI("一次最多预览 64 个模板")
+	}
+	uniqueIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if !apiID.MatchString(id) {
+			return api.BatchTemplatePreviewsResult{}, invalidAPI("模板 ID 必须由小写字母、数字或横线组成")
+		}
+		if slices.Contains(uniqueIDs, id) {
+			continue
+		}
+		if err := renderer.Check(id); err != nil {
+			return api.BatchTemplatePreviewsResult{}, invalidAPI(err.Error())
+		}
+		uniqueIDs = append(uniqueIDs, id)
+	}
+	samples := make(map[string]cards.Input, len(uniqueStates))
+	for _, state := range uniqueStates {
+		input := cards.Sample(state)
+		input.DashboardURL = cfg.Settings.PublicBaseURL
+		samples[state] = input
+	}
+	previews := make(map[string]map[string]cards.Result, len(uniqueIDs))
+	for _, id := range uniqueIDs {
+		byState := make(map[string]cards.Result, len(uniqueStates))
+		for _, state := range uniqueStates {
+			byState[state] = renderer.Render(id, samples[state])
+		}
+		previews[id] = byState
+	}
+	return api.BatchTemplatePreviewsResult{Previews: previews}, nil
 }
 
 func (b *APIBackend) client(ctx context.Context, cfg *config.Config, id string) (config.FeishuApp, feishu.Client, error) {

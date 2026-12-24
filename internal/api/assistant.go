@@ -4,7 +4,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -215,31 +214,45 @@ func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run 
 		_ = http.NewResponseController(w).SetWriteDeadline(nowFn().Add(10 * time.Second))
 	}
 
+	writeBatch := func(batch []assistantRunEvent) bool {
+		if len(batch) == 0 {
+			return true
+		}
+		buf := getAPIBuf()
+		for _, ev := range batch {
+			frame := ev.Frame
+			if len(frame) == 0 {
+				frame = formatSSEFrame(uint64(ev.Seq), ev.Event, ev.Data)
+			}
+			_, _ = buf.Write(frame)
+		}
+		setDeadline()
+		_, err := w.Write(buf.Bytes())
+		putAPIBuf(buf)
+		if err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+
 	cursor := afterSeq
 	for {
 		batch, done := run.readAfter(cursor)
 		if len(batch) > 0 {
-			setDeadline()
-			for _, ev := range batch {
-				if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
-					return
-				}
-				cursor = ev.Seq
+			if !writeBatch(batch) {
+				return
 			}
-			flusher.Flush()
+			cursor = batch[len(batch)-1].Seq
 		}
 		if done {
 			// Re-check once after done in case a terminal event raced right before done flipped.
 			finalBatch, _ := run.readAfter(cursor)
 			if len(finalBatch) > 0 {
-				setDeadline()
-				for _, ev := range finalBatch {
-					if _, err := fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.Event, ev.Data); err != nil {
-						return
-					}
-					cursor = ev.Seq
+				if !writeBatch(finalBatch) {
+					return
 				}
-				flusher.Flush()
+				cursor = finalBatch[len(finalBatch)-1].Seq
 			}
 			return
 		}
@@ -257,10 +270,12 @@ func (s *Server) streamAssistantRun(w http.ResponseWriter, r *http.Request, run 
 				}
 			}
 			setDeadline()
-			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+			if _, err := w.Write(assistantKeepaliveFrame); err != nil {
 				return
 			}
 			flusher.Flush()
 		}
 	}
 }
+
+var assistantKeepaliveFrame = []byte(": keepalive\n\n")

@@ -162,6 +162,7 @@ type CloudDeviceSummary struct {
 	ID           string      `json:"id"`
 	Name         string      `json:"name"`
 	Avatar       string      `json:"avatar,omitempty"`
+	AvatarURL    string      `json:"avatarUrl,omitempty"`
 	OS           string      `json:"os,omitempty"`
 	Version      string      `json:"version,omitempty"`
 	IsCurrent    bool        `json:"isCurrent"`

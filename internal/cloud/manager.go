@@ -91,6 +91,12 @@ type JobSnapshotProvider interface {
 	CloudJobSnapshot(ctx context.Context, monitorID string) (api.JobDays, bool, error)
 }
 
+// JobRawSnapshotProvider optionally provides pre-trimmed, pre-marshaled JSON bytes and content hash
+// for batch jobs so uploads avoid re-trimming, re-marshaling, and re-hashing on every sync cycle.
+type JobRawSnapshotProvider interface {
+	CloudJobRawSnapshot(ctx context.Context, monitorID string) (hash string, raw json.RawMessage, ok bool, err error)
+}
+
 // AssistantCapProvider is optionally implemented alongside SnapshotProvider to advertise local Codex readiness.
 type AssistantCapProvider interface {
 	CloudAssistantCap(ctx context.Context) *AssistantCap
@@ -482,7 +488,11 @@ func (m *Manager) signalWake() {
 func (m *Manager) NotifyChange() {
 	m.mu.RLock()
 	active := m.token != "" && !m.state.Paused
+	provider := m.provider
 	m.mu.RUnlock()
+	if invalidator, ok := provider.(interface{ InvalidateCloudJobCache() }); ok {
+		invalidator.InvalidateCloudJobCache()
+	}
 	if !active {
 		return
 	}
@@ -1125,13 +1135,21 @@ func (m *Manager) uploadDocs(ctx context.Context, base, token string, provider S
 // uploadJobs sends only the batch job daily snapshots the server asked for; failed items are retried on the next push.
 func (m *Manager) uploadJobs(ctx context.Context, base, token string, provider JobSnapshotProvider, ids []string) {
 	const maxBatchBytes = 560 * 1024
-	var batch []SyncJobItem
+	type syncJobUploadItem struct {
+		MonitorID string          `json:"monitorId"`
+		Hash      string          `json:"hash"`
+		Payload   json.RawMessage `json:"payload"`
+	}
+	type syncJobsUploadRequest struct {
+		Jobs []syncJobUploadItem `json:"jobs"`
+	}
+	var batch []syncJobUploadItem
 	batchBytes := 0
 	flush := func() {
 		if len(batch) == 0 {
 			return
 		}
-		res, err := m.client.Do(ctx, http.MethodPut, base, "/v1/sync/jobs", token, "", SyncJobsRequest{Jobs: batch}, true)
+		res, err := m.client.Do(ctx, http.MethodPut, base, "/v1/sync/jobs", token, "", syncJobsUploadRequest{Jobs: batch}, true)
 		if err != nil {
 			m.logger.Warn("Cloud batch job upload failed", "error", err)
 		} else {
@@ -1143,20 +1161,33 @@ func (m *Manager) uploadJobs(ctx context.Context, base, token string, provider J
 		batch = nil
 		batchBytes = 0
 	}
+	rawProvider, hasRawProvider := provider.(JobRawSnapshotProvider)
 	for _, id := range ids {
-		snap, ok, err := provider.CloudJobSnapshot(ctx, id)
-		if err != nil || !ok {
-			continue
-		}
-		trimmed := TrimJobDaysForSync(snap, MaxJobSnapshotBytes)
-		raw, err := json.Marshal(trimmed)
-		if err != nil {
-			continue
+		var (
+			hash string
+			raw  json.RawMessage
+		)
+		if hasRawProvider {
+			h, r, ok, err := rawProvider.CloudJobRawSnapshot(ctx, id)
+			if err != nil || !ok || len(r) == 0 {
+				continue
+			}
+			hash, raw = h, r
+		} else {
+			snap, ok, err := provider.CloudJobSnapshot(ctx, id)
+			if err != nil || !ok {
+				continue
+			}
+			_, encoded, h := TrimAndEncodeJobDays(snap, MaxJobSnapshotBytes)
+			if len(encoded) == 0 {
+				continue
+			}
+			hash, raw = h, json.RawMessage(encoded)
 		}
 		if len(batch) > 0 && batchBytes+len(raw) > maxBatchBytes {
 			flush()
 		}
-		batch = append(batch, SyncJobItem{MonitorID: id, Hash: HashJSON(trimmed), Payload: trimmed})
+		batch = append(batch, syncJobUploadItem{MonitorID: id, Hash: hash, Payload: raw})
 		batchBytes += len(raw)
 	}
 	flush()

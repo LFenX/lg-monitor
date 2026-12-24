@@ -47,11 +47,24 @@ type departmentRepository interface {
 
 // departmentState remembers where hosts were found and how to reach them, briefly.
 type departmentState struct {
-	mu      sync.Mutex
-	found   time.Time
-	hosts   []api.DepartmentHost
-	reach   map[string]departmentReach
-	pending map[string]bool
+	mu          sync.Mutex
+	found       time.Time
+	hosts       []api.DepartmentHost
+	hostsFlight flightGroup[struct{}, []api.DepartmentHost]
+	cardsAt     time.Time
+	cards       []transport.DepartmentCard
+	reach       map[string]departmentReach
+	pending     map[string]bool
+}
+
+type departmentAllPeopleRepository interface {
+	AllDepartmentPeople(context.Context) (map[string][]store.DepartmentPerson, error)
+}
+
+func (m *TeamManager) invalidateDepartmentCards() {
+	m.dept.mu.Lock()
+	m.dept.cardsAt, m.dept.cards = time.Time{}, nil
+	m.dept.mu.Unlock()
 }
 
 type departmentReach struct {
@@ -113,6 +126,17 @@ func checkDepartmentName(value string) (string, error) {
 // ---------- the hosting computer ----------
 
 func (m *TeamManager) departmentCards(ctx context.Context) ([]transport.DepartmentCard, error) {
+	now := m.options.Now()
+	m.dept.mu.Lock()
+	if m.dept.cards != nil {
+		if age := now.Sub(m.dept.cardsAt); age > 0 && age < 2*time.Second {
+			hit := slices.Clone(m.dept.cards)
+			m.dept.mu.Unlock()
+			return hit, nil
+		}
+	}
+	m.dept.mu.Unlock()
+
 	repository, err := m.departments()
 	if err != nil {
 		return nil, err
@@ -121,18 +145,73 @@ func (m *TeamManager) departmentCards(ctx context.Context) ([]transport.Departme
 	if err != nil {
 		return nil, err
 	}
-	cards := make([]transport.DepartmentCard, 0, len(list))
-	for _, item := range list {
-		people, err := repository.DepartmentPeople(ctx, item.ID)
+	var allPeople map[string][]store.DepartmentPerson
+	if batch, ok := repository.(departmentAllPeopleRepository); ok {
+		allPeople, err = batch.AllDepartmentPeople(ctx)
 		if err != nil {
 			return nil, err
 		}
-		card := transport.DepartmentCard{ID: item.ID, Name: item.Name, Avatar: item.Avatar, Parent: item.Parent, People: []transport.DepartmentPerson{}}
+	}
+	peopleLists := make([][]store.DepartmentPerson, len(list))
+	if allPeople != nil {
+		for i, item := range list {
+			peopleLists[i] = allPeople[item.ID]
+		}
+	} else if len(list) == 1 {
+		peopleLists[0], err = repository.DepartmentPeople(ctx, list[0].ID)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(list) > 1 {
+		var (
+			mu       sync.Mutex
+			wg       sync.WaitGroup
+			firstErr error
+		)
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		sem := make(chan struct{}, min(4, len(list)))
+		for i, item := range list {
+			wg.Add(1)
+			go func(pos int, deptID string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-runCtx.Done():
+					return
+				}
+				people, err := repository.DepartmentPeople(runCtx, deptID)
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
+				peopleLists[pos] = people
+			}(i, item.ID)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+	}
+
+	cards := make([]transport.DepartmentCard, 0, len(list))
+	for i, item := range list {
+		people := peopleLists[i]
+		card := transport.DepartmentCard{ID: item.ID, Name: item.Name, Avatar: item.Avatar, Parent: item.Parent, People: make([]transport.DepartmentPerson, 0, len(people))}
 		for _, person := range people {
 			card.People = append(card.People, transport.DepartmentPerson{Key: person.Key, Name: person.Name, Avatar: person.Avatar, Role: person.Role})
 		}
 		cards = append(cards, card)
 	}
+	m.dept.mu.Lock()
+	m.dept.cardsAt, m.dept.cards = now, slices.Clone(cards)
+	m.dept.mu.Unlock()
 	return cards, nil
 }
 
@@ -390,6 +469,7 @@ func (m *TeamManager) underDepartment(ctx context.Context, parent, id string) (b
 // ---------- every computer: finding departments and acting on them ----------
 
 // departmentHosts finds computers hosting departments, at most every 30 seconds.
+// Concurrent misses coalesce via singleflight with bounded fan-out across peers.
 func (m *TeamManager) departmentHosts(ctx context.Context) []api.DepartmentHost {
 	m.dept.mu.Lock()
 	if age := m.options.Now().Sub(m.dept.found); !m.dept.found.IsZero() && age >= 0 && age < 30*time.Second {
@@ -398,45 +478,66 @@ func (m *TeamManager) departmentHosts(ctx context.Context) []api.DepartmentHost 
 		return hosts
 	}
 	m.dept.mu.Unlock()
-	peers, err := m.discoverAll(ctx)
-	hosts := []api.DepartmentHost{}
-	if err == nil {
-		var wait sync.WaitGroup
-		var mu sync.Mutex
-		for _, peer := range peers {
-			if !peer.Departments {
-				continue
-			}
-			wait.Add(1)
-			go func() {
-				defer wait.Done()
-				look, cancel := context.WithTimeout(ctx, 4*time.Second)
-				defer cancel()
-				directory, config, err := m.departmentDirectory(look, peer.Address, peer.Fingerprint)
-				if err != nil {
-					// Say that a host answered but its list could not be read, rather than "there are none".
-					mu.Lock()
-					hosts = append(hosts, api.DepartmentHost{ID: peer.Fingerprint[:16], Address: peer.Address, Name: peer.Name, Departments: []transport.DepartmentCard{}, Problem: departmentProblem(err)})
-					mu.Unlock()
-					return
-				}
-				mu.Lock()
-				hosts = append(hosts, api.DepartmentHost{ID: peer.Fingerprint[:16], Address: peer.Address, Name: directory.Host.Name, Avatar: remoteAvatar(directory.Host.Avatar), Departments: directory.Departments})
-				mu.Unlock()
-				m.dept.mu.Lock()
-				if m.dept.reach == nil {
-					m.dept.reach = map[string]departmentReach{}
-				}
-				m.dept.reach[peer.Fingerprint[:16]] = departmentReach{address: peer.Address, config: config, at: m.options.Now()}
-				m.dept.mu.Unlock()
-			}()
+	result, err := m.dept.hostsFlight.Do(ctx, struct{}{}, 15*time.Second, func(fctx context.Context) ([]api.DepartmentHost, error) {
+		m.dept.mu.Lock()
+		if age := m.options.Now().Sub(m.dept.found); !m.dept.found.IsZero() && age >= 0 && age < 30*time.Second {
+			hosts := slices.Clone(m.dept.hosts)
+			m.dept.mu.Unlock()
+			return hosts, nil
 		}
-		wait.Wait()
+		m.dept.mu.Unlock()
+		peers, err := m.discoverAll(fctx)
+		hosts := []api.DepartmentHost{}
+		if err == nil {
+			var wait sync.WaitGroup
+			var mu sync.Mutex
+			sem := make(chan struct{}, 4)
+			for _, peer := range peers {
+				if !peer.Departments {
+					continue
+				}
+				wait.Add(1)
+				go func(p transport.LANPeer) {
+					defer wait.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-fctx.Done():
+						return
+					}
+					look, cancel := context.WithTimeout(fctx, 4*time.Second)
+					defer cancel()
+					directory, config, err := m.departmentDirectory(look, p.Address, p.Fingerprint)
+					if err != nil {
+						// Say that a host answered but its list could not be read, rather than "there are none".
+						mu.Lock()
+						hosts = append(hosts, api.DepartmentHost{ID: p.Fingerprint[:16], Address: p.Address, Name: p.Name, Departments: []transport.DepartmentCard{}, Problem: departmentProblem(err)})
+						mu.Unlock()
+						return
+					}
+					avatar := remoteAvatar(directory.Host.Avatar)
+					mu.Lock()
+					hosts = append(hosts, api.DepartmentHost{ID: p.Fingerprint[:16], Address: p.Address, Name: directory.Host.Name, Avatar: avatar, AvatarURL: avatarURL(avatar), Departments: directory.Departments})
+					mu.Unlock()
+					m.dept.mu.Lock()
+					if m.dept.reach == nil {
+						m.dept.reach = map[string]departmentReach{}
+					}
+					m.dept.reach[p.Fingerprint[:16]] = departmentReach{address: p.Address, config: config, at: m.options.Now()}
+					m.dept.mu.Unlock()
+				}(peer)
+			}
+			wait.Wait()
+		}
+		m.dept.mu.Lock()
+		m.dept.found, m.dept.hosts = m.options.Now(), hosts
+		m.dept.mu.Unlock()
+		return slices.Clone(hosts), nil
+	})
+	if err != nil {
+		return []api.DepartmentHost{}
 	}
-	m.dept.mu.Lock()
-	m.dept.found, m.dept.hosts = m.options.Now(), hosts
-	m.dept.mu.Unlock()
-	return slices.Clone(hosts)
+	return slices.Clone(result)
 }
 
 func (m *TeamManager) departmentDirectory(ctx context.Context, address, fingerprint string) (transport.DepartmentDirectory, *tls.Config, error) {
@@ -598,12 +699,14 @@ func (m *TeamManager) departmentOperation(ctx context.Context, operation api.Ope
 		if err != nil {
 			return nil, err
 		}
+		m.invalidateDepartmentCards()
 		m.notify()
 		return saved, nil
 	case api.DeleteDepartment:
 		if err := repository.DeleteDepartment(ctx, r.Params["id"]); err != nil {
 			return nil, err
 		}
+		m.invalidateDepartmentCards()
 		m.notify()
 		return api.Confirmation{OK: true, Message: "部门已删除"}, nil
 	case api.DepartmentAct:
@@ -622,7 +725,11 @@ func (m *TeamManager) departmentOperation(ctx context.Context, operation api.Ope
 			input.Name, input.Avatar = me.Name, me.Avatar
 		}
 		if host == m.hostID() || host == "local" {
-			return m.departmentAct(ctx, id, action, me.Key, input)
+			res, err := m.departmentAct(ctx, id, action, me.Key, input)
+			if err == nil {
+				m.invalidateDepartmentCards()
+			}
+			return res, err
 		}
 		var result any
 		if err := m.signedCall(ctx, host, id, action, input, &result); err != nil {

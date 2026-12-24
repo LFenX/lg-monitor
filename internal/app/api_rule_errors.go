@@ -72,7 +72,7 @@ func watchRuleErrorEvents(ctx context.Context, backend *APIBackend, source Runti
 		}
 		data, err := json.Marshal(rows)
 		if err == nil && !bytes.Equal(previous, data) {
-			if err := publisher.Publish("ruleErrors", rows); err == nil {
+			if err := publisher.Publish("ruleErrors", json.RawMessage(data)); err == nil {
 				previous = data
 			}
 		}

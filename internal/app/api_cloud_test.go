@@ -241,3 +241,86 @@ func TestDeviceBoardNarrowedToSomeServicesForLANViewers(t *testing.T) {
 		t.Fatalf("null did not restore the whole board: %v", settings.WebDeviceServices)
 	}
 }
+
+func TestCloudDocHashesAndJobSnapshotCache(t *testing.T) {
+	f := newAPIFixture(t)
+	f.files.MapFS["targets.yaml"] = &fstest.MapFile{Data: []byte("targets: [{id: web, match: {process: fake.exe}}, {id: nightly, name: 夜间任务, job: {schedule: {at: '02:00'}}}]\n")}
+	f.files.MapFS["docs/nightly.md"] = &fstest.MapFile{Data: []byte("# 夜间任务\n说明内容")}
+	if err := f.manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// 1. docHashes cached across Snapshot() clones of the same config revision.
+	_, _, docs1, err := f.backend.CloudSnapshot(ctx)
+	if err != nil || docs1["nightly"] == "" {
+		t.Fatalf("CloudSnapshot docs1=%v err=%v", docs1, err)
+	}
+	f.backend.cloudDocMu.Lock()
+	cachedCfgPtr := f.backend.cloudDocCfg
+	f.backend.cloudDocMu.Unlock()
+	if cachedCfgPtr == nil {
+		t.Fatal("cloudDocCfg was not cached")
+	}
+	_, _, docs2, err := f.backend.CloudSnapshot(ctx)
+	if err != nil || docs2["nightly"] != docs1["nightly"] {
+		t.Fatalf("CloudSnapshot docs2=%v err=%v", docs2, err)
+	}
+	f.backend.cloudDocMu.Lock()
+	sameCachedPtr := f.backend.cloudDocCfg == cachedCfgPtr
+	f.backend.cloudDocMu.Unlock()
+	if !sameCachedPtr {
+		t.Fatal("docHashes recomputed for unchanged config revision (SameRevision should hit cache)")
+	}
+
+	// 2. CloudJobHashes populates cache; CloudJobRawSnapshot reuses cached raw bytes & hash.
+	hashes1, err := f.backend.CloudJobHashes(ctx)
+	if err != nil || hashes1["nightly"] == "" {
+		t.Fatalf("CloudJobHashes=%v err=%v", hashes1, err)
+	}
+	hash, raw, ok, err := f.backend.CloudJobRawSnapshot(ctx, "nightly")
+	if err != nil || !ok || hash != hashes1["nightly"] || len(raw) == 0 {
+		t.Fatalf("CloudJobRawSnapshot ok=%v hash=%q rawLen=%d err=%v", ok, hash, len(raw), err)
+	}
+	f.backend.cloudJobMu.Lock()
+	entry1 := f.backend.cloudJobs["nightly"]
+	f.backend.cloudJobMu.Unlock()
+
+	// Calling CloudJobHashes again at +1s hits the cached entry (same timestamp).
+	f.now = f.now.Add(time.Second)
+	hashes2, err := f.backend.CloudJobHashes(ctx)
+	if err != nil || hashes2["nightly"] != hashes1["nightly"] {
+		t.Fatalf("second CloudJobHashes=%v err=%v", hashes2, err)
+	}
+	f.backend.cloudJobMu.Lock()
+	entry2 := f.backend.cloudJobs["nightly"]
+	f.backend.cloudJobMu.Unlock()
+	if !entry2.at.Equal(entry1.at) {
+		t.Fatalf("CloudJobHashes missed cache within TTL: at1=%v at2=%v", entry1.at, entry2.at)
+	}
+
+	// 3. InvalidateCloudJobCache clears cache so next call recomputes at the new clock.
+	f.backend.InvalidateCloudJobCache()
+	f.now = f.now.Add(time.Second)
+	if _, err := f.backend.CloudJobHashes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.cloudJobMu.Lock()
+	entry3 := f.backend.cloudJobs["nightly"]
+	f.backend.cloudJobMu.Unlock()
+	if entry3.at.Equal(entry2.at) {
+		t.Fatal("InvalidateCloudJobCache did not force recomputation")
+	}
+
+	// 4. Beijing date rollover invalidates cache automatically even if < 5m? Use +24h rollover.
+	f.now = f.now.Add(24 * time.Hour)
+	if _, err := f.backend.CloudJobHashes(ctx); err != nil {
+		t.Fatal(err)
+	}
+	f.backend.cloudJobMu.Lock()
+	entry4 := f.backend.cloudJobs["nightly"]
+	f.backend.cloudJobMu.Unlock()
+	if entry4.day == entry3.day {
+		t.Fatalf("Beijing date rollover did not refresh cached day: %q", entry4.day)
+	}
+}

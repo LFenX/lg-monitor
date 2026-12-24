@@ -241,7 +241,31 @@ func (s *Server) reenter(ctx context.Context, origin *http.Request, via string, 
 	if status == 0 {
 		status = http.StatusOK
 	}
-	return readMCPResponse(status, &writer.body)
+	data := writer.body.Bytes()
+	if status >= 200 && status < 300 && strings.HasPrefix(strings.ToLower(writer.header.Get("Content-Type")), "application/json") && len(data) > 0 {
+		// Internal JSON responses come directly from Server's own json.Encoder, so skip redundant io.ReadAll, bytes.Clone, and json.Valid.
+		return MCPResponse{Status: status, Body: data}, nil
+	}
+	return normalizeMCPResponse(status, data)
+}
+
+func normalizeMCPResponse(status int, data []byte) (MCPResponse, error) {
+	if status < 200 || status >= 300 {
+		var failure struct {
+			Error struct {
+				Code    string          `json:"code"`
+				Message string          `json:"message"`
+				Issues  json.RawMessage `json:"issues,omitempty"`
+			} `json:"error"`
+		}
+		if status < 400 || json.Unmarshal(data, &failure) != nil || failure.Error.Code == "" || failure.Error.Message == "" {
+			return MCPResponse{}, fmt.Errorf("监控器返回 HTTP %d，请检查地址和服务日志；MCP 不跟随重定向", status)
+		}
+		data, _ = json.Marshal(failure)
+	} else if !json.Valid(data) {
+		return MCPResponse{}, fmt.Errorf("监控器没有返回有效 JSON，请检查 HTTP API 地址")
+	}
+	return MCPResponse{Status: status, Body: data}, nil
 }
 
 type mcpResponseWriter struct {

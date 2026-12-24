@@ -3,18 +3,23 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/rules"
 )
 
 const apiDashboardFixture = "id: overview\ntitle: 虚构面板\nrefresh: 10s\ndefaultRange: 6h\npanels:\n- id: healthy\n  type: stat\n  title: 健康卡片\n  width: 3\n  query: SELECT count(*) AS value FROM collectors WHERE (:collector IS NULL OR id = :collector)\n- id: unsupported\n  type: stat\n  title: 参数错误卡片\n  width: 3\n  query: SELECT :host AS value\n- id: columns\n  type: line\n  title: 错误列卡片\n  width: 6\n  query: SELECT 1 AS amount\n"
@@ -144,5 +149,102 @@ func TestLocalSessionCanReadAllThreeDashboardEndpoints(t *testing.T) {
 		if response.Code != 200 {
 			t.Fatalf("%s: %d %s", path, response.Code, response.Body.String())
 		}
+	}
+}
+
+type blockingQuerySQL struct {
+	SQLSource
+	calls   atomic.Int32
+	started chan struct{}
+	gate    chan struct{}
+	once    sync.Once
+}
+
+func (s *blockingQuerySQL) QueryParams(ctx context.Context, query string, params map[string]any) (rules.QueryResult, error) {
+	s.calls.Add(1)
+	if s.started != nil {
+		s.once.Do(func() { close(s.started) })
+	}
+	if s.gate != nil {
+		select {
+		case <-s.gate:
+		case <-ctx.Done():
+			return rules.QueryResult{}, ctx.Err()
+		}
+	}
+	return s.SQLSource.QueryParams(ctx, query, params)
+}
+
+func TestBatchPanelDataAndDashboardETagAndSQLSingleflight(t *testing.T) {
+	f := newAPIFixture(t)
+	loadAPIDashboard(t, f, apiDashboardFixture)
+
+	// 1. PrecomputedETag / 304 on ListDashboards and GetDashboard.
+	for _, path := range []string{"/api/v1/dashboards", "/api/v1/dashboards/overview"} {
+		w1 := f.request(t, "GET", path, "read", "", 200)
+		etag := w1.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s missing ETag", path)
+		}
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7444"+path, nil)
+		req.Header.Set("Authorization", "Bearer fake-read")
+		req.Header.Set("If-None-Match", etag)
+		w2 := httptest.NewRecorder()
+		f.server.ServeHTTP(w2, req)
+		if w2.Code != http.StatusNotModified || w2.Body.Len() != 0 {
+			t.Fatalf("%s If-None-Match status=%d bodyLen=%d", path, w2.Code, w2.Body.Len())
+		}
+	}
+
+	// 2. POST /api/v1/dashboards/{id}/panels/data returns valid panel + isolated panel errors in one call.
+	resp := f.request(t, "POST", "/api/v1/dashboards/overview/panels/data", "read", `{"panels":["healthy","unsupported","columns","missing"]}`, 200)
+	var batch api.BatchPanelDataResult
+	if err := json.Unmarshal(resp.Body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Panels) != 4 {
+		t.Fatalf("expected 4 panel entries, got %+v", batch.Panels)
+	}
+	if batch.Panels["healthy"].Data == nil || batch.Panels["healthy"].Error != nil {
+		t.Fatalf("healthy panel failed: %+v", batch.Panels["healthy"])
+	}
+	if batch.Panels["unsupported"].Error == nil || batch.Panels["unsupported"].Error.Code != "invalid_query" {
+		t.Fatalf("unsupported panel should isolate invalid_query: %+v", batch.Panels["unsupported"])
+	}
+	if batch.Panels["columns"].Error == nil || batch.Panels["columns"].Error.Code != "panel_columns" {
+		t.Fatalf("columns panel should isolate panel_columns: %+v", batch.Panels["columns"])
+	}
+	if batch.Panels["missing"].Error == nil || batch.Panels["missing"].Error.Code != "panel_not_found" {
+		t.Fatalf("missing panel should isolate panel_not_found: %+v", batch.Panels["missing"])
+	}
+
+	// 3. runSQL coalesces identical concurrent SQL queries via sqlFlight.
+	spy := &blockingQuerySQL{
+		SQLSource: f.backend.options.SQL,
+		started:   make(chan struct{}),
+		gate:      make(chan struct{}),
+	}
+	f.backend.options.SQL = spy
+
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			_, errs[idx] = f.backend.runSQL(context.Background(), "SELECT count(*) AS value FROM collectors", config.QueryParams{}, "1h")
+		}(i)
+	}
+	<-spy.started
+	time.Sleep(15 * time.Millisecond)
+	close(spy.gate)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d failed: %v", i, err)
+		}
+	}
+	if got := spy.calls.Load(); got != 1 {
+		t.Fatalf("expected 1 singleflight QueryParams execution, got %d", got)
 	}
 }

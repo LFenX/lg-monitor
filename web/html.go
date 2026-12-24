@@ -49,7 +49,8 @@ func serveHTMLFramework(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	initHTMLAssets()
-	w.Header().Set("Cache-Control", "no-store")
+	// Allow private browser revalidation so the precomputed ETag can return 304 Not Modified.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Add("Vary", "Accept-Encoding")
 	asset := sdkAsset
 	if r.URL.Path == "/lgmon.js" {

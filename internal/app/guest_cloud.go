@@ -42,11 +42,16 @@ func (b *APIBackend) cloudGuestOperation(ctx context.Context, cfg *config.Config
 		if !slices.Contains(shared, r.Params["boardId"]) {
 			return nil, guestForbidden()
 		}
-		view, err := mgr.DeviceBoard(deviceID, r.Params["boardId"])
-		if err != nil {
-			return nil, missingAPI(err.Error())
+		boardID := r.Params["boardId"]
+		scope, views := newCloudGuestScopeWithViews(mgr, deviceID, shared, cfg.Settings.LAN.WebDeviceServices[deviceID])
+		view, ok := views[boardID]
+		if !ok {
+			var err error
+			view, err = mgr.DeviceBoard(deviceID, boardID)
+			if err != nil {
+				return nil, missingAPI(err.Error())
+			}
 		}
-		scope := newCloudGuestScope(mgr, deviceID, shared, cfg.Settings.LAN.WebDeviceServices[deviceID])
 		view.Board = scope.board(view.Board)
 		return api.CloudBoardView{
 			DeviceID:     view.DeviceID,
@@ -98,7 +103,7 @@ func guestCloudDevices(cfg *config.Config, devices []cloud.DeviceSummary) []api.
 			down += info.Summary.Down
 		}
 		out = append(out, api.CloudDeviceSummary{
-			ID: d.ID, Name: d.Name, Avatar: d.Avatar, OS: d.OS, Online: d.Online, LastSeen: d.LastSeen,
+			ID: d.ID, Name: d.Name, Avatar: d.Avatar, AvatarURL: avatarURL(d.Avatar), OS: d.OS, Online: d.Online, LastSeen: d.LastSeen,
 			StateUpdated: d.StateUpdated, TotalCount: total, DownCount: down, Boards: boards,
 		})
 	}
@@ -112,30 +117,48 @@ type cloudBoards interface {
 }
 
 func newCloudGuestScope(mgr cloudBoards, deviceID string, shared []string, services map[string][]string) cloudGuestScope {
-	scope := cloudGuestScope{shared: shared, visible: map[string]bool{}, names: map[string]string{}, boards: map[string]map[string]bool{}}
+	scope, _ := newCloudGuestScopeWithViews(mgr, deviceID, shared, services)
+	return scope
+}
+
+func newCloudGuestScopeWithViews(mgr cloudBoards, deviceID string, shared []string, services map[string][]string) (cloudGuestScope, map[string]cloud.SyncedBoardView) {
 	for _, d := range mgr.Devices() {
-		if d.ID != deviceID {
+		if d.ID == deviceID {
+			return newCloudGuestScopeForDevice(mgr, d, shared, services)
+		}
+	}
+	return cloudGuestScope{shared: shared, visible: map[string]bool{}, names: map[string]string{}, boards: map[string]map[string]bool{}}, nil
+}
+
+// newCloudGuestScopeForDevice reads each board of a synced device at most once, returning both the
+// computed guest scope and the fetched board views so callers avoid O(B^2) repeated DeviceBoard reads.
+func newCloudGuestScopeForDevice(mgr cloudBoards, d cloud.DeviceSummary, shared []string, services map[string][]string) (cloudGuestScope, map[string]cloud.SyncedBoardView) {
+	scope := cloudGuestScope{shared: shared, visible: map[string]bool{}, names: map[string]string{}, boards: map[string]map[string]bool{}}
+	views := make(map[string]cloud.SyncedBoardView, len(d.Boards))
+	sharedSet := make(map[string]bool, len(shared))
+	for _, id := range shared {
+		sharedSet[id] = true
+	}
+	for _, info := range d.Boards {
+		view, err := mgr.DeviceBoard(d.ID, info.ID)
+		if err != nil {
 			continue
 		}
-		for _, info := range d.Boards {
-			view, err := mgr.DeviceBoard(deviceID, info.ID)
-			if err != nil {
-				continue
-			}
-			if slices.Contains(shared, info.ID) {
-				scope.boards[info.ID] = map[string]bool{}
-			}
-			only, narrowed := services[info.ID]
-			for _, item := range view.Board.Items {
-				scope.names[item.ID] = firstOf(item.Name, item.ID)
-				if slices.Contains(shared, info.ID) && (!narrowed || slices.Contains(only, item.ID)) {
-					scope.visible[item.ID] = true
-					scope.boards[info.ID][item.ID] = true
-				}
+		views[info.ID] = view
+		isShared := sharedSet[info.ID]
+		if isShared {
+			scope.boards[info.ID] = map[string]bool{}
+		}
+		only, narrowed := services[info.ID]
+		for _, item := range view.Board.Items {
+			scope.names[item.ID] = firstOf(item.Name, item.ID)
+			if isShared && (!narrowed || slices.Contains(only, item.ID)) {
+				scope.visible[item.ID] = true
+				scope.boards[info.ID][item.ID] = true
 			}
 		}
 	}
-	return scope
+	return scope, views
 }
 
 func (s cloudGuestScope) links(edges []api.MonitorDependency) []api.MonitorDependency {

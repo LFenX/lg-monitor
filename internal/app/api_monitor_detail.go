@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -134,17 +135,162 @@ type targetSampleVisitor interface {
 	TargetSampleReason(ctx context.Context, source, collectorID, targetID string, ts int64) (string, error)
 }
 
+type targetAlertHistoryReader interface {
+	AlertHistoryForTargets(ctx context.Context, targetIDs []string, state string, since int64) ([]rules.Alert, error)
+}
+
+type targetSampleReasonsReader interface {
+	TargetSampleReasons(ctx context.Context, source string, collectorIDs []string, targetIDs []string, timestamps []int64) ([]string, error)
+}
+
+const monitorDetailCacheTTL = 5 * time.Second
+
+func (b *APIBackend) alertHistoryForTargets(ctx context.Context, targetIDs []string, state string, since int64) ([]rules.Alert, error) {
+	if len(targetIDs) > 0 {
+		if fast, ok := b.options.Read.(targetAlertHistoryReader); ok {
+			return fast.AlertHistoryForTargets(ctx, targetIDs, state, since)
+		}
+	}
+	return b.options.Read.AlertHistory(ctx, state, since)
+}
+
+func batchTargetSampleReasons(ctx context.Context, visitor targetSampleVisitor, source, targetID string, runs []downRun) ([]string, error) {
+	if len(runs) == 0 {
+		return nil, nil
+	}
+	if batch, ok := visitor.(targetSampleReasonsReader); ok {
+		collectors := make([]string, len(runs))
+		targets := make([]string, len(runs))
+		timestamps := make([]int64, len(runs))
+		for i, run := range runs {
+			collectors[i] = run.collector
+			targets[i] = targetID
+			timestamps[i] = run.start
+		}
+		reasons, err := batch.TargetSampleReasons(ctx, source, collectors, targets, timestamps)
+		if err != nil {
+			return nil, err
+		}
+		if len(reasons) == len(runs) {
+			return reasons, nil
+		}
+	}
+	reasons := make([]string, len(runs))
+	for i, run := range runs {
+		reason, err := visitor.TargetSampleReason(ctx, source, run.collector, targetID, run.start)
+		if err != nil {
+			return nil, err
+		}
+		reasons[i] = reason
+	}
+	return reasons, nil
+}
+
+func cloneMonitorDetail(d api.MonitorDetail) api.MonitorDetail {
+	d.Lineage = slices.Clone(d.Lineage)
+	d.Children = slices.Clone(d.Children)
+	d.Boards = slices.Clone(d.Boards)
+	d.Events = slices.Clone(d.Events)
+	d.Incidents = slices.Clone(d.Incidents)
+	d.Rules = slices.Clone(d.Rules)
+	return d
+}
+
 func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id string) (any, error) {
 	targets := targetIndex(cfg)
-	target, ok := targets[id]
-	if !ok {
+	if _, ok := targets[id]; !ok {
 		return nil, missingAPI("监控 " + id + " 不存在，先调用 list_monitors 核对 ID")
 	}
-	monitors, err := b.monitors(ctx, cfg)
+	now := b.options.Now()
+	ver := b.readCacheVersion()
+	cfgRev := b.configRev(cfg)
+	b.detailMu.Lock()
+	if cached, ok := b.details[id]; ok && cached.ver == ver && cached.cfg.SameRevision(cfg) {
+		if age := now.Sub(cached.at); age > 0 && age < monitorDetailCacheTTL {
+			hit := cached.detail
+			b.detailMu.Unlock()
+			return cloneMonitorDetail(hit), nil
+		}
+	}
+	b.detailMu.Unlock()
+
+	key := monitorDetailFlightKey{id: id, ver: ver, cfgRev: cfgRev}
+	detail, err := b.detailFlight.Do(ctx, key, 15*time.Second, func(fctx context.Context) (api.MonitorDetail, error) {
+		ts := b.options.Now()
+		b.detailMu.Lock()
+		if cached, ok := b.details[id]; ok && cached.ver == ver && cached.cfg.SameRevision(cfg) {
+			if age := ts.Sub(cached.at); age > 0 && age < monitorDetailCacheTTL {
+				hit := cached.detail
+				b.detailMu.Unlock()
+				return hit, nil
+			}
+		}
+		b.detailMu.Unlock()
+
+		computed, err := b.computeMonitorDetail(fctx, cfg, targets, id)
+		if err != nil {
+			return api.MonitorDetail{}, err
+		}
+		if b.readCacheVersion() == ver && b.configRev(cfg) == cfgRev {
+			b.detailMu.Lock()
+			if b.readCacheVersion() == ver && b.configRev(cfg) == cfgRev {
+				if b.details == nil || len(b.details) >= 128 {
+					b.details = map[string]cachedMonitorDetail{}
+				}
+				b.details[id] = cachedMonitorDetail{at: ts, cfg: cfg, ver: ver, detail: computed}
+			}
+			b.detailMu.Unlock()
+		}
+		return computed, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	byID := map[string]api.Monitor{}
+	return cloneMonitorDetail(detail), nil
+}
+
+func (b *APIBackend) latestProbeAndCert(ctx context.Context, targetID string, since int64) (*float64, int64, error) {
+	// Per-collector reverse index seeks stop after the single newest row per collector
+	// instead of scanning and sorting all 24h probe rows twice.
+	const query = `WITH RECURSIVE cols(id) AS (
+  SELECT MIN(collector_id) FROM probe_results
+  UNION ALL
+  SELECT (SELECT MIN(collector_id) FROM probe_results WHERE collector_id > cols.id)
+  FROM cols WHERE id IS NOT NULL
+),
+ok_pick(rid) AS (
+  SELECT (SELECT rowid FROM probe_results p WHERE p.collector_id = cols.id AND p.target_id = :target AND p.ts >= :since AND p.ok = 1 ORDER BY p.ts DESC LIMIT 1)
+  FROM cols WHERE id IS NOT NULL
+),
+cert_pick(rid) AS (
+  SELECT (SELECT rowid FROM probe_results p WHERE p.collector_id = cols.id AND p.target_id = :target AND p.ts >= :since AND p.tls_not_after IS NOT NULL ORDER BY p.ts DESC LIMIT 1)
+  FROM cols WHERE id IS NOT NULL
+)
+SELECT
+  (SELECT latency_ms FROM probe_results WHERE rowid IN (SELECT rid FROM ok_pick WHERE rid IS NOT NULL) ORDER BY ts DESC LIMIT 1),
+  (SELECT tls_not_after FROM probe_results WHERE rowid IN (SELECT rid FROM cert_pick WHERE rid IS NOT NULL) ORDER BY ts DESC LIMIT 1)`
+	rows, err := b.options.SQL.Query(ctx, bind(query, map[string]any{"target": targetID, "since": since}))
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(rows.Rows) == 0 {
+		return nil, 0, nil
+	}
+	var latencyNow *float64
+	if latest, ok := number(rows.Rows[0][0]); ok {
+		latencyNow = &latest
+	}
+	certExpiresAt, _ := rows.Rows[0][1].(int64)
+	return latencyNow, certExpiresAt, nil
+}
+
+func (b *APIBackend) computeMonitorDetail(ctx context.Context, cfg *config.Config, targets map[string]config.Target, id string) (api.MonitorDetail, error) {
+	target := targets[id]
+	monitors, err := b.monitors(ctx, cfg)
+	if err != nil {
+		return api.MonitorDetail{}, err
+	}
+	byID := make(map[string]api.Monitor, len(monitors))
 	for _, item := range monitors {
 		byID[item.ID] = item
 	}
@@ -181,11 +327,97 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 	nowMS := now.UnixMilli()
 	since := now.Add(-detailSlots * detailSlot).UnixMilli()
 	span := detailSlot.Milliseconds()
+	incidentFirst := nowMS - incidentWindow.Milliseconds()
 	params := map[string]any{"target": id, "since": since, "span": span, "until": nowMS}
 	source := healthSource(target)
 	detail.Slots = make([]api.StatusSlot, detailSlots)
 	for index := range detail.Slots {
 		detail.Slots[index].From = since + int64(index)*span
+	}
+	memberIDs := make([]string, 0, 1+len(detail.Children))
+	memberIDs = append(memberIDs, id)
+	for _, child := range detail.Children {
+		memberIDs = append(memberIDs, child.ID)
+	}
+
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var (
+		wg       sync.WaitGroup
+		errMu    sync.Mutex
+		firstErr error
+	)
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+			cancel()
+		}
+		errMu.Unlock()
+	}
+
+	var (
+		latencyPoints []api.LatencyPoint
+		latencyAvg    *float64
+		latencyNow    *float64
+		certExpiresAt int64
+	)
+	childRuns := make([][]downRun, len(detail.Children))
+	hasAsync := len(target.Probes) > 0 || len(detail.Children) > 0
+	var sem chan struct{}
+	if hasAsync {
+		sem = make(chan struct{}, 4)
+		if len(target.Probes) > 0 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-runCtx.Done():
+					return
+				}
+				pts, avg, err := b.latencyHistory(runCtx, target, since, span)
+				if err != nil {
+					recordErr(err)
+					return
+				}
+				latencyPoints, latencyAvg = pts, avg
+				if !target.Paused {
+					nowLat, certAt, err := b.latestProbeAndCert(runCtx, id, since)
+					if err != nil {
+						recordErr(err)
+						return
+					}
+					latencyNow, certExpiresAt = nowLat, certAt
+				}
+			}()
+		}
+		for idx, child := range detail.Children {
+			childTarget, ok := targets[child.ID]
+			if !ok {
+				continue
+			}
+			wg.Add(1)
+			go func(pos int, ct config.Target, state string) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-runCtx.Done():
+					return
+				}
+				runs, err := b.downRunsForMember(runCtx, ct, state, incidentFirst, nowMS)
+				if err != nil {
+					recordErr(err)
+					return
+				}
+				childRuns[pos] = runs
+			}(idx, childTarget, child.State)
+		}
 	}
 
 	var selfDownRuns []downRun
@@ -193,19 +425,21 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 	haveSelfDownRuns := false
 	if visitor, ok := b.options.SQL.(targetSampleVisitor); ok {
 		if target.Job == nil {
-			runs, alerts, err := b.fillMonitorDetailStream(ctx, visitor, &detail, target, source, now, since, span)
+			runs, alerts, err := b.fillMonitorDetailStream(runCtx, visitor, &detail, target, source, memberIDs, now, since, span)
 			if err != nil {
-				return nil, err
+				recordErr(err)
+			} else {
+				selfDownRuns, prefetchedAlerts, haveSelfDownRuns = runs, alerts, true
 			}
-			selfDownRuns, prefetchedAlerts, haveSelfDownRuns = runs, alerts, true
 		} else {
-			history, err := b.dayHistory(ctx, target, now, false)
+			history, err := b.dayHistory(runCtx, target, now, false)
 			if err != nil {
-				return nil, err
-			}
-			detail.Days, detail.Uptime7d, detail.Uptime30d = history.days, history.uptime7d, history.uptime30d
-			if history.notice != "" {
-				detail.HistoryNotice = history.notice
+				recordErr(err)
+			} else {
+				detail.Days, detail.Uptime7d, detail.Uptime30d = history.days, history.uptime7d, history.uptime30d
+				if history.notice != "" {
+					detail.HistoryNotice = history.notice
+				}
 			}
 		}
 	} else {
@@ -213,72 +447,64 @@ func (b *APIBackend) monitorDetail(ctx context.Context, cfg *config.Config, id s
 		slotIndex := `MIN(CAST((ts - :since) / :span AS INTEGER), ` + strconv.Itoa(detailSlots-1) + `)`
 		normalized := confirmedHealthSource(target, since-(config.FailureConfirmation+healthGap(target)).Milliseconds(), nowMS)
 		slotQuery := `SELECT ` + slotIndex + `, ` + stateWorstSQL + `, SUM(CASE WHEN state = 'up' THEN 1 ELSE 0 END), SUM(CASE WHEN state IN ('up', 'down') THEN 1 ELSE 0 END) FROM (` + normalized + `) WHERE ts >= :since GROUP BY 1`
-		rows, err := b.options.SQL.Query(ctx, bind(slotQuery, params))
+		rows, err := b.options.SQL.Query(runCtx, bind(slotQuery, params))
 		if err != nil {
-			return nil, err
-		}
-		var up24, all24 float64
-		for _, row := range rows.Rows {
-			index, _ := row[0].(int64)
-			worst, _ := row[1].(int64)
-			up, _ := number(row[2])
-			all, _ := number(row[3])
-			index = min(index, detailSlots-1)
-			if index < 0 {
-				continue
-			}
-			detail.Slots[index].State, detail.Slots[index].Uptime = worstName[worst], percent(up, all)
-			up24, all24 = up24+up, all24+all
-		}
-		detail.Uptime24h = percent(up24, all24)
-
-		history, err := b.dayHistory(ctx, target, now, true)
-		if err != nil {
-			return nil, err
-		}
-		detail.Days, detail.Uptime7d, detail.Uptime30d = history.days, history.uptime7d, history.uptime30d
-		if history.notice != "" {
-			detail.HistoryNotice = history.notice
-		}
-		if err := b.monitorEvents(ctx, &detail, target, params); err != nil {
-			return nil, err
-		}
-		if err := b.monitorSegments(ctx, &detail, target, source, history.first, nowMS); err != nil {
-			return nil, err
-		}
-		attachSummaryHours(detail.Days, history.summary, nowMS)
-	}
-
-	if len(target.Probes) > 0 {
-		detail.Latency, detail.LatencyAvg, err = b.latencyHistory(ctx, target, since, span)
-		if err != nil {
-			return nil, err
-		}
-		if !target.Paused {
-			latestProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ok = 1 AND ts >= :since`)
-			certProbe := store.MonitorSampleRangeSQL("probe_results", `target_id = :target AND ts >= :since AND tls_not_after IS NOT NULL`)
-			rows, err := b.options.SQL.Query(ctx, bind(`SELECT latency_ms, (SELECT tls_not_after FROM (`+certProbe+`) ORDER BY ts DESC LIMIT 1) FROM (`+latestProbe+`) ORDER BY ts DESC LIMIT 1`, params))
-			if err != nil {
-				return nil, err
-			}
-			if len(rows.Rows) == 1 {
-				if latest, ok := number(rows.Rows[0][0]); ok {
-					detail.LatencyNow = &latest
+			recordErr(err)
+		} else {
+			var up24, all24 float64
+			for _, row := range rows.Rows {
+				index, _ := row[0].(int64)
+				worst, _ := row[1].(int64)
+				up, _ := number(row[2])
+				all, _ := number(row[3])
+				index = min(index, detailSlots-1)
+				if index < 0 {
+					continue
 				}
-				detail.CertExpiresAt, _ = rows.Rows[0][1].(int64)
+				detail.Slots[index].State, detail.Slots[index].Uptime = worstName[worst], percent(up, all)
+				up24, all24 = up24+up, all24+all
+			}
+			detail.Uptime24h = percent(up24, all24)
+
+			if history, err := b.dayHistory(runCtx, target, now, true); err != nil {
+				recordErr(err)
+			} else {
+				detail.Days, detail.Uptime7d, detail.Uptime30d = history.days, history.uptime7d, history.uptime30d
+				if history.notice != "" {
+					detail.HistoryNotice = history.notice
+				}
+				if err := b.monitorEvents(runCtx, &detail, target, params); err != nil {
+					recordErr(err)
+				} else if err := b.monitorSegments(runCtx, &detail, target, source, history.first, nowMS); err != nil {
+					recordErr(err)
+				} else {
+					attachSummaryHours(detail.Days, history.summary, nowMS)
+				}
 			}
 		}
 	}
 
-	if err := b.monitorIncidentsWithSelf(ctx, &detail, targets, selfDownRuns, haveSelfDownRuns, prefetchedAlerts); err != nil {
-		return nil, err
+	wg.Wait()
+	if firstErr != nil {
+		return api.MonitorDetail{}, firstErr
+	}
+	if len(target.Probes) > 0 {
+		detail.Latency, detail.LatencyAvg = latencyPoints, latencyAvg
+		if !target.Paused {
+			detail.LatencyNow = latencyNow
+			detail.CertExpiresAt = certExpiresAt
+		}
+	}
+
+	if err := b.monitorIncidentsWithRuns(ctx, &detail, targets, selfDownRuns, haveSelfDownRuns, childRuns, true, prefetchedAlerts, haveSelfDownRuns); err != nil {
+		return api.MonitorDetail{}, err
 	}
 	return detail, nil
 }
 
 // fillMonitorDetailStream computes 24h slots, 30d raw hours, state-change events, compacted timeline
 // segments and self outage runs in a single covering-index pass over the target's raw samples.
-func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor targetSampleVisitor, detail *api.MonitorDetail, target config.Target, source string, now time.Time, since, span int64) ([]downRun, []rules.Alert, error) {
+func (b *APIBackend) fillMonitorDetailStream(ctx context.Context, visitor targetSampleVisitor, detail *api.MonitorDetail, target config.Target, source string, memberIDs []string, now time.Time, since, span int64) ([]downRun, []rules.Alert, error) {
 	nowMS := now.UnixMilli()
 	local := now.Local()
 	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, local.Location())
@@ -508,8 +734,8 @@ FROM (` + hourRange + `)`
 	}
 	detail.Uptime7d, detail.Uptime30d = percent(up7, all7), percent(up30, all30)
 
-	// Attach alerts to 24h events.
-	alerts, err := b.options.Read.AlertHistory(ctx, "all", now.Add(-detailDays*24*time.Hour).UnixMilli())
+	// Attach alerts to 24h events (prefetching for self + children so incidents reuse the same query).
+	alerts, err := b.alertHistoryForTargets(ctx, memberIDs, "all", now.Add(-detailDays*24*time.Hour).UnixMilli())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -539,7 +765,7 @@ FROM (` + hourRange + `)`
 	attachMonitorRuns(detail, runs, nowMS)
 	attachSummaryHours(detail.Days, summary, nowMS)
 
-	// Sort qualifying outage runs newest-first and load only their opening reasons via point lookups.
+	// Sort qualifying outage runs newest-first and load only their opening reasons in a single batch when supported.
 	slices.SortFunc(rawDown, func(a, c downRun) int { return cmp.Compare(c.start, a.start) })
 	if len(rawDown) > incidentLimit {
 		rawDown = rawDown[:incidentLimit]
@@ -550,12 +776,14 @@ FROM (` + hourRange + `)`
 		if !ongoing && run.end-run.start < confirm {
 			continue
 		}
-		reason, err := visitor.TargetSampleReason(ctx, source, run.collector, target.ID, run.start)
-		if err != nil {
-			return nil, nil, err
-		}
-		run.reason = reason
 		qualifying = append(qualifying, run)
+	}
+	reasons, err := batchTargetSampleReasons(ctx, visitor, source, target.ID, qualifying)
+	if err != nil {
+		return nil, nil, err
+	}
+	for i := range qualifying {
+		qualifying[i].reason = reasons[i]
 	}
 	return qualifying, alerts, nil
 }
@@ -673,23 +901,50 @@ func attachMonitorRuns(detail *api.MonitorDetail, runs []monitorRun, now int64) 
 		}
 		previous = at
 	}
-	segments = append(segments, points...)
-	slices.SortFunc(segments, func(a, c api.StatusSegment) int { return cmp.Compare(a.From, c.From) })
+	// Keep disjoint intervals and zero-width points separate so both are monotone in both From and To,
+	// allowing an O(slots + segments) two-pointer sweep instead of an O(slots * segments) nested scan.
+	slices.SortFunc(points, func(a, c api.StatusSegment) int { return cmp.Compare(a.From, c.From) })
 	attach := func(slots []api.StatusSlot, end int64) {
+		i, p := 0, 0
 		for index := range slots {
+			slotFrom := slots[index].From
 			to := end
 			if index+1 < len(slots) {
 				to = slots[index+1].From
 			}
-			for _, segment := range segments {
-				if segment.To < slots[index].From || segment.From >= to && !(index == len(slots)-1 && segment.From == now && to == now) {
-					continue
+			last := index == len(slots)-1
+			for i < len(segments) && segments[i].To <= slotFrom {
+				i++
+			}
+			j := i
+			for j < len(segments) {
+				seg := segments[j]
+				if seg.From >= to && !(last && seg.From == now && to == now) {
+					break
 				}
-				if segment.To == slots[index].From && segment.From != segment.To {
-					continue
+				clipped := seg
+				clipped.From, clipped.To = max(seg.From, slotFrom), min(seg.To, to)
+				slots[index].Segments = append(slots[index].Segments, clipped)
+				if seg.To <= to && (last || to >= slotFrom) {
+					i = j + 1
 				}
-				segment.From, segment.To = max(segment.From, slots[index].From), min(segment.To, to)
-				slots[index].Segments = append(slots[index].Segments, segment)
+				j++
+			}
+			for p < len(points) && points[p].To < slotFrom {
+				p++
+			}
+			addedPoint := false
+			for p < len(points) {
+				pt := points[p]
+				if pt.From >= to && !(last && pt.From == now && to == now) {
+					break
+				}
+				slots[index].Segments = append(slots[index].Segments, pt)
+				addedPoint = true
+				p++
+			}
+			if addedPoint && len(slots[index].Segments) > 1 {
+				slices.SortStableFunc(slots[index].Segments, func(a, c api.StatusSegment) int { return cmp.Compare(a.From, c.From) })
 			}
 		}
 	}
@@ -724,7 +979,7 @@ func (b *APIBackend) monitorEvents(ctx context.Context, detail *api.MonitorDetai
 		}
 		events = append(events, api.MonitorEvent{TS: ts, Kind: state, Text: texts[state], Host: names[collectorID]})
 	}
-	alerts, err := b.options.Read.AlertHistory(ctx, "all", b.options.Now().Add(-detailDays*24*time.Hour).UnixMilli())
+	alerts, err := b.alertHistoryForTargets(ctx, []string{detail.Monitor.ID}, "all", b.options.Now().Add(-detailDays*24*time.Hour).UnixMilli())
 	if err != nil {
 		return err
 	}
@@ -754,11 +1009,15 @@ func (b *APIBackend) monitorIncidents(ctx context.Context, detail *api.MonitorDe
 }
 
 func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.MonitorDetail, targets map[string]config.Target, selfRuns []downRun, haveSelf bool, prefetchedAlerts []rules.Alert) error {
+	return b.monitorIncidentsWithRuns(ctx, detail, targets, selfRuns, haveSelf, nil, false, prefetchedAlerts, prefetchedAlerts != nil)
+}
+
+func (b *APIBackend) monitorIncidentsWithRuns(ctx context.Context, detail *api.MonitorDetail, targets map[string]config.Target, selfRuns []downRun, haveSelf bool, childRuns [][]downRun, haveChildren bool, prefetchedAlerts []rules.Alert, havePrefetchedAlerts bool) error {
 	now := b.options.Now().UnixMilli()
 	first := now - incidentWindow.Milliseconds()
 	members := append([]api.Monitor{detail.Monitor}, detail.Children...)
 	var alerts []rules.Alert
-	if prefetchedAlerts != nil {
+	if havePrefetchedAlerts {
 		// Reuse the 30-day alerts already read by fillMonitorDetailStream (strict superset of 7d incidentWindow).
 		alerts = make([]rules.Alert, 0, len(prefetchedAlerts))
 		for _, alert := range prefetchedAlerts {
@@ -767,8 +1026,12 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 			}
 		}
 	} else {
+		memberIDs := make([]string, len(members))
+		for i, member := range members {
+			memberIDs[i] = member.ID
+		}
 		var err error
-		alerts, err = b.options.Read.AlertHistory(ctx, "all", first)
+		alerts, err = b.alertHistoryForTargets(ctx, memberIDs, "all", first)
 		if err != nil {
 			return err
 		}
@@ -778,7 +1041,7 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 		alertsByTarget[alert.TargetID] = append(alertsByTarget[alert.TargetID], alert)
 	}
 	incidents := []api.MonitorIncident{}
-	for _, member := range members {
+	for memberIdx, member := range members {
 		target, ok := targets[member.ID]
 		if !ok {
 			continue
@@ -795,6 +1058,8 @@ func (b *APIBackend) monitorIncidentsWithSelf(ctx context.Context, detail *api.M
 		var err error
 		if member.ID == detail.Monitor.ID && haveSelf {
 			runs = selfRuns
+		} else if memberIdx > 0 && haveChildren && memberIdx-1 < len(childRuns) {
+			runs = childRuns[memberIdx-1]
 		} else {
 			runs, err = b.downRunsForMember(ctx, target, member.State, first, now)
 			if err != nil {
@@ -892,12 +1157,14 @@ func (b *APIBackend) downRunsForMember(ctx context.Context, target config.Target
 		if !ongoing && run.end-run.start < confirm {
 			continue
 		}
-		reason, err := visitor.TargetSampleReason(ctx, source, run.collector, target.ID, run.start)
-		if err != nil {
-			return nil, err
-		}
-		run.reason = reason
 		qualifying = append(qualifying, run)
+	}
+	reasons, err := batchTargetSampleReasons(ctx, visitor, source, target.ID, qualifying)
+	if err != nil {
+		return nil, err
+	}
+	for i := range qualifying {
+		qualifying[i].reason = reasons[i]
 	}
 	return qualifying, nil
 }

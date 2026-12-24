@@ -8,7 +8,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -456,5 +459,165 @@ func TestSharedBoardKeepsOnlyRelationsBetweenSharedServices(t *testing.T) {
 	}})
 	if len(view.Items[0].Depends) != 1 || view.Items[0].Depends[0].ID != "orders-db" || len(view.Items[1].Dependents) != 1 || view.Items[1].Dependents[0].ID != "site" {
 		t.Fatalf("shared relations=%+v / %+v", view.Items[0].Depends, view.Items[1].Dependents)
+	}
+}
+
+func TestGroupBeatSlotsMergesOverlappingSegmentsAndSlimParam(t *testing.T) {
+	// 1. Unit check mergeStatusSegments collapses overlapping child intervals with worst-state precedence.
+	merged := mergeStatusSegments([]api.StatusSegment{
+		{From: 100, To: 300, State: "up"},
+		{From: 100, To: 300, State: "up"},
+		{From: 150, To: 220, State: "down"},
+		{From: 200, To: 260, State: "unknown"},
+	})
+	want := []api.StatusSegment{
+		{From: 100, To: 150, State: "up"},
+		{From: 150, To: 220, State: "down"},
+		{From: 220, To: 260, State: "unknown"},
+		{From: 260, To: 300, State: "up"},
+	}
+	if !slices.Equal(merged, want) {
+		t.Fatalf("mergeStatusSegments=%+v want %+v", merged, want)
+	}
+
+	// Summary segments must retain Summary=true and Uptime metadata intact without pointer aliasing.
+	pct := 98.5
+	withSummary := mergeStatusSegments([]api.StatusSegment{
+		{From: 0, To: 100, State: "up", Summary: true, Uptime: &pct},
+		{From: 100, To: 200, State: "up"},
+		{From: 100, To: 200, State: "up"},
+	})
+	if len(withSummary) != 2 || !withSummary[0].Summary || withSummary[0].Uptime == nil || *withSummary[0].Uptime != 98.5 || withSummary[0].Uptime == &pct {
+		t.Fatalf("mergeStatusSegments lost or aliased summary metadata: %+v", withSummary)
+	}
+	if withSummary[1].Summary || withSummary[1].From != 100 || withSummary[1].To != 200 || withSummary[1].State != "up" {
+		t.Fatalf("mergeStatusSegments raw segment mismatch: %+v", withSummary[1])
+	}
+
+	// 2. End-to-end check: parent with 2 children has merged GroupBeatSlots on default request,
+	// and ?slim=1 omits GroupBeats & GroupBeatSlots without mutating cached monitor list.
+	f := newAPIFixture(t)
+	f.files.MapFS["rules.yaml"] = &fstest.MapFile{Data: []byte("rules: []\n")}
+	f.files.MapFS["targets.yaml"] = &fstest.MapFile{Data: []byte("targets:\n- id: site\n  match: {process: lgmon.exe}\n- id: c1\n  parent: site\n  match: {process: lgmon.exe}\n- id: c2\n  parent: site\n  match: {process: lgmon.exe}\n")}
+	f.files.MapFS["boards.yaml"] = &fstest.MapFile{Data: []byte("boards: [{id: main, name: 主面板, monitors: [site]}]\n")}
+	if err := f.manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	for i, targetID := range []string{"site", "c1", "c2"} {
+		for s, offset := range []time.Duration{-20 * time.Minute, -10 * time.Minute, -2 * time.Minute} {
+			if err := f.db.Write(context.Background(), pipeline.Message{
+				CollectorID:  "fake-host",
+				Seq:          uint64(100 + i*10 + s),
+				TS:           f.now.Add(offset).UnixMilli(),
+				Kind:         pipeline.KindTargetStatus,
+				TargetStatus: &pipeline.TargetStatus{TargetID: targetID, State: "up", Process: collector.ProcessFound},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := f.db.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	full := decodeAs[api.BoardView](t, f.request(t, "GET", "/api/v1/boards/main", "read", "", 200).Body.Bytes())
+	if len(full.Items[0].GroupBeats) != beatCount || len(full.Items[0].GroupBeatSlots) != beatCount {
+		t.Fatalf("default board response must keep GroupBeats/GroupBeatSlots: beats=%d slots=%d", len(full.Items[0].GroupBeats), len(full.Items[0].GroupBeatSlots))
+	}
+	for idx, slot := range full.Items[0].GroupBeatSlots {
+		for j := 1; j < len(slot.Segments); j++ {
+			if slot.Segments[j].From < slot.Segments[j-1].To {
+				t.Fatalf("slot %d still has overlapping segments: %+v", idx, slot.Segments)
+			}
+		}
+	}
+
+	slim := decodeAs[api.BoardView](t, f.request(t, "GET", "/api/v1/boards/main?slim=1", "read", "", 200).Body.Bytes())
+	if len(slim.Items[0].GroupBeats) != 0 || len(slim.Items[0].GroupBeatSlots) != 0 {
+		t.Fatalf("slim board response must omit GroupBeats/GroupBeatSlots: %+v", slim.Items[0])
+	}
+	slimMons := decodeAs[[]api.Monitor](t, f.request(t, "GET", "/api/v1/monitors?slim=1", "read", "", 200).Body.Bytes())
+	if len(slimMons[0].GroupBeats) != 0 || len(slimMons[0].GroupBeatSlots) != 0 {
+		t.Fatalf("slim monitors response must omit GroupBeats/GroupBeatSlots: %+v", slimMons[0])
+	}
+	// Default response after slim call must still contain GroupBeats (cache was not mutated).
+	after := decodeAs[api.BoardView](t, f.request(t, "GET", "/api/v1/boards/main", "read", "", 200).Body.Bytes())
+	if len(after.Items[0].GroupBeats) != beatCount {
+		t.Fatalf("cached monitors mutated by slim request: len=%d", len(after.Items[0].GroupBeats))
+	}
+}
+
+type blockingCardSQL struct {
+	SQLSource
+	targetSampleVisitor
+	calls   atomic.Int32
+	inFly   atomic.Int32
+	maxConc atomic.Int32
+	gate    chan struct{}
+}
+
+func (b *blockingCardSQL) VisitTargetSamples(ctx context.Context, source, targetID string, from, until int64, visit func(string, int64, string)) error {
+	b.calls.Add(1)
+	cur := b.inFly.Add(1)
+	for {
+		prev := b.maxConc.Load()
+		if cur <= prev || b.maxConc.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer b.inFly.Add(-1)
+	if b.gate != nil {
+		select {
+		case <-b.gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return b.targetSampleVisitor.VisitTargetSamples(ctx, source, targetID, from, until, visit)
+}
+
+func TestAddCardFactsSingleflightAndBoundedParallel(t *testing.T) {
+	f := newAPIFixture(t)
+	f.files.MapFS["rules.yaml"] = &fstest.MapFile{Data: []byte("rules: []\n")}
+	f.files.MapFS["targets.yaml"] = &fstest.MapFile{Data: []byte("targets:\n- id: s1\n  match: {process: a.exe}\n- id: s2\n  match: {process: b.exe}\n- id: s3\n  match: {process: c.exe}\n- id: s4\n  match: {process: d.exe}\n- id: s5\n  match: {process: e.exe}\n")}
+	if err := f.manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	spy := &blockingCardSQL{
+		SQLSource:           f.backend.options.SQL,
+		targetSampleVisitor: f.backend.options.SQL.(targetSampleVisitor),
+		gate:                make(chan struct{}),
+	}
+	f.backend.options.SQL = spy
+
+	cfg := f.manager.Snapshot()
+	board := config.Board{ID: "main", Name: "主面板", CardStyle: "days", Monitors: []string{"s1", "s2", "s3", "s4", "s5"}}
+	makeItems := func() []api.Monitor {
+		return []api.Monitor{{ID: "s1"}, {ID: "s2"}, {ID: "s3"}, {ID: "s4"}, {ID: "s5"}}
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 3)
+	for i := range errs {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			errs[idx] = f.backend.addCardFacts(context.Background(), cfg, board, makeItems())
+		}(i)
+	}
+	time.Sleep(30 * time.Millisecond)
+	close(spy.gate)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("caller %d failed: %v", i, err)
+		}
+	}
+	// Singleflight coalesces all 3 concurrent callers across 5 monitors into exactly 5 visits (not 15).
+	if got := spy.calls.Load(); got != 5 {
+		t.Fatalf("expected 5 singleflight cardFacts queries across 3 callers, got %d", got)
+	}
+	if maxC := spy.maxConc.Load(); maxC < 2 || maxC > 4 {
+		t.Fatalf("expected bounded parallel fan-out 2..4, got maxConcurrency=%d", maxC)
 	}
 }

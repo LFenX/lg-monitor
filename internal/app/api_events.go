@@ -92,8 +92,14 @@ func (e *apiEvents) publish(name string, value any) {
 	}
 }
 
+type sampleSubscriberCheck interface {
+	HasSampleSubscribers() bool
+}
+
 func (e *apiEvents) Sample(message pipeline.Message) {
-	e.publish("sample", message)
+	if check, ok := e.publisher.(sampleSubscriberCheck); !ok || check.HasSampleSubscribers() {
+		e.publish("sample", message)
+	}
 	if message.Kind == pipeline.KindJobEvent {
 		if message.JobEvent != nil {
 			e.mu.Lock()

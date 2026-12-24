@@ -33,37 +33,60 @@ type deviceHistoryCache struct {
 	mu     sync.Mutex
 	at     time.Time
 	values map[string]*api.DeviceHistory
+	flight flightGroup[struct{}, map[string]*api.DeviceHistory]
 }
 
 type metricHistories interface {
 	MetricHistory(context.Context, string, string, store.HistoryRange) (store.MetricHistoryResult, error)
 }
 
-// deviceHistories reads each computer's CPU, memory and swap curves for the other devices of the account.
+// deviceHistories reads each computer's CPU, memory and swap curves for the other devices of the account
+// without holding cache.mu across SQLite scans.
 func (b *APIBackend) deviceHistories(ctx context.Context, devices []api.Device) map[string]*api.DeviceHistory {
 	cache := &b.deviceHistory
 	now := b.options.Now()
 	cache.mu.Lock()
-	defer cache.mu.Unlock()
-	if cache.values != nil && now.Sub(cache.at) < deviceHistoryEvery && now.Sub(cache.at) >= 0 {
-		return cache.values
+	cached := cache.values
+	if cached != nil && now.Sub(cache.at) < deviceHistoryEvery && now.Sub(cache.at) >= 0 {
+		cache.mu.Unlock()
+		return cached
 	}
-	values := map[string]*api.DeviceHistory{}
-	for _, device := range devices {
-		if device.System == nil {
-			continue
+	cache.mu.Unlock()
+
+	values, err := cache.flight.Do(ctx, struct{}{}, 15*time.Second, func(fctx context.Context) (map[string]*api.DeviceHistory, error) {
+		now := b.options.Now()
+		cache.mu.Lock()
+		if cache.values != nil && now.Sub(cache.at) < deviceHistoryEvery && now.Sub(cache.at) >= 0 {
+			hit := cache.values
+			cache.mu.Unlock()
+			return hit, nil
 		}
-		history, err := readDeviceHistory(ctx, b.options.Read, device.ID, now)
-		if err != nil {
-			if ctx.Err() != nil {
-				return cache.values
+		prev := cache.values
+		cache.mu.Unlock()
+
+		fresh := map[string]*api.DeviceHistory{}
+		for _, device := range devices {
+			if device.System == nil {
+				continue
 			}
-			b.options.Logger.Warn("Device history for cloud sync failed", "collectorId", device.ID, "error", err)
-			continue
+			history, err := readDeviceHistory(fctx, b.options.Read, device.ID, now)
+			if err != nil {
+				if fctx.Err() != nil {
+					return prev, fctx.Err()
+				}
+				b.options.Logger.Warn("Device history for cloud sync failed", "collectorId", device.ID, "error", err)
+				continue
+			}
+			fresh[device.ID] = history
 		}
-		values[device.ID] = history
+		cache.mu.Lock()
+		cache.at, cache.values = now, fresh
+		cache.mu.Unlock()
+		return fresh, nil
+	})
+	if err != nil {
+		return cached
 	}
-	cache.at, cache.values = now, values
 	return values
 }
 

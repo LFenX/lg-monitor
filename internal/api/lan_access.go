@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -78,9 +79,17 @@ func (a *Authenticator) cachedLANWebKey(ctx context.Context) (store.LANWebKey, e
 		return store.LANWebKey{}, err
 	}
 	a.lanKeyMu.Lock()
+	if !bytes.Equal(a.lanKeyCached.Hash, key.Hash) || a.lanKeyCached.ExpiresAt != key.ExpiresAt {
+		a.lanKeyGen.Add(1)
+	}
 	a.lanKeyCached = key
 	a.lanKeyCachedAt = now
 	a.lanKeyValid = true
+	if len(key.Hash) == sha256.Size {
+		a.lanKeyExpiresAt.Store(key.ExpiresAt)
+	} else {
+		a.lanKeyExpiresAt.Store(-1)
+	}
 	a.lanKeyMu.Unlock()
 	return key, nil
 }
@@ -88,7 +97,19 @@ func (a *Authenticator) cachedLANWebKey(ctx context.Context) (store.LANWebKey, e
 func (a *Authenticator) invalidateLANKeyCache() {
 	a.lanKeyMu.Lock()
 	a.lanKeyValid = false
+	a.lanKeyGen.Add(1)
+	a.lanKeyExpiresAt.Store(-1)
 	a.lanKeyMu.Unlock()
+}
+
+// lanSessionFastValid checks an already-authenticated LANFull SSE stream using atomic key-generation
+// and expiry metadata instead of recomputing HMAC and scanning headers on every event.
+func (a *Authenticator) lanSessionFastValid(gen uint64, now time.Time) bool {
+	if !a.LANWeb() || a.lanKeyGen.Load() != gen {
+		return false
+	}
+	exp := a.lanKeyExpiresAt.Load()
+	return exp >= 0 && (exp == 0 || now.UnixMilli() < exp)
 }
 
 func (a *Authenticator) authenticateLANSession(r *http.Request, token string) (Principal, bool, error) {

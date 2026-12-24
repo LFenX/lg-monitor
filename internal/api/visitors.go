@@ -192,11 +192,19 @@ func (t *VisitorTracker) List() []LANVisitor {
 	return result
 }
 
+type latestDownloadFlight struct {
+	done   chan struct{}
+	target string
+}
+
 type latestDownloadCache struct {
 	mu        sync.Mutex
 	url       string
 	expiresAt time.Time
 	now       func() time.Time
+	client    *http.Client
+	apiURL    string
+	flight    *latestDownloadFlight
 }
 
 func (c *latestDownloadCache) seed(target string, expiresAt time.Time) {
@@ -221,26 +229,61 @@ func (c *latestDownloadCache) resolve(ctx context.Context) string {
 		c.mu.Unlock()
 		return cached
 	}
+	if flight := c.flight; flight != nil {
+		c.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.target
+		case <-ctx.Done():
+			return latestReleasePage
+		}
+	}
+	flight := &latestDownloadFlight{done: make(chan struct{})}
+	c.flight = flight
+	client := c.client
+	if client == nil {
+		client = githubDefaultClient
+	}
+	endpoint := c.apiURL
+	if endpoint == "" {
+		endpoint = latestReleaseAPI
+	}
 	c.mu.Unlock()
 
-	callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	target := latestReleasePage
+	ok := false
+	defer func() {
+		flight.target = target
+		close(flight.done)
+		c.mu.Lock()
+		if c.flight == flight {
+			c.flight = nil
+		}
+		if ok {
+			c.url = target
+			c.expiresAt = now.Add(latestReleaseTTL)
+		}
+		c.mu.Unlock()
+	}()
+
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, latestReleaseAPI, nil)
+	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return latestReleasePage
+		return target
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("User-Agent", "lgmon")
 	if token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN")); token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := githubDefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return latestReleasePage
+		return target
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return latestReleasePage
+		return target
 	}
 	var release struct {
 		HTMLURL string `json:"html_url"`
@@ -250,9 +293,9 @@ func (c *latestDownloadCache) resolve(ctx context.Context) string {
 		} `json:"assets"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&release); err != nil {
-		return latestReleasePage
+		return target
 	}
-	target := release.HTMLURL
+	target = release.HTMLURL
 	for _, asset := range release.Assets {
 		lower := strings.ToLower(asset.Name)
 		if strings.HasPrefix(lower, "lgmon-setup-") && strings.HasSuffix(lower, ".exe") && strings.HasPrefix(asset.BrowserDownloadURL, "https://") {
@@ -263,10 +306,7 @@ func (c *latestDownloadCache) resolve(ctx context.Context) string {
 	if target == "" {
 		target = latestReleasePage
 	}
-	c.mu.Lock()
-	c.url = target
-	c.expiresAt = now.Add(latestReleaseTTL)
-	c.mu.Unlock()
+	ok = true
 	return target
 }
 
@@ -516,6 +556,14 @@ func (c *githubStatsCache) fetch(ctx context.Context, now time.Time) (GitHubStat
 		releasesAPI = githubReleasesAPI
 	}
 	token := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	var retryMu sync.Mutex
+	setRetry := func(d time.Duration) {
+		retryMu.Lock()
+		if d > retry {
+			retry = d
+		}
+		retryMu.Unlock()
+	}
 	doGet := func(url string, dst any) bool {
 		callCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -534,7 +582,7 @@ func (c *githubStatsCache) fetch(ctx context.Context, now time.Time) (GitHubStat
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			retry = statsRetry(resp, now)
+			setRetry(statsRetry(resp, now))
 			return false
 		}
 		return json.NewDecoder(resp.Body).Decode(dst) == nil
@@ -556,26 +604,39 @@ func (c *githubStatsCache) fetch(ctx context.Context, now time.Time) (GitHubStat
 			DownloadCount      int    `json:"download_count"`
 		} `json:"assets"`
 	}
-	doGet(repoAPI, &repo)
-	var releases []releaseInfo
 	endpoint, err := url.Parse(releasesAPI)
 	if err != nil {
 		return GitHubStats{}, retry, false
 	}
-	for page := 1; ; page++ {
-		var chunk []releaseInfo
-		if !doGet(endpoint.String(), &chunk) {
-			return GitHubStats{}, retry, false
+	var (
+		releases   []releaseInfo
+		releasesOK = true
+		wg         sync.WaitGroup
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		doGet(repoAPI, &repo)
+	}()
+	go func() {
+		defer wg.Done()
+		for page := 1; ; page++ {
+			var chunk []releaseInfo
+			if !doGet(endpoint.String(), &chunk) {
+				releasesOK = false
+				return
+			}
+			releases = append(releases, chunk...)
+			if len(chunk) < 100 {
+				return
+			}
+			query := endpoint.Query()
+			query.Set("page", strconv.Itoa(page+1))
+			endpoint.RawQuery = query.Encode()
 		}
-		releases = append(releases, chunk...)
-		if len(chunk) < 100 {
-			break
-		}
-		query := endpoint.Query()
-		query.Set("page", strconv.Itoa(page+1))
-		endpoint.RawQuery = query.Encode()
-	}
-	if ctx.Err() != nil {
+	}()
+	wg.Wait()
+	if !releasesOK || ctx.Err() != nil {
 		return GitHubStats{}, retry, false
 	}
 	downloads := 0

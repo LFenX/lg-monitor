@@ -7,6 +7,8 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -42,6 +44,10 @@ func (m *TeamManager) discoveryTargets(ctx context.Context, port int) []net.Addr
 	return append(targets, peerTargets(ctx, hosts, port)...)
 }
 
+var lookupPeerIPs = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip4", host)
+}
+
 func peerTargets(ctx context.Context, hosts []string, port int) []net.Addr {
 	seen := map[netip.Addr]bool{}
 	var result []net.Addr
@@ -53,6 +59,8 @@ func peerTargets(ctx context.Context, hosts []string, port int) []net.Addr {
 		seen[address] = true
 		result = append(result, &net.UDPAddr{IP: address.AsSlice(), Port: port})
 	}
+	seenHost := map[string]bool{}
+	var names []string
 	for _, value := range hosts {
 		host, err := config.LANPeerHost(value)
 		if err != nil {
@@ -62,13 +70,40 @@ func peerTargets(ctx context.Context, hosts []string, port int) []net.Addr {
 			add(address)
 			continue
 		}
-		// A slow name server must not hold up discovery for everyone else.
-		lookup, cancel := context.WithTimeout(ctx, time.Second)
-		addresses, err := net.DefaultResolver.LookupNetIP(lookup, "ip4", host)
-		cancel()
-		if err != nil {
+		lower := strings.ToLower(host)
+		if seenHost[lower] {
 			continue
 		}
+		seenHost[lower] = true
+		names = append(names, host)
+	}
+	if len(names) == 0 {
+		return result
+	}
+	resolved := make([][]netip.Addr, len(names))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, min(4, len(names)))
+	for i, host := range names {
+		wg.Add(1)
+		go func(pos int, name string) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			// A slow name server must not hold up discovery for everyone else.
+			lookup, cancel := context.WithTimeout(ctx, time.Second)
+			addresses, err := lookupPeerIPs(lookup, name)
+			cancel()
+			if err == nil {
+				resolved[pos] = addresses
+			}
+		}(i, host)
+	}
+	wg.Wait()
+	for _, addresses := range resolved {
 		for _, address := range addresses {
 			add(address)
 		}

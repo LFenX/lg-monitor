@@ -11,6 +11,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"net"
 	"net/http"
@@ -109,7 +110,7 @@ func (m *TeamManager) memberMux() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeTeam(w, 404, map[string]any{"error": map[string]string{"code": "team_not_found", "message": "成员端口不提供此接口"}})
 	})
-	return wrapTeamGzip(mux)
+	return wrapTeamHTTP(mux)
 }
 
 var teamGzipPool = sync.Pool{
@@ -119,15 +120,62 @@ var teamGzipPool = sync.Pool{
 	},
 }
 
-type teamGzipWriter struct {
-	http.ResponseWriter
-	buf     bytes.Buffer
-	status  int
-	direct  bool
-	started bool
+var teamBufPool = sync.Pool{
+	New: func() any {
+		return bytes.NewBuffer(make([]byte, 0, 4096))
+	},
 }
 
-func (g *teamGzipWriter) decide(status int) {
+func getTeamBuf() *bytes.Buffer {
+	buf := teamBufPool.Get().(*bytes.Buffer)
+	buf.Reset()
+	return buf
+}
+
+func putTeamBuf(buf *bytes.Buffer) {
+	if buf == nil || buf.Cap() > 256*1024 {
+		return
+	}
+	buf.Reset()
+	teamBufPool.Put(buf)
+}
+
+func teamWeakETag(data []byte) string {
+	h := fnv.New64a()
+	_, _ = h.Write(data)
+	return fmt.Sprintf(`W/"%x-%x"`, len(data), h.Sum64())
+}
+
+func teamETagMatches(inm, etag string) bool {
+	inm = strings.TrimSpace(inm)
+	if inm == "" || etag == "" {
+		return false
+	}
+	if inm == "*" {
+		return true
+	}
+	target := strings.TrimPrefix(etag, "W/")
+	for _, part := range strings.Split(inm, ",") {
+		part = strings.TrimSpace(part)
+		if part == etag || strings.TrimPrefix(part, "W/") == target {
+			return true
+		}
+	}
+	return false
+}
+
+type teamResponseWriter struct {
+	http.ResponseWriter
+	buf       *bytes.Buffer
+	status    int
+	direct    bool
+	started   bool
+	wantETag  bool
+	wantGzip  bool
+	ifNoneMat string
+}
+
+func (g *teamResponseWriter) decide(status int) {
 	if g.started {
 		return
 	}
@@ -143,9 +191,9 @@ func (g *teamGzipWriter) decide(status int) {
 	}
 }
 
-func (g *teamGzipWriter) WriteHeader(status int) { g.decide(status) }
+func (g *teamResponseWriter) WriteHeader(status int) { g.decide(status) }
 
-func (g *teamGzipWriter) Write(p []byte) (int, error) {
+func (g *teamResponseWriter) Write(p []byte) (int, error) {
 	if !g.started {
 		g.decide(http.StatusOK)
 	}
@@ -155,7 +203,7 @@ func (g *teamGzipWriter) Write(p []byte) (int, error) {
 	return g.buf.Write(p)
 }
 
-func (g *teamGzipWriter) Flush() {
+func (g *teamResponseWriter) Flush() {
 	if g.direct {
 		if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
 			flusher.Flush()
@@ -163,16 +211,27 @@ func (g *teamGzipWriter) Flush() {
 	}
 }
 
-func (g *teamGzipWriter) finish() {
+func (g *teamResponseWriter) finish() {
+	defer putTeamBuf(g.buf)
 	if !g.started || g.direct {
 		return
 	}
 	payload := g.buf.Bytes()
+	if g.wantETag && g.status >= 200 && g.status < 300 && len(payload) >= 2 {
+		etag := teamWeakETag(payload)
+		g.Header().Set("ETag", etag)
+		if teamETagMatches(g.ifNoneMat, etag) {
+			g.Header().Del("Content-Length")
+			g.ResponseWriter.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
 	g.Header().Add("Vary", "Accept-Encoding")
-	if len(payload) >= 1024 {
-		var compressed bytes.Buffer
+	if g.wantGzip && len(payload) >= 1024 {
+		compressed := getTeamBuf()
+		defer putTeamBuf(compressed)
 		gz := teamGzipPool.Get().(*gzip.Writer)
-		gz.Reset(&compressed)
+		gz.Reset(compressed)
 		_, werr := gz.Write(payload)
 		cerr := gz.Close()
 		gz.Reset(io.Discard)
@@ -190,13 +249,25 @@ func (g *teamGzipWriter) finish() {
 	_, _ = g.ResponseWriter.Write(payload)
 }
 
-func wrapTeamGzip(next http.Handler) http.Handler {
+func wrapTeamHTTP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/team/v1/assistant/chat/completions" || !strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip") {
+		if r.URL.Path == "/team/v1/assistant/chat/completions" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		gw := &teamGzipWriter{ResponseWriter: w}
+		wantETag := r.Method == http.MethodGet
+		wantGzip := strings.Contains(strings.ToLower(r.Header.Get("Accept-Encoding")), "gzip")
+		if !wantETag && !wantGzip {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &teamResponseWriter{
+			ResponseWriter: w,
+			buf:            getTeamBuf(),
+			wantETag:       wantETag,
+			wantGzip:       wantGzip,
+			ifNoneMat:      r.Header.Get("If-None-Match"),
+		}
 		next.ServeHTTP(gw, r)
 		gw.finish()
 	})
@@ -252,6 +323,10 @@ func (m *TeamManager) serveTeamJoin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (m *TeamManager) sharedDefinition(ctx context.Context, share store.TeamShare, selectors bool) (api.SharedDashboard, error) {
+	return m.sharedDefinitionWithTeam(ctx, share, nil, selectors)
+}
+
+func (m *TeamManager) sharedDefinitionWithTeam(ctx context.Context, share store.TeamShare, cachedTeam *store.Team, selectors bool) (api.SharedDashboard, error) {
 	var value api.SharedDashboard
 	if share.RevokedAt != 0 {
 		return value, store.ErrTeamNotFound
@@ -260,9 +335,14 @@ func (m *TeamManager) sharedDefinition(ctx context.Context, share store.TeamShar
 	if err != nil || definition.HTML != nil || definition.Error != nil {
 		return value, &api.Fault{Status: 404, Code: "share_unavailable", Message: "负责人面板已移除或配置暂不可用"}
 	}
-	team, err := m.options.Repository.Team(ctx, share.TeamID)
-	if err != nil {
-		return value, err
+	var team store.Team
+	if cachedTeam != nil && cachedTeam.ID == share.TeamID {
+		team = *cachedTeam
+	} else {
+		team, err = m.options.Repository.Team(ctx, share.TeamID)
+		if err != nil {
+			return value, err
+		}
 	}
 	refresh, _ := definition.Refresh.Parse()
 	if refresh < 10*time.Second {
@@ -307,11 +387,19 @@ func (m *TeamManager) memberValue(ctx context.Context, r *http.Request, member s
 			return nil, nil, "", err
 		}
 		values := []api.SharedDashboard{}
+		var cachedTeam *store.Team
 		for _, share := range shares {
 			if share.RevokedAt != 0 || share.Members != nil && !slices.Contains(share.Members, member.ID) {
 				continue
 			}
-			value, err := m.sharedDefinition(ctx, share, false)
+			if cachedTeam == nil || cachedTeam.ID != share.TeamID {
+				team, err := m.options.Repository.Team(ctx, share.TeamID)
+				if err != nil {
+					return nil, nil, "", err
+				}
+				cachedTeam = &team
+			}
+			value, err := m.sharedDefinitionWithTeam(ctx, share, cachedTeam, false)
 			if err == nil {
 				values = append(values, value)
 			} else {

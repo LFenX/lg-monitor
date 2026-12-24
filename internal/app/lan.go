@@ -93,8 +93,11 @@ type lanState struct {
 	// remote keeps the last copy of each remote board: the main window and the small window both
 	// refresh it, and when the owner turns away a second read within the same second, the copy
 	// read a moment ago answers instead. A refusal is never answered from it.
-	remote     map[string]remoteCopy
-	identities map[string]remoteIdentity
+	remote         map[string]remoteCopy
+	identities     map[string]remoteIdentity
+	identityFlight flightGroup[string, *tls.Config]
+	remoteFlight   flightGroup[string, api.LANRemoteBoard]
+	sharedFlight   flightGroup[struct{}, *SharedModel]
 	// told tracks the last profile sent for each approved board.
 	told map[string]viewerNotice
 	// sharedAt is when each owner may next be asked which boards it gave this computer, by joined identity.
@@ -646,7 +649,8 @@ func (m *TeamManager) lanState(ctx context.Context, listening bool, problem stri
 	if settings.LAN.Web {
 		webAddrs = lanWebAddresses(m.panelAddress(settings))
 	}
-	state := api.LANState{Visible: settings.LAN.Visible, Web: settings.LAN.Web, WebBoards: slices.Clone(settings.LAN.WebBoards), WebServices: settings.LAN.WebServices, WebDeviceBoards: settings.LAN.WebDeviceBoards, WebDeviceServices: settings.LAN.WebDeviceServices, Peers: slices.Clone(settings.LAN.Peers), WebAddresses: webAddrs, Name: m.lanName(), Avatar: m.lanAvatar(), Hostname: m.hostname(), OS: osinfo.Label(), Fingerprint: transport.FingerprintShort(m.options.Authority.Fingerprint()), Addresses: addresses, Listening: listening, Problem: problem}
+	avatar := m.lanAvatar()
+	state := api.LANState{Visible: settings.LAN.Visible, Web: settings.LAN.Web, WebBoards: slices.Clone(settings.LAN.WebBoards), WebServices: settings.LAN.WebServices, WebDeviceBoards: settings.LAN.WebDeviceBoards, WebDeviceServices: settings.LAN.WebDeviceServices, Peers: slices.Clone(settings.LAN.Peers), WebAddresses: webAddrs, Name: m.lanName(), Avatar: avatar, AvatarURL: avatarURL(avatar), Hostname: m.hostname(), OS: osinfo.Label(), Fingerprint: transport.FingerprintShort(m.options.Authority.Fingerprint()), Addresses: addresses, Listening: listening, Problem: problem}
 	repository, err := m.lanRepository()
 	if err != nil {
 		return state, nil
@@ -1036,7 +1040,7 @@ func (m *TeamManager) remoteRead(ctx context.Context, id, path string, output an
 }
 
 // remoteIdentity loads this computer's certificate for an owner once every ten minutes rather than on every
-// refresh; the same configuration also lets the connection to that owner stay open between refreshes.
+// refresh; singleflight ensures concurrent callers share one TLS load and one pooled *tls.Config pointer.
 func (m *TeamManager) remoteIdentity(ctx context.Context, joinedID string) (*tls.Config, error) {
 	m.lan.mu.Lock()
 	kept, ok := m.lan.identities[joinedID]
@@ -1044,59 +1048,92 @@ func (m *TeamManager) remoteIdentity(ctx context.Context, joinedID string) (*tls
 	if age := m.options.Now().Sub(kept.at); ok && age >= 0 && age < 10*time.Minute {
 		return kept.config, nil
 	}
-	joined, err := m.options.Repository.JoinedTeam(ctx, joinedID)
-	if err != nil {
-		return nil, missingAPI("本机保存的身份已移除，请重新申请")
-	}
-	configuration, err := transport.LoadTeamTLS(ctx, m.options.Keys, joined.CA, joined.Certificate, joined.KeyRef, joined.Fingerprint, m.options.Now)
-	if err != nil {
-		return nil, err
-	}
-	m.lan.mu.Lock()
-	if m.lan.identities == nil {
-		m.lan.identities = map[string]remoteIdentity{}
-	}
-	m.lan.identities[joinedID] = remoteIdentity{at: m.options.Now(), config: configuration}
-	m.lan.mu.Unlock()
-	return configuration, nil
+	return m.lan.identityFlight.Do(ctx, joinedID, 15*time.Second, func(fctx context.Context) (*tls.Config, error) {
+		now := m.options.Now()
+		m.lan.mu.Lock()
+		kept, ok := m.lan.identities[joinedID]
+		m.lan.mu.Unlock()
+		if age := now.Sub(kept.at); ok && age >= 0 && age < 10*time.Minute {
+			return kept.config, nil
+		}
+		joined, err := m.options.Repository.JoinedTeam(fctx, joinedID)
+		if err != nil {
+			return nil, missingAPI("本机保存的身份已移除，请重新申请")
+		}
+		configuration, err := transport.LoadTeamTLS(fctx, m.options.Keys, joined.CA, joined.Certificate, joined.KeyRef, joined.Fingerprint, m.options.Now)
+		if err != nil {
+			return nil, err
+		}
+		m.lan.mu.Lock()
+		if m.lan.identities == nil {
+			m.lan.identities = map[string]remoteIdentity{}
+		}
+		m.lan.identities[joinedID] = remoteIdentity{at: now, config: configuration}
+		m.lan.mu.Unlock()
+		return configuration, nil
+	})
 }
 
+const remoteBoardReuseTTL = time.Second
+
 func (m *TeamManager) remoteBoard(ctx context.Context, id string) (api.LANRemoteBoard, error) {
-	var reply lanBoardReply
-	item, err := m.remoteRead(ctx, id, "", &reply)
-	if err != nil {
-		var fault *api.Fault
-		if errors.As(err, &fault) && fault.Code == "lan_rate_limited" {
-			m.lan.mu.Lock()
-			cached, ok := m.lan.remote[id]
+	now := m.options.Now()
+	m.lan.mu.Lock()
+	if cached, ok := m.lan.remote[id]; ok {
+		if age := now.Sub(cached.at); age > 0 && age < remoteBoardReuseTTL {
 			m.lan.mu.Unlock()
-			if age := m.options.Now().Sub(cached.at); ok && age >= 0 && age < remoteFresh {
+			return cached.value, nil
+		}
+	}
+	m.lan.mu.Unlock()
+
+	return m.lan.remoteFlight.Do(ctx, id, 15*time.Second, func(fctx context.Context) (api.LANRemoteBoard, error) {
+		ts := m.options.Now()
+		m.lan.mu.Lock()
+		if cached, ok := m.lan.remote[id]; ok {
+			if age := ts.Sub(cached.at); age > 0 && age < remoteBoardReuseTTL {
+				m.lan.mu.Unlock()
 				return cached.value, nil
 			}
 		}
-		return api.LANRemoteBoard{ID: item.ID, OwnerName: item.OwnerName, OwnerAvatar: item.OwnerAvatar, Address: item.Address}, err
-	}
-	result := api.LANRemoteBoard{ID: item.ID, OwnerName: item.OwnerName, OwnerAvatar: item.OwnerAvatar, Address: item.Address, Board: reply.BoardView, FetchedAt: m.options.Now().UnixMilli()}
-	if owner := reply.Owner; owner != nil && strings.TrimSpace(owner.Name) != "" {
-		name, avatar := strings.TrimSpace(owner.Name), remoteAvatar(owner.Avatar)
-		if utf8.RuneCountInString(name) > 40 {
-			name = string([]rune(name)[:40])
+		m.lan.mu.Unlock()
+
+		var reply lanBoardReply
+		item, err := m.remoteRead(fctx, id, "", &reply)
+		if err != nil {
+			var fault *api.Fault
+			if errors.As(err, &fault) && fault.Code == "lan_rate_limited" {
+				m.lan.mu.Lock()
+				cached, ok := m.lan.remote[id]
+				m.lan.mu.Unlock()
+				if age := m.options.Now().Sub(cached.at); ok && age >= 0 && age < remoteFresh {
+					return cached.value, nil
+				}
+			}
+			return api.LANRemoteBoard{ID: item.ID, OwnerName: item.OwnerName, OwnerAvatar: item.OwnerAvatar, Address: item.Address}, err
 		}
-		account := strings.TrimSpace(owner.Account)
-		if len(account) > 64 {
-			account = ""
+		result := api.LANRemoteBoard{ID: item.ID, OwnerName: item.OwnerName, OwnerAvatar: item.OwnerAvatar, Address: item.Address, Board: reply.BoardView, FetchedAt: m.options.Now().UnixMilli()}
+		if owner := reply.Owner; owner != nil && strings.TrimSpace(owner.Name) != "" {
+			name, avatar := strings.TrimSpace(owner.Name), remoteAvatar(owner.Avatar)
+			if utf8.RuneCountInString(name) > 40 {
+				name = string([]rune(name)[:40])
+			}
+			account := strings.TrimSpace(owner.Account)
+			if len(account) > 64 {
+				account = ""
+			}
+			m.noteOwner(fctx, item.Fingerprint, name, avatar, account)
+			result.OwnerName, result.OwnerAvatar = name, avatar
 		}
-		m.noteOwner(ctx, item.Fingerprint, name, avatar, account)
-		result.OwnerName, result.OwnerAvatar = name, avatar
-	}
-	m.tellOwner(ctx, item)
-	m.lan.mu.Lock()
-	if m.lan.remote == nil {
-		m.lan.remote = map[string]remoteCopy{}
-	}
-	m.lan.remote[id] = remoteCopy{at: m.options.Now(), value: result}
-	m.lan.mu.Unlock()
-	return result, nil
+		m.tellOwner(fctx, item)
+		m.lan.mu.Lock()
+		if m.lan.remote == nil {
+			m.lan.remote = map[string]remoteCopy{}
+		}
+		m.lan.remote[id] = remoteCopy{at: m.options.Now(), value: result}
+		m.lan.mu.Unlock()
+		return result, nil
+	})
 }
 
 // peopleByHost supplies a display-only fallback for older viewers when neither side has an ambiguous address.

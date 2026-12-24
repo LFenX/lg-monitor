@@ -176,3 +176,53 @@ func TestLocalSessionOnlyUsesTheThreeExplicitLoopbackHosts(t *testing.T) {
 		t.Fatalf("unlisted loopback alias received local session: %t %v", ok, err)
 	}
 }
+
+func TestSmallJSONETag304AndMetricsHistoryAutoETagSkip(t *testing.T) {
+	// Empty JSON array (<256B) emits weak ETag and answers If-None-Match with 304 Not Modified.
+	r1 := httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/alerts", nil)
+	w1 := httptest.NewRecorder()
+	writeJSONForRequest(w1, r1, 200, []string{})
+	etag := w1.Header().Get("ETag")
+	if w1.Code != 200 || !strings.HasPrefix(etag, `W/"`) || strings.TrimSpace(w1.Body.String()) != "[]" {
+		t.Fatalf("small JSON missing weak ETag: code=%d etag=%q body=%q", w1.Code, etag, w1.Body.String())
+	}
+
+	r2 := httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/alerts", nil)
+	r2.Header.Set("If-None-Match", etag)
+	w2 := httptest.NewRecorder()
+	writeJSONForRequest(w2, r2, 200, []string{})
+	if w2.Code != http.StatusNotModified || w2.Body.Len() != 0 {
+		t.Fatalf("small JSON 304 failed: code=%d len=%d", w2.Code, w2.Body.Len())
+	}
+
+	// /api/v1/metrics and .../history skip auto FNV-64a ETag hashing when If-None-Match is absent.
+	for _, p := range []string{"/api/v1/metrics", "/api/v1/targets/c1/web/history"} {
+		req := httptest.NewRequest("GET", "http://127.0.0.1:7444"+p, nil)
+		rec := httptest.NewRecorder()
+		writeJSONForRequest(rec, req, 200, map[string]string{"data": strings.Repeat("x", 400)})
+		if rec.Code != 200 || rec.Header().Get("ETag") != "" {
+			t.Fatalf("%s unexpectedly computed ETag without If-None-Match: %q", p, rec.Header().Get("ETag"))
+		}
+	}
+
+	// PrecomputedETag + CheckETag short-circuits 304 without marshaling the payload.
+	req := Request{IfNoneMatch: `W/"rev-7"`}
+	nm, matched := CheckETag(req, `W/"rev-7"`)
+	if !matched {
+		t.Fatal("CheckETag should match identical weak ETag")
+	}
+	w3 := httptest.NewRecorder()
+	writeJSONForRequest(w3, httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/config/rules", nil), 200, nm)
+	if w3.Code != http.StatusNotModified || w3.Header().Get("ETag") != `W/"rev-7"` || w3.Body.Len() != 0 {
+		t.Fatalf("NotModified write failed: code=%d etag=%q len=%d", w3.Code, w3.Header().Get("ETag"), w3.Body.Len())
+	}
+
+	// PrecomputedETag also skips JSON encoding when If-None-Match matches.
+	r4 := httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/config/rules", nil)
+	r4.Header.Set("If-None-Match", `W/"rev-9"`)
+	w4 := httptest.NewRecorder()
+	writeJSONForRequest(w4, r4, 200, PrecomputedETag{ETag: `W/"rev-9"`, Value: func() {}})
+	if w4.Code != http.StatusNotModified || w4.Body.Len() != 0 {
+		t.Fatalf("PrecomputedETag did not short-circuit before encoding: code=%d", w4.Code)
+	}
+}

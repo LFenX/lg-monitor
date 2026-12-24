@@ -6,9 +6,11 @@ import (
 	"compress/gzip"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 )
@@ -156,5 +158,98 @@ func TestAssetsServeExplicitMIMEAndETag304AndGzipIndex(t *testing.T) {
 	h.ServeHTTP(idxRec, idxReq)
 	if idxRec.Code != 200 || idxRec.Header().Get("Content-Encoding") != "gzip" || idxRec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("index gzip mismatch: code=%d enc=%q cc=%q", idxRec.Code, idxRec.Header().Get("Content-Encoding"), idxRec.Header().Get("Cache-Control"))
+	}
+}
+
+type countingFS struct {
+	inner fstest.MapFS
+	opens atomic.Int64
+}
+
+func (c *countingFS) Open(name string) (fs.File, error) {
+	c.opens.Add(1)
+	return c.inner.Open(name)
+}
+
+func TestIndexVariantCachingAndZeroReReadIndexedAssets(t *testing.T) {
+	largeIndex := `<html><body>` + strings.Repeat("<span>lgmon</span>", 100) + `<!--LGMON_BOOTSTRAP--></body></html>`
+	assetBody := strings.Repeat("export const v = 1;\n", 100)
+	cfs := &countingFS{inner: fstest.MapFS{
+		"index.html":      {Data: []byte(largeIndex)},
+		"assets/app.js":   {Data: []byte(assetBody)},
+		"assets/logo.png": {Data: []byte("\x89PNG\r\n\x1a\nfake")},
+	}}
+	h := initHandler(cfs, nil, nil, func(r *http.Request) (string, bool, bool, error) {
+		switch r.RemoteAddr {
+		case "127.0.0.1:1":
+			return "local-tok", true, false, nil
+		case "192.168.1.5:1":
+			return "guest-tok", false, true, nil
+		default:
+			return "", false, false, nil
+		}
+	})
+	opensAfterInit := cfs.opens.Load()
+
+	// Repeated GET / requests for local, guest, and anon reuse cached variants without leaking tokens.
+	for _, tc := range []struct {
+		remote, wantToken string
+		wantGuest         bool
+	}{
+		{"127.0.0.1:1", "local-tok", false},
+		{"192.168.1.5:1", "guest-tok", true},
+		{"203.0.113.9:1", "", false},
+	} {
+		for range 3 {
+			req := httptest.NewRequest("GET", "http://127.0.0.1/", nil)
+			req.RemoteAddr = tc.remote
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "gzip" || rec.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("remote=%s code=%d enc=%q", tc.remote, rec.Code, rec.Header().Get("Content-Encoding"))
+			}
+			zr, err := gzip.NewReader(rec.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := io.ReadAll(zr)
+			_ = zr.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(body)
+			if tc.wantToken != "" && !strings.Contains(text, tc.wantToken) {
+				t.Fatalf("remote=%s missing token %q", tc.remote, tc.wantToken)
+			}
+			if tc.wantToken == "" && (strings.Contains(text, "local-tok") || strings.Contains(text, "guest-tok")) {
+				t.Fatalf("remote=%s leaked token", tc.remote)
+			}
+			if tc.wantGuest != strings.Contains(text, `"guest":true`) {
+				t.Fatalf("remote=%s guest mismatch: %s", tc.remote, text)
+			}
+		}
+	}
+	h.indexMu.RLock()
+	variants := len(h.indexCache)
+	h.indexMu.RUnlock()
+	if variants != 3 {
+		t.Fatalf("expected 3 cached index variants, got %d", variants)
+	}
+
+	// Serving indexed static assets repeatedly must never reopen the underlying FS.
+	for range 5 {
+		for _, p := range []string{"/assets/app.js", "/assets/logo.png"} {
+			req := httptest.NewRequest("GET", "http://127.0.0.1"+p, nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != 200 || rec.Body.Len() == 0 {
+				t.Fatalf("%s => %d len=%d", p, rec.Code, rec.Body.Len())
+			}
+		}
+	}
+	if got := cfs.opens.Load(); got != opensAfterInit {
+		t.Fatalf("indexed assets reopened FS %d times after init", got-opensAfterInit)
 	}
 }

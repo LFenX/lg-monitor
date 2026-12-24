@@ -9,10 +9,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/config"
-	"github.com/LFenX/lg-monitor/internal/rules"
 	"github.com/LFenX/lg-monitor/internal/store"
 )
 
@@ -25,39 +26,65 @@ func queryFault(err error) error {
 	}
 	return &api.Fault{Status: 400, Code: "invalid_query", Message: err.Error(), Cause: err}
 }
+func (b *APIBackend) validateQueryCollector(ctx context.Context, collectorID *string) error {
+	if collectorID == nil {
+		return nil
+	}
+	if b.options.Collectors != nil {
+		details, err := b.cachedCollectorDetails(ctx)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(details, func(value collectorDetail) bool { return value.ID == *collectorID }) {
+			return nil
+		}
+	}
+	_, known, err := b.options.Read.Collector(ctx, *collectorID)
+	if err != nil {
+		return err
+	}
+	if !known {
+		return &api.Fault{Status: 400, Code: "invalid_params", Message: "采集器不存在，请从已登记的主机中选择"}
+	}
+	return nil
+}
+
 func (b *APIBackend) runSQL(ctx context.Context, query string, input config.QueryParams, defaultRange config.Duration) (api.QueryResult, error) {
 	var result api.QueryResult
 	values, err := config.ResolveQueryParams(input, defaultRange, b.options.Now)
 	if err != nil {
 		return result, &api.Fault{Status: 400, Code: "invalid_params", Message: err.Error(), Cause: err}
 	}
-	if values.Collector != nil {
-		_, known, err := b.options.Read.Collector(ctx, *values.Collector)
-		if err != nil {
-			return result, err
-		}
-		if !known {
-			if b.options.Collectors != nil {
-				collectors, lookupErr := b.options.Collectors.Collectors(ctx)
-				if lookupErr != nil {
-					return result, lookupErr
-				}
-				known = slices.ContainsFunc(collectors, func(value rules.CollectorPresence) bool { return value.ID == *values.Collector })
-			}
-			if !known {
-				return result, &api.Fault{Status: 400, Code: "invalid_params", Message: "采集器不存在，请从已登记的主机中选择"}
-			}
-		}
+	if err := b.validateQueryCollector(ctx, values.Collector); err != nil {
+		return result, err
 	}
+	return b.runSQLResolved(ctx, query, values)
+}
+
+func (b *APIBackend) runSQLResolved(ctx context.Context, query string, values config.QueryValues) (api.QueryResult, error) {
 	if _, err := config.DashboardSQLParameters(query); err != nil {
-		return result, queryFault(err)
+		return api.QueryResult{}, queryFault(err)
 	}
-	result.Params = values
-	result.QueryResult, err = b.options.SQL.QueryParams(ctx, query, values.Bindings())
+	key := sqlFlightKey{sql: query, from: values.From, to: values.To}
+	if values.Collector != nil {
+		key.collector = *values.Collector
+		key.hasCol = true
+	}
+	res, err := b.sqlFlight.Do(ctx, key, 10*time.Second, func(fctx context.Context) (api.QueryResult, error) {
+		qr, err := b.options.SQL.QueryParams(fctx, query, values.Bindings())
+		if err != nil {
+			return api.QueryResult{}, queryFault(err)
+		}
+		return api.QueryResult{QueryResult: qr, Params: values}, nil
+	})
 	if err != nil {
-		return result, queryFault(err)
+		var fault *api.Fault
+		if !errors.As(err, &fault) {
+			return api.QueryResult{}, queryFault(err)
+		}
+		return api.QueryResult{}, err
 	}
-	return result, nil
+	return res, nil
 }
 func dashboardParams(values url.Values) (config.QueryParams, error) {
 	var result config.QueryParams
@@ -122,6 +149,10 @@ func dashboardDefinition(cfg *config.Config, id string) (api.DashboardDefinition
 }
 func (b *APIBackend) dashboard(ctx context.Context, cfg *config.Config, operation api.Operation, request api.Request) (any, error) {
 	if operation == api.ListDashboards {
+		etag := b.cfgETag("dashboards", cfg, "")
+		if nm, ok := api.CheckETag(request, etag); ok {
+			return nm, nil
+		}
 		result := make([]api.DashboardSummary, 0, len(cfg.DashboardStates))
 		for _, state := range cfg.DashboardStates {
 			item := api.DashboardSummary{ID: state.ID, Title: state.ID, File: state.File, Version: state.Version, Error: state.Error}
@@ -142,14 +173,21 @@ func (b *APIBackend) dashboard(ctx context.Context, cfg *config.Config, operatio
 			result = append(result, item)
 		}
 		slices.SortFunc(result, func(a, b api.DashboardSummary) int { return strings.Compare(a.ID, b.ID) })
-		return result, nil
+		return api.PrecomputedETag{ETag: etag, Value: result}, nil
 	}
 	definition, err := dashboardDefinition(cfg, request.Params["id"])
 	if err != nil {
 		return nil, err
 	}
 	if operation == api.GetDashboard {
-		return definition, nil
+		etag := b.cfgETag("dashboard", cfg, definition.ID)
+		if nm, ok := api.CheckETag(request, etag); ok {
+			return nm, nil
+		}
+		return api.PrecomputedETag{ETag: etag, Value: definition}, nil
+	}
+	if operation == api.BatchPanelData {
+		return b.batchPanelData(ctx, definition, request)
 	}
 	index := slices.IndexFunc(definition.Panels, func(panel api.DashboardPanel) bool { return panel.ID == request.Params["panel"] })
 	if index < 0 {
@@ -171,4 +209,120 @@ func (b *APIBackend) dashboard(ctx context.Context, cfg *config.Config, operatio
 		return nil, &api.Fault{Status: 422, Code: "panel_columns", Message: err.Error(), Cause: err}
 	}
 	return api.PanelData{QueryResult: result, Version: definition.Version}, nil
+}
+
+func (b *APIBackend) batchPanelData(ctx context.Context, definition api.DashboardDefinition, request api.Request) (api.BatchPanelDataResult, error) {
+	input, err := dashboardParams(request.Query)
+	if err != nil {
+		return api.BatchPanelDataResult{}, err
+	}
+	var body api.BatchPanelDataInput
+	if len(strings.TrimSpace(string(request.Body))) > 0 {
+		if err := api.DecodeBody(request.Body, &body); err != nil {
+			return api.BatchPanelDataResult{}, err
+		}
+	}
+	if body.Range != nil {
+		input.Range = body.Range
+	}
+	if body.From != nil {
+		input.From = body.From
+	}
+	if body.To != nil {
+		input.To = body.To
+	}
+	if body.Collector != nil {
+		input.Collector = body.Collector
+	}
+	values, err := config.ResolveQueryParams(input, definition.DefaultRange, b.options.Now)
+	if err != nil {
+		return api.BatchPanelDataResult{}, &api.Fault{Status: 400, Code: "invalid_params", Message: err.Error(), Cause: err}
+	}
+	if err := b.validateQueryCollector(ctx, values.Collector); err != nil {
+		return api.BatchPanelDataResult{}, err
+	}
+
+	panelIndex := make(map[string]api.DashboardPanel, len(definition.Panels))
+	for _, panel := range definition.Panels {
+		panelIndex[panel.ID] = panel
+	}
+	requested := body.Panels
+	if len(requested) == 0 {
+		requested = make([]string, 0, len(definition.Panels))
+		for _, panel := range definition.Panels {
+			requested = append(requested, panel.ID)
+		}
+	}
+	if len(requested) > 32 {
+		return api.BatchPanelDataResult{}, &api.Fault{Status: 400, Code: "invalid_params", Message: "单次批量查询最多包含 32 张卡片"}
+	}
+	unique := make([]string, 0, len(requested))
+	seen := make(map[string]bool, len(requested))
+	for _, id := range requested {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+
+	out := make(map[string]api.BatchPanelEntry, len(unique))
+	var runnable []api.DashboardPanel
+	for _, id := range unique {
+		panel, ok := panelIndex[id]
+		if !ok {
+			out[id] = api.BatchPanelEntry{Error: &api.BatchPanelError{Code: "panel_not_found", Message: "卡片不存在，请刷新当前面板"}}
+			continue
+		}
+		if panel.Error != nil {
+			out[id] = api.BatchPanelEntry{Error: &api.BatchPanelError{Code: "invalid_query", Message: *panel.Error}}
+			continue
+		}
+		runnable = append(runnable, panel)
+	}
+	if len(runnable) == 0 {
+		return api.BatchPanelDataResult{Panels: out}, nil
+	}
+
+	var (
+		mu sync.Mutex
+		wg sync.WaitGroup
+	)
+	sem := make(chan struct{}, min(4, len(runnable)))
+	for _, panel := range runnable {
+		wg.Add(1)
+		go func(p api.DashboardPanel) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				return
+			}
+			var entry api.BatchPanelEntry
+			res, err := b.runSQLResolved(ctx, p.Query, values)
+			if err != nil {
+				var fault *api.Fault
+				if errors.As(err, &fault) {
+					entry.Error = &api.BatchPanelError{Code: fault.Code, Message: fault.Message}
+				} else {
+					entry.Error = &api.BatchPanelError{Code: "invalid_query", Message: err.Error()}
+				}
+			} else if err := store.ValidatePanelResult(p.Type, res.QueryResult); err != nil {
+				entry.Error = &api.BatchPanelError{Code: "panel_columns", Message: err.Error()}
+			} else {
+				data := api.PanelData{QueryResult: res, Version: definition.Version}
+				entry.Data = &data
+			}
+			mu.Lock()
+			out[p.ID] = entry
+			mu.Unlock()
+		}(panel)
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return api.BatchPanelDataResult{}, ctx.Err()
+	}
+	return api.BatchPanelDataResult{Panels: out}, nil
 }

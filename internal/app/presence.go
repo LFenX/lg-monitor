@@ -7,10 +7,24 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/pipeline"
 	"github.com/LFenX/lg-monitor/internal/rules"
 	"github.com/LFenX/lg-monitor/internal/store"
 	"github.com/LFenX/lg-monitor/internal/transport"
 )
+
+// collectorDetail carries CollectorRecord metadata alongside presence so ListCollectors and devices()
+// avoid N+1 Read.Collector queries per collector.
+type collectorDetail struct {
+	rules.CollectorPresence
+	Version       string
+	ClockOffsetMS int64
+	Cache         *pipeline.CacheUsage
+}
+
+type collectorDetailSource interface {
+	CollectorDetails(context.Context) ([]collectorDetail, error)
+}
 
 type pairedPresence struct {
 	pairs transport.PairRepository
@@ -53,12 +67,12 @@ func (b *APIBackend) collectorConfiguration(id string) api.CollectorConfigState 
 	return api.CollectorConfigState{State: state.State, Version: state.Version, Message: state.Message}
 }
 
-func (s pairedPresence) Collectors(ctx context.Context) ([]rules.CollectorPresence, error) {
+func (s pairedPresence) CollectorDetails(ctx context.Context) ([]collectorDetail, error) {
 	paired, err := s.pairs.List(ctx)
 	if err != nil {
 		return nil, err
 	}
-	items := make([]rules.CollectorPresence, 0, len(paired))
+	items := make([]collectorDetail, 0, len(paired))
 	active := false
 	for _, identity := range paired {
 		active = active || !identity.Revoked
@@ -102,7 +116,24 @@ func (s pairedPresence) Collectors(ctx context.Context) ([]rules.CollectorPresen
 		if lastSeen > s.now().UnixMilli() {
 			lastSeen = s.startedAt
 		}
-		items = append(items, rules.CollectorPresence{ID: identity.ID, Hostname: hostname, LastSeen: lastSeen, Connected: s.link.Connected(identity.ID)})
+		items = append(items, collectorDetail{
+			CollectorPresence: rules.CollectorPresence{ID: identity.ID, Hostname: hostname, LastSeen: lastSeen, Connected: s.link.Connected(identity.ID)},
+			Version:           metadata.Version,
+			ClockOffsetMS:     metadata.ClockOffsetMS,
+			Cache:             metadata.Cache,
+		})
+	}
+	return items, nil
+}
+
+func (s pairedPresence) Collectors(ctx context.Context) ([]rules.CollectorPresence, error) {
+	details, err := s.CollectorDetails(ctx)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]rules.CollectorPresence, len(details))
+	for i, d := range details {
+		items[i] = d.CollectorPresence
 	}
 	return items, nil
 }

@@ -63,10 +63,12 @@ const (
 	PutTemplate             Operation = "put_template"
 	DeleteTemplate          Operation = "delete_template"
 	PreviewTemplate         Operation = "preview_template"
+	BatchPreviewTemplates   Operation = "batch_preview_templates"
 	Query                   Operation = "query"
 	ListDashboards          Operation = "list_dashboards"
 	GetDashboard            Operation = "get_dashboard"
 	GetPanelData            Operation = "get_panel_data"
+	BatchPanelData          Operation = "batch_panel_data"
 	Schema                  Operation = "schema"
 	Stream                  Operation = "stream"
 	OpenAPI                 Operation = "openapi"
@@ -128,6 +130,26 @@ type ReplayInput struct {
 type PreviewInput struct {
 	Template *config.Template `json:"template,omitempty"`
 	State    string           `json:"state,omitempty" jsonschema:"enum=firing,enum=resolved,enum=digest"`
+}
+
+type BatchTemplatePreviewsInput struct {
+	IDs    []string `json:"ids,omitempty" jsonschema:"maxItems=64" jsonschema_description:"要预览的模板 ID 列表；省略表示全部模板。"`
+	States []string `json:"states,omitempty" jsonschema:"maxItems=3" jsonschema_description:"预览状态列表（firing、resolved、digest）；省略默认 firing 与 resolved。"`
+}
+
+type BatchTemplatePreviewsResult struct {
+	Previews map[string]map[string]cards.Result `json:"previews"`
+}
+
+type AlertPage struct {
+	Alerts     []rules.Alert `json:"alerts"`
+	NextCursor *string       `json:"nextCursor" jsonschema:"nullable"`
+	HasMore    bool          `json:"hasMore"`
+}
+
+type MetricSeriesBatch struct {
+	store.HistoryRange
+	Series map[string][]store.MetricPoint `json:"series"`
 }
 
 type NotifierTestInput struct {
@@ -229,8 +251,8 @@ func coreRoutes() []Route {
 		{ValidateConfig, "POST", "/api/v1/config/validate", "只读校验磁盘配置或内存草稿覆盖后的整套配置，不写入或发布", ScopeRead, config.ValidationInput{}, config.ValidationResult{}, nil},
 		{ListTargets, "GET", "/api/v1/targets", "目标当前状态", ScopeRead, nil, []store.TargetRecord{}, nil},
 		{TargetHistory, "GET", "/api/v1/targets/{collector}/{target}/history", "目标状态、探测和进程指标历史", ScopeRead, nil, store.TargetHistoryResult{}, period},
-		{Metrics, "GET", "/api/v1/metrics", "系统与脚本指标历史", ScopeRead, nil, store.MetricHistoryResult{}, append([]Parameter{{"collector", "采集器 ID；省略时查询全部"}, {"name", "指标名称；省略时查询全部"}}, period...)},
-		{ListAlerts, "GET", "/api/v1/alerts", "告警列表", ScopeRead, nil, []rules.Alert{}, []Parameter{{"state", "firing、resolved、pending 或 all；默认 firing"}, {"since", "开始时间，UTC Unix 毫秒"}}},
+		{Metrics, "GET", "/api/v1/metrics", "系统与脚本指标历史", ScopeRead, nil, alternativeModels{store.MetricHistoryResult{}, MetricSeriesBatch{}}, append([]Parameter{{"collector", "采集器 ID；省略时查询全部"}, {"name", "单个指标名称；省略时查询全部"}, {"names", "逗号分隔的多个指标名称（最多 20 个），返回 series 映射"}}, period...)},
+		{ListAlerts, "GET", "/api/v1/alerts", "告警列表", ScopeRead, nil, alternativeModels{[]rules.Alert{}, AlertPage{}}, []Parameter{{"state", "firing、resolved、pending 或 all；默认 firing"}, {"since", "开始时间，UTC Unix 毫秒"}, {"limit", "可选分页条数（1～500）；传 limit 或 cursor 时返回分页对象"}, {"cursor", "上一页返回的 nextCursor"}}},
 		{GetAlertEvents, "GET", "/api/v1/alerts/{id}/events", "读取进程或服务 down 原始采样前后各 60 秒的完整事件，按 subject 归属分页", ScopeRead, nil, store.EventLogPage{}, []Parameter{{"limit", "每页 1～500 条；默认 200"}, {"cursor", "上一页返回的 nextCursor，省略从第一页读取"}}},
 		{GetAlertDiagnostics, "GET", "/api/v1/alerts/{id}/diagnostics", "按告警归属生成只读元数据诊断包；不读取文件或导出原始消息/凭据", ScopeRead, nil, store.DiagnosticPackage{}, nil},
 		{ListRuleErrors, "GET", "/api/v1/rule-errors", "当前配置规则的最近错误和恢复状态，当前错误优先", ScopeRead, nil, []RuleError{}, nil},
@@ -263,10 +285,12 @@ func coreRoutes() []Route {
 		{PutTemplate, "PUT", "/api/v1/templates/{id}", "校验并保存自定义模板", ScopeConfig, config.Template{}, config.Template{}, nil},
 		{DeleteTemplate, "DELETE", "/api/v1/templates/{id}", "删除自定义模板", ScopeConfig, nil, Confirmation{}, nil},
 		{PreviewTemplate, "POST", "/api/v1/templates/{id}/preview", "渲染已保存或未保存模板，不发送", ScopeRead, alternativeModels{PreviewInput{}, config.Template{}}, cards.Result{}, nil},
+		{BatchPreviewTemplates, "POST", "/api/v1/templates/previews", "批量渲染多个模板的多个状态预览，不发送", ScopeRead, BatchTemplatePreviewsInput{}, BatchTemplatePreviewsResult{}, nil},
 		{Query, "POST", "/api/v1/query", "执行单条只读 SQL，最多五秒及一万行", ScopeRead, QueryInput{}, QueryResult{}, nil},
 		{ListDashboards, "GET", "/api/v1/dashboards", "按 ID 列出本地声明式面板及加载错误", ScopeRead, nil, []DashboardSummary{}, nil},
 		{GetDashboard, "GET", "/api/v1/dashboards/{id}", "读取带版本及各卡片错误的面板定义", ScopeRead, nil, DashboardDefinition{}, nil},
 		{GetPanelData, "GET", "/api/v1/dashboards/{id}/panels/{panel}/data", "执行已加载卡片的只读查询，返回实际参数及版本", ScopeRead, nil, PanelData{}, []Parameter{{"range", "相对时长，例如 1h；以服务器时间计算"}, {"from", "固定开始时间，UTC Unix 毫秒"}, {"to", "固定结束时间，UTC Unix 毫秒"}, {"collector", "已登记采集器 ID；省略表示全部主机"}}},
+		{BatchPanelData, "POST", "/api/v1/dashboards/{id}/panels/data", "并发批量执行同一面板内多张卡片的只读查询（最多 4 并发）", ScopeRead, BatchPanelDataInput{}, BatchPanelDataResult{}, []Parameter{{"range", "相对时长，例如 1h；以服务器时间计算"}, {"from", "固定开始时间，UTC Unix 毫秒"}, {"to", "固定结束时间，UTC Unix 毫秒"}, {"collector", "已登记采集器 ID；省略表示全部主机"}}},
 		{Schema, "GET", "/api/v1/schema", "监控数据库实际表列及迁移注释说明", ScopeRead, nil, store.DatabaseSchema{}, nil},
 		{Stream, "GET", "/api/v1/stream", "SSE 目标变化、告警和采集数据；断线后重新读取快照", ScopeRead, nil, json.RawMessage{}, nil},
 		{OpenAPI, "GET", "/api/v1/openapi.json", "OpenAPI 3.1 接口说明", ScopeRead, nil, map[string]any{}, nil},

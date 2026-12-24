@@ -43,10 +43,10 @@ func (b *Broker) RevealBoard(input RevealInput, now time.Time) (bool, error) {
 	b.next++
 	event := LiveEvent{ID: b.next, Name: "reveal", Data: data, frame: formatSSEFrame(b.next, "reveal", data)}
 	for {
-		if !b.clients[b.board] {
+		if !b.clients[b.board].board {
 			b.board = nil
-			for client, board := range b.clients {
-				if board {
+			for client, info := range b.clients {
+				if info.board {
 					b.board = client
 					break
 				}
@@ -59,8 +59,7 @@ func (b *Broker) RevealBoard(input RevealInput, now time.Time) (bool, error) {
 		case b.board <- event:
 			return true, nil
 		default:
-			delete(b.clients, b.board)
-			close(b.board)
+			b.removeClientLocked(b.board)
 		}
 	}
 	if now.Before(b.launchUntil) {

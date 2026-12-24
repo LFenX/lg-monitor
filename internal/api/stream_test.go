@@ -5,11 +5,15 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/LFenX/lg-monitor/internal/store"
 )
 
 type fakeStreamTicker struct {
@@ -87,17 +91,25 @@ func TestBrokerDropsSlowReadersWithoutBlockingIngestion(t *testing.T) {
 	b := NewBroker()
 	events, unsubscribe := b.subscribe(false, time.Time{})
 	defer unsubscribe()
-	for i := 0; i < 65; i++ {
+	// Slow readers overflowing on high-frequency sample events drop excess samples instead of disconnecting.
+	for i := 0; i < 70; i++ {
 		if err := b.Publish("sample", i); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if len(b.clients) != 1 || len(events) != 64 {
+		t.Fatalf("sample overflow should drop frames while keeping subscriber attached: clients=%d buffered=%d", len(b.clients), len(events))
+	}
+	// Overflowing on a state-change event still disconnects the slow reader so it resets and reloads a snapshot.
+	if err := b.Publish("target", map[string]string{"id": "web"}); err != nil {
+		t.Fatal(err)
 	}
 	count := 0
 	for range events {
 		count++
 	}
-	if count != 64 || len(b.clients) != 0 {
-		t.Fatal("overflowing subscriber stayed attached")
+	if count != 64 || len(b.clients) != 0 || b.sampleSubscribers != 0 {
+		t.Fatalf("overflowing subscriber stayed attached: count=%d clients=%d sampleSubs=%d", count, len(b.clients), b.sampleSubscribers)
 	}
 	b.Close()
 	if err := b.Publish("sample", 1); err == nil {
@@ -236,5 +248,160 @@ func TestGuestStreamSendsWellFormedRefreshFrames(t *testing.T) {
 	}
 	if frame := receiveFrame(t, w.frames); frame != "event: refresh\ndata: {}\n\n" {
 		t.Fatalf("guest frame %q", frame)
+	}
+}
+
+type countingMarshaler struct {
+	calls *atomic.Int64
+}
+
+func (c countingMarshaler) MarshalJSON() ([]byte, error) {
+	c.calls.Add(1)
+	return []byte(`{"ok":true}`), nil
+}
+
+func TestGuestStreamSkipsSamplesAndCoalescesRefreshBurst(t *testing.T) {
+	prev := guestRefreshCoalesce
+	guestRefreshCoalesce = 40 * time.Millisecond
+	t.Cleanup(func() { guestRefreshCoalesce = prev })
+
+	s := serverFixture(t, func(opts *ServerOptions) {
+		opts.StreamClock = fakeStreamClock{&fakeStreamTicker{ticks: make(chan time.Time, 1)}}
+		opts.Auth.tokens = TokenLookupFunc(func(context.Context, [32]byte) (Principal, bool, error) {
+			return Principal{Name: "lan-visitor", Scope: ScopeRead, Guest: true}, true, nil
+		})
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/stream", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer fake-read")
+	w := &streamWriter{headers: http.Header{}, frames: make(chan string, 16)}
+	go s.ServeHTTP(w, r)
+	receiveFrame(t, w.frames)
+
+	// Guest skips sample, ruleErrors, and cardAction with zero marshaling.
+	var marshals atomic.Int64
+	for _, skipped := range []string{"sample", "ruleErrors", "cardAction"} {
+		if err := s.options.Broker.Publish(skipped, countingMarshaler{calls: &marshals}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if marshals.Load() != 0 {
+		t.Fatalf("guest-only stream marshaled %d skipped events", marshals.Load())
+	}
+	select {
+	case frame := <-w.frames:
+		t.Fatalf("guest unexpectedly received frame for skipped events: %q", frame)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// Burst of allowed invalidation events coalesces into a single refresh frame.
+	for _, kind := range []string{"target", "alert", "pause", "dashboard", "cloudSync", "target", "alert"} {
+		if err := s.options.Broker.Publish(kind, map[string]string{"k": kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if frame := receiveFrame(t, w.frames); frame != "event: refresh\ndata: {}\n\n" {
+		t.Fatalf("coalesced guest frame = %q", frame)
+	}
+	select {
+	case extra := <-w.frames:
+		t.Fatalf("burst emitted extra refresh frame: %q", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+}
+
+func TestStreamSamplesOptOutSkipsSampleMarshaling(t *testing.T) {
+	s := serverFixture(t, func(opts *ServerOptions) {
+		opts.StreamClock = fakeStreamClock{&fakeStreamTicker{ticks: make(chan time.Time, 1)}}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest("GET", "http://127.0.0.1:7444/api/v1/stream?samples=0", nil).WithContext(ctx)
+	r.Header.Set("Authorization", "Bearer fake-read")
+	w := &streamWriter{headers: http.Header{}, frames: make(chan string, 10)}
+	go s.ServeHTTP(w, r)
+	receiveFrame(t, w.frames)
+
+	var marshals atomic.Int64
+	if err := s.options.Broker.Publish("sample", countingMarshaler{calls: &marshals}); err != nil {
+		t.Fatal(err)
+	}
+	if marshals.Load() != 0 {
+		t.Fatalf("expected 0 sample marshals when samples=0, got %d", marshals.Load())
+	}
+	if err := s.options.Broker.Publish("target", json.RawMessage(`{"id":"web"}`)); err != nil {
+		t.Fatal(err)
+	}
+	frame := receiveFrame(t, w.frames)
+	if !strings.Contains(frame, "event: target\n") || !strings.Contains(frame, `{"id":"web"}`) {
+		t.Fatalf("target frame with RawMessage: %q", frame)
+	}
+}
+
+func TestStreamLANFullFastAuthRevokesImmediately(t *testing.T) {
+	at := time.Unix(2000, 0)
+	now := func() time.Time { return at }
+	db := testLANKeyDB(t, now)
+	ticker := &fakeStreamTicker{ticks: make(chan time.Time, 1)}
+	s := serverFixture(t, func(opts *ServerOptions) {
+		opts.StreamClock = fakeStreamClock{ticker}
+		opts.Auth.lanKeys = db
+		opts.Auth.now = now
+		opts.Now = now
+	})
+	s.options.Auth.SetLANWeb(true)
+	digest := TokenHash("lan-secret-key")
+	if err := db.SetLANWebKey(context.Background(), store.LANWebKey{Hash: digest[:], ExpiresAt: at.Add(time.Minute).UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	const peer = "192.168.1.3:5555"
+	unlockReq := httptest.NewRequest("POST", "http://100.64.0.4:7444/api/v1/lan/unlock", strings.NewReader(`{"key":"lan-secret-key"}`))
+	unlockReq.RemoteAddr = peer
+	unlockReq.Header.Set("Authorization", "Bearer "+s.options.Auth.guest.Value)
+	unlockRec := httptest.NewRecorder()
+	s.ServeHTTP(unlockRec, unlockReq)
+	if unlockRec.Code != 200 {
+		t.Fatalf("unlock failed: %d %s", unlockRec.Code, unlockRec.Body.String())
+	}
+	var session SessionResult
+	if err := json.Unmarshal(unlockRec.Body.Bytes(), &session); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := httptest.NewRequest("GET", "http://100.64.0.4:7444/api/v1/stream", nil).WithContext(ctx)
+	r.RemoteAddr = peer
+	r.Header.Set("Authorization", "Bearer "+session.Token)
+	w := &streamWriter{headers: http.Header{}, frames: make(chan string, 10)}
+	done := make(chan struct{})
+	go func() { defer close(done); s.ServeHTTP(w, r) }()
+	receiveFrame(t, w.frames)
+
+	// Event delivered while key is active using fast generation check.
+	if err := s.options.Broker.Publish("alert", map[string]string{"id": "a1"}); err != nil {
+		t.Fatal(err)
+	}
+	if frame := receiveFrame(t, w.frames); !strings.Contains(frame, "event: alert\n") {
+		t.Fatalf("expected alert frame, got %q", frame)
+	}
+
+	// Revoking LAN key bumps generation and disconnects the LANFull stream on the very next event.
+	revokeReq := httptest.NewRequest("DELETE", "http://localhost:7444/api/v1/lan/access-key", nil)
+	revokeReq.RemoteAddr = "127.0.0.1:5555"
+	revokeReq.Header.Set("Authorization", "Bearer fake-admin")
+	revokeRec := httptest.NewRecorder()
+	s.ServeHTTP(revokeRec, revokeReq)
+	if revokeRec.Code != 200 {
+		t.Fatalf("revoke failed: %d", revokeRec.Code)
+	}
+	if err := s.options.Broker.Publish("alert", map[string]string{"id": "a2"}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("revoked LANFull stream did not terminate on next event")
 	}
 }

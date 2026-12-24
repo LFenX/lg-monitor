@@ -19,8 +19,17 @@ func TestHTMLFrameworkNeverBootstrapsASessionAndKeepsItsOwnSandbox(t *testing.T)
 		for _, method := range []string{"GET", "HEAD"} {
 			response := httptest.NewRecorder()
 			h.ServeHTTP(response, httptest.NewRequest(method, "http://127.0.0.1"+name, nil))
-			if response.Code != 200 || response.Header().Get("Cache-Control") != "no-store" || strings.Contains(response.Body.String(), "lgmon-session") || strings.Contains(response.Body.String(), "PRIVATE_SOURCE") || (method == "HEAD" && response.Body.Len() != 0) {
+			if response.Code != 200 || response.Header().Get("Cache-Control") != "private, no-cache" || response.Header().Get("ETag") == "" || strings.Contains(response.Body.String(), "lgmon-session") || strings.Contains(response.Body.String(), "PRIVATE_SOURCE") || (method == "HEAD" && response.Body.Len() != 0) {
 				t.Fatalf("%s %s => %d %s", method, name, response.Code, response.Body.String())
+			}
+			if method == "GET" {
+				reval := httptest.NewRequest("GET", "http://127.0.0.1"+name, nil)
+				reval.Header.Set("If-None-Match", response.Header().Get("ETag"))
+				revalResp := httptest.NewRecorder()
+				h.ServeHTTP(revalResp, reval)
+				if revalResp.Code != http.StatusNotModified || revalResp.Body.Len() != 0 {
+					t.Fatalf("reval %s => %d len=%d", name, revalResp.Code, revalResp.Body.Len())
+				}
 			}
 			if name == "/lgmon-frame.html" {
 				policy := response.Header().Get("Content-Security-Policy")

@@ -53,3 +53,25 @@ type PanelData struct {
 	QueryResult
 	Version string `json:"version"`
 }
+
+type BatchPanelDataInput struct {
+	Panels    []string         `json:"panels,omitempty" jsonschema:"maxItems=32"`
+	Range     *config.Duration `json:"range,omitempty"`
+	From      *int64           `json:"from,omitempty"`
+	To        *int64           `json:"to,omitempty"`
+	Collector *string          `json:"collector,omitempty"`
+}
+
+type BatchPanelError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+type BatchPanelEntry struct {
+	Data  *PanelData       `json:"data,omitempty"`
+	Error *BatchPanelError `json:"error,omitempty"`
+}
+
+type BatchPanelDataResult struct {
+	Panels map[string]BatchPanelEntry `json:"panels"`
+}

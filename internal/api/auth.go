@@ -63,22 +63,24 @@ type AuthOptions struct {
 	KeyProtector func() (secrets.Protector, error)
 }
 type Authenticator struct {
-	keyProtector   func() (secrets.Protector, error)
-	lanKeys        LANKeyStore
-	lanKeyMu       sync.RWMutex
-	lanKeyCached   store.LANWebKey
-	lanKeyCachedAt time.Time
-	lanKeyValid    bool
-	sessionSecret  string
-	now            func() time.Time
-	tokens         TokenLookup
-	local          Token
-	guest          Token
-	localScope     atomic.Value
-	lanWeb         atomic.Bool
-	hosts          atomic.Pointer[HostPolicy]
-	visitors       *VisitorTracker
-	logger         *slog.Logger
+	keyProtector    func() (secrets.Protector, error)
+	lanKeys         LANKeyStore
+	lanKeyMu        sync.RWMutex
+	lanKeyCached    store.LANWebKey
+	lanKeyCachedAt  time.Time
+	lanKeyValid     bool
+	lanKeyGen       atomic.Uint64
+	lanKeyExpiresAt atomic.Int64
+	sessionSecret   string
+	now             func() time.Time
+	tokens          TokenLookup
+	local           Token
+	guest           Token
+	localScope      atomic.Value
+	lanWeb          atomic.Bool
+	hosts           atomic.Pointer[HostPolicy]
+	visitors        *VisitorTracker
+	logger          *slog.Logger
 }
 
 func NewAuthenticator(opts AuthOptions) (*Authenticator, error) {
@@ -104,6 +106,7 @@ func NewAuthenticator(opts AuthOptions) (*Authenticator, error) {
 		protector = secrets.MachineProtector
 	}
 	auth := &Authenticator{keyProtector: protector, lanKeys: opts.LANKeys, sessionSecret: rand.Text(), now: opts.Now, tokens: opts.Tokens, local: local, guest: guest, visitors: newVisitorTracker(opts.Now), logger: opts.Logger}
+	auth.lanKeyExpiresAt.Store(-1)
 	auth.localScope.Store(ScopeRead)
 	auth.hosts.Store(opts.Hosts)
 	return auth, nil
@@ -267,6 +270,34 @@ func canConditionalGET(r *http.Request, status int) bool {
 	return p != "/api/v1/session" && !strings.HasPrefix(p, "/api/v1/lan/access-key")
 }
 
+// PrecomputedETag attaches a revision-backed weak ETag to an API response so writeJSONForRequest
+// can emit the ETag and short-circuit 304 Not Modified without hashing the marshaled JSON body.
+type PrecomputedETag struct {
+	ETag  string
+	Value any
+}
+
+// NotModified signals that the caller's If-None-Match already matched ETag and no body needs encoding.
+type NotModified struct {
+	ETag string
+}
+
+// CheckETag checks whether request.IfNoneMatch already satisfies etag for revision-backed GET endpoints.
+func CheckETag(r Request, etag string) (NotModified, bool) {
+	if etag != "" && etagMatchesHeader(r.IfNoneMatch, etag) {
+		return NotModified{ETag: etag}, true
+	}
+	return NotModified{}, false
+}
+
+func skipAutoETagWithoutINM(r *http.Request) bool {
+	if r == nil || r.Header.Get("If-None-Match") != "" {
+		return false
+	}
+	p := r.URL.Path
+	return p == "/api/v1/metrics" || strings.HasSuffix(p, "/history")
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	writeJSONForRequest(w, nil, status, value)
 }
@@ -282,12 +313,33 @@ func writeJSONForRequest(w http.ResponseWriter, r *http.Request, status int, val
 	if compressible {
 		w.Header().Add("Vary", "Accept-Encoding")
 	}
-	if conditional || (compressible && acceptsGzip(r)) {
+	if nm, ok := value.(NotModified); ok {
+		if nm.ETag != "" {
+			w.Header().Set("ETag", nm.ETag)
+		}
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	preETag := ""
+	if pe, ok := value.(PrecomputedETag); ok {
+		preETag = pe.ETag
+		value = pe.Value
+	}
+	if conditional && preETag != "" {
+		w.Header().Set("ETag", preETag)
+		if etagMatchesHeader(r.Header.Get("If-None-Match"), preETag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+	}
+	needAutoETag := conditional && preETag == "" && !skipAutoETagWithoutINM(r)
+	wantGzip := compressible && acceptsGzip(r)
+	if needAutoETag || wantGzip {
 		raw := getAPIBuf()
 		defer putAPIBuf(raw)
 		if err := json.NewEncoder(raw).Encode(value); err == nil {
 			payload := raw.Bytes()
-			if conditional && len(payload) >= 256 {
+			if needAutoETag && len(payload) >= 2 {
 				etag := weakETag(payload)
 				w.Header().Set("ETag", etag)
 				if etagMatchesHeader(r.Header.Get("If-None-Match"), etag) {
@@ -295,7 +347,7 @@ func writeJSONForRequest(w http.ResponseWriter, r *http.Request, status int, val
 					return
 				}
 			}
-			if compressible && len(payload) >= 1024 && acceptsGzip(r) {
+			if wantGzip && len(payload) >= 1024 {
 				compressed := getAPIBuf()
 				defer putAPIBuf(compressed)
 				gz := apiGzipPool.Get().(*gzip.Writer)

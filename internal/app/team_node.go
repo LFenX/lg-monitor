@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -389,15 +390,71 @@ func stopTeamListener(instance *teamListener) {
 	<-instance.done
 }
 
+const (
+	teamNodeIdlePoll  = 15 * time.Second
+	teamNodeRetryPoll = time.Second
+	teamCertRenewAge  = 6 * time.Hour
+)
+
+// localSANSignature captures the local hostnames, configured addresses, and active interface IPs
+// so TeamNode only re-issues its ECDSA TLS certificate when SAN inputs actually change or age out.
+func localSANSignature(settings config.Settings) string {
+	var parts []string
+	parts = append(parts, "addr="+settings.TeamAddress(), "pub="+settings.TeamPublicURL)
+	if host, err := os.Hostname(); err == nil && host != "" {
+		parts = append(parts, "host="+host)
+	}
+	if ifaces, err := net.Interfaces(); err == nil {
+		var ips []string
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 {
+				continue
+			}
+			addrs, err := iface.Addrs()
+			if err != nil {
+				continue
+			}
+			for _, addr := range addrs {
+				if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP != nil {
+					ips = append(ips, ipNet.IP.String())
+				}
+			}
+		}
+		slices.Sort(ips)
+		ips = slices.Compact(ips)
+		parts = append(parts, ips...)
+	}
+	return strings.Join(parts, "|")
+}
+
+func (n *TeamNode) healthy() bool {
+	n.mu.Lock()
+	ok := n.lastErr == nil && n.discoveryErr == nil
+	n.mu.Unlock()
+	if !ok {
+		return false
+	}
+	n.firewallMu.Lock()
+	fwOK := n.firewallErr == nil
+	n.firewallMu.Unlock()
+	return fwOK
+}
+
 func (n *TeamNode) run(ctx context.Context) {
+	n.manager.nodeRunning.Store(true)
+	defer func() {
+		n.manager.nodeRunning.Store(false)
+		n.manager.markReconciled()
+	}()
 	defer close(n.done)
 	defer func() { n.mu.Lock(); current := n.current; n.current = nil; n.mu.Unlock(); stopTeamListener(current) }()
 	defer n.stopDiscovery()
 	updates := n.manager.options.Config.Subscribe(ctx)
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
+	timer := time.NewTimer(teamNodeIdlePoll)
+	defer timer.Stop()
 	var applied config.Settings
 	var lastCertificate time.Time
+	var lastCertSig string
 	for {
 		if n.manager.options.Config.Snapshot().Settings.LAN.Present() {
 			if err := n.manager.EnsureLANTeam(ctx); err != nil && ctx.Err() == nil {
@@ -429,24 +486,29 @@ func (n *TeamNode) run(ctx context.Context) {
 					stopTeamListener(current)
 					applied = settings
 					lastCertificate = n.manager.options.Now()
+					lastCertSig = localSANSignature(settings)
 				}
-			} else if settings.TeamPublicURL != applied.TeamPublicURL || !n.manager.options.Now().Before(lastCertificate.Add(time.Minute)) {
-				configuration, failure := n.certificate(ctx, settings)
-				if failure == nil {
-					current.tls.Store(configuration)
-					n.mu.Lock()
-					if settings.TeamPublicURL != "" {
-						current.address = strings.TrimSuffix(settings.TeamPublicURL, "/")
-					} else {
-						host, port, _ := net.SplitHostPort(current.listener.Addr().String())
-						if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
-							host = "127.0.0.1"
+			} else {
+				sig := localSANSignature(settings)
+				if settings.TeamPublicURL != applied.TeamPublicURL || sig != lastCertSig || !n.manager.options.Now().Before(lastCertificate.Add(teamCertRenewAge)) {
+					configuration, failure := n.certificate(ctx, settings)
+					if failure == nil {
+						current.tls.Store(configuration)
+						n.mu.Lock()
+						if settings.TeamPublicURL != "" {
+							current.address = strings.TrimSuffix(settings.TeamPublicURL, "/")
+						} else {
+							host, port, _ := net.SplitHostPort(current.listener.Addr().String())
+							if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+								host = "127.0.0.1"
+							}
+							current.address = "https://" + net.JoinHostPort(host, port)
 						}
-						current.address = "https://" + net.JoinHostPort(host, port)
+						n.mu.Unlock()
+						applied = settings
+						lastCertificate = n.manager.options.Now()
+						lastCertSig = sig
 					}
-					n.mu.Unlock()
-					applied = settings
-					lastCertificate = n.manager.options.Now()
 				}
 			}
 		} else if ctx.Err() != nil {
@@ -455,10 +517,23 @@ func (n *TeamNode) run(ctx context.Context) {
 		settings := n.manager.options.Config.Snapshot().Settings
 		n.syncDiscovery(ctx, settings)
 		n.syncFirewall(ctx, settings)
+		n.manager.markReconciled()
+
+		waitFor := teamNodeIdlePoll
+		if err != nil || !n.healthy() {
+			waitFor = teamNodeRetryPoll
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(waitFor)
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
+		case <-timer.C:
 		case <-n.manager.changed:
 		case _, ok := <-updates:
 			if !ok {

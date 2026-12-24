@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -131,6 +132,7 @@ func (m *TeamManager) serveModelChat(w http.ResponseWriter, r *http.Request) {
 }
 
 // SharedModel finds a colleague's model this computer may use, asking each paired owner once a minute at most.
+// Concurrent lookups coalesce via singleflight, and multiple owners are probed in parallel canceling on the first valid offer.
 func (m *TeamManager) SharedModel(ctx context.Context) (*SharedModel, error) {
 	m.lan.mu.Lock()
 	kept := m.lan.shared
@@ -138,40 +140,90 @@ func (m *TeamManager) SharedModel(ctx context.Context) (*SharedModel, error) {
 	if age := m.options.Now().Sub(kept.at); !kept.at.IsZero() && age >= 0 && age < sharedFresh {
 		return kept.value, nil
 	}
-	repository, err := m.lanRepository()
-	if err != nil {
-		return nil, err
-	}
-	outgoing, err := repository.LANOutgoing(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var found *SharedModel
-	asked := map[string]bool{}
-	for _, item := range outgoing {
-		if item.Status != store.LANApproved || item.JoinedID == "" || asked[item.Fingerprint] {
-			continue
+	return m.lan.sharedFlight.Do(ctx, struct{}{}, 15*time.Second, func(fctx context.Context) (*SharedModel, error) {
+		m.lan.mu.Lock()
+		kept := m.lan.shared
+		m.lan.mu.Unlock()
+		if age := m.options.Now().Sub(kept.at); !kept.at.IsZero() && age >= 0 && age < sharedFresh {
+			return kept.value, nil
 		}
-		asked[item.Fingerprint] = true
-		configuration, err := m.remoteIdentity(ctx, item.JoinedID)
+		repository, err := m.lanRepository()
 		if err != nil {
-			continue
+			return nil, err
 		}
-		look, cancel := context.WithTimeout(ctx, 4*time.Second)
-		var offer transport.ModelOffer
-		err = m.options.Connector.Exchange(look, item.Address, "/team/v1/assistant", configuration, nil, &offer)
-		cancel()
-		if err != nil || strings.TrimSpace(offer.Model) == "" {
-			continue
+		outgoing, err := repository.LANOutgoing(fctx)
+		if err != nil {
+			return nil, err
 		}
-		name := firstOf(strings.TrimSpace(offer.OwnerName), item.OwnerName)
-		found = &SharedModel{AssistantShare: api.AssistantShare{Name: name, Avatar: remoteAvatar(offer.OwnerAvatar), Model: offer.Model}, Address: item.Address, Config: configuration}
-		break
-	}
-	m.lan.mu.Lock()
-	m.lan.shared = sharedLookup{at: m.options.Now(), value: found}
-	m.lan.mu.Unlock()
-	return found, nil
+		candidates := make([]store.LANOutgoing, 0, len(outgoing))
+		asked := map[string]bool{}
+		for _, item := range outgoing {
+			if item.Status != store.LANApproved || item.JoinedID == "" || asked[item.Fingerprint] {
+				continue
+			}
+			asked[item.Fingerprint] = true
+			candidates = append(candidates, item)
+		}
+
+		probeOne := func(pctx context.Context, item store.LANOutgoing) *SharedModel {
+			configuration, err := m.remoteIdentity(pctx, item.JoinedID)
+			if err != nil {
+				return nil
+			}
+			look, cancel := context.WithTimeout(pctx, 4*time.Second)
+			var offer transport.ModelOffer
+			err = m.options.Connector.Exchange(look, item.Address, "/team/v1/assistant", configuration, nil, &offer)
+			cancel()
+			if err != nil || strings.TrimSpace(offer.Model) == "" {
+				return nil
+			}
+			name := firstOf(strings.TrimSpace(offer.OwnerName), item.OwnerName)
+			return &SharedModel{
+				AssistantShare: api.AssistantShare{Name: name, Avatar: remoteAvatar(offer.OwnerAvatar), Model: offer.Model},
+				Address:        item.Address,
+				Config:         configuration,
+			}
+		}
+
+		var found *SharedModel
+		if len(candidates) == 1 {
+			found = probeOne(fctx, candidates[0])
+		} else if len(candidates) > 1 {
+			probeCtx, cancelProbes := context.WithCancel(fctx)
+			defer cancelProbes()
+			var (
+				mu sync.Mutex
+				wg sync.WaitGroup
+			)
+			sem := make(chan struct{}, min(4, len(candidates)))
+			for _, item := range candidates {
+				wg.Add(1)
+				go func(cand store.LANOutgoing) {
+					defer wg.Done()
+					select {
+					case sem <- struct{}{}:
+						defer func() { <-sem }()
+					case <-probeCtx.Done():
+						return
+					}
+					if res := probeOne(probeCtx, cand); res != nil {
+						mu.Lock()
+						if found == nil {
+							found = res
+							cancelProbes()
+						}
+						mu.Unlock()
+					}
+				}(item)
+			}
+			wg.Wait()
+		}
+
+		m.lan.mu.Lock()
+		m.lan.shared = sharedLookup{at: m.options.Now(), value: found}
+		m.lan.mu.Unlock()
+		return found, nil
+	})
 }
 
 // modelShareList is the owner's view: every paired colleague, and whether each may use the model.

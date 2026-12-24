@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/blueprint"
@@ -29,25 +30,42 @@ func (b *APIBackend) processSnapshot(ctx context.Context, id string) (collector.
 	if ok && now.Sub(cached.at) < processCacheTTL {
 		return cached.list, nil
 	}
-	list, err := b.options.Processes.QueryProcesses(ctx, id, nil)
-	if err != nil {
-		switch {
-		case errors.Is(err, transport.ErrCollectorOffline):
-			return list, &api.Fault{Status: 503, Code: "collector_offline", Message: "这台电脑的采集器当前离线，无法读取进程和端口；服务列表仍可查看"}
-		case errors.Is(err, transport.ErrCollectorOutdated):
-			return list, &api.Fault{Status: 409, Code: "collector_outdated", Message: err.Error()}
-		case errors.Is(err, context.DeadlineExceeded):
-			return list, &api.Fault{Status: 504, Code: "collector_timeout", Message: "采集器十秒内未回应，请稍后重试"}
-		default:
-			return list, &api.Fault{Status: 502, Code: "collector_query_failed", Message: transport.ErrProcessSnapshot.Error()}
+	list, err := b.processFlight.Do(ctx, id, 15*time.Second, func(fctx context.Context) (collector.ProcessList, error) {
+		ts := b.options.Now()
+		b.agent.mu.Lock()
+		if cached, ok := b.agent.snapshots[id]; ok && ts.Sub(cached.at) < processCacheTTL {
+			b.agent.mu.Unlock()
+			return cached.list, nil
 		}
+		b.agent.mu.Unlock()
+		list, err := b.options.Processes.QueryProcesses(fctx, id, nil)
+		if err != nil {
+			switch {
+			case errors.Is(err, transport.ErrCollectorOffline):
+				return list, &api.Fault{Status: 503, Code: "collector_offline", Message: "这台电脑的采集器当前离线，无法读取进程和端口；服务列表仍可查看"}
+			case errors.Is(err, transport.ErrCollectorOutdated):
+				return list, &api.Fault{Status: 409, Code: "collector_outdated", Message: err.Error()}
+			case errors.Is(err, context.DeadlineExceeded):
+				return list, &api.Fault{Status: 504, Code: "collector_timeout", Message: "采集器十秒内未回应，请稍后重试"}
+			default:
+				return list, &api.Fault{Status: 502, Code: "collector_query_failed", Message: transport.ErrProcessSnapshot.Error()}
+			}
+		}
+		b.agent.mu.Lock()
+		if b.agent.snapshots == nil {
+			b.agent.snapshots = map[string]processSnapshot{}
+		}
+		b.agent.snapshots[id] = processSnapshot{at: ts, list: list}
+		b.agent.mu.Unlock()
+		return list, nil
+	})
+	if err != nil {
+		var fault *api.Fault
+		if !errors.As(err, &fault) && errors.Is(err, context.DeadlineExceeded) {
+			return list, &api.Fault{Status: 504, Code: "collector_timeout", Message: "采集器十秒内未回应，请稍后重试"}
+		}
+		return list, err
 	}
-	b.agent.mu.Lock()
-	if b.agent.snapshots == nil {
-		b.agent.snapshots = map[string]processSnapshot{}
-	}
-	b.agent.snapshots[id] = processSnapshot{at: now, list: list}
-	b.agent.mu.Unlock()
 	return list, nil
 }
 
@@ -158,7 +176,23 @@ func (b *APIBackend) explore(ctx context.Context, cfg *config.Config, r api.Requ
 		}
 	} else if kind == "services" {
 		collectorID := host.ID
-		rows, err := b.options.SQL.QueryParams(ctx, `SELECT s.name, s.state, s.start_type, s.pid, s.detail, s.ts FROM service_status s WHERE s.collector_id = :collector AND NOT EXISTS (SELECT 1 FROM service_status n WHERE n.collector_id = s.collector_id AND n.name = s.name AND n.ts > s.ts) ORDER BY s.name`, map[string]any{"collector": collectorID})
+		// Loose index scan over PRIMARY KEY(collector_id, name, ts) seeks each distinct service once
+		// instead of running a correlated NOT EXISTS over every historical service_status row.
+		const serviceQuery = `WITH RECURSIVE names(name) AS (
+  SELECT MIN(name) FROM service_status WHERE collector_id = :collector
+  UNION ALL
+  SELECT (SELECT MIN(name) FROM service_status WHERE collector_id = :collector AND name > names.name)
+  FROM names WHERE name IS NOT NULL
+)
+SELECT s.name, s.state, s.start_type, s.pid, s.detail, s.ts
+FROM names n
+JOIN service_status s
+  ON s.collector_id = :collector
+ AND s.name = n.name
+ AND s.ts = (SELECT MAX(ts) FROM service_status WHERE collector_id = :collector AND name = n.name)
+WHERE n.name IS NOT NULL
+ORDER BY s.name`
+		rows, err := b.options.SQL.QueryParams(ctx, serviceQuery, map[string]any{"collector": collectorID})
 		if err != nil {
 			return nil, err
 		}

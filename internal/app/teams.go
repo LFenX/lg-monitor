@@ -84,20 +84,23 @@ type teamLease struct {
 	cancel              context.CancelFunc
 }
 type TeamManager struct {
-	options    TeamOptions
-	guard      sync.RWMutex
-	mu         sync.Mutex
-	leases     map[*teamLease]bool
-	rates      map[string]time.Time
-	changed    chan struct{}
-	address    func(context.Context) (string, error)
-	disconnect func(string, string)
-	listening  func() (string, error)
-	firewall   func() lanFirewallState
-	queries    chan struct{}
-	lan        lanState
-	account    accountState
-	dept       departmentState
+	options     TeamOptions
+	guard       sync.RWMutex
+	mu          sync.Mutex
+	leases      map[*teamLease]bool
+	rates       map[string]time.Time
+	changed     chan struct{}
+	address     func(context.Context) (string, error)
+	disconnect  func(string, string)
+	listening   func() (string, error)
+	firewall    func() lanFirewallState
+	queries     chan struct{}
+	lan         lanState
+	account     accountState
+	dept        departmentState
+	reconcileMu sync.Mutex
+	reconciled  chan struct{}
+	nodeRunning atomic.Bool
 	// panelPort is where the panel really listens, or 0 while that is not known.
 	panelPort atomic.Int32
 }
@@ -129,7 +132,30 @@ func NewTeamManager(opts TeamOptions) (*TeamManager, error) {
 	if opts.Connector == nil {
 		opts.Connector = transport.NativeTeamConnector{}
 	}
-	return &TeamManager{options: opts, leases: map[*teamLease]bool{}, rates: map[string]time.Time{}, changed: make(chan struct{}, 1), queries: make(chan struct{}, 16)}, nil
+	return &TeamManager{options: opts, leases: map[*teamLease]bool{}, rates: map[string]time.Time{}, changed: make(chan struct{}, 1), queries: make(chan struct{}, 16), reconciled: make(chan struct{})}, nil
+}
+
+func (m *TeamManager) reconcileChannel() <-chan struct{} {
+	m.reconcileMu.Lock()
+	if m.reconciled == nil {
+		m.reconciled = make(chan struct{})
+	}
+	ch := m.reconciled
+	m.reconcileMu.Unlock()
+	return ch
+}
+
+func (m *TeamManager) markReconciled() {
+	m.reconcileMu.Lock()
+	if m.reconciled != nil {
+		close(m.reconciled)
+	}
+	m.reconciled = make(chan struct{})
+	m.reconcileMu.Unlock()
+}
+
+func (m *TeamManager) nodeActive() bool {
+	return m.nodeRunning.Load()
 }
 
 func (m *TeamManager) notify() {
@@ -377,7 +403,11 @@ func (m *TeamManager) execute(ctx context.Context, operation api.Operation, r ap
 		}
 		return s.ChangeJoinedAddress(ctx, r.Params["id"], strings.TrimSuffix(input.Address, "/"))
 	case api.LeaveTeam:
-		err := s.LeaveJoinedTeam(ctx, r.Params["id"])
+		id := r.Params["id"]
+		err := s.LeaveJoinedTeam(ctx, id)
+		m.lan.mu.Lock()
+		delete(m.lan.identities, id)
+		m.lan.mu.Unlock()
 		m.notify()
 		return api.Confirmation{OK: err == nil}, err
 	case api.ListJoinedShares, api.GetJoinedShare, api.GetJoinedPanel:
@@ -401,7 +431,14 @@ func (m *TeamManager) execute(ctx context.Context, operation api.Operation, r ap
 		if err := api.DecodeBody(r.Body, &input); err != nil {
 			return nil, err
 		}
-		return m.saveProfile(ctx, input)
+		profile, err := m.saveProfile(ctx, input)
+		if err == nil {
+			// Clear short-TTL remote board cache so the next board view sends tellOwner immediately.
+			m.lan.mu.Lock()
+			m.lan.remote = nil
+			m.lan.mu.Unlock()
+		}
+		return profile, err
 	case api.DiscoverLAN, api.LANDirectory, api.RequestLAN, api.ListLANRequest, api.ApproveLAN, api.DenyLAN, api.CancelLAN, api.ListLANGrants, api.ListLANViewers, api.GrantLAN, api.RevokeLANGrant, api.ListLANRemote, api.GetLANRemote, api.GetLANRemoteMonitor, api.GetLANRemoteDoc:
 		return m.lanOperation(ctx, operation, r)
 	default:
@@ -430,7 +467,7 @@ func (m *TeamManager) readJoined(ctx context.Context, operation api.Operation, r
 	if err != nil {
 		return nil, err
 	}
-	configuration, err := transport.LoadTeamTLS(ctx, m.options.Keys, joined.CA, joined.Certificate, joined.KeyRef, joined.Fingerprint, m.options.Now)
+	configuration, err := m.remoteIdentity(ctx, joined.ID)
 	if err != nil {
 		return nil, err
 	}

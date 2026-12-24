@@ -167,7 +167,11 @@ func (NativeTeamConnector) Exchange(ctx context.Context, address, path string, c
 	if input != nil {
 		r.Header.Set("Content-Type", "application/json")
 	}
-	client := &http.Client{Transport: teamTransport(configuration), Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	tr, pooled := teamTransport(configuration)
+	if !pooled {
+		defer tr.CloseIdleConnections()
+	}
+	client := &http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	response, err := client.Do(r)
 	if err != nil {
 		return fmt.Errorf("负责人的电脑不在线或安全连接失败：%w", err)
@@ -208,10 +212,10 @@ type pooledTransport struct {
 	used      time.Time
 }
 
-func teamTransport(configuration *tls.Config) *http.Transport {
-	if configuration == nil || configuration.InsecureSkipVerify {
-		// One-shot pairing/authority probes should never pollute the shared transport pool.
-		return &http.Transport{TLSClientConfig: configuration, Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}
+func teamTransport(configuration *tls.Config) (*http.Transport, bool) {
+	if configuration == nil || configuration.InsecureSkipVerify || len(configuration.Certificates) == 0 {
+		// One-shot pairing/authority/pinned-CA probes without a client certificate must never pollute or evict teamPool.
+		return &http.Transport{TLSClientConfig: configuration, Proxy: nil, DisableKeepAlives: true, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}, false
 	}
 	teamPool.Lock()
 	defer teamPool.Unlock()
@@ -238,11 +242,11 @@ func teamTransport(configuration *tls.Config) *http.Transport {
 				delete(teamPool.items, oldestKey)
 			}
 		}
-		item = &pooledTransport{transport: &http.Transport{TLSClientConfig: configuration, Proxy: nil, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 2, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}}
+		item = &pooledTransport{transport: &http.Transport{TLSClientConfig: configuration, Proxy: nil, IdleConnTimeout: 60 * time.Second, MaxIdleConnsPerHost: 4, ResponseHeaderTimeout: 10 * time.Second, TLSHandshakeTimeout: 10 * time.Second}}
 		teamPool.items[configuration] = item
 	}
 	item.used = at
-	return item.transport
+	return item.transport, true
 }
 
 func PreviewTeamInvitation(ctx context.Context, invitation TeamInvitation, connector TeamConnector, now func() time.Time) ([]byte, string, error) {

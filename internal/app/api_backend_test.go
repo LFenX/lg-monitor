@@ -10,9 +10,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -516,5 +519,282 @@ func TestHTTPBackendFeishuCredentialsAreWriteOnlyAndTestRepliesArePrivate(t *tes
 	f.request(t, "POST", "/api/v1/feishu/apps", "admin", `{"id":"fake-app","appId":"cli_fake_rotated","domain":"feishu","secret":"FAKE_SECOND_SECRET"}`, 500)
 	if f.manager.Snapshot().FeishuApps[0].SecretRef != oldRef {
 		t.Fatal("failed save replaced active credentials")
+	}
+}
+
+func TestListAlertsPaginationAndBackwardsCompat(t *testing.T) {
+	f := newAPIFixture(t)
+	ctx := context.Background()
+	for i := 0; i < 5; i++ {
+		ts := f.now.Add(-time.Duration(5-i) * time.Minute).UnixMilli()
+		if i == 3 {
+			// Same timestamp as i=2 to verify deterministic tie-break by ID.
+			ts = f.now.Add(-3 * time.Minute).UnixMilli()
+		}
+		alert := rules.Alert{
+			ID:          fmt.Sprintf("alert-%02d", i),
+			RuleID:      "web-down",
+			CollectorID: "fake-host",
+			TargetID:    "web",
+			InstanceKey: fmt.Sprintf("inst-%02d", i),
+			State:       rules.StateFiring,
+			Severity:    "critical",
+			Summary:     fmt.Sprintf("alert %d", i),
+			StartedAt:   ts,
+		}
+		if err := f.db.SaveTransition(ctx, alert, rules.Event{AlertID: alert.ID, TS: ts, Kind: rules.StateFiring, Message: alert.Summary}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Default without limit/cursor returns plain []rules.Alert.
+	rawAll := f.request(t, "GET", "/api/v1/alerts?state=firing", "read", "", 200)
+	var all []rules.Alert
+	if err := json.Unmarshal(rawAll.Body.Bytes(), &all); err != nil || len(all) != 5 {
+		t.Fatalf("default /alerts: len=%d err=%v body=%s", len(all), err, rawAll.Body.String())
+	}
+
+	// 2. Paginate with limit=2 and cursor across all 5 items without duplicates or gaps.
+	seen := map[string]bool{}
+	var collected []string
+	cursor := ""
+	for pages := 0; pages < 10; pages++ {
+		path := "/api/v1/alerts?state=firing&limit=2"
+		if cursor != "" {
+			path += "&cursor=" + cursor
+		}
+		resp := f.request(t, "GET", path, "read", "", 200)
+		var page api.AlertPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range page.Alerts {
+			if seen[a.ID] {
+				t.Fatalf("duplicate alert %s across pages", a.ID)
+			}
+			seen[a.ID] = true
+			collected = append(collected, a.ID)
+		}
+		if !page.HasMore {
+			if page.NextCursor != nil {
+				t.Fatalf("last page should have nil nextCursor, got %v", *page.NextCursor)
+			}
+			break
+		}
+		if page.NextCursor == nil || *page.NextCursor == "" {
+			t.Fatal("hasMore=true requires non-empty nextCursor")
+		}
+		cursor = *page.NextCursor
+	}
+	if len(collected) != 5 {
+		t.Fatalf("paginated collected %d alerts (%v), want 5", len(collected), collected)
+	}
+
+	// 3. Invalid limit and cursor return 400.
+	f.request(t, "GET", "/api/v1/alerts?limit=0", "read", "", 400)
+	f.request(t, "GET", "/api/v1/alerts?limit=501", "read", "", 400)
+	f.request(t, "GET", "/api/v1/alerts?cursor=not-valid-base64!!!", "read", "", 400)
+}
+
+func TestMetricsBatchNamesAndSingleMetricCompat(t *testing.T) {
+	f := newAPIFixture(t)
+	f.samples(t)
+
+	// 1. Single metric format unchanged.
+	singleResp := f.request(t, "GET", "/api/v1/metrics?collector=fake-host&name=system.cpu_percent", "read", "", 200)
+	var single store.MetricHistoryResult
+	if err := json.Unmarshal(singleResp.Body.Bytes(), &single); err != nil || len(single.Metrics) == 0 {
+		t.Fatalf("single metric: %+v err=%v", single, err)
+	}
+
+	// 2. Multi-metric batch names= returns {"series": {...}}.
+	batchResp := f.request(t, "GET", "/api/v1/metrics?collector=fake-host&names=system.cpu_percent,system.memory_percent,system.cpu_percent", "read", "", 200)
+	var batch api.MetricSeriesBatch
+	if err := json.Unmarshal(batchResp.Body.Bytes(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	if len(batch.Series) != 2 || len(batch.Series["system.cpu_percent"]) == 0 || len(batch.Series["system.memory_percent"]) == 0 {
+		t.Fatalf("batch metrics series=%+v", batch.Series)
+	}
+
+	// 3. Reject conflicting name+names or >20 unique names.
+	f.request(t, "GET", "/api/v1/metrics?name=a&names=a,b", "read", "", 400)
+	many := make([]string, 21)
+	for i := range many {
+		many[i] = fmt.Sprintf("m%d", i)
+	}
+	f.request(t, "GET", "/api/v1/metrics?names="+strings.Join(many, ","), "read", "", 400)
+}
+
+func TestBatchPreviewTemplatesAndRevisionBackedConfigETags(t *testing.T) {
+	f := newAPIFixture(t)
+
+	// 1. POST /api/v1/templates/previews renders requested IDs x states in one round-trip.
+	resp := f.request(t, "POST", "/api/v1/templates/previews", "read", `{"ids":["standard","compact"],"states":["firing","resolved"]}`, 200)
+	var previews api.BatchTemplatePreviewsResult
+	if err := json.Unmarshal(resp.Body.Bytes(), &previews); err != nil {
+		t.Fatal(err)
+	}
+	if len(previews.Previews) != 2 || len(previews.Previews["standard"]) != 2 || len(previews.Previews["compact"]) != 2 {
+		t.Fatalf("batch previews=%+v", previews.Previews)
+	}
+	if len(previews.Previews["standard"]["firing"].JSON) == 0 || len(previews.Previews["compact"]["resolved"].JSON) == 0 {
+		t.Fatal("rendered preview cards are empty")
+	}
+	// Empty body defaults to all templates x [firing, resolved].
+	respAll := f.request(t, "POST", "/api/v1/templates/previews", "read", `{}`, 200)
+	var allPreviews api.BatchTemplatePreviewsResult
+	if err := json.Unmarshal(respAll.Body.Bytes(), &allPreviews); err != nil || len(allPreviews.Previews) < 3 {
+		t.Fatalf("default batch previews len=%d err=%v", len(allPreviews.Previews), err)
+	}
+
+	// 2. Revision-backed CheckETag 304 on config/template/schema GET endpoints.
+	for _, path := range []string{
+		"/api/v1/config/targets",
+		"/api/v1/config/rules",
+		"/api/v1/config/notifiers",
+		"/api/v1/config/settings",
+		"/api/v1/templates",
+		"/api/v1/templates/standard",
+		"/api/v1/schema",
+	} {
+		w1 := f.request(t, "GET", path, "read", "", 200)
+		etag := w1.Header().Get("ETag")
+		if etag == "" {
+			t.Fatalf("%s missing revision-backed ETag", path)
+		}
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7444"+path, nil)
+		req.Header.Set("Authorization", "Bearer fake-read")
+		req.Header.Set("If-None-Match", etag)
+		w2 := httptest.NewRecorder()
+		f.server.ServeHTTP(w2, req)
+		if w2.Code != http.StatusNotModified || w2.Body.Len() != 0 {
+			t.Fatalf("%s If-None-Match=%s got status=%d bodyLen=%d", path, etag, w2.Code, w2.Body.Len())
+		}
+	}
+
+	// 3. Updating config changes revision ETag so old If-None-Match returns 200.
+	wBefore := f.request(t, "GET", "/api/v1/config/settings", "read", "", 200)
+	oldETag := wBefore.Header().Get("ETag")
+	f.files.MapFS["settings.yaml"] = &fstest.MapFile{Data: []byte("publicBaseUrl: https://monitor.example.com\n")}
+	if err := f.manager.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7444/api/v1/config/settings", nil)
+	req.Header.Set("Authorization", "Bearer fake-read")
+	req.Header.Set("If-None-Match", oldETag)
+	wAfter := httptest.NewRecorder()
+	f.server.ServeHTTP(wAfter, req)
+	if wAfter.Code != 200 || wAfter.Header().Get("ETag") == oldETag {
+		t.Fatalf("config reload should invalidate revision ETag: status=%d old=%q new=%q", wAfter.Code, oldETag, wAfter.Header().Get("ETag"))
+	}
+}
+
+type countingCollectorReader struct {
+	APIReader
+	collectorCalls atomic.Int32
+}
+
+func (c *countingCollectorReader) Collector(ctx context.Context, id string) (store.CollectorRecord, bool, error) {
+	c.collectorCalls.Add(1)
+	return c.APIReader.Collector(ctx, id)
+}
+
+func (c *countingCollectorReader) Collectors(ctx context.Context) ([]store.CollectorRecord, error) {
+	if batch, ok := c.APIReader.(collectorRows); ok {
+		return batch.Collectors(ctx)
+	}
+	return nil, nil
+}
+
+func TestListCollectorsAndDevicesZeroNPlusOneReadCollector(t *testing.T) {
+	f := newAPIFixture(t)
+	spy := &countingCollectorReader{APIReader: f.backend.options.Read}
+	f.backend.options.Read = spy
+
+	f.request(t, "GET", "/api/v1/collectors", "read", "", 200)
+	f.request(t, "GET", "/api/v1/devices", "read", "", 200)
+	if calls := spy.collectorCalls.Load(); calls != 0 {
+		t.Fatalf("expected 0 per-collector Read.Collector N+1 calls, got %d", calls)
+	}
+}
+
+type stagedAlertReader struct {
+	APIReader
+	mu          sync.Mutex
+	calls       int
+	firstStart  chan struct{}
+	releaseA    chan struct{}
+	postMutDone atomic.Bool
+}
+
+func (r *stagedAlertReader) AlertHistory(ctx context.Context, state string, since int64) ([]rules.Alert, error) {
+	r.mu.Lock()
+	r.calls++
+	n := r.calls
+	r.mu.Unlock()
+	if n == 1 {
+		close(r.firstStart)
+		<-r.releaseA
+		return []rules.Alert{{ID: "stale-v1", State: rules.StateFiring}}, nil
+	}
+	r.postMutDone.Store(true)
+	return []rules.Alert{{ID: "fresh-v2", State: rules.StateFiring}}, nil
+}
+
+func TestSingleflightInvalidationIsolationAndCachedSliceCloning(t *testing.T) {
+	f := newAPIFixture(t)
+	staged := &stagedAlertReader{
+		APIReader:  f.backend.options.Read,
+		firstStart: make(chan struct{}),
+		releaseA:   make(chan struct{}),
+	}
+	f.backend.options.Read = staged
+
+	// 1. cachedSlice: Request A starts at ver=1 and blocks; invalidateReadCache bumps ver=2;
+	// Request B must run a fresh query instead of coalescing onto stale Request A, and Request A
+	// finishing later must NOT overwrite Request B's cached fresh slice.
+	doneA := make(chan []rules.Alert, 1)
+	go func() {
+		items, err := f.backend.cachedFiringAlerts(context.Background())
+		if err != nil {
+			t.Errorf("req A: %v", err)
+		}
+		doneA <- items
+	}()
+	<-staged.firstStart
+
+	f.backend.invalidateReadCache()
+	itemsB, err := f.backend.cachedFiringAlerts(context.Background())
+	if err != nil {
+		t.Fatalf("req B: %v", err)
+	}
+	if len(itemsB) != 1 || itemsB[0].ID != "fresh-v2" {
+		t.Fatalf("post-invalidation read coalesced onto stale flight: %+v", itemsB)
+	}
+
+	// Mutating returned slice from Request B must NOT corrupt the cached copy.
+	itemsB[0].ID = "mutated-by-caller"
+
+	// Release stale Request A after Request B completed and verify it cannot poison the cache.
+	close(staged.releaseA)
+	itemsA := <-doneA
+	if len(itemsA) != 1 || itemsA[0].ID != "stale-v1" {
+		t.Fatalf("req A unexpected result: %+v", itemsA)
+	}
+
+	f.now = f.now.Add(100 * time.Millisecond)
+	itemsC, err := f.backend.cachedFiringAlerts(context.Background())
+	if err != nil {
+		t.Fatalf("req C: %v", err)
+	}
+	if len(itemsC) != 1 || itemsC[0].ID != "fresh-v2" {
+		t.Fatalf("cache corrupted by stale writeback or caller mutation: %+v", itemsC)
+	}
+	staged.mu.Lock()
+	totalCalls := staged.calls
+	staged.mu.Unlock()
+	if totalCalls != 2 {
+		t.Fatalf("expected 2 AlertHistory calls (A + B, C hit cache), got %d", totalCalls)
 	}
 }

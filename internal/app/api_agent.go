@@ -23,7 +23,7 @@ import (
 	"github.com/LFenX/lg-monitor/internal/blueprint"
 	"github.com/LFenX/lg-monitor/internal/collector"
 	"github.com/LFenX/lg-monitor/internal/config"
-	"github.com/LFenX/lg-monitor/internal/rules"
+	"github.com/LFenX/lg-monitor/internal/jobs"
 	"github.com/LFenX/lg-monitor/internal/store"
 	"gopkg.in/yaml.v3"
 )
@@ -44,13 +44,15 @@ type agentState struct {
 	historyData       *historyTimeline
 	snapshots         map[string]processSnapshot
 	// One page refresh asks for the board list, the board and the guide at once; they share this.
-	listed   []api.Monitor
-	listedAt time.Time
-	listedOf *config.Config
+	listed    []api.Monitor
+	listedAt  time.Time
+	listedOf  *config.Config
+	listedVer uint64
 }
 
 type monitorFlight struct {
 	cfg    *config.Config
+	ver    uint64
 	done   chan struct{}
 	result []api.Monitor
 	err    error
@@ -149,7 +151,7 @@ func encodeYAML(value any) ([]byte, error) {
 }
 
 func (b *APIBackend) presences(ctx context.Context) ([]api.GuideCollector, error) {
-	items, err := b.options.Collectors.Collectors(ctx)
+	items, err := b.cachedCollectorDetails(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -203,7 +205,7 @@ func (b *APIBackend) guide(ctx context.Context, cfg *config.Config) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	firing, err := b.options.Read.AlertHistory(ctx, rules.StateFiring, 0)
+	firing, err := b.cachedFiringAlerts(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -733,18 +735,41 @@ WHERE p.probe IS NOT NULL`)
 	return result, nil
 }
 
+func beatStateName(worst int) string {
+	switch worst {
+	case 0:
+		return "down"
+	case 1:
+		return "unknown"
+	case 2:
+		return "up"
+	default:
+		return ""
+	}
+}
+
 func (b *APIBackend) monitors(ctx context.Context, cfg *config.Config) ([]api.Monitor, error) {
 	now := b.options.Now()
 	for {
+		ver := b.readCacheVersion()
 		b.agent.mu.Lock()
-		if b.agent.listedOf == cfg && b.agent.listed != nil && now.Sub(b.agent.listedAt) >= 0 && now.Sub(b.agent.listedAt) < monitorCacheTTL {
-			cached := slices.Clone(b.agent.listed)
+		if b.agent.listed == nil && !b.agent.listedAt.IsZero() {
+			// Respect manual cache resets (e.g. tests clearing agent.listed after direct DB writes).
+			b.agent.listedAt = time.Time{}
 			b.agent.mu.Unlock()
-			return cached, nil
+			b.invalidateReadCache()
+			continue
+		}
+		if b.agent.listedOf.SameRevision(cfg) && b.agent.listed != nil && b.agent.listedVer == ver {
+			if age := now.Sub(b.agent.listedAt); age > 0 && age < monitorCacheTTL {
+				cached := slices.Clone(b.agent.listed)
+				b.agent.mu.Unlock()
+				return cached, nil
+			}
 		}
 		// Coalesce concurrent in-flight misses (/boards, /monitors, /boards/{id} arrive together on page load)
-		// without serving stale state to later sequential requests.
-		if flight := b.agent.monitorsFlight; flight != nil && flight.cfg.SameRevision(cfg) {
+		// without letting post-invalidation callers join a stale pre-mutation flight.
+		if flight := b.agent.monitorsFlight; flight != nil && flight.ver == ver && flight.cfg.SameRevision(cfg) {
 			b.agent.mu.Unlock()
 			select {
 			case <-flight.done:
@@ -763,7 +788,7 @@ func (b *APIBackend) monitors(ctx context.Context, cfg *config.Config) ([]api.Mo
 			b.agent.mu.Unlock()
 			return nil, err
 		}
-		flight := &monitorFlight{cfg: cfg, done: make(chan struct{})}
+		flight := &monitorFlight{cfg: cfg, ver: ver, done: make(chan struct{})}
 		b.agent.monitorsFlight = flight
 		b.agent.mu.Unlock()
 
@@ -783,8 +808,8 @@ func (b *APIBackend) monitors(ctx context.Context, cfg *config.Config) ([]api.Mo
 		if b.agent.monitorsFlight == flight {
 			b.agent.monitorsFlight = nil
 		}
-		if err == nil {
-			b.agent.listed, b.agent.listedAt, b.agent.listedOf = slices.Clone(result), now, cfg
+		if err == nil && b.readCacheVersion() == ver {
+			b.agent.listed, b.agent.listedAt, b.agent.listedOf, b.agent.listedVer = slices.Clone(result), now, cfg, ver
 		}
 		b.agent.mu.Unlock()
 		if err != nil {
@@ -803,11 +828,11 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 	if err != nil {
 		return nil, err
 	}
-	firing, err := b.options.Read.AlertHistory(ctx, rules.StateFiring, 0)
+	firing, err := b.cachedFiringAlerts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	names, online := map[string]string{}, map[string]bool{}
+	names, online := make(map[string]string, len(hosts)), make(map[string]bool, len(hosts))
 	for _, host := range hosts {
 		names[host.ID], online[host.ID] = host.Hostname, host.Online
 	}
@@ -821,7 +846,9 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 	}
 	hasFailure := false
 	activeTargets := targetIndex(cfg)
+	statesByTarget := make(map[string][]store.TargetRecord, len(cfg.Targets))
 	for _, state := range states {
+		statesByTarget[state.TargetID] = append(statesByTarget[state.TargetID], state)
 		if _, active := activeTargets[state.TargetID]; active && state.State == "down" {
 			hasFailure = true
 		}
@@ -840,6 +867,88 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 	if err != nil {
 		return nil, err
 	}
+	rulesByTarget := make(map[string][]api.MonitorRule, len(cfg.Targets))
+	for _, rule := range cfg.Rules {
+		if rule.Target != "" {
+			rulesByTarget[rule.Target] = append(rulesByTarget[rule.Target], api.MonitorRule{ID: rule.ID, Type: rule.Type, Severity: rule.Severity})
+		}
+	}
+	firingByTarget := make(map[string]int, len(firing))
+	for _, alert := range firing {
+		firingByTarget[alert.TargetID]++
+	}
+	dashboardsByID := make(map[string]bool, len(cfg.Dashboards))
+	for _, page := range cfg.Dashboards {
+		dashboardsByID[page.ID] = true
+	}
+
+	type jobSummaryData struct {
+		days []jobs.Day
+		info api.JobInfo
+	}
+	var jobTargets []config.Target
+	for _, target := range cfg.Targets {
+		if target.Job != nil {
+			jobTargets = append(jobTargets, target)
+		}
+	}
+	jobData := make(map[string]jobSummaryData, len(jobTargets))
+	if len(jobTargets) == 1 {
+		t := jobTargets[0]
+		days, err := b.jobDays(ctx, t, 2)
+		if err != nil {
+			return nil, err
+		}
+		var info api.JobInfo
+		if !t.Paused {
+			info, err = b.jobInfo(ctx, t)
+			if err != nil {
+				return nil, err
+			}
+		}
+		jobData[t.ID] = jobSummaryData{days: days, info: info}
+	} else if len(jobTargets) > 1 {
+		var (
+			mu       sync.Mutex
+			wg       sync.WaitGroup
+			firstErr error
+		)
+		runCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		sem := make(chan struct{}, min(4, len(jobTargets)))
+		for _, target := range jobTargets {
+			wg.Add(1)
+			go func(t config.Target) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-runCtx.Done():
+					return
+				}
+				days, err := b.jobDays(runCtx, t, 2)
+				var info api.JobInfo
+				if err == nil && !t.Paused {
+					info, err = b.jobInfo(runCtx, t)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+						cancel()
+					}
+					return
+				}
+				jobData[t.ID] = jobSummaryData{days: days, info: info}
+			}(target)
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return nil, firstErr
+		}
+	}
+
 	base := b.baseURL(cfg)
 	depends, dependents, external := dependencyViews(cfg)
 	result := make([]api.Monitor, 0, len(cfg.Targets))
@@ -852,22 +961,17 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 		item.HasDoc = cfg.Docs[target.ID] != ""
 		if target.Job != nil {
 			// A job's state is its latest day's result; it has no host samples.
-			days, err := b.jobDays(ctx, target, 2)
-			if err != nil {
-				return nil, err
-			}
+			data := jobData[target.ID]
 			item.Watching = []string{"批处理任务", scheduleText(target.Job.Schedule)}
-			item.Job, item.State = jobBrief(days)
+			item.Job, item.State = jobBrief(data.days)
 			if target.Paused {
 				item.State = "paused"
 			} else {
 				if item.State == "down" && item.Job != nil {
 					item.Issue = item.Job.Summary
 				}
-				if info, err := b.jobInfo(ctx, target); err != nil {
-					return nil, err
-				} else if item.Issue == "" && info.File != nil && info.File.State == "error" {
-					item.Issue = "事件文件读不了：" + info.File.Problem
+				if item.Issue == "" && data.info.File != nil && data.info.File.State == "error" {
+					item.Issue = "事件文件读不了：" + data.info.File.Problem
 				}
 			}
 			result = append(result, item)
@@ -875,7 +979,7 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 		}
 		item.BeatSlots = past.slots[target.ID]
 		for index, worst := range past.beats[target.ID] {
-			item.Beats[index] = map[int]string{-1: "", 0: "down", 1: "unknown", 2: "up"}[worst]
+			item.Beats[index] = beatStateName(worst)
 		}
 		if all := past.all[target.ID]; all > 0 {
 			uptime := float64(past.up[target.ID]) * 100 / float64(all)
@@ -890,10 +994,7 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 			item.Name = target.ID
 		}
 		up, down := 0, 0
-		for _, record := range states {
-			if record.TargetID != target.ID {
-				continue
-			}
+		for _, record := range statesByTarget[target.ID] {
 			if target.Paused {
 				item.Hosts = append(item.Hosts, api.MonitorHost{CollectorID: record.CollectorID, Hostname: names[record.CollectorID], State: "paused", Reason: "监控已暂停", Offline: !online[record.CollectorID]})
 				if len(item.Hosts) == 1 {
@@ -945,19 +1046,13 @@ func (b *APIBackend) listMonitors(ctx context.Context, cfg *config.Config) ([]ap
 		} else if up > 0 && up == len(item.Hosts) {
 			item.State = "up"
 		}
-		for _, rule := range cfg.Rules {
-			if rule.Target == target.ID {
-				item.Rules = append(item.Rules, api.MonitorRule{ID: rule.ID, Type: rule.Type, Severity: rule.Severity})
-			}
+		if targetRules := rulesByTarget[target.ID]; len(targetRules) > 0 {
+			item.Rules = slices.Clone(targetRules)
 		}
 		if !target.Paused {
-			for _, alert := range firing {
-				if alert.TargetID == target.ID {
-					item.Firing++
-				}
-			}
+			item.Firing = firingByTarget[target.ID]
 		}
-		if slices.ContainsFunc(cfg.Dashboards, func(page config.Dashboard) bool { return page.ID == target.ID }) {
+		if dashboardsByID[target.ID] {
 			item.Dashboard = target.ID
 		}
 		result = append(result, item)
@@ -1335,13 +1430,35 @@ func (b *APIBackend) saveDashboard(ctx context.Context, page config.Dashboard, s
 		span = "1h"
 	}
 	var problems []string
-	for _, card := range page.Panels {
-		data, err := b.runSQL(ctx, card.Query, config.QueryParams{}, span)
-		if err == nil {
-			err = store.ValidatePanelResult(card.Type, data.QueryResult)
+	if len(page.Panels) > 0 {
+		panelProblems := make([]string, len(page.Panels))
+		var wg sync.WaitGroup
+		sem := make(chan struct{}, min(4, len(page.Panels)))
+		for i, card := range page.Panels {
+			wg.Add(1)
+			go func(pos int, p config.DashboardPanel) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					panelProblems[pos] = "卡片 " + p.ID + "（" + p.Type + "）：" + ctx.Err().Error()
+					return
+				}
+				data, err := b.runSQL(ctx, p.Query, config.QueryParams{}, span)
+				if err == nil {
+					err = store.ValidatePanelResult(p.Type, data.QueryResult)
+				}
+				if err != nil {
+					panelProblems[pos] = "卡片 " + p.ID + "（" + p.Type + "）：" + err.Error()
+				}
+			}(i, card)
 		}
-		if err != nil {
-			problems = append(problems, "卡片 "+card.ID+"（"+card.Type+"）："+err.Error())
+		wg.Wait()
+		for _, msg := range panelProblems {
+			if msg != "" {
+				problems = append(problems, msg)
+			}
 		}
 	}
 	if len(problems) > 0 && strict {
@@ -1372,7 +1489,14 @@ func (b *APIBackend) agentOperation(ctx context.Context, cfg *config.Config, op 
 	case api.Explore:
 		return b.explore(ctx, cfg, r)
 	case api.ListMonitors:
-		return b.monitors(ctx, cfg)
+		items, err := b.monitors(ctx, cfg)
+		if err != nil {
+			return nil, err
+		}
+		if r.Query.Get("slim") == "1" {
+			return slimMonitors(items), nil
+		}
+		return items, nil
 	case api.AddMonitor:
 		return b.addMonitor(ctx, cfg, r)
 	case api.EditMonitor:

@@ -59,44 +59,54 @@ func (b *APIBackend) deviceOperation(ctx context.Context, cfg *config.Config, op
 }
 
 func (b *APIBackend) devices(ctx context.Context) ([]api.Device, error) {
-	presences, err := b.options.Collectors.Collectors(ctx)
+	items, err := b.devicesFlight.Do(ctx, struct{}{}, 15*time.Second, func(fctx context.Context) ([]api.Device, error) {
+		presences, err := b.cachedCollectorDetails(fctx)
+		if err != nil {
+			return nil, err
+		}
+		source, _ := b.options.Read.(deviceSnapshots)
+		cfg := b.options.Config.Snapshot()
+		localHost := androidrt.Hostname()
+		if localHost == "" {
+			localHost, _ = os.Hostname()
+		}
+		nowMS := b.options.Now().UnixMilli()
+		result := make([]api.Device, 0, len(presences))
+		for _, item := range presences {
+			device := api.Device{
+				ID:       item.ID,
+				Hostname: item.Hostname,
+				Version:  item.Version,
+				LastSeen: item.LastSeen,
+				Online:   item.Connected && nowMS-item.LastSeen <= 30000,
+			}
+			if item.ID == "local" || (localHost != "" && strings.EqualFold(item.Hostname, localHost)) {
+				device.OS = osinfo.Label()
+			}
+			if source != nil {
+				snapshot, err := source.DeviceSnapshot(fctx, item.ID)
+				if err != nil {
+					return nil, err
+				}
+				if latest := snapshot.Latest; latest != nil {
+					// The latest sample's own usage lists, if any, are shown from Usage, not twice.
+					system := *latest
+					system.Top, system.Containers, system.ContainerError = nil, nil, ""
+					system.Disks, system.Networks = nonNil(system.Disks), nonNil(system.Networks)
+					device.System = &system
+				}
+				if usage := snapshot.Usage; usage != nil {
+					device.Usage = &api.DeviceUsage{TS: usage.TS, ProcessCount: usage.ProcessCount, Top: nameProgram(cfg, slices.Clone(nonNil(usage.Top))), Containers: nonNil(usage.Containers), ContainerError: usage.ContainerError}
+				}
+			}
+			result = append(result, device)
+		}
+		return result, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	source, _ := b.options.Read.(deviceSnapshots)
-	cfg := b.options.Config.Snapshot()
-	localHost := androidrt.Hostname()
-	if localHost == "" {
-		localHost, _ = os.Hostname()
-	}
-	result := []api.Device{}
-	for _, item := range presences {
-		device := api.Device{ID: item.ID, Hostname: item.Hostname, LastSeen: item.LastSeen, Online: item.Connected && b.options.Now().UnixMilli()-item.LastSeen <= 30000}
-		if item.ID == "local" || (localHost != "" && strings.EqualFold(item.Hostname, localHost)) {
-			device.OS = osinfo.Label()
-		}
-		if metadata, _, err := b.options.Read.Collector(ctx, item.ID); err == nil {
-			device.Version = metadata.Version
-		}
-		if source != nil {
-			snapshot, err := source.DeviceSnapshot(ctx, item.ID)
-			if err != nil {
-				return nil, err
-			}
-			if latest := snapshot.Latest; latest != nil {
-				// The latest sample's own usage lists, if any, are shown from Usage, not twice.
-				system := *latest
-				system.Top, system.Containers, system.ContainerError = nil, nil, ""
-				system.Disks, system.Networks = nonNil(system.Disks), nonNil(system.Networks)
-				device.System = &system
-			}
-			if usage := snapshot.Usage; usage != nil {
-				device.Usage = &api.DeviceUsage{TS: usage.TS, ProcessCount: usage.ProcessCount, Top: nameProgram(cfg, slices.Clone(nonNil(usage.Top))), Containers: nonNil(usage.Containers), ContainerError: usage.ContainerError}
-			}
-		}
-		result = append(result, device)
-	}
-	return result, nil
+	return slices.Clone(items), nil
 }
 
 func nonNil[T any](items []T) []T {

@@ -55,6 +55,7 @@ type DepartmentHost struct {
 	Local       bool                       `json:"local,omitempty" jsonschema_description:"true 表示就是这台电脑。"`
 	Name        string                     `json:"name" jsonschema_description:"托管电脑的主人昵称。"`
 	Avatar      string                     `json:"avatar,omitempty"`
+	AvatarURL   string                     `json:"avatarUrl,omitempty"`
 	Departments []transport.DepartmentCard `json:"departments"`
 	// Problem is set when a computer said it hosts departments but its list could not be read.
 	Problem string `json:"problem,omitempty" jsonschema_description:"这台电脑回应说托管着部门，但读不到部门列表时的原因。"`
@@ -115,6 +116,7 @@ type LANState struct {
 	WebAddresses      []string                       `json:"webAddresses,omitempty" jsonschema_description:"开启内网网页访问后，内网同事可在浏览器打开的只读看板地址。"`
 	Name              string                         `json:"name" jsonschema_description:"别人在内网里看到的昵称，即本机账户的昵称。"`
 	Avatar            string                         `json:"avatar,omitempty" jsonschema_description:"本机账户的头像：内置头像的名字或 data URL 图片。"`
+	AvatarURL         string                         `json:"avatarUrl,omitempty" jsonschema_description:"自定义头像的不可变内容寻址地址。"`
 	Hostname          string                         `json:"hostname"`
 	DeviceName        string                         `json:"deviceName,omitempty" jsonschema_description:"本机当前设备名称（云同步已设置设备名时优先使用，否则为主机名）。"`
 	OS                string                         `json:"os,omitempty" jsonschema_description:"本机操作系统与版本，例如 Windows 11 24H2、Debian 12、Ubuntu 24.04。"`

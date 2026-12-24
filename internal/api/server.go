@@ -36,6 +36,7 @@ type Request struct {
 	Query       url.Values
 	Body        []byte
 	ContentType string
+	IfNoneMatch string
 	// Via is "mcp" when the call arrived through an MCP tool rather than the web page or CLI.
 	Via string
 	// Agent is the agent behind an MCP call, when its MCP server said who it is.
@@ -281,6 +282,7 @@ func newServerWithDefault(opts ServerOptions, routes []Route, isDefault bool) (*
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSONForRequest(w, r, 200, s.ghStats.get(r.Context()))
 	})
+	s.mux.HandleFunc("/api/v1/avatars/{hash}", s.serveAvatar)
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if err := opts.Auth.CheckHost(r); err != nil {
 			writeError(w, 403, "forbidden_host", err.Error())
@@ -371,7 +373,7 @@ func (s *Server) handle(route Route) http.Handler {
 			s.stream(w, r)
 			return
 		}
-		request := Request{Params: make(map[string]string, len(pathParams)), Query: r.URL.Query(), ContentType: r.Header.Get("Content-Type"), Via: r.Header.Get("X-Lgmon-Via"), Agent: agentFromHeader(r.Header)}
+		request := Request{Params: make(map[string]string, len(pathParams)), Query: r.URL.Query(), ContentType: r.Header.Get("Content-Type"), IfNoneMatch: r.Header.Get("If-None-Match"), Via: r.Header.Get("X-Lgmon-Via"), Agent: agentFromHeader(r.Header)}
 		for _, name := range pathParams {
 			request.Params[name] = r.PathValue(name)
 		}

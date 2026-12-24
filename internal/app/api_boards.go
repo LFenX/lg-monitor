@@ -3,6 +3,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
@@ -122,7 +124,8 @@ func decorate(cfg *config.Config, items []api.Monitor, base string) {
 					other := child.BeatSlots[index]
 					slots[index].State = worse(slots[index].State, other.State)
 					if other.Uptime != nil && (slots[index].Uptime == nil || *other.Uptime < *slots[index].Uptime) {
-						slots[index].Uptime = other.Uptime
+						val := *other.Uptime
+						slots[index].Uptime = &val
 					}
 					slots[index].Segments = append(slots[index].Segments, other.Segments...)
 				}
@@ -132,9 +135,136 @@ func decorate(cfg *config.Config, items []api.Monitor, base string) {
 				uptime = &value
 			}
 		}
+		for index := range slots {
+			if len(slots[index].Segments) > 1 {
+				slots[index].Segments = mergeStatusSegments(slots[index].Segments)
+			}
+		}
 		item.GroupBeats, item.GroupUptime = beats, uptime
 		item.GroupBeatSlots = slots
 	}
+}
+
+// mergeStatusSegments collapses overlapping child raw status segments into minimal disjoint
+// intervals keeping the worst state (down > unknown > up > paused) at every timestamp,
+// while preserving Summary/Uptime metadata on summary segments intact.
+func mergeStatusSegments(segments []api.StatusSegment) []api.StatusSegment {
+	if len(segments) <= 1 {
+		return segments
+	}
+	type segEdge struct {
+		ts    int64
+		rank  int
+		delta int
+	}
+	edges := make([]segEdge, 0, len(segments)*2)
+	var points []api.StatusSegment
+	var summaries []api.StatusSegment
+	for _, seg := range segments {
+		if seg.Summary {
+			cloned := seg
+			if seg.Uptime != nil {
+				v := *seg.Uptime
+				cloned.Uptime = &v
+			}
+			summaries = append(summaries, cloned)
+			continue
+		}
+		rank := stateRank[seg.State]
+		if rank == 0 {
+			continue
+		}
+		if seg.From >= seg.To {
+			points = append(points, api.StatusSegment{From: seg.From, To: seg.From, State: seg.State})
+			continue
+		}
+		edges = append(edges, segEdge{ts: seg.From, rank: rank, delta: 1}, segEdge{ts: seg.To, rank: rank, delta: -1})
+	}
+	slices.SortFunc(edges, func(a, b segEdge) int {
+		return cmp.Compare(a.ts, b.ts)
+	})
+	var rankNames = [5]string{"", "paused", "up", "unknown", "down"}
+	var counts [5]int
+	var merged []api.StatusSegment
+	var prev int64
+	for i := 0; i < len(edges); {
+		at := edges[i].ts
+		if at > prev {
+			worst := 0
+			for r := len(counts) - 1; r >= 1; r-- {
+				if counts[r] > 0 {
+					worst = r
+					break
+				}
+			}
+			if worst > 0 {
+				state := rankNames[worst]
+				if n := len(merged); n > 0 && merged[n-1].State == state && merged[n-1].To == prev {
+					merged[n-1].To = at
+				} else {
+					merged = append(merged, api.StatusSegment{From: prev, To: at, State: state})
+				}
+			}
+		}
+		for i < len(edges) && edges[i].ts == at {
+			counts[edges[i].rank] += edges[i].delta
+			i++
+		}
+		prev = at
+	}
+	var keptPoints []api.StatusSegment
+	if len(points) > 0 {
+		slices.SortFunc(points, func(a, b api.StatusSegment) int {
+			if d := cmp.Compare(a.From, b.From); d != 0 {
+				return d
+			}
+			return cmp.Compare(stateRank[b.State], stateRank[a.State])
+		})
+		// Deduplicate points at the same timestamp and drop points already covered by an equal-or-worse interval.
+		segIdx := 0
+		for i, p := range points {
+			if i > 0 && points[i-1].From == p.From {
+				continue
+			}
+			for segIdx < len(merged) && merged[segIdx].To < p.From {
+				segIdx++
+			}
+			covered := false
+			for j := segIdx; j < len(merged) && merged[j].From <= p.From; j++ {
+				if merged[j].To >= p.From && stateRank[merged[j].State] >= stateRank[p.State] {
+					covered = true
+					break
+				}
+			}
+			if !covered {
+				keptPoints = append(keptPoints, p)
+			}
+		}
+	}
+	if len(keptPoints) > 0 {
+		merged = append(merged, keptPoints...)
+	}
+	if len(summaries) > 0 {
+		merged = append(merged, summaries...)
+	}
+	if len(keptPoints) > 0 || len(summaries) > 0 {
+		slices.SortStableFunc(merged, func(a, b api.StatusSegment) int {
+			if d := cmp.Compare(a.From, b.From); d != 0 {
+				return d
+			}
+			return cmp.Compare(a.To, b.To)
+		})
+	}
+	return merged
+}
+
+func slimMonitors(items []api.Monitor) []api.Monitor {
+	out := slices.Clone(items)
+	for i := range out {
+		out[i].GroupBeats = nil
+		out[i].GroupBeatSlots = nil
+	}
+	return out
 }
 
 // boardItems expands a board into display order: each listed service followed by its subtree.
@@ -295,9 +425,18 @@ type cardFacts struct {
 const cardFactsAge = time.Minute
 
 // addCardFacts fills the 30-day and latency figures only for top-level services whose style shows them.
+// Cache misses are coalesced per monitor+style via singleflight and executed with bounded concurrency.
 func (b *APIBackend) addCardFacts(ctx context.Context, cfg *config.Config, board config.Board, items []api.Monitor) error {
 	targets := targetIndex(cfg)
 	now := b.options.Now()
+	type cardMiss struct {
+		index  int
+		key    string
+		style  string
+		target config.Target
+	}
+	var misses []cardMiss
+	b.cardsMu.Lock()
 	for index := range items {
 		item := &items[index]
 		style := board.StyleOf(item.ID)
@@ -309,36 +448,96 @@ func (b *APIBackend) addCardFacts(ctx context.Context, cfg *config.Config, board
 			continue
 		}
 		key := item.ID + "|" + style
-		b.cardsMu.Lock()
 		facts, fresh := b.cards[key]
-		b.cardsMu.Unlock()
-		if !fresh || now.Sub(facts.at) > cardFactsAge || now.Before(facts.at) {
-			facts = cardFacts{at: now}
-			if style == "latency" {
-				if len(target.Probes) > 0 {
-					since := now.Add(-detailSlots * detailSlot).UnixMilli()
-					points, _, err := b.latencyHistory(ctx, target, since, detailSlot.Milliseconds())
-					if err != nil {
-						return err
-					}
-					facts.latency = points
-				}
-			} else {
-				history, err := b.dayHistory(ctx, target, now, false)
-				if err != nil {
-					return err
-				}
-				facts.days, facts.uptime7d, facts.uptime30d = history.days, history.uptime7d, history.uptime30d
+		if fresh && now.Sub(facts.at) <= cardFactsAge && !now.Before(facts.at) {
+			item.Days, item.Uptime7d, item.Uptime30d, item.Latency = facts.days, facts.uptime7d, facts.uptime30d, facts.latency
+			if style == "latency" && item.Latency == nil {
+				item.Latency = []api.LatencyPoint{}
 			}
-			b.cardsMu.Lock()
-			if b.cards == nil {
-				b.cards = map[string]cardFacts{}
-			}
-			b.cards[key] = facts
-			b.cardsMu.Unlock()
+			continue
 		}
+		misses = append(misses, cardMiss{index: index, key: key, style: style, target: target})
+	}
+	b.cardsMu.Unlock()
+	if len(misses) == 0 {
+		return nil
+	}
+
+	results := make([]cardFacts, len(misses))
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		firstErr error
+	)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sem := b.cardFactsSem()
+	for i, miss := range misses {
+		wg.Add(1)
+		go func(pos int, m cardMiss) {
+			defer wg.Done()
+			facts, err := b.cardFlights.Do(runCtx, m.key, 15*time.Second, func(fctx context.Context) (cardFacts, error) {
+				ts := b.options.Now()
+				b.cardsMu.Lock()
+				if cached, ok := b.cards[m.key]; ok && ts.Sub(cached.at) <= cardFactsAge && !ts.Before(cached.at) {
+					b.cardsMu.Unlock()
+					return cached, nil
+				}
+				b.cardsMu.Unlock()
+
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-fctx.Done():
+					return cardFacts{}, fctx.Err()
+				}
+
+				computed := cardFacts{at: ts}
+				if m.style == "latency" {
+					if len(m.target.Probes) > 0 {
+						since := ts.Add(-detailSlots * detailSlot).UnixMilli()
+						points, _, err := b.latencyHistory(fctx, m.target, since, detailSlot.Milliseconds())
+						if err != nil {
+							return cardFacts{}, err
+						}
+						computed.latency = points
+					}
+				} else {
+					history, err := b.dayHistory(fctx, m.target, ts, false)
+					if err != nil {
+						return cardFacts{}, err
+					}
+					computed.days, computed.uptime7d, computed.uptime30d = history.days, history.uptime7d, history.uptime30d
+				}
+				b.cardsMu.Lock()
+				if b.cards == nil {
+					b.cards = map[string]cardFacts{}
+				}
+				b.cards[m.key] = computed
+				b.cardsMu.Unlock()
+				return computed, nil
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+					cancel()
+				}
+				return
+			}
+			results[pos] = facts
+		}(i, miss)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	for i, miss := range misses {
+		item := &items[miss.index]
+		facts := results[i]
 		item.Days, item.Uptime7d, item.Uptime30d, item.Latency = facts.days, facts.uptime7d, facts.uptime30d, facts.latency
-		if style == "latency" && item.Latency == nil {
+		if miss.style == "latency" && item.Latency == nil {
 			item.Latency = []api.LatencyPoint{}
 		}
 	}
@@ -491,7 +690,14 @@ func (b *APIBackend) boardOperation(ctx context.Context, cfg *config.Config, op 
 	case api.ListBoards:
 		return b.boardList(ctx, cfg)
 	case api.GetBoard:
-		return b.boardView(ctx, cfg, id)
+		view, err := b.boardView(ctx, cfg, id)
+		if err != nil {
+			return nil, err
+		}
+		if r.Query.Get("slim") == "1" {
+			view.Items = slimMonitors(view.Items)
+		}
+		return view, nil
 	case api.CreateBoard:
 		var input api.BoardCreateInput
 		if err := api.DecodeBody(r.Body, &input); err != nil {

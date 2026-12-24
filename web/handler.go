@@ -30,6 +30,18 @@ type indexedAsset struct {
 	compressible  bool
 	etagPlain     string
 	etagGzip      string
+	raw           []byte
+}
+
+type indexVariantKey struct {
+	token string
+	scope string
+	guest bool
+}
+
+type cachedIndexVariant struct {
+	plain []byte
+	gz    []byte
 }
 
 type handler struct {
@@ -41,6 +53,8 @@ type handler struct {
 	indexAfter   []byte
 	indexRaw     []byte
 	indexHasMark bool
+	indexMu      sync.RWMutex
+	indexCache   map[indexVariantKey]cachedIndexVariant
 	assetIndex   map[string]indexedAsset
 	gzipCache    sync.Map // asset path -> []byte (gzipped)
 	plainCache   sync.Map // asset path -> []byte (gunzipped precompressed fallback)
@@ -246,6 +260,7 @@ func initHandler(files fs.FS, err error, session Session, webSession WebSession)
 						compressible:  true,
 						etagPlain:     `"` + hexSum + `"`,
 						etagGzip:      `"` + hexSum + `-gz"`,
+						raw:           raw,
 					}
 				}
 			}
@@ -263,6 +278,7 @@ func initHandler(files fs.FS, err error, session Session, webSession WebSession)
 			compressible:  comp,
 			etagPlain:     `"` + hexSum + `"`,
 			etagGzip:      etagGZ,
+			raw:           raw,
 		}
 		return nil
 	})
@@ -280,6 +296,60 @@ func NewHandler(session Session) http.Handler {
 func NewHandlerWithWebSession(session WebSession) http.Handler {
 	files, err := assets()
 	return initHandler(files, err, nil, session)
+}
+
+func (h *handler) renderIndexVariant(key indexVariantKey) (cachedIndexVariant, bool) {
+	h.indexMu.RLock()
+	if cached, ok := h.indexCache[key]; ok {
+		h.indexMu.RUnlock()
+		return cached, true
+	}
+	h.indexMu.RUnlock()
+
+	bootstrap := struct {
+		Token string `json:"token"`
+		Scope string `json:"scope"`
+		Guest bool   `json:"guest,omitempty"`
+	}{
+		Token: key.token,
+		Scope: key.scope,
+		Guest: key.guest,
+	}
+	var data []byte
+	if h.indexHasMark {
+		encoded, _ := json.Marshal(bootstrap)
+		const openTag = `<script id="lgmon-session" type="application/json">`
+		const closeTag = `</script>`
+		data = make([]byte, 0, len(h.indexBefore)+len(openTag)+len(encoded)+len(closeTag)+len(h.indexAfter))
+		data = append(data, h.indexBefore...)
+		data = append(data, openTag...)
+		data = append(data, encoded...)
+		data = append(data, closeTag...)
+		data = append(data, h.indexAfter...)
+	} else {
+		raw := h.indexRaw
+		if len(raw) == 0 {
+			var readErr error
+			raw, readErr = fs.ReadFile(h.files, "index.html")
+			if readErr != nil {
+				return cachedIndexVariant{}, false
+			}
+		}
+		encoded, _ := json.Marshal(bootstrap)
+		data = bytes.Replace(raw, []byte("<!--LGMON_BOOTSTRAP-->"), append(append([]byte(`<script id="lgmon-session" type="application/json">`), encoded...), []byte("</script>")...), 1)
+	}
+	gz, _ := gzipBytes(data)
+	variant := cachedIndexVariant{plain: data, gz: gz}
+
+	h.indexMu.Lock()
+	if h.indexCache == nil {
+		h.indexCache = make(map[indexVariantKey]cachedIndexVariant, 4)
+	} else if len(h.indexCache) >= 16 {
+		clear(h.indexCache)
+	}
+	h.indexCache[key] = variant
+	h.indexMu.Unlock()
+	return variant, true
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -307,11 +377,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if index {
-		bootstrap := struct {
-			Token string `json:"token"`
-			Scope string `json:"scope"`
-			Guest bool   `json:"guest,omitempty"`
-		}{}
+		var key indexVariantKey
 		if h.webSession != nil {
 			token, local, guest, err := h.webSession(r)
 			if err != nil {
@@ -319,9 +385,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if local {
-				bootstrap.Token, bootstrap.Scope = token, "read"
+				key.token, key.scope = token, "read"
 			} else if guest {
-				bootstrap.Token, bootstrap.Scope, bootstrap.Guest = token, "read", true
+				key.token, key.scope, key.guest = token, "read", true
 			}
 		} else if h.session != nil {
 			token, local, err := h.session(r)
@@ -330,40 +396,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if local {
-				bootstrap.Token, bootstrap.Scope = token, "read"
+				key.token, key.scope = token, "read"
 			}
 		}
-		var data []byte
-		if h.indexHasMark {
-			encoded, _ := json.Marshal(bootstrap)
-			const openTag = `<script id="lgmon-session" type="application/json">`
-			const closeTag = `</script>`
-			data = make([]byte, 0, len(h.indexBefore)+len(openTag)+len(encoded)+len(closeTag)+len(h.indexAfter))
-			data = append(data, h.indexBefore...)
-			data = append(data, openTag...)
-			data = append(data, encoded...)
-			data = append(data, closeTag...)
-			data = append(data, h.indexAfter...)
-		} else {
-			raw := h.indexRaw
-			if len(raw) == 0 {
-				var readErr error
-				raw, readErr = fs.ReadFile(h.files, "index.html")
-				if readErr != nil {
-					http.NotFound(w, r)
-					return
-				}
-			}
-			encoded, _ := json.Marshal(bootstrap)
-			data = bytes.Replace(raw, []byte("<!--LGMON_BOOTSTRAP-->"), append(append([]byte(`<script id="lgmon-session" type="application/json">`), encoded...), []byte("</script>")...), 1)
+		variant, ok := h.renderIndexVariant(key)
+		if !ok {
+			http.NotFound(w, r)
+			return
 		}
+		data := variant.plain
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Add("Vary", "Accept-Encoding")
-		if acceptsGzip(r) {
-			if gz, ok := gzipBytes(data); ok {
-				w.Header().Set("Content-Encoding", "gzip")
-				data = gz
-			}
+		if len(variant.gz) > 0 && acceptsGzip(r) {
+			w.Header().Set("Content-Encoding", "gzip")
+			data = variant.gz
 		}
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		if r.Method != http.MethodHead {
@@ -372,7 +418,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Fast path using startup-indexed asset metadata (encoding-distinct ETags & zero-read 304).
+	// Fast path using startup-indexed asset metadata (encoding-distinct ETags, zero-read 304, and cached asset bytes).
 	if meta, indexed := h.assetIndex[name]; indexed {
 		if meta.contentType != "" {
 			w.Header().Set("Content-Type", meta.contentType)
@@ -395,10 +441,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		data, readErr := fs.ReadFile(h.files, meta.fsPath)
-		if readErr != nil {
-			http.NotFound(w, r)
-			return
+		data := meta.raw
+		if data == nil {
+			var readErr error
+			data, readErr = fs.ReadFile(h.files, meta.fsPath)
+			if readErr != nil {
+				http.NotFound(w, r)
+				return
+			}
 		}
 		if meta.compressible {
 			if meta.precompressed {

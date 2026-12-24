@@ -4,11 +4,12 @@ package api
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/LFenX/lg-monitor/internal/store"
@@ -22,11 +23,13 @@ const MaxPrometheusBytes = 16 * 1024 * 1024
 
 var metricNamePattern = regexp.MustCompile(`^lgmon_[a-zA-Z_][a-zA-Z0-9_]*$`)
 var exportLabelNames = map[string]bool{"collector_id": true, "hostname": true, "version": true, "volume": true, "interface": true, "target_id": true, "probe": true, "metric": true, "service": true, "severity": true}
+var exportLabelOrder = [...]string{"collector_id", "hostname", "interface", "metric", "probe", "service", "severity", "target_id", "version", "volume"}
 
 func ValidateMetricSnapshot(snapshot store.ExportMetricSnapshot) error {
 	seen := map[string]bool{}
 	families := map[string]bool{}
 	count := 0
+	var keyBuf strings.Builder
 	for _, family := range snapshot.Families {
 		if !metricNamePattern.MatchString(family.Name) || families[family.Name] || len(family.Help) > 1024 || !utf8.ValidString(family.Help) || len(family.Unit) > 64 || !utf8.ValidString(family.Unit) {
 			return fmt.Errorf("指标族名称、说明或单位无效")
@@ -45,11 +48,19 @@ func ValidateMetricSnapshot(snapshot store.ExportMetricSnapshot) error {
 					return fmt.Errorf("指标标签名称或值无效")
 				}
 			}
-			encoded, err := json.Marshal(point.Labels)
-			if err != nil {
-				return fmt.Errorf("编码指标标签失败：%w", err)
+			keyBuf.Reset()
+			keyBuf.WriteString(family.Name)
+			for _, name := range exportLabelOrder {
+				if value, ok := point.Labels[name]; ok {
+					keyBuf.WriteByte(0)
+					keyBuf.WriteString(name)
+					keyBuf.WriteByte('=')
+					keyBuf.WriteString(strconv.Itoa(len(value)))
+					keyBuf.WriteByte(':')
+					keyBuf.WriteString(value)
+				}
 			}
-			key := family.Name + string(encoded)
+			key := keyBuf.String()
 			if seen[key] {
 				return fmt.Errorf("指标名称和标签集重复")
 			}

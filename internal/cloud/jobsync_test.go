@@ -289,3 +289,88 @@ func TestRemoteJobRecordIsRefetchedAfterAStaleReply(t *testing.T) {
 		t.Fatalf("matching hash should be served from cache: %q gets %d→%d", got, before, jobGets)
 	}
 }
+
+type rawJobProvider struct {
+	*fakeJobProvider
+	rawCalls        int
+	structCalls     int
+	invalidateCalls int
+}
+
+func (p *rawJobProvider) CloudJobSnapshot(ctx context.Context, monitorID string) (api.JobDays, bool, error) {
+	p.structCalls++
+	return p.fakeJobProvider.CloudJobSnapshot(ctx, monitorID)
+}
+
+var _ JobRawSnapshotProvider = (*rawJobProvider)(nil)
+
+func (p *rawJobProvider) CloudJobRawSnapshot(ctx context.Context, monitorID string) (string, json.RawMessage, bool, error) {
+	p.rawCalls++
+	snap, ok, err := p.fakeJobProvider.CloudJobSnapshot(ctx, monitorID)
+	if err != nil || !ok {
+		return "", nil, ok, err
+	}
+	_, raw, hash := TrimAndEncodeJobDays(snap, MaxJobSnapshotBytes)
+	return hash, json.RawMessage(raw), true, nil
+}
+
+func (p *rawJobProvider) InvalidateCloudJobCache() {
+	p.invalidateCalls++
+}
+
+func TestTrimAndEncodeJobDaysAndRawSnapshotProvider(t *testing.T) {
+	snap := sampleJobDays("全部阶段成功")
+	trimmed, raw, hash := TrimAndEncodeJobDays(snap, MaxJobSnapshotBytes)
+	wantTrimmed := TrimJobDaysForSync(snap, MaxJobSnapshotBytes)
+	wantHash := HashJobDays(wantTrimmed)
+	wantRaw, _ := json.Marshal(wantTrimmed)
+	if hash != wantHash || string(raw) != string(wantRaw) || len(trimmed.Days) != len(wantTrimmed.Days) {
+		t.Fatalf("TrimAndEncodeJobDays mismatch: hash=%q want=%q rawLen=%d wantLen=%d", hash, wantHash, len(raw), len(wantRaw))
+	}
+
+	now := time.UnixMilli(1795350000000)
+	clock := func() time.Time { return now }
+	base := &fakeJobProvider{fakeProvider: oneMonitor(10), snap: snap}
+	prov := &rawJobProvider{fakeJobProvider: base}
+
+	var uploadedHash string
+	var uploadedRaw json.RawMessage
+	client := &scriptedClient{handle: func(call scriptedCall) (int, any, string) {
+		if status, body, etag, ok := signedInReply(call); ok {
+			return status, body, etag
+		}
+		switch call.Path {
+		case "/v1/sync/push":
+			return 200, SyncPushResponse{OK: true, NeedJobs: []string{"aics-daily"}}, ""
+		case "/v1/sync/jobs":
+			var req struct {
+				Jobs []struct {
+					MonitorID string          `json:"monitorId"`
+					Hash      string          `json:"hash"`
+					Payload   json.RawMessage `json:"payload"`
+				} `json:"jobs"`
+			}
+			_ = json.Unmarshal(call.Body, &req)
+			if len(req.Jobs) > 0 {
+				uploadedHash = req.Jobs[0].Hash
+				uploadedRaw = req.Jobs[0].Payload
+			}
+			return 200, map[string]any{"ok": true}, ""
+		}
+		return 404, nil, ""
+	}}
+	mgr := newSignedIn(t, t.TempDir(), &fakeSecrets{}, client, clock, prov)
+	if err := mgr.PushOnce(context.Background(), true); err != nil {
+		t.Fatalf("PushOnce: %v", err)
+	}
+	if prov.rawCalls != 1 || prov.structCalls != 0 {
+		t.Fatalf("expected JobRawSnapshotProvider fast path: rawCalls=%d structCalls=%d", prov.rawCalls, prov.structCalls)
+	}
+	if uploadedHash != wantHash || string(uploadedRaw) != string(wantRaw) {
+		t.Fatalf("uploaded payload/hash mismatch: hash=%q raw=%s", uploadedHash, string(uploadedRaw))
+	}
+	mgr.NotifyChange()
+	if prov.invalidateCalls != 1 {
+		t.Fatalf("NotifyChange did not invalidate provider job cache: %d", prov.invalidateCalls)
+	}
+}

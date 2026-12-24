@@ -4,13 +4,16 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"maps"
 	"strconv"
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
 	"github.com/LFenX/lg-monitor/internal/cloud"
 	"github.com/LFenX/lg-monitor/internal/config"
+	"github.com/LFenX/lg-monitor/internal/jobs"
 )
 
 // CloudIdentity implements cloud.SnapshotProvider using this computer's profile nickname and avatar.
@@ -31,13 +34,29 @@ func (b *APIBackend) CloudSnapshot(ctx context.Context) ([]api.BoardInfo, []api.
 		return nil, nil, nil, err
 	}
 	boards := b.boardListFromMonitors(cfg, monitors)
-	docHashes := make(map[string]string, len(cfg.Docs))
+	return boards, monitors, b.cloudDocHashesForConfig(cfg), nil
+}
+
+func (b *APIBackend) cloudDocHashesForConfig(cfg *config.Config) map[string]string {
+	b.cloudDocMu.Lock()
+	if b.cloudDocCfg != nil && b.cloudDocCfg.SameRevision(cfg) {
+		hit := maps.Clone(b.cloudDocHashes)
+		b.cloudDocMu.Unlock()
+		return hit
+	}
+	b.cloudDocMu.Unlock()
+
+	hashes := make(map[string]string, len(cfg.Docs))
 	for id, md := range cfg.Docs {
 		if h := cloud.HashDoc(md); h != "" {
-			docHashes[id] = h
+			hashes[id] = h
 		}
 	}
-	return boards, monitors, docHashes, nil
+	b.cloudDocMu.Lock()
+	b.cloudDocCfg = cfg
+	b.cloudDocHashes = hashes
+	b.cloudDocMu.Unlock()
+	return maps.Clone(hashes)
 }
 
 // CloudMonitorDoc implements cloud.SnapshotProvider, reading one monitor's Markdown doc on demand.
@@ -46,16 +65,41 @@ func (b *APIBackend) CloudMonitorDoc(_ context.Context, monitorID string) (strin
 	return cfg.Docs[monitorID], nil
 }
 
-const cloudJobSyncDays = 30
+const (
+	cloudJobSyncDays = 30
+	cloudJobCacheTTL = 5 * time.Minute
+)
 
-func (b *APIBackend) cloudJobSnapshotForTarget(ctx context.Context, target config.Target) (api.JobDays, error) {
+// InvalidateCloudJobCache clears cached job sync snapshots and hashes after job writes or config/state changes.
+func (b *APIBackend) InvalidateCloudJobCache() {
+	b.cloudJobVer.Add(1)
+	b.cloudJobMu.Lock()
+	b.cloudJobs = nil
+	b.cloudJobMu.Unlock()
+	b.invalidateReadCache()
+}
+
+func (b *APIBackend) cloudJobEntryForTarget(ctx context.Context, cfg *config.Config, target config.Target) (cachedCloudJob, error) {
+	now := b.options.Now()
+	today := jobs.DateOf(now.UnixMilli())
+	ver := b.cloudJobVer.Load()
+
+	b.cloudJobMu.Lock()
+	if entry, ok := b.cloudJobs[target.ID]; ok && entry.ver == ver && entry.day == today && entry.cfg.SameRevision(cfg) {
+		if age := now.Sub(entry.at); age >= 0 && age < cloudJobCacheTTL {
+			b.cloudJobMu.Unlock()
+			return entry, nil
+		}
+	}
+	b.cloudJobMu.Unlock()
+
 	days, err := b.jobDays(ctx, target, cloudJobSyncDays)
 	if err != nil {
-		return api.JobDays{}, err
+		return cachedCloudJob{}, err
 	}
 	info, err := b.jobInfo(ctx, target)
 	if err != nil {
-		return api.JobDays{}, err
+		return cachedCloudJob{}, err
 	}
 	if info.File != nil {
 		// The collector touches updatedAt on every report; leaving it in would re-upload unchanged records.
@@ -63,7 +107,25 @@ func (b *APIBackend) cloudJobSnapshotForTarget(ctx context.Context, target confi
 		file.UpdatedAt = 0
 		info.File = &file
 	}
-	return cloud.TrimJobDaysForSync(api.JobDays{Job: info, Days: days}, cloud.MaxJobSnapshotBytes), nil
+	trimmed, raw, hash := cloud.TrimAndEncodeJobDays(api.JobDays{Job: info, Days: days}, cloud.MaxJobSnapshotBytes)
+	entry := cachedCloudJob{
+		cfg:     cfg,
+		day:     today,
+		ver:     ver,
+		at:      now,
+		trimmed: trimmed,
+		raw:     raw,
+		hash:    hash,
+	}
+	b.cloudJobMu.Lock()
+	if b.cloudJobVer.Load() == ver {
+		if b.cloudJobs == nil {
+			b.cloudJobs = make(map[string]cachedCloudJob)
+		}
+		b.cloudJobs[target.ID] = entry
+	}
+	b.cloudJobMu.Unlock()
+	return entry, nil
 }
 
 // CloudJobHashes implements cloud.JobSnapshotProvider, returning deterministic content hashes for all batch jobs.
@@ -74,15 +136,15 @@ func (b *APIBackend) CloudJobHashes(ctx context.Context) (map[string]string, err
 		if target.Job == nil {
 			continue
 		}
-		snap, err := b.cloudJobSnapshotForTarget(ctx, target)
+		entry, err := b.cloudJobEntryForTarget(ctx, cfg, target)
 		if err != nil {
 			return nil, err
 		}
 		if hashes == nil {
 			hashes = make(map[string]string)
 		}
-		if h := cloud.HashJobDays(snap); h != "" {
-			hashes[target.ID] = h
+		if entry.hash != "" {
+			hashes[target.ID] = entry.hash
 		}
 	}
 	return hashes, nil
@@ -95,11 +157,28 @@ func (b *APIBackend) CloudJobSnapshot(ctx context.Context, monitorID string) (ap
 	if target.ID == "" || target.Job == nil {
 		return api.JobDays{}, false, nil
 	}
-	snap, err := b.cloudJobSnapshotForTarget(ctx, target)
+	entry, err := b.cloudJobEntryForTarget(ctx, cfg, target)
 	if err != nil {
 		return api.JobDays{}, false, err
 	}
-	return snap, true, nil
+	return entry.trimmed, true, nil
+}
+
+var _ cloud.JobRawSnapshotProvider = (*APIBackend)(nil)
+
+// CloudJobRawSnapshot implements cloud.JobRawSnapshotProvider so uploadJobs reuses the cached
+// trimmed JSON bytes and content hash without re-trimming or re-marshaling on every sync cycle.
+func (b *APIBackend) CloudJobRawSnapshot(ctx context.Context, monitorID string) (string, json.RawMessage, bool, error) {
+	cfg := b.options.Config.Snapshot()
+	target := targetIndex(cfg)[monitorID]
+	if target.ID == "" || target.Job == nil {
+		return "", nil, false, nil
+	}
+	entry, err := b.cloudJobEntryForTarget(ctx, cfg, target)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return entry.hash, json.RawMessage(entry.raw), true, nil
 }
 
 func toAPICloudStatus(s cloud.Status) api.CloudStatus {
@@ -296,6 +375,7 @@ func (b *APIBackend) cloudOwnerOperation(ctx context.Context, op api.Operation, 
 				ID:           d.ID,
 				Name:         d.Name,
 				Avatar:       d.Avatar,
+				AvatarURL:    avatarURL(d.Avatar),
 				OS:           d.OS,
 				Version:      d.Version,
 				IsCurrent:    d.IsCurrent,

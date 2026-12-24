@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/LFenX/lg-monitor/internal/api"
+	"github.com/LFenX/lg-monitor/internal/cloud"
 	"github.com/LFenX/lg-monitor/internal/config"
 	"github.com/LFenX/lg-monitor/internal/osinfo"
 )
@@ -33,18 +34,24 @@ func splitLANDeviceBoard(id string) (device, board string, ok bool) {
 }
 
 func (b *APIBackend) localLANDeviceMeta() (id, name, avatar, osLabel string) {
-	osLabel = osinfo.Label()
+	var devices []cloud.DeviceSummary
 	if b.options.Cloud != nil {
-		for _, dev := range b.options.Cloud.Devices() {
-			if dev.IsCurrent {
-				id = strings.TrimSpace(dev.ID)
-				name = strings.TrimSpace(dev.Name)
-				avatar = strings.TrimSpace(dev.Avatar)
-				if v := strings.TrimSpace(dev.OS); v != "" {
-					osLabel = v
-				}
-				break
+		devices = b.options.Cloud.Devices()
+	}
+	return b.localLANDeviceMetaFrom(devices)
+}
+
+func (b *APIBackend) localLANDeviceMetaFrom(devices []cloud.DeviceSummary) (id, name, avatar, osLabel string) {
+	osLabel = osinfo.Label()
+	for _, dev := range devices {
+		if dev.IsCurrent {
+			id = strings.TrimSpace(dev.ID)
+			name = strings.TrimSpace(dev.Name)
+			avatar = strings.TrimSpace(dev.Avatar)
+			if v := strings.TrimSpace(dev.OS); v != "" {
+				osLabel = v
 			}
+			break
 		}
 	}
 	if id == "" {
@@ -68,63 +75,89 @@ func (b *APIBackend) LANBoardList(ctx context.Context) ([]api.BoardInfo, error) 
 	if err != nil {
 		return nil, err
 	}
-	devID, devName, devAvatar, devOS := b.localLANDeviceMeta()
+	var devices []cloud.DeviceSummary
+	if b.options.Cloud != nil {
+		devices = b.options.Cloud.Devices()
+	}
+	devID, devName, devAvatar, devOS := b.localLANDeviceMetaFrom(devices)
 	for i := range list {
 		list[i].DeviceID = devID
 		list[i].DeviceName = devName
 		list[i].DeviceAvatar = devAvatar
 		list[i].DeviceOS = devOS
 	}
-	mgr := b.options.Cloud
-	if mgr == nil {
+	if b.options.Cloud == nil {
 		return list, nil
 	}
-	for _, device := range mgr.Devices() {
+	return appendLANDeviceBoards(list, b.options.Cloud, cfg, devices), nil
+}
+
+func appendLANDeviceBoards(list []api.BoardInfo, mgr cloudBoards, cfg *config.Config, devices []cloud.DeviceSummary) []api.BoardInfo {
+	for _, device := range devices {
 		shared := cfg.Settings.LAN.WebDeviceBoards[device.ID]
 		if device.IsCurrent || len(shared) == 0 {
 			continue
 		}
+		scope, views := newCloudGuestScopeForDevice(mgr, device, shared, cfg.Settings.LAN.WebDeviceServices[device.ID])
 		for _, info := range device.Boards {
 			if !slices.Contains(shared, info.ID) {
 				continue
 			}
-			view, err := b.lanDeviceBoard(cfg, device.ID, info.ID)
-			if err != nil {
+			synced, ok := views[info.ID]
+			if !ok {
 				continue
 			}
+			view := buildLANDeviceBoard(device, info.ID, synced, scope)
 			list = append(list, view.BoardInfo)
 		}
 	}
-	return list, nil
+	return list
 }
 
-func (b *APIBackend) lanDeviceBoard(cfg *config.Config, device, board string) (api.BoardView, error) {
+func buildLANDeviceBoard(device cloud.DeviceSummary, board string, synced cloud.SyncedBoardView, scope cloudGuestScope) api.BoardView {
+	devName := firstOf(strings.TrimSpace(synced.DeviceName), strings.TrimSpace(device.Name), device.ID)
+	devAvatar := firstOf(strings.TrimSpace(synced.DeviceAvatar), strings.TrimSpace(device.Avatar))
+	devOS := firstOf(strings.TrimSpace(synced.DeviceOS), strings.TrimSpace(device.OS))
+	view := scope.board(synced.Board)
+	// Members see whose computer the board lives on, since the owner's own boards sit right beside it.
+	view.ID, view.Name, view.URL = lanDeviceBoardID(device.ID, board), view.Name+" · "+devName, ""
+	view.DeviceID, view.DeviceName, view.DeviceAvatar, view.DeviceOS = device.ID, devName, devAvatar, devOS
+	view.External = nil
+	view.Summary.External, view.Summary.ExternalDown = 0, 0
+	return view
+}
+
+func (b *APIBackend) lanDeviceBoard(cfg *config.Config, deviceID, board string) (api.BoardView, error) {
 	mgr := b.options.Cloud
-	shared := cfg.Settings.LAN.WebDeviceBoards[device]
-	if mgr == nil || !slices.Contains(shared, board) || isCurrentCloudDevice(mgr.Devices(), device) {
+	shared := cfg.Settings.LAN.WebDeviceBoards[deviceID]
+	if mgr == nil || !slices.Contains(shared, board) {
 		return api.BoardView{}, missingAPI("这块面板没有开放到内网")
 	}
-	synced, err := mgr.DeviceBoard(device, board)
-	if err != nil {
-		return api.BoardView{}, missingAPI(err.Error())
-	}
-	devName, devAvatar, devOS := strings.TrimSpace(synced.DeviceName), strings.TrimSpace(synced.DeviceAvatar), strings.TrimSpace(synced.DeviceOS)
-	for _, d := range mgr.Devices() {
-		if d.ID == device {
-			devName = firstOf(devName, strings.TrimSpace(d.Name))
-			devAvatar = firstOf(devAvatar, strings.TrimSpace(d.Avatar))
-			devOS = firstOf(devOS, strings.TrimSpace(d.OS))
+	devices := mgr.Devices()
+	var device cloud.DeviceSummary
+	found := false
+	for _, d := range devices {
+		if d.ID == deviceID {
+			if d.IsCurrent {
+				return api.BoardView{}, missingAPI("这块面板没有开放到内网")
+			}
+			device, found = d, true
 			break
 		}
 	}
-	devName = firstOf(devName, device)
-	view := newCloudGuestScope(mgr, device, shared, cfg.Settings.LAN.WebDeviceServices[device]).board(synced.Board)
-	// Members see whose computer the board lives on, since the owner's own boards sit right beside it.
-	view.ID, view.Name, view.URL = lanDeviceBoardID(device, board), view.Name+" · "+devName, ""
-	view.DeviceID, view.DeviceName, view.DeviceAvatar, view.DeviceOS = device, devName, devAvatar, devOS
-	view.External = nil
-	view.Summary.External, view.Summary.ExternalDown = 0, 0
-	return view, nil
+	if !found {
+		return api.BoardView{}, missingAPI("这块面板没有开放到内网")
+	}
+	scope, views := newCloudGuestScopeForDevice(mgr, device, shared, cfg.Settings.LAN.WebDeviceServices[deviceID])
+	synced, ok := views[board]
+	if !ok {
+		var err error
+		synced, err = mgr.DeviceBoard(deviceID, board)
+		if err != nil {
+			return api.BoardView{}, missingAPI(err.Error())
+		}
+	}
+	return buildLANDeviceBoard(device, board, synced, scope), nil
 }
 
 func (b *APIBackend) LANBoardView(ctx context.Context, id string) (api.BoardView, error) {
@@ -248,20 +281,25 @@ func (b *APIBackend) lanOperation(ctx context.Context, op api.Operation, r api.R
 		return nil, err
 	}
 	settings = updated.Settings.LAN
+	waitCh := b.options.Teams.reconcileChannel()
 	b.options.Teams.notify()
-	// The member port restarts on the new address; give it a moment so the reply says how it went.
-	for attempt := 0; attempt < 20; attempt++ {
+	// The member port restarts on the new address; wait on TeamNode reconcile completion instead of fixed 100ms polls.
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for {
 		state, err := b.options.Teams.LANState(ctx)
-		if err != nil || !settings.Visible || state.Listening && state.Problem == "" {
+		if err != nil || !settings.Visible || (state.Listening && state.Problem == "") || !b.options.Teams.nodeActive() {
 			return state, err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(100 * time.Millisecond):
+		case <-deadline.C:
+			return b.options.Teams.LANState(ctx)
+		case <-waitCh:
+			waitCh = b.options.Teams.reconcileChannel()
 		}
 	}
-	return b.options.Teams.LANState(ctx)
 }
 
 // syncDepartmentFlag keeps settings' lan.departments true exactly while this computer hosts a department, which

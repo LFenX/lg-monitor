@@ -28,6 +28,20 @@ type assistantRunEvent struct {
 	Seq   int64
 	Event string
 	Data  json.RawMessage
+	Frame []byte
+}
+
+func extractCommandDelta(data any) (id, delta, state string, direct bool) {
+	switch m := data.(type) {
+	case map[string]any:
+		id, _ = m["id"].(string)
+		delta, _ = m["outputDelta"].(string)
+		state, _ = m["state"].(string)
+		return id, delta, state, true
+	case map[string]string:
+		return m["id"], m["outputDelta"], m["state"], true
+	}
+	return "", "", "", false
 }
 
 type assistantRunCtxKey struct{}
@@ -63,6 +77,31 @@ type assistantRun struct {
 }
 
 func (r *assistantRun) emit(event string, data any) error {
+	// Fast path: check per-command stdout byte cap directly on map payloads before JSON marshaling,
+	// avoiding both marshal->unmarshal round-trips and wasted marshaling on dropped overflow chunks.
+	var directCmd bool
+	if event == "command" {
+		id, delta, state, ok := extractCommandDelta(data)
+		if ok {
+			directCmd = true
+			if id != "" && delta != "" && state == "running" {
+				r.mu.Lock()
+				if r.done {
+					r.mu.Unlock()
+					return nil
+				}
+				if r.cmdBytes == nil {
+					r.cmdBytes = map[string]int{}
+				}
+				if r.cmdBytes[id] >= assistantRunMaxCmdOutput {
+					r.mu.Unlock()
+					return nil
+				}
+				r.cmdBytes[id] += len(delta)
+				r.mu.Unlock()
+			}
+		}
+	}
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return fmt.Errorf("编码助手事件失败：%w", err)
@@ -72,8 +111,8 @@ func (r *assistantRun) emit(event string, data any) error {
 	if r.done {
 		return nil
 	}
-	// Bound per-command streaming stdout chunks so runaway shell output cannot exhaust server memory.
-	if event == "command" {
+	// Fallback for non-map struct command payloads in tests.
+	if event == "command" && !directCmd {
 		var cmd struct {
 			ID          string `json:"id"`
 			OutputDelta string `json:"outputDelta"`
@@ -95,6 +134,7 @@ func (r *assistantRun) emit(event string, data any) error {
 			Seq:   seq,
 			Event: event,
 			Data:  encoded,
+			Frame: formatSSEFrame(uint64(seq), event, encoded),
 		})
 	}
 	r.wakeLocked()
@@ -131,7 +171,7 @@ func (r *assistantRun) finish(err error, at time.Time) {
 		}
 		if encoded, merr := json.Marshal(payload); merr == nil {
 			seq := int64(len(r.events) + 1)
-			r.events = append(r.events, assistantRunEvent{Seq: seq, Event: event, Data: encoded})
+			r.events = append(r.events, assistantRunEvent{Seq: seq, Event: event, Data: encoded, Frame: formatSSEFrame(uint64(seq), event, encoded)})
 		}
 	}
 	r.done = true

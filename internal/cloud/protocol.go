@@ -526,14 +526,21 @@ func shareableEntry(entry string) string {
 	return entry
 }
 
-// TrimJobDaysForSync keeps a batch job's 30-day payload within maxBytes by dropping hourly partitions
-// from the oldest days first (preserving recent days and every day's status/stage timeline).
-func TrimJobDaysForSync(snap api.JobDays, maxBytes int) api.JobDays {
+// TrimAndEncodeJobDays trims a batch job's 30-day payload to stay within maxBytes and returns
+// the trimmed struct, its compact JSON bytes, and its 16-char SHA-256 hex digest in a single pass.
+func TrimAndEncodeJobDays(snap api.JobDays, maxBytes int) (api.JobDays, []byte, string) {
 	if maxBytes <= 0 {
 		maxBytes = MaxJobSnapshotBytes
 	}
+	hashRaw := func(raw []byte) string {
+		if len(raw) == 0 {
+			return ""
+		}
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:8])
+	}
 	if raw, err := json.Marshal(snap); err == nil && len(raw) <= maxBytes {
-		return snap
+		return snap, raw, hashRaw(raw)
 	}
 	trimmed := api.JobDays{Job: snap.Job, Days: make([]jobs.Day, len(snap.Days))}
 	for i, d := range snap.Days {
@@ -544,6 +551,7 @@ func TrimJobDaysForSync(snap api.JobDays, maxBytes int) api.JobDays {
 		}
 		trimmed.Days[i] = dc
 	}
+	var lastRaw []byte
 	// Pass 1: drop hourly partitions from oldest days first, keeping the newest day intact if possible.
 	for i := len(trimmed.Days) - 1; i >= 1; i-- {
 		changed := false
@@ -556,23 +564,40 @@ func TrimJobDaysForSync(snap api.JobDays, maxBytes int) api.JobDays {
 		if !changed {
 			continue
 		}
-		if raw, err := json.Marshal(trimmed); err == nil && len(raw) <= maxBytes {
-			return trimmed
+		if raw, err := json.Marshal(trimmed); err == nil {
+			lastRaw = raw
+			if len(raw) <= maxBytes {
+				return trimmed, raw, hashRaw(raw)
+			}
 		}
 	}
 	// Pass 2: trim oldest days if still over budget.
 	for len(trimmed.Days) > 1 {
 		trimmed.Days = trimmed.Days[:len(trimmed.Days)-1]
-		if raw, err := json.Marshal(trimmed); err == nil && len(raw) <= maxBytes {
-			return trimmed
+		if raw, err := json.Marshal(trimmed); err == nil {
+			lastRaw = raw
+			if len(raw) <= maxBytes {
+				return trimmed, raw, hashRaw(raw)
+			}
 		}
 	}
+	if len(lastRaw) == 0 {
+		lastRaw, _ = json.Marshal(trimmed)
+	}
+	return trimmed, lastRaw, hashRaw(lastRaw)
+}
+
+// TrimJobDaysForSync keeps a batch job's 30-day payload within maxBytes by dropping hourly partitions
+// from the oldest days first (preserving recent days and every day's status/stage timeline).
+func TrimJobDaysForSync(snap api.JobDays, maxBytes int) api.JobDays {
+	trimmed, _, _ := TrimAndEncodeJobDays(snap, maxBytes)
 	return trimmed
 }
 
 // HashJobDays returns a deterministic 16-char hash for a synced batch job snapshot.
 func HashJobDays(snap api.JobDays) string {
-	return HashJSON(TrimJobDaysForSync(snap, MaxJobSnapshotBytes))
+	_, _, hash := TrimAndEncodeJobDays(snap, MaxJobSnapshotBytes)
+	return hash
 }
 
 // CriticalStateHash covers only what someone would act on: up/down, firing alerts, issue text,
